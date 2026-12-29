@@ -7,7 +7,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The input's shape, reported and never acted on (epic #1254 decision 15, task
+// The input's shape, reported and never acted on (#1254 decision 15, task
 // #1259): each placed video frame's residual against the grid's frame lattice,
 // the frame-to-frame noise those residuals carry, and the judged jumps that noise
 // would have absorbed. Nothing here moves a position, a judgement or an Interval;

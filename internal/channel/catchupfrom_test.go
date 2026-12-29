@@ -33,12 +33,11 @@ func (w watermarksAs) PackagedThrough(api.ChannelID, api.ConfigID) map[api.Track
 	return maps.Clone(w.through)
 }
 
-// TestAResumeOverAVolumeCatchesUpFromTheLowestTrack is the one channel-wide
-// seed (#2520, D-2520-2): asked at the stage build, it is the position after the
-// lowest track's newest on the volume, so the track furthest behind loses
-// nothing; there is none for a taker, which joins at its live edge, for a fresh
-// channel, for a track that holds nothing, and for a Configuration this start
-// does not resume.
+// TestAResumeOverAVolumeCatchesUpFromTheLowestTrack is the one channel-wide seed
+// (#2520): asked at the stage build, it is the position after the lowest track's
+// newest on the volume, so the track furthest behind loses nothing; there is
+// none for a taker, which joins at its live edge, for a fresh channel, for a
+// track that holds nothing, and for a Configuration this start does not resume.
 func TestAResumeOverAVolumeCatchesUpFromTheLowestTrack(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -89,7 +88,7 @@ func TestAResumeOverAVolumeCatchesUpFromTheLowestTrack(t *testing.T) {
 }
 
 // TestALadderThatStopsWhileItCatchesUpIsDegradedADAfterItsLastMedia is the
-// sink's half of D-2520-10's third rule (#2520): while a resumed arrival-time
+// sink's half of #2520's third rule (#2520): while a resumed arrival-time
 // channel catches up, an arrival is stamped the catch-up's Lag behind the wall
 // (Sink.stampAt), as its verdicts are taken (frontierAt). A ladder whose every
 // input stops while the clock is held 10·d is DEGRADED within one d of its last
@@ -129,7 +128,7 @@ func TestALadderThatStopsWhileItCatchesUpIsDegradedADAfterItsLastMedia(t *testin
 	}
 }
 
-// TestACatchUpThatEndsAtOnceReadsNoSilence is D-2520-16: a healthy arrival-time
+// TestACatchUpThatEndsAtOnceReadsNoSilence is #2520: a healthy arrival-time
 // ladder, each segment delivered whole a reload after its end, its clock held
 // by the catch-up until it ends at once, its hold let go. The stamps presence
 // and the loss detector keep move forward by what was let go, so no track is
@@ -213,8 +212,8 @@ func TestACatchUpThatEndsAtOnceReadsNoSilence(t *testing.T) {
 }
 
 // TestALadderThatStopsAsItsCatchUpEndsIsDegradedADAfterItsLastMedia is the other
-// half of D-2520-16: what letting the hold go moves is a stamp, not a silence.
-// A ladder whose every input stops while the clock is held 10·d, its catch-up
+// half of #2520: what letting the hold go moves is a stamp, not a silence. A
+// ladder whose every input stops while the clock is held 10·d, its catch-up
 // ending at once as it stops, reads DEGRADED and is filled at the instants a
 // ladder with no catch-up is: DEGRADED within one d of its last media.
 func TestALadderThatStopsAsItsCatchUpEndsIsDegradedADAfterItsLastMedia(t *testing.T) {
@@ -258,7 +257,7 @@ func TestALadderThatStopsAsItsCatchUpEndsIsDegradedADAfterItsLastMedia(t *testin
 
 // heldArrivals is a resumed channel's input clock held by lag, a whole number
 // of d: one track joined a listing loaded at loaded whose catch-up starts lag
-// behind its edge, the oldest two segments being inside D-2520-5's 2·d.
+// behind its edge, the oldest two segments being inside #2520's 2·d.
 func heldArrivals(t *testing.T, lag time.Duration, loaded time.Time) *inputclock.Arrivals {
 	t.Helper()
 	arrivals := inputclock.NewArrivals(60*time.Second, sinkSegment)

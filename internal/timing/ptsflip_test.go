@@ -166,7 +166,7 @@ func TestATimestampCorruptedUnderTheClampIsCountedAndDropped(t *testing.T) {
 // (−d, d) and offsetImplausible drops it; backward by less than a segment it
 // is held as a replay and releaseConcealed drops it as a lone outlier. Either
 // way it is counted once. Forward by less than a segment it is inside the
-// symmetric bound and placed, the accepted edge (user, 2026-10-07).
+// symmetric bound and placed, the accepted edge.
 func TestADecodeTimestampCorruptedOnABFrameFeedIsCountedOnce(t *testing.T) {
 	t.Parallel()
 	for _, paced := range []bool{true, false} {

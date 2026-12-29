@@ -19,10 +19,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The trunk on an inherited timeline (ING-14, m3-contribution AD-6): the whole
-// chain — stage, packager, writer, store, timeline — run over the committed
-// capture with the anchor taken from the encoder's own decode times instead of
-// from their arrival.
+// The trunk on an inherited timeline (ING-14): the whole chain — stage,
+// packager, writer, store, timeline — run over the committed capture with the
+// anchor taken from the encoder's own decode times instead of from their
+// arrival.
 //
 // Two facts are pinned here that no unit test in internal/timing can reach. The
 // segment number and the tfdt the *bytes* carry are the encoder's arithmetic,

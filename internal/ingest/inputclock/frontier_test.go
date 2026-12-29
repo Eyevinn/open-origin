@@ -95,9 +95,9 @@ func TestTheFrontierIsNeverAheadOfTheWallClockNorMoreThanTheCapBehind(t *testing
 }
 
 // TestTheFrontiersTargetIsTheLargestOverItsListedTracks is what a PDT channel's
-// SegmentTimeline document adds to its 2·d delay (the user, 2026-10-31): zero
-// before any listing, then the largest T over the tracks listed, whatever the
-// lag and however narrow the window.
+// SegmentTimeline document adds to its 2·d delay: zero before any listing, then
+// the largest T over the tracks listed, whatever the lag and however narrow the
+// window.
 func TestTheFrontiersTargetIsTheLargestOverItsListedTracks(t *testing.T) {
 	var none *Frontier
 	if got := none.Target(); got != 0 {

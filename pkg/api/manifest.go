@@ -71,10 +71,10 @@ type Window struct {
 	// presentationTimeOffset or an edit list by the renderer that needs it.
 	//
 	// A DASH document whose To is set is rebased to zero whatever this says
-	// (decision, user 2026-11-02, #1502): once To has passed it turns static at
-	// the same URL, a static MPD's timeline runs from zero, and the start-over
-	// document it replaces must already state the same Periods. HLS, which
-	// carries no presentation offset, ignores it (#1501).
+	// (#1502): once To has passed it turns static at the same URL, a static
+	// MPD's timeline runs from zero, and the start-over document it replaces
+	// must already state the same Periods. HLS, which carries no presentation
+	// offset, ignores it (#1501).
 	RebaseToZero bool
 }
 

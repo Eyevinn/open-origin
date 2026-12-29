@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-// The fuzz-target floor (ING-12, m3-contribution AD-9).
+// The fuzz-target floor (ING-12).
 //
 // `make fuzz-targets` discovers the nightly lane's matrix rather than reading a
 // list — the workflow says why, and the consequence is that nothing in this

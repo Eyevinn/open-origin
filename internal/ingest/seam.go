@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The producer seam (m3-contribution AD-2).
+// The producer seam.
 //
 // A branch is one input's whole lifetime, and almost none of it is about the
 // transport: the guard and the redial loop, the heartbeat, the connected/lost

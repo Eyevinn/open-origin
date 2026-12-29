@@ -69,7 +69,7 @@ type Picture struct {
 //     mutex and a comment: a token that a goroutine takes and returns is a thing
 //     a reviewer can count, and decoder_test.go counts it at runtime through the
 //     work seam. No permit is shared between channels, so one channel's slow
-//     decode never refuses another's (user decision on #1604); what bounds the
+//     decode never refuses another's (#1604); what bounds the
 //     node's decode work is the cadence and the deadline per channel, and
 //     admission's per-channel unit for a thumbnails channel (ADR-0010 O6).
 //   - A deadline and a pixel budget, the second of them applied to the
@@ -441,10 +441,10 @@ func (a *attempt) answer(at time.Time, picture Picture, err error) {
 // open_origin_preview_* series, which only `/preview.jpg`'s decodes do (see Image).
 //
 // The deadline is a one-shot ticker on the injected clock, as the cadence is
-// (user decision, 2026-11-09, #1433). On the node that clock is the real one, so
-// the deadline still bounds real compute; under a scripted clock a test fires it
-// by advancing, and a decode's verdict no longer depends on how fast the machine
-// running the test is. The 2 s default keeps its measured derivation (budget.go).
+// (#1433). On the node that clock is the real one, so the deadline still bounds
+// real compute; under a scripted clock a test fires it by advancing, and a
+// decode's verdict no longer depends on how fast the machine running the test is.
+// The 2 s default keeps its measured derivation (budget.go).
 //
 // One deadline covers the whole attempt — the wait for the permit and the
 // decode behind it — so a request can never take longer than the budget however

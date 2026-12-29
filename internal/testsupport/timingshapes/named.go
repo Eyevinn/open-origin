@@ -227,7 +227,7 @@ func Named() []Feed {
 			feeds = append(feeds, f)
 		}
 	}
-	// #2113's converse (#2121's review): the whole ladder restarting together, and
+	// #2113's converse (#2121): the whole ladder restarting together, and
 	// after the break the siblings' arrivals, or the reference's and the
 	// audio's, 1.2 or 1.6 s late, or the reference's and the audio's stalled
 	// that long and delivered together.
@@ -282,11 +282,10 @@ func Named() []Feed {
 	}
 	feeds = append(feeds, camera)
 
-	// The open defects the oracle found (user, 2026-10-28 on #1256), each its
-	// issue's own shape. #1467's and #1472's are red only under laws 1a and 4
-	// and run through every other law. #1467: with the rate undeclared,
-	// rate detection locks a wrong one on a millisecond clock (#1467's
-	// repros), and on per-frame jitter.
+	// The open defects the oracle found (#1256), each its issue's own shape.
+	// #1467's and #1472's are red only under laws 1a and 4 and run through every
+	// other law. #1467: with the rate undeclared, rate detection locks a wrong
+	// one on a millisecond clock (#1467's repros), and on per-frame jitter.
 	undeclared := func(tag string, gop, frames int, phase time.Duration) Feed {
 		return Feed{
 			Name: tag, Family: "named", Source: MPEGTS, Rate: api.Rational{Num: 30, Den: 1}, GOP: gop,
@@ -315,7 +314,7 @@ func Named() []Feed {
 	back.StepAt, back.Step, back.StepAudio, back.Phase = 147, -26276, true, 1858*time.Millisecond
 	back.Legs[0].Stepped = true
 	// #1898: the same, the audio arriving 300 ms ahead of its video, more than
-	// its debounce (review r1 on #1897).
+	// its debounce (#1897).
 	ahead := back
 	ahead.Name, ahead.AudioLead = "#1898 video and audio stepped back 292 ms from frame 147, the audio 300 ms ahead", 300*time.Millisecond
 	ahead.Legs = []Leg{{ID: V720, Stepped: true}}
@@ -388,7 +387,7 @@ func Named() []Feed {
 		Frames: 240, Legs: []Leg{{ID: V720, Stepped: true, Jitter: map[int]int64{168: -1875}}}, Audio: true,
 		StepAt: 122, Step: -23, StepAudio: true, Phase: 600 * time.Millisecond, Clock: 90, Round: true,
 	})
-	// #2138 (review r1 on #2145): a step forward of two frames on an IDR on
+	// #2138 (#2145): a step forward of two frames on an IDR on
 	// the lattice makes no break, and the audio, whose timeline continued,
 	// follows it at the next break: here the IDR at frame 240, jittered late by
 	// half a frame, which the stage re-anchors on. The jitter is that frame's

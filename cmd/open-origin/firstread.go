@@ -16,8 +16,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The first read of a channel's hls-pull inputs (ADR-0015, #1248, the lead's
-// decisions 1 and 2 and O2 on that issue).
+// The first read of a channel's hls-pull inputs (ADR-0015, #1248, 1 and 2
+// and O2 on that issue).
 //
 // A channel with an hls-pull input is admitted only once the first read of its
 // origin has been applied: the source's segment duration where the document
@@ -38,7 +38,7 @@ import (
 // What a load finds is staged and committed only once its generation is the one
 // the node runs (applied), so a transaction or a SIGHUP refused after its load
 // neither ends a waiting channel's read nor changes the chain a read is checked
-// against (B3 of #1284's review).
+// against (B3 of #1284).
 //
 // A read that succeeds re-applies the generation the node runs, from the chain
 // its load read, held in memory, under the control plane's lock (reapply, the

@@ -126,8 +126,7 @@ func listable(chain []timing.ConfigSpan, track api.TrackID, oneGrid bool) []timi
 // suffix for a live window, and for a programme the suffix of the
 // Configurations overlapping it that carry the track, every grid kept. An
 // EVENT playlist never drops its head, so #533's reason (a numbering that
-// moves as the older run leaves) does not reach it (decision, user
-// 2026-11-02, #1501).
+// moves as the older run leaves) does not reach it (#1501).
 func documentSpans(in api.ManifestInput, chain []timing.ConfigSpan, track api.TrackID) []timing.ConfigSpan {
 	return listable(overlapping(in, chain), track, in.Window.To.IsZero())
 }
@@ -135,9 +134,9 @@ func documentSpans(in api.ManifestInput, chain []timing.ConfigSpan, track api.Tr
 // overlapping is the chain a programme's playlist judges listable over: for a
 // window with a To, the Configurations that take over at or after To are cut
 // from its end, so a segmentDuration change after a programme ended does not
-// take the programme with it (decision, user 2026-11-02, #1501). A live window
-// keeps the whole chain. The oldest Configuration stays even when it too takes
-// over after To: it then lists nothing, which is the answer.
+// take the programme with it (#1501). A live window keeps the whole chain. The
+// oldest Configuration stays even when it too takes over after To: it then
+// lists nothing, which is the answer.
 func overlapping(in api.ManifestInput, chain []timing.ConfigSpan) []timing.ConfigSpan {
 	if in.Window.To.IsZero() {
 		return chain

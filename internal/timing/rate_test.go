@@ -14,10 +14,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The rate lock and millisecond-quantised timestamps (TIME-3, m3-contribution
-// AD-7). Every Enhanced RTMP and FLV publisher counts in milliseconds, so at
-// any ×1001 rate its steps are 33 and 34 ms and the "two consecutive equal
-// steps" rule reads the quantiser rather than the encoder.
+// The rate lock and millisecond-quantised timestamps (TIME-3). Every Enhanced
+// RTMP and FLV publisher counts in milliseconds, so at any ×1001 rate its
+// steps are 33 and 34 ms and the "two consecutive equal steps" rule reads the
+// quantiser rather than the encoder.
 
 // millisecondTimescale is the clock an FLV timestamp is counted in, and the
 // whole reason this file exists: one millisecond is 1/33 of a 29.97 fps frame,
@@ -283,10 +283,10 @@ func TestAReferenceSilentAfterItsEpochDoesNotHoldTheOtherTracks(t *testing.T) {
 }
 
 // TestABurstBehindAnEpochIsParkedNoFurtherThanItsBound is the wait's memory
-// backstop (#1864; review r2 of PR #2020, nit 1). A burst delivered inside one
-// segment of arrival, as a replay stamped at bind is, never lapses the wait by
-// arrival, so the parked count is what ends it: at the reference's suspectBound,
-// the B5 bound on everything the stage holds behind one run.
+// backstop (#1864; #2020, nit 1). A burst delivered inside one segment of
+// arrival, as a replay stamped at bind is, never lapses the wait by arrival, so
+// the parked count is what ends it: at the reference's suspectBound, the B5
+// bound on everything the stage holds behind one run.
 func TestABurstBehindAnEpochIsParkedNoFurtherThanItsBound(t *testing.T) {
 	t.Parallel()
 	const (
@@ -341,14 +341,14 @@ func TestABurstBehindAnEpochIsParkedNoFurtherThanItsBound(t *testing.T) {
 }
 
 // TestALiveSessionLostAfterItsEpochHoldsNothingWithTheInputOpen is the paced
-// half of the bounded wait (#1864; review r2 of PR #2020, finding 1; #2025). A
-// live stage reads its session as lost after lostAfter with no arrival, and its
-// tick releases what it holds by the wall clock (#889). An encoder that
-// restarts, sends its IDR with new sets and then drops leaves the other tracks
-// parked behind that epoch, with nothing left to arrive. The tick that reads
-// the session as lost ends the wait, with the input still open, so within one
-// segment of the wall clock nothing is held: every unit is out or counted, as
-// it was before the wait.
+// half of the bounded wait (#1864; #2020; #2025). A live stage reads its
+// session as lost after lostAfter with no arrival, and its tick releases what
+// it holds by the wall clock (#889). An encoder that restarts, sends its IDR
+// with new sets and then drops leaves the other tracks parked behind that
+// epoch, with nothing left to arrive. The tick that reads the session as lost
+// ends the wait, with the input still open, so within one segment of the wall
+// clock nothing is held: every unit is out or counted, as it was before the
+// wait.
 func TestALiveSessionLostAfterItsEpochHoldsNothingWithTheInputOpen(t *testing.T) {
 	t.Parallel()
 	const (
@@ -420,62 +420,53 @@ func TestALiveSessionLostAfterItsEpochHoldsNothingWithTheInputOpen(t *testing.T)
 // included: the lost session's tick ends the epoch's wait and drains the pacer
 // by the wall clock, and leaves the run open.
 //
-// Only the next unit tells a lost session from a gap that carries on, so the
-// run is judged with it. A feed that stalls and catches up sends media that runs
-// straight through the gap; a session that returns in real time sends media
-// that skipped it. Judged with that unit, both leave the audio beside its video,
-// with its video reordered too (#2078): the run's audio then presents before the
-// IDR and is all put below its new map's boundary, and the stalled feed's next
-// unit, the stall late, was judged from nothing placed and given a second map
-// off its arrival. Released at a segment instead (#2072, withdrawn), the run would go on the
-// anchor in force, and the stalled feed's audio would stay off its video by the
-// length of the stall for as long as the feed ran. Each shape runs with a gap
-// shorter than the video's step and with one longer: judged as one run with the
-// lost session's tail, the return was released on the anchor in force, which
-// places it once the gap reaches the step, the step off its arrival, and every
-// unit after it continued it there (#2077). With the step's IDR off the GOP
-// lattice (an encoder restart opens on an IDR at any frame), the feed's next
-// lattice IDR, in the burst, realigns the map, and the run that held the audio
-// across it was measured against the video's offset read on that late IDR: the
-// audio sat the burst's lateness off its video (#2092). With the step a segment
-// in, the audio's first reading is too near the break to give its skew over its
-// reordered video, and with the step off the lattice the re-map follows the
-// realign, a second break, which keeps none: the audio was put on the video's
-// reading alone, which its arrival in decode order puts its reorder delay late,
-// and sat four frames behind its video, gap or none (#2095). With the step off
-// the lattice and the stall past it, the realigned IDR came the stall late, and
-// the anchor snapped from its arrival moved the map by the stall: the video
-// seconds behind, its audio held (#2099); put at the anchor in force's own
-// position for it, the IDR stepped back into a position already sent, the video
-// a segment and more behind its arrival. With the step mid-GOP, on a frame that
-// is no IDR, the video's run breaks only at the next lattice IDR, in the burst:
-// the audio re-mapped off its arrival there sat the burst's lateness off its
-// video, and past the step the same-map release (#1421) left it the whole step
-// off. Its own timeline continued, so it follows its video's (PKG-6, #2103;
-// user 2026-11-16). The same follows where the video's run is released
-// concealed, on the anchor in force with no break: a mid-GOP step a stall
-// past it held judged Reconfigured (#2134), or a step back within the drift
-// tolerance with no gap at all (#2136; user 2026-11-17). Left on that anchor,
-// the audio sat the step off its video for as long as the feed ran, or until
-// the next IDR moved the map by the step. An audio that stepped with its video
-// holds its own run then, and has not continued: it stays on the anchor in
-// force, beside its video. A step forward within the drift tolerance with no
-// gap leaves the video's run on the anchor in force too, judged by nothing:
-// the audio sat the step behind its video (#2138). It follows the step at the
-// video's next break, or at the video's first IDR past the step that opens a
-// new position (user 2026-11-17). An audio that lost the stretch its video
-// lost, its arrival paused for it, continued its timeline across it: read as
-// a step, it sat a step back or forward off its video, and so did the audio
-// of a feed that stalled after a step forward (#2142; user 2026-11-17). So
-// does one whose first unit after the gap arrives 15 ms late, or whose frames
-// come two or three to a PES, each stamped with the PES's arrival: its skip
-// less its pause is within half its video's step of none (#2152; user
-// 2026-11-18). A follow still inside its debounce when its video breaks again
-// is carried across that break, not dropped (#2150). A lost session's step
-// back of ten seconds is held, and its
-// head refused as a lone outlier: the audio does not follow it, which put it
-// the step less the gap off its video at the next break. The bounds are law
-// 5's lip-sync and the arrival snap's segment.
+// Only the next unit tells a lost session from a gap that carries on, so the run is judged
+// with it. A feed that stalls and catches up sends media that runs straight through the gap;
+// a session that returns in real time sends media that skipped it. Judged with that unit,
+// both leave the audio beside its video, with its video reordered too (#2078): the run's
+// audio then presents before the IDR and is all put below its new map's boundary, and the
+// stalled feed's next unit, the stall late, was judged from nothing placed and given a
+// second map off its arrival. Released at a segment instead (#2072, withdrawn), the run
+// would go on the anchor in force, and the stalled feed's audio would stay off its video by
+// the length of the stall for as long as the feed ran. Each shape runs with a gap shorter
+// than the video's step and with one longer: judged as one run with the lost session's tail,
+// the return was released on the anchor in force, which places it once the gap reaches the
+// step, the step off its arrival, and every unit after it continued it there (#2077). With
+// the step's IDR off the GOP lattice (an encoder restart opens on an IDR at any frame), the
+// feed's next lattice IDR, in the burst, realigns the map, and the run that held the audio
+// across it was measured against the video's offset read on that late IDR: the audio sat the
+// burst's lateness off its video (#2092). With the step a segment in, the audio's first
+// reading is too near the break to give its skew over its reordered video, and with the step
+// off the lattice the re-map follows the realign, a second break, which keeps none: the
+// audio was put on the video's reading alone, which its arrival in decode order puts its
+// reorder delay late, and sat four frames behind its video, gap or none (#2095). With the
+// step off the lattice and the stall past it, the realigned IDR came the stall late, and the
+// anchor snapped from its arrival moved the map by the stall: the video seconds behind, its
+// audio held (#2099); put at the anchor in force's own position for it, the IDR stepped back
+// into a position already sent, the video a segment and more behind its arrival. With the
+// step mid-GOP, on a frame that is no IDR, the video's run breaks only at the next lattice
+// IDR, in the burst: the audio re-mapped off its arrival there sat the burst's lateness off
+// its video, and past the step the same-map release (#1421) left it the whole step off. Its
+// own timeline continued, so it follows its video's (PKG-6, #2103). The same follows where
+// the video's run is released concealed, on the anchor in force with no break: a mid-GOP
+// step a stall past it held judged Reconfigured (#2134), or a step back within the drift
+// tolerance with no gap at all (#2136). Left on that anchor, the audio sat the step off its
+// video for as long as the feed ran, or until the next IDR moved the map by the step. An
+// audio that stepped with its video holds its own run then, and has not continued: it stays
+// on the anchor in force, beside its video. A step forward within the drift tolerance with
+// no gap leaves the video's run on the anchor in force too, judged by nothing: the audio sat
+// the step behind its video (#2138). It follows the step at the video's next break, or at
+// the video's first IDR past the step that opens a new position. An audio that lost the
+// stretch its video lost, its arrival paused for it, continued its timeline across it: read
+// as a step, it sat a step back or forward off its video, and so did the audio of a feed
+// that stalled after a step forward (#2142). So does one whose first unit after the gap
+// arrives 15 ms late, or whose frames come two or three to a PES, each stamped with the
+// PES's arrival: its skip less its pause is within half its video's step of none (#2152). A
+// follow still inside its debounce when its video breaks again is carried across that break,
+// not dropped (#2150). A lost session's step back of ten seconds is held, and its head
+// refused as a lone outlier: the audio does not follow it, which put it the step less the
+// gap off its video at the next break. The bounds are law 5's lip-sync and the arrival
+// snap's segment.
 func TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap(t *testing.T) {
 	t.Parallel()
 	const (
@@ -770,14 +761,14 @@ func TestAnOwedStepCarriesTheMiddleOfItsNewestThreeOffsets(t *testing.T) {
 // both. Released on a map of its own on the realign's anchor, the run fell
 // below the new boundary and was discarded, the audio from the stepped IDR to
 // the realign's, three seconds; its video was kept. Carried on the replaced
-// anchor, as a judged jump carries it (epic #1254 decisions 26 and 33; user
+// anchor, as a judged jump carries it (#1254 decisions 26 and 33; user
 // 2026-11-16), none of it is discarded, and B4 reads it below the boundary on
 // its own map, which a step back puts the step off the channel's.
 //
 // Stepped forward, the IDR's snap lands behind the video already placed, so it
 // is concealed as the anchor in force's continuation and the map moves once,
-// at the next lattice IDR (#2149, V1; user 2026-11-17): every video frame is
-// placed, where the break on the stepped IDR lost 75 of them at the packager.
+// at the next lattice IDR (#2149, V1): every video frame is placed, where the
+// break on the stepped IDR lost 75 of them at the packager.
 func TestAnAudioRunHeldAcrossAMisplacedRealignIsCarriedOnTheReplacedAnchor(t *testing.T) {
 	t.Parallel()
 	const (
@@ -988,15 +979,15 @@ func TestAnAudioTrackThatSteppedWithItsVideoDoesNotFollowItsStep(t *testing.T) {
 	}
 }
 
-// TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait is why the
-// other tracks are parked while the reference's out-of-band epoch waits for
-// its verdict (#1864; review r1 of PR #2020, findings 2 and 3). Before the wait, the
-// break was made on the epoch's IDR, and the audio past it went out on the new
-// anchor. Sent during the wait instead, the audio that arrives before the next
-// reference frame goes out on the old anchor, mid-run, on every encoder
-// restart. A reference unit whose PTS and DTS disagree by a segment is dropped
-// unjudged (offsetImplausible), so it is not that frame and must not end the
-// wait either, even when its DTS is a frame of another broadcast rate.
+// TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait is why the other
+// tracks are parked while the reference's out-of-band epoch waits for its verdict
+// (#1864; #2020 and 3). Before the wait, the break was made on the epoch's IDR, and
+// the audio past it went out on the new anchor. Sent during the wait instead, the
+// audio that arrives before the next reference frame goes out on the old anchor,
+// mid-run, on every encoder restart. A reference unit whose PTS and DTS disagree by
+// a segment is dropped unjudged (offsetImplausible), so it is not that frame and
+// must not end the wait either, even when its DTS is a frame of another broadcast
+// rate.
 func TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1060,12 +1051,12 @@ func TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait(t *testing.T
 }
 
 // TestAnEpochFollowedByAStallIsStillBrokenOnItsIDR is the other half of the
-// first step's reading (#1864; review r2 of PR #2020, finding 2). An encoder
-// that restarts and then stalls sends its next frame several frames late, and
-// that step is no broadcast rate's frame: no rate change starts there. The
-// epoch is Reconfigured on its IDR, as before the wait, so no reference frame
-// is lost to an inband-style judgement and no audio past the epoch goes out on
-// the anchor before it.
+// first step's reading (#1864; #2020). An encoder that restarts and then
+// stalls sends its next frame several frames late, and that step is no
+// broadcast rate's frame: no rate change starts there. The epoch is
+// Reconfigured on its IDR, as before the wait, so no reference frame is lost
+// to an inband-style judgement and no audio past the epoch goes out on the
+// anchor before it.
 func TestAnEpochFollowedByAStallIsStillBrokenOnItsIDR(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1225,10 +1216,10 @@ func TestAFrameLostAfterAHighRateEpochIsNoRateChange(t *testing.T) {
 }
 
 // TestAnInputThatClosesDuringAnEpochsWaitBreaksOnItsIDR is the drain's half of
-// the bounded wait (#1864; review r2 of PR #2020). An input that closes while
-// the reference's epoch waits has no next unit coming. The epoch is
-// Reconfigured on its IDR, as before the wait, so the IDR is placed and the
-// audio parked behind it goes out past its break.
+// the bounded wait (#1864; #2020). An input that closes while the reference's
+// epoch waits has no next unit coming. The epoch is Reconfigured on its IDR,
+// as before the wait, so the IDR is placed and the audio parked behind it goes
+// out past its break.
 func TestAnInputThatClosesDuringAnEpochsWaitBreaksOnItsIDR(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1793,11 +1784,11 @@ func TestMillisecondStampsCarriedOnAnMP4ClockLockTheirRateAtNinetyKHz(t *testing
 }
 
 // TestAFeedThatFitsNoBroadcastRateLocksTheOneNearestItsMean is #1467's
-// fallback (user, 2026-11-10): millisecond steps of 30 and 37 ms in turn on a
-// 90 kHz clock, a quantised clock, fit no broadcast rate to the quantum, and
-// the stage used to lock the last step's rate (1000/37 fps, which no grid of
-// whole frames at 2.002 s holds). It locks the broadcast rate nearest the mean
-// of 33.5 ms, 30000/1001, and says so once.
+// fallback: millisecond steps of 30 and 37 ms in turn on a 90 kHz clock, a
+// quantised clock, fit no broadcast rate to the quantum, and the stage used to
+// lock the last step's rate (1000/37 fps, which no grid of whole frames at
+// 2.002 s holds). It locks the broadcast rate nearest the mean of 33.5 ms,
+// 30000/1001, and says so once.
 func TestAFeedThatFitsNoBroadcastRateLocksTheOneNearestItsMean(t *testing.T) {
 	logged := &strings.Builder{}
 	options := videoOnly()
@@ -1872,7 +1863,7 @@ func TestAnExactClockKeepsARateOutsideTheBroadcastList(t *testing.T) {
 // 16 kHz clock steps 333 and 334 ticks, which differ as millisecond stamps'
 // steps do, but no step is a multiple of the 16-tick quantum, so the clock is
 // exact and the fallback does not put it on 50's or 60's grid: it keeps the
-// last step, as before #1467 (review r1 of PR #1791).
+// last step, as before #1467 (#1791).
 func TestAnExactClockWhoseFrameIsNoWholeTickIsNotQuantised(t *testing.T) {
 	const source = 16000
 	for _, rate := range []api.Rational{{Num: 48, Den: 1}, {Num: 120, Den: 1}} {
@@ -1940,11 +1931,11 @@ func TestARefusedBroadcastRateIsNoStageWithoutAGrid(t *testing.T) {
 }
 
 // TestTheEarlyStepShapeUndeclaredHoldsEveryLaw is #1472's 30 fps named shape
-// with its rate undeclared, the residue the milestone lead gave #1467 (user,
-// 2026-11-10 on #1467 and #1472): on its truncated millisecond clock the fit
-// named no rate and the stage locked the last step's, losing 3 units over 2
-// Intervals. With the fit to the quantum it locks 30, and every law that
-// ranges over the shape holds.
+// with its rate undeclared, the residue the milestone lead gave #1467 (#1467
+// and #1472): on its truncated millisecond clock the fit named no rate and
+// the stage locked the last step's, losing 3 units over 2 Intervals. With
+// the fit to the quantum it locks 30, and every law that ranges over the
+// shape holds.
 func TestTheEarlyStepShapeUndeclaredHoldsEveryLaw(t *testing.T) {
 	var f timingshapes.Feed
 	for _, named := range timingshapes.Named() {

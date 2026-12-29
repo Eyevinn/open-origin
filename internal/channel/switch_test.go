@@ -12,7 +12,7 @@ import (
 )
 
 // A redundancy switch is a re-anchor, and this is the measurement that says the
-// event needs no consumer here either (ING-13, TIME-8, m3-contribution AD-5).
+// event needs no consumer here either (ING-13, TIME-8).
 //
 // It is #157's republish measurement asked about a different event, and it is
 // asked the same way on purpose: the task file for #162 said "SourceSwitched
@@ -50,8 +50,8 @@ import (
 // a CMAF-Ingest active/standby pair the two encoders are on the inherited
 // timeline and their tfdts agree, so the standby's first fragment lands on the
 // grid position the anchor already maps it to — the anchor never moved, so
-// there is nothing to break and no Interval opens (m3-contribution AD-6). It is
-// the same fact as arm one of the live filler lane's
+// there is nothing to break and no Interval opens. It is the same fact as arm
+// one of the live filler lane's
 // TestALostInputFillsAndComesBackWithoutOverlappingANumber, where a tap
 // reopening under a running encoder returns PTS that continues the anchor in
 // force and the timeline carries no interval.opened at all.

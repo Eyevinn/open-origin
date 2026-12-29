@@ -48,11 +48,11 @@ import (
 //     found one, half the target duration after one that did not, clamped to
 //     [0, T] (ADR-0015, "Pulling"; test/cmafposter/bridge.go).
 //   - A request for a segment still in time is bounded by its position's
-//     deadline alone (the user's decision on #1325), and a failed attempt is
+//     deadline alone (#1325), and a failed attempt is
 //     retried every T/2 until that deadline (decision 4); one already past its
 //     deadline has its headers within T/2 and the whole within T (#1286,
 //     below). A playlist request has the whole of it within T and no bound on
-//     its headers alone, the bridge's bound (the user's decision on #1327).
+//     its headers alone, the bridge's bound (#1327).
 //     Either, with no headers after T/2, is sent again on a new connection
 //     beside the first, the first to succeed used and the other cancelled and
 //     logged: a hung request on the shared connection otherwise costs its
@@ -373,8 +373,8 @@ func RefusedReason(err error) (string, bool) {
 func shownURI(u *url.URL) string { return u.Scheme + "://" + u.Host + u.EscapedPath() }
 
 // shown is a URI this input fetches as a fetch detail or a refusal prints it
-// (the user's decisions on #2405): its relative form, then the configured
-// master in parentheses. The master's own request is the master alone.
+// (#2405): its relative form, then the configured master in parentheses. The
+// master's own request is the master alone.
 func (p *puller) shown(u *url.URL) string {
 	if u.String() == p.master.String() {
 		return shownURI(p.master)
@@ -383,11 +383,11 @@ func (p *puller) shown(u *url.URL) string {
 }
 
 // relative is a URI this input fetches as a log line's url or object prints it,
-// beside a master key (the user's decisions on #2405): its path relative to the
-// URL the master was read from, after its redirect hops, so that a token a CDN
-// carries in its path is never printed. One on another host is printed whole,
-// as shownURI shows it, as the playlist printed it, a token in its path
-// included: a known limit (docs/user-guide.md).
+// beside a master key (#2405): its path relative to the URL the master was read
+// from, after its redirect hops, so that a token a CDN carries in its path is
+// never printed. One on another host is printed whole, as shownURI shows it, as
+// the playlist printed it, a token in its path included: a known limit
+// (docs/user-guide.md).
 func (p *puller) relative(u *url.URL) string {
 	base := p.base
 	if base == nil {
@@ -812,9 +812,9 @@ func parseMedia(body []byte, limit int, d time.Duration) (*m3u8.MediaPlaylist, m
 // user's option (a) on #2360), so rounded audio EXTINFs tell no step; place
 // caps it at d/2. The derivation stops at an EXTINF that does not read
 // exactly (seconds), and the segments after it keep no PDT until the next
-// stamp (the user's decision on #2360, N4). Nothing is carried from another
-// read, so every node reading the same playlist derives alike, and a segment
-// with no stamp before it in the read keeps none.
+// stamp (#2360, N4). Nothing is carried from another read, so every node
+// reading the same playlist derives alike, and a segment with no stamp before
+// it in the read keeps none.
 func derivePDTs(segments []*m3u8.MediaSegment, texts map[string]listed) {
 	for i := 1; i < len(segments); i++ {
 		previous, segment := segments[i-1], segments[i]
@@ -1022,8 +1022,8 @@ var errNothingListed = errors.New("ingest: no selected video rendition of the hl
 // length (ADR-0015): on arrival-time a written d is the channel's own, so
 // neither applies there (the lead's B6 on #1248). An arrival-time channel that
 // wrote none (declared zero) takes the source's, so unequal EXTINFs are refused
-// there too, asking for segmentDuration (the user's decision on #2362). Inputs
-// of other transports are skipped.
+// there too, asking for segmentDuration (#2362). Inputs of other transports are
+// skipped.
 //
 // Each request is bounded as decision 9 bounds one made before T is known.
 // The error is a refusal (RefusedReason), a failed fetch, or errNothingListed;
@@ -1130,13 +1130,12 @@ type hlsSession struct {
 	quiet  map[api.TrackID]bool
 	gone   bool
 
-	// videoAt is the first video move placed at each grid position within
-	// the input's PlaylistEntries of the newest, moved the move of the
-	// newest position placed, which the session's audio is moved by (#2354),
-	// nil before the first video placement, and first the position of that
-	// placement, where the audio joins, and margin how long the fetch of that
-	// placement's segment took, which the audio's join leaves for its own
-	// (D-2536-1). Under writing.
+	// videoAt is the first video move placed at each grid position within the
+	// input's PlaylistEntries of the newest, moved the move of the newest
+	// position placed, which the session's audio is moved by (#2354), nil before
+	// the first video placement, and first the position of that placement, where
+	// the audio joins, and margin how long the fetch of that placement's segment
+	// took, which the audio's join leaves for its own (#2536). Under writing.
 	videoAt map[int64]videoMove
 	moved   *videoMove
 	first   int64
@@ -1447,7 +1446,7 @@ func (s *hlsSession) follow(ctx context.Context, f *follower) {
 // session's first video unit on the arrival-time anchor when that is offered
 // (wake), so it joins its newest then rather than at its next load, a T/2 on,
 // by when its newest may be a segment the video's first does not start with
-// (#2528, D-2528-4; review r1 of #2531, B2).
+// (#2528; #2531).
 func (f *follower) sleep(ctx context.Context, d time.Duration) bool {
 	wake := f.wake()
 	if wake == nil {
@@ -1647,13 +1646,13 @@ func (f *follower) step(ctx context.Context) time.Duration {
 	return min(max(due, 0), f.target)
 }
 
-// catchUp is a session's first join on a resumed channel (#2520, D-2520-2): the
-// newest listed segment whose PDT is at or before where the channel's catch-up
-// starts (Frontier.CatchUp), so the track fetches what the volume lacks and the
-// origin still lists, back to back as any load does (D-2520-4). Anything else,
-// and a start past the newest listed, joins at newest. On the arrival-time
-// anchor the listing has no PDT to start by: Arrivals.CatchUp reads its
-// segments' instants back from the load (D-2520-10).
+// catchUp is a session's first join on a resumed channel (#2520): the newest
+// listed segment whose PDT is at or before where the channel's catch-up starts
+// (Frontier.CatchUp), so the track fetches what the volume lacks and the origin
+// still lists, back to back as any load does (#2520). Anything else, and a
+// start past the newest listed, joins at newest. On the arrival-time anchor the
+// listing has no PDT to start by: Arrivals.CatchUp reads its segments' instants
+// back from the load (#2520).
 func (f *follower) catchUp(seqNo uint64, segments []*m3u8.MediaSegment, texts map[string]listed, began time.Time,
 	newest uint64) uint64 {
 	if f.s.grid == 0 {
@@ -1907,15 +1906,15 @@ type pulled struct {
 
 // fetch is one object's attempts: each bounded by the position's deadline
 // alone, so an origin slow to answer is waited for while its answer can still
-// be offered (the user's decision on #1325), and a failed one retried every T/2
-// while a retry can still finish before it (decision 4). A refusal is not
-// retried: the origin served it. One whose deadline passed before its first
-// request is requested once, its headers within T/2 and the whole within T, and
-// deliver counts its units as late (#1286). A repeat, a segment lying wholly on
-// media the track already offered, is bounded by its position's deadline like
-// any segment, and given up at that deadline it is expected: its units would be
-// dropped as overlap anyway, so the attempt that gives it up counts no fetch
-// failure and nothing is said (#1361, the user's decision of 2026-10-26).
+// be offered (#1325), and a failed one retried every T/2 while a retry can
+// still finish before it (decision 4). A refusal is not retried: the origin
+// served it. One whose deadline passed before its first request is requested
+// once, its headers within T/2 and the whole within T, and deliver counts its
+// units as late (#1286). A repeat, a segment lying wholly on media the track
+// already offered, is bounded by its position's deadline like any segment, and
+// given up at that deadline it is expected: its units would be dropped as
+// overlap anyway, so the attempt that gives it up counts no fetch failure and
+// nothing is said (#1361, the user's decision of 2026-10-26).
 func (f *follower) fetch(ctx context.Context, target *url.URL, deadline time.Time, repeat bool) ([]byte, bool) {
 	s := f.s
 	clock := s.branch.options.Clock
@@ -2136,8 +2135,8 @@ func (f *follower) place(tfdt, scale int64, video bool, seg pulled) (int64, erro
 	r := (resolution + nano) / nano
 	if half := int64(b.options.SegmentDuration) * scale / 2 / nano; seg.pdtSlack > 0 && half > 0 {
 		// A derived R is capped at d/2, half the channel's grid segment
-		// (options.SegmentDuration, the user's decision on #2360): past it a
-		// forward step of one d, on whole-second EXTINFs, would not be told.
+		// (options.SegmentDuration, #2360): past it a forward step of one d, on
+		// whole-second EXTINFs, would not be told.
 		r = min(r, half)
 	}
 	at := seg.pdt.Unix()*scale + whole
@@ -2199,7 +2198,7 @@ func (m videoMove) agrees(o videoMove) bool {
 // PlaylistEntries (the channel's window over d, plus three) of the newest
 // placed, at most that many plus one: a rendition behind places what its
 // playlist lists, and one further behind is past what the channel can still
-// publish. The first placement's fetch time is the session's margin (D-2536-1).
+// publish. The first placement's fetch time is the session's margin (#2536).
 // Moves are compared within place's rounding, so renditions at two timescales
 // under one PDT agree (#2681). Called under writing.
 func (f *follower) placedVideo(m videoMove, seg pulled) error {
@@ -2270,7 +2269,7 @@ func (f *follower) followsVideo(segments []*m3u8.MediaSegment) bool {
 // and video start at the same position on every start, restart and redial (the
 // user's option 2 on #2428, 2026-11-25), and nothing is fetched only to be
 // dropped (review r4's B4). The margin is how long the fetch that placed the
-// session's first video took, measured on this rig, not tuned (D-2536-1): a
+// session's first video took, measured on this rig, not tuned (#2536): a
 // segment due sooner would land late, so it is skipped as one past its deadline
 // is. Not ok for a later join, after idle, or when no listed segment is both:
 // the track joins at its newest as before.

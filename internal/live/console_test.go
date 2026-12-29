@@ -17,8 +17,8 @@ import (
 // the node's control plane listens (measured on #1513). Any other macOS Docker
 // (Colima and the like) is unmeasured: its host network is its VM's, by the
 // issue's reading, and the lane would fail after a minute of scrapes that never
-// land rather than skip (user decision on #1549). Off macOS the container
-// shares the host's network (startPrometheus).
+// land rather than skip (#1549). Off macOS the container shares the host's
+// network (startPrometheus).
 func consoleDockerSkip(goos, operatingSystem string) string {
 	if goos != "darwin" || strings.Contains(operatingSystem, "Docker Desktop") {
 		return ""

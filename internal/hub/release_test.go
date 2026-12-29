@@ -105,7 +105,7 @@ func TestAChannelThatEndsWhileConfiguredIsReleased(t *testing.T) {
 // there would only hand the drain's seal to the removed-channel sweeper, which
 // seals a marked channel's open packs on its next tick: ahead of the drain's
 // own count, and inside a channels-phase overrun that is meant to leave them
-// footerless (#785 review, B1).
+// footerless (#785).
 func TestADrainedChannelIsNotReleased(t *testing.T) {
 	calls := newReleases()
 	channels := New(Options{

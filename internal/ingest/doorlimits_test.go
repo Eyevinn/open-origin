@@ -22,7 +22,7 @@ import (
 )
 
 // The three bounds, refusing on each of the three doors, and admitting inside
-// themselves (ING-12, NFR-6, m3-contribution AD-9).
+// themselves (ING-12, NFR-6).
 //
 // This is TestTheDoorsThreeBoundsEachRefuseAndAreCounted carried from one door
 // to three. That test wired #155's limiter to the SRT door for the first time

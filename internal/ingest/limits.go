@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// The shared door limiter (m3-contribution AD-9, ING-12).
+// The shared door limiter (ING-12).
 //
 // One implementation for three doors. It shipped here with no caller at all,
 // which was deliberate: SRT, Enhanced RTMP and CMAF-Ingest landed in three

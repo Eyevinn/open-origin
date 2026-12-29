@@ -289,9 +289,9 @@ func TestAnAVCChannelHi264CannotReconstructIsUnprocessable(t *testing.T) {
 
 // TestAnHEVCChannelsLatestIDRIsServedAsAJPEG is the criterion the whole task
 // turns on, at the surface an operator actually uses: 200 and image/jpeg on an
-// HEVC channel. The node's deadline is on its clock and is not asserted here as
-// a wall-clock elapsed bound (user decision, 2026-11-09, #1433): that it fires is
-// internal/preview's TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited.
+// HEVC channel. The node's deadline is on its clock and is not asserted here as a
+// wall-clock elapsed bound (#1433): that it fires is internal/preview's
+// TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited.
 func TestAnHEVCChannelsLatestIDRIsServedAsAJPEG(t *testing.T) {
 	cells := preview.NewCells()
 	handler, clock := previewControl(t, cells)

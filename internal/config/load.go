@@ -116,11 +116,11 @@ func (s Source) Held() Source {
 
 // RunningTier is the disk tier the node runs with, as a layer that sets no
 // field: true when it opened a spill tier at start. defaultWindows defaults an
-// unwritten window from it (#1523, the user's 2026-11-02 decision), and a chain
-// without one takes the document's own node.segdir, which is the tier a node
-// starting on that document opens. A running node adds it to every chain it
-// loads after the start, because node.segdir takes effect only on restart: a
-// reload that adds a segdir leaves its defaulted windows at "60s" until then.
+// unwritten window from it (#1523, decision), and a chain without one takes the
+// document's own node.segdir, which is the tier a node starting on that
+// document opens. A running node adds it to every chain it loads after the
+// start, because node.segdir takes effect only on restart: a reload that adds a
+// segdir leaves its defaulted windows at "60s" until then.
 func RunningTier(spills bool) Source {
 	return Source{name: "running tier", spills: &spills}
 }
@@ -1230,8 +1230,7 @@ func describeHost(host string) string {
 	return host
 }
 
-// checkIngestDoors is the three contribution doors' own rules
-// (m3-contribution AD-4).
+// checkIngestDoors is the three contribution doors' own rules.
 //
 // Each door takes the same #TLS the pair takes, so each gets the same check —
 // with one exception stated as a refusal rather than as an absent field. SRT
@@ -1550,8 +1549,8 @@ func checkNode(cfg *Config) error {
 // The refusal names the field and never the value: a SIGHUP's refusal is logged
 // and a transaction's is answered, and a credential in either would leave the
 // node. The console's trends build each call from the URL's path (a prefix is
-// kept), so a query or fragment would be dropped silently and the document
-// would say something the node does not do (lead decision, #1510).
+// kept), so a query or fragment would be dropped silently and the document would
+// say something the node does not do (#1510).
 func checkPrometheus(cfg *Config) error {
 	if cfg.Prometheus == nil {
 		return nil
@@ -2375,15 +2374,15 @@ func article(kind string) string {
 //
 // # The one pairing the storage-key argument admits
 //
-// A standby input is the exception, and it is the only one (ING-13,
-// m3-contribution AD-5). Its whole purpose is to carry the same tracks as the
-// active it stands in for, and it is not two writers on one key because only
-// one of the two is ever forwarded: the arbiter inside internal/ingest's merge
-// discards the inactive leg's units, so at every instant exactly one stream of
-// bytes is competing for the key. The pairing is admitted here and nowhere
-// else, because a track name is the only thing that says which active a standby
-// is a standby *for* — there is no pairing field, and a pairing field would be
-// a second spelling of a fact the track set already states.
+// A standby input is the exception, and it is the only one (ING-13). Its whole
+// purpose is to carry the same tracks as the active it stands in for, and it is
+// not two writers on one key because only one of the two is ever forwarded: the
+// arbiter inside internal/ingest's merge discards the inactive leg's units, so
+// at every instant exactly one stream of bytes is competing for the key. The
+// pairing is admitted here and nowhere else, because a track name is the only
+// thing that says which active a standby is a standby *for* — there is no
+// pairing field, and a pairing field would be a second spelling of a fact the
+// track set already states.
 //
 // Five pairings are refused by name, and the fourth is the interesting one. The
 // fifth is a shared name declared with another kind (#2736), or with another
@@ -2499,15 +2498,13 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 							track.Name, kind, active, track.Kind, name),
 					})
 				}
-				// The rest of the declaration is the same one track (#2740): the
-				// first declaration states its bandwidth and language in the
-				// manifests and its format in a cold start's slate. A resolution
-				// or channels declared on one side only, on the kind it applies
-				// to, is checkColdStart's to refuse already (formatLeaves counts
-				// every input's tracks), so it is compared only where both sides
-				// declare it. A language is compared case included (user
-				// 2026-12-11): "en" and "EN" would each reach the manifests as
-				// written.
+				// The rest of the declaration is the same one track (#2740): the first
+				// declaration states its bandwidth and language in the manifests and its
+				// format in a cold start's slate. A resolution or channels declared on one
+				// side only, on the kind it applies to, is checkColdStart's to refuse
+				// already (formatLeaves counts every input's tracks), so it is compared only
+				// where both sides declare it. A language is compared case included: "en"
+				// and "EN" would each reach the manifests as written.
 				named := func(s string) string {
 					if s == "" {
 						return "none"
@@ -2916,12 +2913,12 @@ func checkTransportsDeclared(document cue.Value) error {
 	return out
 }
 
-// diskTierWindow is window on a channel or template that leaves it unwritten on
-// a node running with a disk tier (#1523, decided by the user 2026-11-02): an
-// hourly programme stays playable from its start for four hours. RAM holds the
-// same two-partition hot tail whatever window is (store/partition.go), so only
-// the spill tier and what manifests advertise grow with it. A RAM-only node keeps
-// the schema's "60s", since its ring is the whole window.
+// diskTierWindow is window on a channel or template that leaves it unwritten on a
+// node running with a disk tier (#1523): an hourly programme stays playable from
+// its start for four hours. RAM holds the same two-partition hot tail whatever
+// window is (store/partition.go), so only the spill tier and what manifests
+// advertise grow with it. A RAM-only node keeps the schema's "60s", since its
+// ring is the whole window.
 const diskTierWindow = 4 * time.Hour
 
 // spilling reports whether the node this chain is loaded for runs with a disk
@@ -3107,15 +3104,14 @@ func checkTimescales(channel ChannelConfig, prefix string, timescale func(transp
 // two steps and waits maxRateSteps frames for the rest, holding every unit;
 // the declaration does not say which rate a feed carries, so the channel is
 // judged at the slowest it waits for, which holds the most audio frames to a
-// picture (timing.HeldToNameRate). Its tracks are counted once by name, as
-// the stage is given them, and an audio track at AAC's 1024-sample frame
-// unless it declares ac3, whose 1536-sample frame the stage holds fewer of:
-// the declaration is the only place the loader can learn the codec, and an
-// undeclared AC-3 track is refused rather than assumed (user 2026-11-11,
-// "Count as AAC, refuse"). A declared frameRate is the grid's at once
-// (TIME-3), so such a channel waits for nothing; half a declaration is
-// checkColdStart's to refuse. A channel whose inputs mix clocks is
-// checkTimescales'.
+// picture (timing.HeldToNameRate). Its tracks are counted once by name, as the
+// stage is given them, and an audio track at AAC's 1024-sample frame unless it
+// declares ac3, whose 1536-sample frame the stage holds fewer of: the
+// declaration is the only place the loader can learn the codec, and an
+// undeclared AC-3 track is refused rather than assumed ("Count as AAC,
+// refuse"). A declared frameRate is the grid's at once (TIME-3), so such a
+// channel waits for nothing; half a declaration is checkColdStart's to refuse.
+// A channel whose inputs mix clocks is checkTimescales'.
 func checkRateNaming(channel ChannelConfig, prefix string) []FieldError {
 	if _, declared := channel.Rate(); declared {
 		return nil
@@ -3188,8 +3184,8 @@ func pulledInputs(channel ChannelConfig) int {
 //
 // An allowHosts entry with one leading dot, ".example.com", is a domain: the
 // puller admits its subdomains and not the domain itself, as NO_PROXY reads it
-// (user, 2026-11-25, #2357). A lone "." or a second leading dot names no
-// domain and is refused; a wildcard stays refused.
+// (#2357). A lone "." or a second leading dot names no domain and is refused;
+// a wildcard stays refused.
 //
 // A URL carrying userinfo is refused too (#1247, lead, auto-accepted): the URL
 // is folded into the config hash and may reach a log line as written, so a
@@ -3203,7 +3199,7 @@ func pulledInputs(channel ChannelConfig) int {
 func checkPull(channel ChannelConfig, prefix string) []FieldError {
 	var out []FieldError
 	// ADR-0015 puts failover across two hls-pull inputs out of scope (ING-13;
-	// user, 2026-10-27, #1379): a channel takes at most one.
+	// #1379): a channel takes at most one.
 	if pulledInputs(channel) > 1 {
 		out = append(out, FieldError{
 			Path: prefix + "inputs",

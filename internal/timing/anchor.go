@@ -22,10 +22,10 @@ import (
 // encoder that owns its own timeline states where its fragments sit: the tfdt of
 // a CMAF-Ingest fragment is a decode time the encoder counted against the
 // segment duration the operator configured, so on such a channel the position is
-// tfdt / d and no arrival is read anywhere in the derivation (InheritTimeline,
-// m3-contribution AD-6). The two constructors are two anchors rather than one
-// with a flag: they derive the same Anchor from different facts, each refuses
-// what it cannot derive, and neither knows the other exists.
+// tfdt / d and no arrival is read anywhere in the derivation (InheritTimeline).
+// The two constructors are two anchors rather than one with a flag: they derive
+// the same Anchor from different facts, each refuses what it cannot derive, and
+// neither knows the other exists.
 //
 // It also does not decide *when* to re-anchor. That is ADR-0008's classification,
 // which arrives with the evidence buffer in Phase 4; this file answers only "given
@@ -45,7 +45,7 @@ var ErrNotGOPStart = errors.New("timing: only a random-access unit can anchor an
 // a boundary it put between two grid positions is a fragment this packager
 // cannot place — re-fragmenting it would be re-timing, which PKG-6 forbids — and
 // the door refuses it by name and drops it while the channel keeps running
-// (m3-contribution AD-6, internal/ingest's cmaf-ingest branch).
+// (internal/ingest's cmaf-ingest branch).
 var ErrOffGrid = errors.New("timing: a fragment boundary is not on the channel's grid")
 
 // Anchor is the map from an Interval's inbound media timestamps onto the grid,
@@ -61,11 +61,11 @@ var ErrOffGrid = errors.New("timing: a fragment boundary is not on the channel's
 // anchor per timescale, and two anchors are two things that can disagree.
 type Anchor struct {
 	// PTS is the timestamp the anchored unit stated, untouched (the build's
-	// choice, epic #1254 decision 10): the unit's own presentation timestamp
-	// under SnapToGrid, and the fragment's tfdt — a decode time — under
-	// InheritTimeline. Which of the two it is follows from the fact the anchor
-	// was derived from, and the arithmetic below reads it the same way either
-	// way: it is the origin the offsets are measured from.
+	// choice, #1254): the unit's own presentation timestamp under SnapToGrid,
+	// and the fragment's tfdt — a decode time — under InheritTimeline. Which of
+	// the two it is follows from the fact the anchor was derived from, and the
+	// arithmetic below reads it the same way either way: it is the origin the
+	// offsets are measured from.
 	PTS int64
 
 	// Timescale is the timescale PTS is counted in — 90000 for MPEG-2 TS.
@@ -109,8 +109,8 @@ func SnapToGrid(g Grid, u api.MediaUnit, sourceTimescale int64) (Anchor, error) 
 }
 
 // InheritTimeline establishes an Interval's anchor from the encoder's own
-// timeline: the position is the fragment's tfdt divided by d, exactly (ING-14,
-// m3-contribution AD-6).
+// timeline: the position is the fragment's tfdt divided by d, exactly
+// (ING-14).
 //
 // It reads no arrival stamp, and that is the whole of what it buys. Two nodes
 // running this anchor agree because the position is a division of two integers
@@ -200,10 +200,10 @@ func InheritedSegment(tfdt, d int64) (int64, error) {
 // It is the anchor's whole purpose: the offset from the anchored timestamp is
 // the encoder's own, rescaled into the track's units and added to the grid
 // position the anchor pinned. The source's PTS is never rewritten to grid time
-// (the build's choice, epic #1254 decision 10); the map is applied where a grid
-// position is needed and nowhere else. It is unwound across a 33-bit wrap
-// before it gets here (the stage's unwrap), which moves it by whole multiples
-// of 2^33 and is no grid position.
+// (the build's choice, #1254); the map is applied where a grid position is
+// needed and nowhere else. It is unwound across a 33-bit wrap before it gets
+// here (the stage's unwrap), which moves it by whole multiples of 2^33 and is
+// no grid position.
 func (a Anchor) GridTime(g Grid, pts int64, trackTimescale int64) int64 {
 	base := g.TicksSince(a.At, trackTimescale)
 	return base + Rescale(pts-a.PTS, a.Timescale, trackTimescale)
@@ -223,8 +223,7 @@ func (a Anchor) Published(g Grid) api.TimingAnchor {
 // grid numbering over strictly after occupied, without moving the map that
 // anchor describes: both halves advance by the same span, so PTS→grid is the
 // identical function afterwards and no media timestamp is rewritten (the
-// build's choice, epic #1254 decision 10) — only where the numbering begins
-// moves.
+// build's choice, #1254) — only where the numbering begins moves.
 //
 // It is ADR-0004's "pushed forward rather than overlapping" rule one identity
 // up. Two Configurations can hand over at one position — ADR-0002 snaps anchors
@@ -262,7 +261,7 @@ func PushPast(anchor api.TimingAnchor, grid api.GridConfig, occupied int64) api.
 // grid numbering over *at* position rather than where the stream put it —
 // PushPast's mirror, and it moves the map exactly as little: both halves step
 // back by the same span, so PTS→grid is the identical function afterwards and no
-// media timestamp is rewritten (the build's choice, epic #1254 decision 10).
+// media timestamp is rewritten (the build's choice, #1254).
 //
 // It exists for one caller. A restart that resumes its Configuration (#116) has
 // the previous run's media on the volume under the live namespace, and both
@@ -310,16 +309,16 @@ func PullBackTo(anchor api.TimingAnchor, grid api.GridConfig, position int64) ap
 // restate an anchor without moving its map, and this answers true across them.
 //
 // A 33-bit MPEG-2 TS rollover between the two is a continuation, not a move
-// (#1061): the 90 kHz clock wrapped, and the map is the one it was, modulo
-// 2^33 ticks. A resumed stage counts its wraps from zero (#1076's review), so
-// the resumed Interval's anchor states the raw wrapped PTS where the one
-// before it stated the PTS from before the wrap. The anchor does not carry its
-// source timescale, so the same exact comparison is made again on the 90 kHz
-// timestamps the two anchors were rescaled from (sourceTicks), modulo 2^33. A
-// source on another clock is read the same way. Its map can be judged the same
-// only if it moved by a whole non-zero multiple of 2^33 90 kHz ticks (26.5 h),
-// exact to the nanosecond. A 64-bit door's tfdt at 90 kHz is read the same way,
-// though it never wraps; why the clause stays keyed on the timescale: DS2
+// (#1061): the 90 kHz clock wrapped, and the map is the one it was, modulo 2^33
+// ticks. A resumed stage counts its wraps from zero (#1076), so the resumed
+// Interval's anchor states the raw wrapped PTS where the one before it stated
+// the PTS from before the wrap. The anchor does not carry its source timescale,
+// so the same exact comparison is made again on the 90 kHz timestamps the two
+// anchors were rescaled from (sourceTicks), modulo 2^33. A source on another
+// clock is read the same way. Its map can be judged the same only if it moved
+// by a whole non-zero multiple of 2^33 90 kHz ticks (26.5 h), exact to the
+// nanosecond. A 64-bit door's tfdt at 90 kHz is read the same way, though it
+// never wraps; why the clause stays keyed on the timescale: DS2
 // (docs/contracts/assumptions.md).
 //
 // It reads the two rows alone, so two nodes replaying one log agree (HA-4).

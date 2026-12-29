@@ -65,9 +65,9 @@ func TestEverythingAGenerationCouldNotApplyIsHeld(t *testing.T) {
 		t.Errorf("after a save past the fit: GET /api/config warnings = %v", warnings)
 	}
 
-	// A refused transaction applies no generation, so it does not move what
-	// the running one was applied with: an operator's mistyped save in the
-	// console must not empty its banner (#671; #1512 review).
+	// A refused transaction applies no generation, so it does not move what the
+	// running one was applied with: an operator's mistyped save in the console
+	// must not empty its banner (#671; #1512).
 	if refused := node.send(t, http.MethodPut, "/api/config/channels/sports",
 		[]byte(`{heartbeatInterval: "0s"}`), "If-Match", node.etag(t)); refused.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("the refused PUT = %d, want %d: %s", refused.Code, http.StatusUnprocessableEntity, refused.Body)

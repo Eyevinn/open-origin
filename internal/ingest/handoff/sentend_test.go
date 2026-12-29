@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// TestTheTakerKnowsWhetherTheRunningNodeSentItsEnd is D-2516-9 (the user,
-// 2026-12-03) at the hand-off: after the answer, an 'E' and a connection that
-// ends with none both close Ended, and only SentEnd tells them apart, so a
-// taker waits to be caught up with only a running node that said what it had.
+// TestTheTakerKnowsWhetherTheRunningNodeSentItsEnd is #2516 at the hand-off:
+// after the answer, an 'E' and a connection that ends with none both close
+// Ended, and only SentEnd tells them apart, so a taker waits to be caught up
+// with only a running node that said what it had.
 func TestTheTakerKnowsWhetherTheRunningNodeSentItsEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name string

@@ -67,10 +67,10 @@ func TestAClosedMissingSpanReadsOnceAndNamesItsConfiguration(t *testing.T) {
 }
 
 // TestSpansTheVolumeDidNotKeepReadAsOneEventPerRollNamingTheVolume is #2523
-// (D-2523-3, D-2523-4): the tracks produced these positions and the volume did
-// not keep them, so the event names the volume and not the track, and one
-// roll's spans, written per track, read as one event naming every track. The
-// next roll, where a track comes round again, is the next event.
+// (#2523): the tracks produced these positions and the volume did not keep
+// them, so the event names the volume and not the track, and one roll's spans,
+// written per track, read as one event naming every track. The next roll,
+// where a track comes round again, is the next event.
 func TestSpansTheVolumeDidNotKeepReadAsOneEventPerRollNamingTheVolume(t *testing.T) {
 	at := nodeNow.Add(-20 * time.Second)
 	video := api.SegmentsMissing{ConfigID: 1, Track: "v720", From: 600, To: 605, Detected: at, Unkept: true}
@@ -206,7 +206,7 @@ func TestAThumbnailChannelsRollIsOneEventWhateverOrderItsRowsLand(t *testing.T) 
 // in the partition its media tracks let go or the one below it, so a sheet the
 // volume refused alone, under a quota below the window, is not joined to an
 // earlier or later roll's media spans, however near in the list (#2577 r5 B5,
-// the reviewer's probe 8 cases B, C and D).
+// the probe 8 cases B, C and D).
 func TestASheetJoinsOnlyTheRollWhosePartitionItTrails(t *testing.T) {
 	at := nodeNow.Add(-4 * time.Hour)
 	span := func(track api.TrackID, from, to int64, after time.Duration) api.SegmentsMissing {

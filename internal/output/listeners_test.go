@@ -151,16 +151,16 @@ func TestBindFailsWhenAPortIsTaken(t *testing.T) {
 // runs: reverse the bind order and this subtest stops carrying weight the same
 // way the first two trade it.
 //
-// The last two are the same claim over the contribution doors
-// (m3-contribution AD-4), and they are why the name says *neither* rather than
-// "the other one": the set is no longer a pair, so the property is that a Bind
-// returning an error holds no port at all, whatever the document declared. The
-// fourth fails on the door and the pair has to be given back; the fifth binds a
-// terminating door and then fails on a second one, which is the only
-// arrangement where a *door's* tls.NewListener wrapper is what the unwind has
-// to close — the same weight the third subtest carries for the pair, and for
-// the same reason: a set the unwind names one member at a time is a set the
-// unwind stops covering the moment a member is added.
+// The last two are the same claim over the contribution doors, and they are why
+// the name says *neither* rather than "the other one": the set is no longer a
+// pair, so the property is that a Bind returning an error holds no port at all,
+// whatever the document declared. The fourth fails on the door and the pair has
+// to be given back; the fifth binds a terminating door and then fails on a
+// second one, which is the only arrangement where a *door's* tls.NewListener
+// wrapper is what the unwind has to close — the same weight the third subtest
+// carries for the pair, and for the same reason: a set the unwind names one
+// member at a time is a set the unwind stops covering the moment a member is
+// added.
 func TestAFailedBindHoldsNeitherPort(t *testing.T) {
 	for _, subtest := range []struct {
 		doors     []string

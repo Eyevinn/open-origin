@@ -162,11 +162,11 @@ func (g Grid) frameDuration() (int64, error) {
 
 // WithinHalfFrame reports whether ticks, counted in timescale, is at most half
 // of one video frame at the grid's rate, either way. It is the cut rule's one
-// threshold (epic #1254, decisions 10 and 12, from the grid's own frame
-// duration halved): a keyframe that close to a boundary opens that boundary's
-// position, and a keyframe whose offset moved that far is judged by the frames
-// after it. The comparison is exact, so a tie at half a frame is inside on any
-// timescale. False when the rate has no whole frame duration.
+// threshold (#1254, from the grid's own frame duration halved): a keyframe
+// that close to a boundary opens that boundary's position, and a keyframe
+// whose offset moved that far is judged by the frames after it. The comparison
+// is exact, so a tie at half a frame is inside on any timescale. False when
+// the rate has no whole frame duration.
 func (g Grid) WithinHalfFrame(ticks, timescale int64) bool {
 	frame, err := g.frameDuration()
 	if err != nil || frame <= 0 || timescale <= 0 || magnitude(ticks) > timescale {
@@ -571,16 +571,16 @@ func stepFits(sourceTimescale, step int64, rate api.Rational) bool {
 // finer clock that counts a whole number of ticks to the quantum carrying such
 // stamps (90 ticks at 90 kHz: 3003 admits 2970 and 3060, a 1 kHz publish
 // remuxed to TS, #1467). The slack is one source tick plus a millisecond stamp
-// that crossed another clock on the way (#1934): written into a 15360 or
-// 12800 Hz mdhd and rescaled by the CMAF-Ingest door to 90 kHz, each stamp is
-// off its millisecond by under one tick of the mdhd and one of the door's
-// floor. One tick of an mdhd of about 10 kHz or finer is at most 9 ticks of
-// 90 kHz, so the slack is 9 plus the floor's 1, capped at half a quantum (the
-// furthest a step can be off and still round to the value it was stamped with),
-// which leaves it 1 at 1 kHz (user, 2026-11-16, on #1934). The slack is sized
-// for an mdhd of about 10 kHz or finer; an mdhd that counts whole ticks per
-// millisecond rescales exactly and needs none, and a coarser one that does not
-// (2400, 4800 or 7680 Hz) may still have some rates refused.
+// that crossed another clock on the way (#1934): written into a 15360 or 12800
+// Hz mdhd and rescaled by the CMAF-Ingest door to 90 kHz, each stamp is off its
+// millisecond by under one tick of the mdhd and one of the door's floor. One
+// tick of an mdhd of about 10 kHz or finer is at most 9 ticks of 90 kHz, so the
+// slack is 9 plus the floor's 1, capped at half a quantum (the furthest a step
+// can be off and still round to the value it was stamped with), which leaves it
+// 1 at 1 kHz (#1934). The slack is sized for an mdhd of about 10 kHz or finer;
+// an mdhd that counts whole ticks per millisecond rescales exactly and needs
+// none, and a coarser one that does not (2400, 4800 or 7680 Hz) may still have
+// some rates refused.
 //
 // This is the condition that keeps genuine variable frame rate out, and an
 // exact clock's own rate more than the slack off a broadcast step: 48 fps
@@ -631,11 +631,10 @@ func fitBroadcastRate(sourceTimescale, span int64, steps int, minStep, maxStep i
 	return best, best.Num != 0
 }
 
-// nearestBroadcastRate is the broadcast rate whose exact step is nearest the
-// run's mean step, span/steps: observeRate's fallback on a quantised clock
-// when fitBroadcastRate fits none (#1467, user 2026-11-10). In float64, unlike the fit, because it
-// claims no rate the feed is proved to be, and a span with a gap in it would
-// overflow the fit's cross-multiplication.
+// nearestBroadcastRate is the broadcast rate whose exact step is nearest the run's mean step,
+// span/steps: observeRate's fallback on a quantised clock when fitBroadcastRate fits none (#1467).
+// In float64, unlike the fit, because it claims no rate the feed is proved to be, and a span with
+// a gap in it would overflow the fit's cross-multiplication.
 func nearestBroadcastRate(sourceTimescale, span int64, steps int) api.Rational {
 	mean := float64(span) / float64(steps)
 	best, bestOff := broadcastRates[0], math.Inf(1)
@@ -686,8 +685,7 @@ func Rescale(ticks, from, to int64) int64 {
 	// an *absolute* timestamp rather than a difference. It was the one-line form
 	// until ING-14, because every timestamp that reached it was a 33-bit
 	// transport-stream value or a difference between two of them. An inherited
-	// timeline carries the encoder's own absolute decode time
-	// (m3-contribution AD-6), and a
+	// timeline carries the encoder's own absolute decode time, and a
 	// wall-clock-derived tfdt is ~1.6e14 ticks at 90 kHz: times 240000 that is
 	// 3.9e19, which an int64 does not hold. Splitting keeps every intermediate
 	// far inside it and changes no result the one-line form computed correctly —
@@ -741,8 +739,7 @@ func gcd(a, b int64) int64 {
 
 // PositionPast is the first position of grid that starts at or past to: a
 // programme's positions are the ones below it, so one whose To is off the grid
-// ends on the position holding To, listed and served trimmed at To (decision,
-// user, 2026-11-02, #1577).
+// ends on the position holding To, listed and served trimmed at To (#1577).
 //
 // It is the one definition for every place that bounds a programme: the HLS
 // EXTINF and DASH S@d lists, and the bytes' cut in internal/output. They must

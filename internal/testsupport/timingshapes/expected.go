@@ -9,18 +9,18 @@ import (
 	"testing"
 )
 
-// RedClass is one entry of the oracle's expected-red list (user, 2026-10-28
-// on #1256): a defect inside a law's domain the oracle found, the class of
-// shapes that shows it, tied to its issue under #1461. Member reads the
-// shape's inputs, never a run's outcome, and Policy, when set, is the one
-// packager policy (GEN-8) the class is held under. Not every shape of a class is
-// red, because each defect needs more than its shape states and the issue
-// owes the mechanism, so a class never excuses its shapes wholesale: Red
-// records, per law and per draw (Draw), exactly what the law found broken on
-// them (Record). Anything that moves it fails the law: a fix rewrites or
-// removes the entry in the same change, and a worse loss inside a member, or
-// one member's loss traded for another's, is a regression. A draw the list
-// records nothing for asserts only that no shape outside every class is red.
+// RedClass is one entry of the oracle's expected-red list (#1256): a defect
+// inside a law's domain the oracle found, the class of shapes that shows it,
+// tied to its issue under #1461. Member reads the shape's inputs, never a run's
+// outcome, and Policy, when set, is the one packager policy (GEN-8) the class is
+// held under. Not every shape of a class is red, because each defect needs more
+// than its shape states and the issue owes the mechanism, so a class never
+// excuses its shapes wholesale: Red records, per law and per draw (Draw),
+// exactly what the law found broken on them (Record). Anything that moves it
+// fails the law: a fix rewrites or removes the entry in the same change, and a
+// worse loss inside a member, or one member's loss traded for another's, is a
+// regression. A draw the list records nothing for asserts only that no shape
+// outside every class is red.
 type RedClass struct {
 	Issue, Shape string
 	Member       func(Feed) bool
@@ -52,7 +52,7 @@ var ExpectedRed = []RedClass{
 		// A step on an arrival anchor moves a reordered GOP's tail across a
 		// boundary no IDR opens: its P frame presents past the boundary and
 		// opens N+1, and the B-frames decoded after it present before the
-		// boundary (TIME-1, user 2026-11-16 on #2038). The stage refuses them on
+		// boundary (TIME-1, #2038). The stage refuses them on
 		// StageEdge rather than place them back in N (user, 2026-11-16 on
 		// #2019, widening decision 16's refusal), which emptied E1's record and
 		// the monotonic laws' at 1000. The stage refuses such a unit only while
@@ -83,7 +83,7 @@ var ExpectedRed = []RedClass{
 		},
 	},
 	{
-		// An accepted limit (user, 2026-11-16, on #1938's PR #2069): a
+		// An accepted limit (#1938's PR #2069): a
 		// rendition that alone steps back mid-stream, from late on the
 		// reference to within half a frame early on it, with no re-anchor,
 		// loses one to three positions after its step and then places again.
@@ -92,9 +92,9 @@ var ExpectedRed = []RedClass{
 		// 2026-11-10), an early sibling losing its first GOP below an anchor,
 		// is gone: the stage admits an early sibling IDR into
 		// the position an anchor opens, at stream start and at a re-anchor
-		// (user, 2026-11-12 on #1938), which emptied law 1a's record and law
+		// (#1938), which emptied law 1a's record and law
 		// 4's at named and 1000 draws. Law 4's record had moved with #2027,
-		// decision 18's misread allowance (user, 2026-11-15 on #2029) and
+		// decision 18's misread allowance (#2029) and
 		// #2049 before that. Only the first step law 8's verdict prints moved
 		// with #1938. When Fuzz reordered a step (#2038), 11 of law 8's 20 red
 		// feeds drew B-frames and are judged under #2019, green there: law 8
@@ -116,8 +116,8 @@ var ExpectedRed = []RedClass{
 		},
 	},
 	{
-		// An accepted limit (user, 2026-11-11 on #1898): the class stays so the
-		// oracle holds its loss at this size.
+		// An accepted limit (#1898): the class stays so the oracle holds its loss at
+		// this size.
 		Issue: "#1898", Shape: "video and audio stepped back together mid-GOP, the audio ahead of its video by more than its debounce",
 		Member: Feed.SteppedBackTogetherAudioAhead,
 		Red: map[string]map[int]Record{
@@ -125,15 +125,14 @@ var ExpectedRed = []RedClass{
 		},
 	},
 	{
-		// Outside the input contract, under a law that holds on every input
-		// (user, 2026-10-29 on #1256 and #1482). An accepted limit (user,
-		// 2026-11-11 on #1482, reversing 2026-11-10): the class stays so the
-		// oracle holds its loss at this size. The band's hold judging its last
-		// instant on the reference's new map (#1700) moved three more shapes
-		// into it, each a sibling's first unit on a new anchor with no
-		// Boundary (user, 2026-11-09 on #1482). #2027's fix turned the six
-		// green: all six on a cut clock, each anchor a sibling met unmarked one
-		// that clock's cut opened at an IDR after the step.
+		// Outside the input contract, under a law that holds on every input (#1256
+		// and #1482). An accepted limit (#1482, reversing 2026-11-10): the class
+		// stays so the oracle holds its loss at this size. The band's hold judging
+		// its last instant on the reference's new map (#1700) moved three more
+		// shapes into it, each a sibling's first unit on a new anchor with no
+		// Boundary (#1482). #2027's fix turned the six green: all six on a cut
+		// clock, each anchor a sibling met unmarked one that clock's cut opened at
+		// an IDR after the step.
 		Issue: "#1482", Shape: "the reference and the audio step together and leave a sibling outside the band",
 		Member: Feed.SiblingsLeftOutOfBand,
 		Red: map[string]map[int]Record{

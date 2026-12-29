@@ -5,13 +5,13 @@
 // NFR-13, SEC-1).
 //
 // The listeners are the public delivery and control pair plus the contribution
-// doors a document declares (m3-contribution AD-4), and the doors are here for
-// the same reason the pair is: the socket, its termination and its place in the
-// drain are this package's. What answers on a contribution door is not — the
-// protocol behind listeners.rtmp and listeners.cmafIngest is internal/ingest's,
-// this package takes one handler or one accept loop, and the composition root
-// connects the two. A door for a transport nothing has registered for is bound
-// and serves nothing, which is a state only this package can produce.
+// doors a document declares, and the doors are here for the same reason the
+// pair is: the socket, its termination and its place in the drain are this
+// package's. What answers on a contribution door is not — the protocol behind
+// listeners.rtmp and listeners.cmafIngest is internal/ingest's, this package
+// takes one handler or one accept loop, and the composition root connects the
+// two. A door for a transport nothing has registered for is bound and serves
+// nothing, which is a state only this package can produce.
 //
 // The handshake is this package's because the socket is. MON-8's three modes are
 // a per-listener choice an operator writes in the configuration and bind

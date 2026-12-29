@@ -23,10 +23,9 @@ import (
 //
 // One origin process for everything a lane compares. The origin lays its
 // timeline from a base it takes at start, and the fixture's 4.0107 s audio loop
-// does not divide that base's 8 s grid, so two origins started in different
-// 8 s buckets serve different audio bytes for the same position (review H2 of
-// PR #1252). Two bridges reading one origin is the PRD's "two pullers in place
-// of one poster".
+// does not divide that base's 8 s grid, so two origins started in different 8 s
+// buckets serve different audio bytes for the same position (#1252). Two
+// bridges reading one origin is the PRD's "two pullers in place of one poster".
 
 // bridgeTracks binds the template's two declared tracks to one video and one
 // audio rendition of the origin's ladder.

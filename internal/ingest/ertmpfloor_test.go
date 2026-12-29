@@ -28,7 +28,7 @@ import (
 //
 //   - The connect command's codec list is reachable *before* the connection is
 //     accepted, which is the only place "refused at connect, not on air" is
-//     literally possible (m3-contribution's own correction to FR-2).
+//     literally possible (own correction to FR-2).
 //   - The routing pair is reachable after AcceptConn and only then, as
 //     ServerConn.URL — not as an exported app field, which is why this file
 //     measures the shape of URL.Path rather than pinning a field that is

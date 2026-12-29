@@ -22,8 +22,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// DASH-IF CMAF-Ingest Interface 1: the receiver half (ING-14, FR-3,
-// m3-contribution AD-2, AD-4, AD-9).
+// DASH-IF CMAF-Ingest Interface 1: the receiver half (ING-14, FR-3).
 //
 // # The specification this was written against, pinned on reading
 //
@@ -562,16 +561,15 @@ func (b *idleBody) Read(p []byte) (int, error) {
 // doorBody is the CMAF-Ingest door's request body, which marks the one HTTP/2
 // read error that says the input went away (#1491) beyond the ECONNRESET
 // budgetReader reads itself: an END_STREAM short of the declared Content-Length,
-// the HTTP/2 form of HTTP/1's body cut short of it (user, 2026-11-12, #1790).
+// the HTTP/2 form of HTTP/1's body cut short of it (#1790).
 //
 // Every other HTTP/2 read error, and net.ErrClosed over HTTP/1, is left as it is,
-// and readBoxes refuses it fragment-malformed (user, 2026-11-12, #1960): a
-// RST_STREAM (an http2StreamError), a dropped connection ("client
-// disconnected"), DATA past the Content-Length (the peer's malformed request,
-// RFC 9113 §8.1.1), and the node closing the connection under a POST, at
-// shutdown or on Serve's failure path.
-// An h2 encoder that dies mid-POST therefore gets no immediate SourceLost; the
-// user accepted that.
+// and readBoxes refuses it fragment-malformed (#1960): a RST_STREAM (an
+// http2StreamError), a dropped connection ("client disconnected"), DATA past the
+// Content-Length (the peer's malformed request, RFC 9113 §8.1.1), and the node
+// closing the connection under a POST, at shutdown or on Serve's failure path. An
+// h2 encoder that dies mid-POST therefore gets no immediate SourceLost; the user
+// accepted that.
 type doorBody struct {
 	from io.Reader
 	h2   bool
@@ -598,7 +596,7 @@ func (b doorBody) Read(p []byte) (int, error) {
 }
 
 // The door: one node-level HTTP handler, and the routing table the branches
-// write into (m3-contribution AD-4).
+// write into.
 //
 // There is exactly one CMAF-Ingest door per process — listeners.cmafIngest is
 // node-level, not per channel — and two things have to find each other across
@@ -1262,14 +1260,13 @@ func (s *cmafSession) arrived(peer string) {
 // same run. What this watches instead is the gap between *items*, which both
 // shapes have.
 //
-// It is per track, and the input is gone only when every track is (#1271, the
-// user's decision on #1246). One track going quiet under a live one is counted
-// and logged and nothing more: the channel's per-track starvation rule fills
-// that track alone, as it does for a stalled PID on every other transport.
-// Before #1271 one track's bound reported the whole input gone, and on a
-// seven-track pulled ladder that turned each late segment into a rebind, a
-// no-init refusal per track and three to five positions of filler on every
-// track.
+// It is per track, and the input is gone only when every track is (#1271,
+// #1246). One track going quiet under a live one is counted and logged and
+// nothing more: the channel's per-track starvation rule fills that track
+// alone, as it does for a stalled PID on every other transport. Before #1271
+// one track's bound reported the whole input gone, and on a seven-track pulled
+// ladder that turned each late segment into a rebind, a no-init refusal per
+// track and three to five positions of filler on every track.
 //
 // The cadence is the branch's injected scheduler's, handed in by arrived, so a
 // test advances the clock rather than sleeping.
@@ -1756,12 +1753,11 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"the whole-request readTimeout expired while track %s was still delivering; this "+
 				"door's own clock is sourceIdleTimeout", track))
 	case errors.Is(err, errIngestTruncated) && d.draining.Load():
-		// A peer's cut inside a fragment while the node is draining, in the
-		// window between Drain and output.Listeners.CloseIngest: refused
-		// fragment-malformed over HTTP/1 and HTTP/2 alike, not a loss (user,
-		// 2026-11-12, #1960). The node closing the POST itself at CloseIngest
-		// is refused by readBoxes already. The drain and restart live lanes
-		// declare the WARN this logs (#1958, #1790).
+		// A peer's cut inside a fragment while the node is draining, in the window
+		// between Drain and output.Listeners.CloseIngest: refused fragment-malformed
+		// over HTTP/1 and HTTP/2 alike, not a loss (#1960). The node closing the
+		// POST itself at CloseIngest is refused by readBoxes already. The drain and
+		// restart live lanes declare the WARN this logs (#1958, #1790).
 		d.deny(w, r, refuse(RefusedFragmentMalformed,
 			"the body was cut inside a fragment while the node is draining"))
 	case errors.Is(err, errIngestTruncated):

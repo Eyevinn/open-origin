@@ -244,16 +244,16 @@ func TestARestartedPulledChannelMarksNothingMissingThatTheOriginStillLists(t *te
 }
 
 // TestALongDowntimeOnTheArrivalTimeAnchorLeavesNoSpanAndKeepsItsMap is #2520's
-// D-2520-10 at a downtime past every tolerance: d = 6 s, the channel a 120 s
+// #2520 at a downtime past every tolerance: d = 6 s, the channel a 120 s
 // window (W = 20·d). The resumed channel catches up from the volume's newest
 // position: it writes every position of the downtime, no segments.missing row
 // covers one, and every Interval anchors on the map the first run opened,
 // though its media arrives the downtime late.
 //
 // Down 6·d; 10·d, W/2, whose media arrives past the plausibility clamp's 60 s
-// (D-2520-15), and whose first segment is listed W − 2·d behind the origin's
-// edge in this rig, which runs about 8·d ahead of the volume on top of the
-// downtime; and 18·d, near W, where the window bound (D-2520-6) starts the
+// (#2520), and whose first segment is listed W − 2·d behind the origin's edge
+// in this rig, which runs about 8·d ahead of the volume on top of the
+// downtime; and 18·d, near W, where the window bound (#2520) starts the
 // catch-up W behind the edge: what lies below that start is one closed span,
 // and every position from it on is written, on the same map.
 func TestALongDowntimeOnTheArrivalTimeAnchorLeavesNoSpanAndKeepsItsMap(t *testing.T) {

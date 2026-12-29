@@ -13,7 +13,7 @@ import (
 
 // MON-5 end to end: a real stream's service information reaching /api/streams,
 // and the channel's planned schedule, not the stream's EIT, as its now/next
-// (MON-5 as amended for epic #1291, #1294).
+// (MON-5 as amended for #1291, #1294).
 //
 // **What is real here and what is not.** The SDT is real. ffmpeg's mpegts muxer
 // emits one every half second with no persuading — that is where "Service01" and

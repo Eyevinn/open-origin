@@ -18,10 +18,10 @@ import (
 // lands the next IDR 2,970 ticks past d·N on a 3,003-tick frame and the stage
 // re-anchors there. The head was judged against the whole mean step, as
 // audio's is (#1737), so no row stated it and law 7 read an unrecorded tfdt
-// gap. A video head counts once it is beyond half the mean step (user,
-// 2026-11-12), but only where the previous position's media ends before it
-// (user, 2026-11-16): keyframes 2,000 ticks late on a 3,600-tick frame, which
-// the previous position's last frame runs up to, lose nothing and get no row.
+// gap. A video head counts once it is beyond half the mean step, but only
+// where the previous position's media ends before it: keyframes 2,000 ticks
+// late on a 3,600-tick frame, which the previous position's last frame runs
+// up to, lose nothing and get no row.
 func TestAVideoHeadPastHalfAFrameIsRecordedOnlyOverAGap(t *testing.T) {
 	for _, tc := range []struct {
 		shape string

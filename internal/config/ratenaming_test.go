@@ -15,7 +15,7 @@ import (
 // judged at 23.976 fps, where three video legs and three AAC tracks hold 532,
 // past DefaultMaxHeld's 512, and two hold 415. An audio track that declares
 // ac3 is counted at AC-3's 1536-sample frame, so four hold 493 and load where
-// four undeclared tracks, counted as AAC, are refused (user 2026-11-11).
+// four undeclared tracks, counted as AAC, are refused.
 func TestTheRateNamingRefusalFallsWhereTheStageWouldStop(t *testing.T) {
 	for _, c := range []struct {
 		name     string

@@ -16,12 +16,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The door's half of the inherited timeline (ING-14, m3-contribution AD-6): a
-// channel whose anchor is its encoder's own tfdt tells this receiver its d, and
-// a fragment whose boundary is not a multiple of it is refused here — named,
-// counted and dropped — because no anchor can place it and re-fragmenting it is
-// re-timing (PKG-6). A channel that states no d checks nothing, which is every
-// arrival-time channel.
+// The door's half of the inherited timeline (ING-14): a channel whose anchor is
+// its encoder's own tfdt tells this receiver its d, and a fragment whose
+// boundary is not a multiple of it is refused here — named, counted and dropped
+// — because no anchor can place it and re-fragmenting it is re-timing (PKG-6).
+// A channel that states no d checks nothing, which is every arrival-time
+// channel.
 
 // the channel grid both feeders in this file run: 2 s at the 90 kHz this door
 // delivers in.

@@ -140,11 +140,10 @@ func TestAMissingSegmentCostsOnlyItsPosition(t *testing.T) {
 	master := startHLSOrigin(t, "-fault-404", fmt.Sprint(missing))
 	h := pullHarness(t, pullDocument(master, map[string]int{"capped": 2_500_000}))
 	// Each declaration names the faulted segment on one rendition and nothing
-	// else: another object, another reason or another segment is a finding
-	// (B4 of #1284's review). The packager declares nothing: a missing
-	// segment's position is filled or concealed whole.
-	// A request is named by its URI relative to the master, then the configured
-	// master (#2405).
+	// else: another object, another reason or another segment is a finding (B4
+	// of #1284). The packager declares nothing: a missing segment's position is
+	// filled or concealed whole. A request is named by its URI relative to the
+	// master, then the configured master (#2405).
 	renditions := map[string]string{"v2000": "video1", "v1000": "video2", "a0": "audio0", "a1": "audio1"}
 	for track, rendition := range renditions {
 		object := fmt.Sprintf("%s/%d.m4s", rendition, missing)
@@ -469,13 +468,13 @@ func backwardStepLane(t *testing.T, k int, extra ...string) {
 	assertOneStepEach(t, steps, tracks, -time.Duration(k)*d)
 	perSegment := map[string]float64{"v2000": 50, "v1000": 50, "a0": 94, "a1": 94}
 	// A track may give up the step's first repeat at its deadline, which the
-	// step moved back to about the instant it is listed (#1361, expected by the
-	// user's decision of 2026-10-26): it tells the step one position later than
-	// the first track to tell it, and drops one segment's units fewer. Only the
-	// first can race: by the second the Frontier has moved by the step. The last
-	// track to list the step is judged on a Frontier it moved, so the first
-	// position told is the step's own, and a track losing both repeats, or every
-	// track losing one, fails the count or the bound.
+	// step moved back to about the instant it is listed (#1361, expected by of
+	// 2026-10-26): it tells the step one position later than the first track to
+	// tell it, and drops one segment's units fewer. Only the first can race: by
+	// the second the Frontier has moved by the step. The last track to list the
+	// step is judged on a Frontier it moved, so the first position told is the
+	// step's own, and a track losing both repeats, or every track losing one,
+	// fails the count or the bound.
 	told := map[string]int64{}
 	var first int64
 	for _, track := range tracks {
@@ -627,9 +626,9 @@ func TestAnUnreachableOriginFillsAndRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// To the origin's root: a proxy to the master's URL joins its path with
-	// the request's, and the node's GET of the master would ask for it twice
-	// over (B1 of #1307's review).
+	// To the origin's root: a proxy to the master's URL joins its path with the
+	// request's, and the node's GET of the master would ask for it twice over
+	// (B1 of #1307).
 	origin := &outageOrigin{proxy: httputil.NewSingleHostReverseProxy(&url.URL{Scheme: upstream.Scheme,
 		Host: upstream.Host})}
 	server := httptest.NewServer(origin)

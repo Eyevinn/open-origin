@@ -11,12 +11,12 @@ import (
 // A concern file: the timeline database beside the packs, which the start-up
 // sweep leaves alone (#2259).
 
-// TestTheSweepLeavesTheTimelineDatabaseAlone is #2259's sweep half (user,
-// 2026-11-21): .state/timeline.db, the two files SQLite keeps beside it, the
-// marker a failed write leaves and a file set aside after one are the node's
-// history, not a channel's media, so a start keeps them silently,
-// whether or not a channel named ".state" shares the directory. That channel's
-// packs are swept as any channel's are, so naming it costs nothing either way.
+// TestTheSweepLeavesTheTimelineDatabaseAlone is #2259's sweep half:
+// .state/timeline.db, the two files SQLite keeps beside it, the marker a
+// failed write leaves and a file set aside after one are the node's history,
+// not a channel's media, so a start keeps them silently, whether or not a
+// channel named ".state" shares the directory. That channel's packs are swept
+// as any channel's are, so naming it costs nothing either way.
 func TestTheSweepLeavesTheTimelineDatabaseAlone(t *testing.T) {
 	for _, configured := range [][]api.ChannelID{{"ladder"}, {"ladder", stateDir}, {}} {
 		dir := t.TempDir()
@@ -49,6 +49,6 @@ func TestTheSweepLeavesTheTimelineDatabaseAlone(t *testing.T) {
 		}
 	}
 	if got := TimelineDatabase("/seg"); got != filepath.Join("/seg", ".state", "timeline.db") {
-		t.Errorf("TimelineDatabase = %s, want /seg/.state/timeline.db (user, 2026-11-21)", got)
+		t.Errorf("TimelineDatabase = %s, want /seg/.state/timeline.db", got)
 	}
 }

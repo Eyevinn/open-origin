@@ -292,7 +292,7 @@ func dialSocket(ctx context.Context, b *branch) (*datagramSocket, error) {
 // warnUnstamped says, once per input and never per redial, that the kernel
 // refused to stamp this socket's datagrams: each read is then stamped with its
 // own instant, so a pause in reading again gives up the positions whose media
-// is queued (the user, 2026-11-21, on #2265; no metric).
+// is queued (#2265; no metric).
 func (b *branch) warnUnstamped(raw syscall.RawConn) {
 	if !stamping(raw) {
 		b.once("arrival-stamps", "the kernel refused arrival stamps (SO_TIMESTAMP) on this input; its "+
@@ -404,10 +404,9 @@ func (s *datagramSocket) meter(size int, arrival time.Time) {
 // path: it becomes api.MediaUnit.ArrivalTS, and a scripted-clock test and a live
 // node have to agree about the same line. It is the clock's reading less the
 // datagram's residency in the queue (next), the kernel stamp carried onto the
-// injected clock (the user, 2026-11-23, on #2290): identity with the kernel
-// stamp on a live node, so a reader that stalls with datagrams queued is not
-// read as an input gone silent, and a demux arrival-gap tear is not taken on
-// a frame the queue still holds.
+// injected clock (#2290): identity with the kernel stamp on a live node, so a
+// reader that stalls with datagrams queued is not read as an input gone silent,
+// and a demux arrival-gap tear is not taken on a frame the queue still holds.
 //
 // The residency is a wall-clock difference, the kernel's stamp having no
 // monotonic reading, so a wall clock stepped forward while a datagram waits
@@ -415,7 +414,7 @@ func (s *datagramSocket) meter(size int, arrival time.Time) {
 // datagram arrived before the one read ahead of it, so no arrival is handed out
 // before the last one. That bounds a step's error by the datagram's true gap to
 // the one before it instead of by the step, and keeps ArrivalTS from stepping
-// back where two datagrams share a kernel microsecond (#2290 review).
+// back where two datagrams share a kernel microsecond (#2290).
 //
 // A datagram from a source the allowlist does not name is counted on ts-ingest
 // and the read takes the next one: the filter sits here, ahead of the meter and

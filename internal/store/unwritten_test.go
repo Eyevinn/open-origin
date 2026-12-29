@@ -53,7 +53,7 @@ func positionsIn(from, to int64) []int64 {
 // process's memory: the next one, a restart or a takeover's taker, has none over
 // the hole, serves the packs around it and nothing in it. The session hands the
 // positions over as the ring lets them go, and not before, since until then the
-// ring serves them (D-2523-2), for its writer to log as a closed missing span.
+// ring serves them (#2523), for its writer to log as a closed missing span.
 func TestARefusedPositionIsMarkedMissingWhenTheRingLetsItGo(t *testing.T) {
 	// Partitions 0 and 1 commit, the quota refuses 2 to 5, and the ring keeps
 	// the hot tail, 4 and 5, so 2 and 3 have left it. The window keeps
@@ -129,7 +129,7 @@ func TestATakersReleaseNamesThePositionsItCouldNotWrite(t *testing.T) {
 	}
 }
 
-// TestEachCauseOfAnUnwrittenPositionIsMarkedWhenTheRingLetsItGo is D-2523-1's
+// TestEachCauseOfAnUnwrittenPositionIsMarkedWhenTheRingLetsItGo is #2523's
 // scope, one row per place a position is answered "written" and no pack keeps
 // it. Four partitions are written with a window that unlinks nothing, so the
 // ring's hot tail of two keeps 2 and 3, and every position of 0 and 1 that no
@@ -252,7 +252,7 @@ func TestARetiredConfigurationsRefusedPositionsAreMarkedAsTheLiveOneRolls(t *tes
 }
 
 // TestEveryUnwrittenPositionLeftIsHandedOverAtTheLastCommit is #2576's first
-// case (D-2576-1): a process ends with the ring's hot tail in RAM, so a refused
+// case (#2576): a process ends with the ring's hot tail in RAM, so a refused
 // position it holds is never let go and never marked, and the next process
 // lists it with no gap mark. Once the last commit has run, the drain's or a
 // takeover's seal, the tier hands over every position still unwritten, the
@@ -283,11 +283,11 @@ func TestEveryUnwrittenPositionLeftIsHandedOverAtTheLastCommit(t *testing.T) {
 }
 
 // TestATakersReleaseRecordsAHeldPositionTheVolumeLacksBelowTheSeal is #2576's
-// second case (D-2523-2): Release skips a held position at or below the
-// volume's newest committed one, which the running node wrote (#2264). One the
-// volume lacks, which the running node's quota refused or it never wrote, is
-// recorded unwritten, and the taker's ring, which keeps its copy, marks it as
-// it lets it go. It is not one Release names: Release wrote nothing for it.
+// second case (#2523): Release skips a held position at or below the volume's
+// newest committed one, which the running node wrote (#2264). One the volume
+// lacks, which the running node's quota refused or it never wrote, is recorded
+// unwritten, and the taker's ring, which keeps its copy, marks it as it lets
+// it go. It is not one Release names: Release wrote nothing for it.
 func TestATakersReleaseRecordsAHeldPositionTheVolumeLacksBelowTheSeal(t *testing.T) {
 	// The running node committed partitions 0 and 2, and not 1.
 	dir := t.TempDir()

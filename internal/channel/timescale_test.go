@@ -76,9 +76,9 @@ func TestEveryInputSpecLeavesTheConstructionSiteCarryingItsTimescale(t *testing.
 }
 
 // The stage unwraps 33-bit timestamps when any input is a TS framing, by
-// segmentGranular's any-input rule (DS2, user 2026-11-13): the TS leg of a mixed
-// pair must still cross 2^33 (DEMUX-4), so only a channel with no TS input at all
-// is told it has none.
+// segmentGranular's any-input rule (DS2): the TS leg of a mixed pair must still
+// cross 2^33 (DEMUX-4), so only a channel with no TS input at all is told it has
+// none.
 func TestOnlyAChannelWithNoTSInputIsToldItHasNone(t *testing.T) {
 	t.Parallel()
 	on := func(transports ...string) []ingest.InputSpec {

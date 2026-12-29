@@ -21,7 +21,7 @@ import (
 // The SDT is what MON-5's service and provider names are read from. The EIT is
 // parsed and kept, but nothing reads it: a channel's now/next comes from its
 // planned schedule (internal/schedule), and in-band EIT is not a schedule source;
-// its decoding here is kept, unread (decisions, user, 2026-10-22, #1291, #1294).
+// its decoding here is kept, unread (#1291, #1294).
 //
 // Nothing here decides how old is too old. The instant each fact was observed
 // travels with it and the SDT's staleness rule belongs to the surface that

@@ -23,7 +23,7 @@ const (
 )
 
 // Redundancy is what a channel's document says about its hot/standby group
-// (ING-13, m3-contribution AD-5), translated for this package the way Limits is.
+// (ING-13), translated for this package the way Limits is.
 //
 // Zero means no redundancy, which is what every channel that declared no
 // standby has: Composite builds no arbiter at all for one, and merge then runs
@@ -33,7 +33,7 @@ type Redundancy struct {
 	// channel's filler thresholds, and deliberately not a second set: the
 	// question "has this input stopped producing, and may the channel act on
 	// that yet" has one answer per channel, and internal/loss is the one place
-	// it is computed (m3-contribution AD-3).
+	// it is computed.
 	Loss loss.Policy
 
 	// SwitchBack is SwitchBackManual or SwitchBackPreferred. Empty is manual,

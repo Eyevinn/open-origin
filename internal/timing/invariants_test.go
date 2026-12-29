@@ -228,12 +228,12 @@ func inheritedUnits(f timingshapes.Feed) []api.MediaUnit {
 // abandon: at the first unit after which each holding field holds anything,
 // and at the first units that release from each (a judged IDR decided, a held
 // run released by the unit continuing it), where the unit in hand was once
-// lost (review r1). Each stop leaves every holding field empty and every unit
-// the stage took emitted or counted (D1), and breaks no other invariant
-// (#1763): what violated says after abandon is a red the stage already held
-// before it, and one the shape's class declares (#1467's A1). The production
-// check judges the stopped stage once, at abandon, and counts what violated
-// says there (gap 5): a stop's red is not left to the runner alone.
+// lost. Each stop leaves every holding field empty and every unit the stage
+// took emitted or counted (D1), and breaks no other invariant (#1763): what
+// violated says after abandon is a red the stage already held before it, and
+// one the shape's class declares (#1467's A1). The production check judges
+// the stopped stage once, at abandon, and counts what violated says there
+// (gap 5): a stop's red is not left to the runner alone.
 func TestConservationHoldsWhenTheStageIsAbandonedMidShape(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -532,9 +532,9 @@ func TestViolatedWritesNothingAndReadsOnlyTheStage(t *testing.T) {
 	t.Logf("%d states checked twice", checked)
 }
 
-// TestAReferenceIDRHeldWhereTheCountEndsCameAfterTheWait is A4's edge (review
-// r1 of PR #1707): forward holds a unit before chooseAnchor reads it, and the
-// count ends the wait first, so the reference's IDR held where the count ends
+// TestAReferenceIDRHeldWhereTheCountEndsCameAfterTheWait is A4's edge
+// (#1707): forward holds a unit before chooseAnchor reads it, and the count
+// ends the wait first, so the reference's IDR held where the count ends
 // (waitEnd, #1416; half of MaxHeld before it) is not waited for (#1390) and
 // the channel anchoring on the sibling breaks no invariant. The sibling's
 // frames alternate with audio until a reference IDR would be held there.

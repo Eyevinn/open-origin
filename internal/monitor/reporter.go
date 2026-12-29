@@ -198,8 +198,7 @@ type Adoption string
 
 const (
 	// AdoptionAbsorbed is a parameter-set change carried inband that altered no
-	// init-defining field: same Configuration, same init, no boundary
-	// (m3-contribution AD-8).
+	// init-defining field: same Configuration, same init, no boundary.
 	AdoptionAbsorbed Adoption = "absorbed"
 
 	// AdoptionAdopted is a format change that altered one: a new Configuration
@@ -352,9 +351,9 @@ type Reporter interface {
 
 	// PTSResidual, FrameNoise and JumpWithinNoise are the input's shape on a
 	// video track, reported by the timing stage and never acted on (#1259,
-	// epic #1254 decision 15): a placed frame's signed distance from its
-	// lattice slot, the frame-to-frame noise σ of those distances, and a jump
-	// the stage judged that the noise band would have absorbed.
+	// #1254): a placed frame's signed distance from its lattice slot, the
+	// frame-to-frame noise σ of those distances, and a jump the stage judged
+	// that the noise band would have absorbed.
 	PTSResidual(track api.TrackID, residual time.Duration)
 	FrameNoise(track api.TrackID, sigma time.Duration)
 	JumpWithinNoise(track api.TrackID)
@@ -379,10 +378,10 @@ type Reporter interface {
 	// a video frame's PTS less the PCR last read before its PES start (MON-17).
 	MuxDelay(input string, delay time.Duration)
 
-	// InputActive reports which leg of a redundant group is carrying the
-	// channel (ING-13, m3-contribution AD-5). It is called once per input when
-	// the arbiter is built and twice per switch, so the series is bounded by
-	// the input count and carries nothing per switch (MON-12).
+	// InputActive reports which leg of a redundant group is carrying the channel
+	// (ING-13). It is called once per input when the arbiter is built and twice
+	// per switch, so the series is bounded by the input count and carries
+	// nothing per switch (MON-12).
 	//
 	// Every input of the group and not only the live one, because a gauge that
 	// only existed for the active leg would be a series that appeared and
@@ -448,8 +447,8 @@ type Reporter interface {
 
 	// FormatAdopted reports what the channel *did* about a format change, which
 	// is the question FormatChanged cannot answer: it is counted at the ingest
-	// edge, where the outcome is not yet decided (ADR-0008, m3-contribution
-	// AD-8). The vocabulary is closed at three values (MON-12).
+	// edge, where the outcome is not yet decided (ADR-0008). The vocabulary is
+	// closed at three values (MON-12).
 	FormatAdopted(track api.TrackID, outcome Adoption)
 
 	// SegmentFilled reports that the generator, rather than the ingest, produced
@@ -535,10 +534,9 @@ type Health struct {
 
 	// doorRefusals is the one node-level fact this store holds, and it is here
 	// rather than in channelHealth because a contribution door is not a
-	// channel's (m3-contribution AD-4, AD-9): the door is bound by the node,
-	// it outlives and predates every channel routed through it, and a
-	// connection refused at admission has not named a channel it could be
-	// counted against — a hostile one never will.
+	// channel's: the door is bound by the node, it outlives and predates every
+	// channel routed through it, and a connection refused at admission has not
+	// named a channel it could be counted against — a hostile one never will.
 	//
 	// So it is keyed by transport and reason and nothing else, which is also
 	// what MON-12 asks of it: both halves are closed vocabularies
@@ -1599,8 +1597,7 @@ func (h *Health) SpillSegmentsRecovered(segments int) {
 }
 
 // DoorRefused records one connection a contribution door turned away, under the
-// transport that refused it and the reason it refused for (ING-12,
-// m3-contribution AD-9).
+// transport that refused it and the reason it refused for (ING-12).
 //
 // It is a method on this type and not on the per-channel Reporter, which is the
 // one place this file departs from the interface every media stage writes

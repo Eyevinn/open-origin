@@ -16,8 +16,8 @@ import (
 )
 
 // PollInterval is how often an XMLTV file's modification time is checked: the
-// cadence /api/streams judges service information stale at (decision, user,
-// 2026-10-22, #1292). No fsnotify.
+// cadence /api/streams judges service information stale at (#1292). No
+// fsnotify.
 const PollInterval = 30 * time.Second
 
 // Schedule is one channel's planned schedule. It is safe for concurrent use.
@@ -66,7 +66,7 @@ func xmltvOf(source *config.Schedule) *config.XMLTVSchedule {
 }
 
 // ProgrammeID is the identity of the Programme channel's schedule starts at
-// from (decision, user, 2026-10-22): "svt1/2026-10-22T14:00:00Z".
+// from: "svt1/2026-10-22T14:00:00Z".
 func ProgrammeID(channel api.ChannelID, from time.Time) api.ProgrammeID {
 	return api.ProgrammeID(string(channel) + "/" + from.UTC().Format(time.RFC3339))
 }
@@ -151,15 +151,15 @@ func (s *Schedule) Run(ctx context.Context, clock timing.Scheduler) {
 // absent is the stamp of a file that does not exist or cannot be stat'ed.
 var absent = stamp{size: -1}
 
-// poll re-reads the file when it changed since the last good read. A file
-// that is missing, cannot be read or does not parse leaves the last good read in
-// place, and is tried again at the next poll (PRD FR-2). Such a poll logs one
-// WARN line per file stamp, a missing file's included, so a broken file costs one
-// line per rewrite and a missing one a line per absence rather than one per poll
-// (decisions, user, 2026-10-26, #1294, and 2026-10-27, #1422). A good read that
-// gives the channel no programme logs one WARN line of its own, once per stamp
-// since a stamp read good is not read again (#1422). Two poll loops of one
-// schedule, a stopping run's and its restart's, take turns.
+// poll re-reads the file when it changed since the last good read. A file that is
+// missing, cannot be read or does not parse leaves the last good read in place,
+// and is tried again at the next poll. Such a poll logs one WARN line per file
+// stamp, a missing file's included, so a broken file costs one line per rewrite
+// and a missing one a line per absence rather than one per poll (decisions, user,
+// 2026-10-26, #1294, and 2026-10-27, #1422). A good read that gives the channel
+// no programme logs one WARN line of its own, once per stamp since a stamp read
+// good is not read again (#1422). Two poll loops of one schedule, a stopping
+// run's and its restart's, take turns.
 func (s *Schedule) poll(at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -203,7 +203,7 @@ func (s *Schedule) load(file stamp, at time.Time) error {
 }
 
 // hourly is the generated schedule at at: the current UTC hour and the next,
-// the two NowNext reads (decision, user, 2026-10-26, #1403).
+// the two NowNext reads (#1403).
 func hourly(channel api.ChannelID, at time.Time) []api.ProgrammeEntry {
 	first := at.UTC().Truncate(time.Hour)
 	entries := make([]api.ProgrammeEntry, 0, 2)
@@ -254,14 +254,14 @@ func (t *Schedules) For(channel api.ChannelID, source *config.Schedule) *Schedul
 
 // Lookup is For for a reader, which never installs: only the channel's stage
 // does, so a reader asking with a ChannelConfig a reapply has since replaced
-// cannot displace the instance the channel's poll loop reads into (#1402).
-// It is the schedule the table holds for channel, whatever source that was
-// built from, and a new one, for an XMLTV file never read, only for a channel
-// the table holds nothing for. The trade (decision, user, 2026-11-09, #1637):
-// until the channel's stage installs an edited source, a reader sees the
-// schedule the channel's poll loop still reads, the one the Programme producer
-// answers from, rather than one nobody has read, which has no now/next and no
-// observed instant; a move to the hourly default included.
+// cannot displace the instance the channel's poll loop reads into (#1402). It
+// is the schedule the table holds for channel, whatever source that was built
+// from, and a new one, for an XMLTV file never read, only for a channel the
+// table holds nothing for. The trade (#1637): until the channel's stage
+// installs an edited source, a reader sees the schedule the channel's poll
+// loop still reads, the one the Programme producer answers from, rather than
+// one nobody has read, which has no now/next and no observed instant; a move
+// to the hourly default included.
 func (t *Schedules) Lookup(channel api.ChannelID, source *config.Schedule) *Schedule {
 	built := New(channel, source)
 	if t == nil {

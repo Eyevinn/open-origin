@@ -172,14 +172,14 @@ func TestAReorderedSegmentsFragmentsDoNotOverlapInPresentation(t *testing.T) {
 // zero, and the pictures reordered around it carry signed trun v1 offsets.
 //
 // This reverses a decision this test used to record, and it is a decision rather
-// than an edit (user decision 2026-09-24, #304). The packager used to write the
-// first sample's decode time, d·N less the reorder depth, following GPAC's CMAF
-// writer, which on a B-frame capture writes tfdt 126000 with a +7200 leading
-// offset and states the 133200 it presents at in @presentationTimeOffset. Slate
-// is laid PTS == DTS from d·N, so on a B-frame feed every slate↔live seam
-// overlapped by the reorder depth: an SRT restart's fill (#297), a cold start
-// and a regenerated filler position (#304). TIME-3 says tfdt is d·N; moving live
-// onto that rule leaves no lead anywhere for slate to match.
+// than an edit (#304). The packager used to write the first sample's decode
+// time, d·N less the reorder depth, following GPAC's CMAF writer, which on a
+// B-frame capture writes tfdt 126000 with a +7200 leading offset and states the
+// 133200 it presents at in @presentationTimeOffset. Slate is laid PTS == DTS
+// from d·N, so on a B-frame feed every slate↔live seam overlapped by the reorder
+// depth: an SRT restart's fill (#297), a cold start and a regenerated filler
+// position (#304). TIME-3 says tfdt is d·N; moving live onto that rule leaves no
+// lead anywhere for slate to match.
 //
 // What is asserted is the pair, because either number alone is satisfiable by a
 // bug: the tfdt is the grid's d·N, and it is also the earliest presentation time

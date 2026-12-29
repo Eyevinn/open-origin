@@ -14,8 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// FuzzParamSets is ING-12's continuous lane over the mp4ff wrap itself
-// (m3-contribution AD-9).
+// FuzzParamSets is ING-12's continuous lane over the mp4ff wrap itself.
 //
 // It exists because #158 found that this package is where the allocations
 // mp4ff v0.56.0 bounded are actually reached, and that nothing fuzzed it. Every

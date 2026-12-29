@@ -40,12 +40,12 @@ var ErrDrainDeadline = errors.New("output: drain deadline expired with requests 
 // delivery routes arrive.
 //
 // The contribution doors are the node-level ingest listeners listeners.rtmp and
-// listeners.cmafIngest declare (m3-contribution AD-4). They are bound here
-// because the socket and its TLS termination are this package's; what answers on
-// them is internal/ingest's, and the composition root is what connects the two.
-// A node whose document declares none has none, and every rule below then reads
-// exactly as it did when this was a pair. What is *not* the same as the pair is
-// the failure coupling: see Serve.
+// listeners.cmafIngest declare. They are bound here because the socket and its
+// TLS termination are this package's; what answers on them is internal/ingest's,
+// and the composition root is what connects the two. A node whose document
+// declares none has none, and every rule below then reads exactly as it did when
+// this was a pair. What is *not* the same as the pair is the failure coupling:
+// see Serve.
 type Listeners struct {
 	public  *boundServer
 	control *boundServer
@@ -133,9 +133,8 @@ type AcceptLoop func(net.Listener) error
 
 // IngestDoor is one node-level contribution listener: the port a routed
 // contribution connection arrives at, saying which channel and input it is for
-// once it is inside (m3-contribution AD-4). listeners.cmafIngest is the HTTP
-// shape — one handler, the termination for free — and listeners.rtmp is the TCP
-// shape, one accept loop.
+// once it is inside. listeners.cmafIngest is the HTTP shape — one handler, the
+// termination for free — and listeners.rtmp is the TCP shape, one accept loop.
 //
 // Either engine may be nil, and both nil is what this epic ships: a document may
 // declare a door for a transport no constructor has registered for, and such a

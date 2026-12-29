@@ -10,14 +10,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The stage's state invariants, groups A to E (epic #1683, tasks #1676 and #1677):
-// statements about the fields of stage that hold after every unit forward
-// takes, judged by violated. The IDs and their wording are
-// docs/timing/invariants.md's (PR #1673); the production call site, its
-// counter and its WARN are #1678's. Every bound read here is the stage's own:
-// suspectBound, the grid, the lip-sync bound max(20 ms, half a frame).
-// D, conservation, reads no bound: the stage counts each unit it declines
-// (counted) and the caller each unit it forwards.
+// The stage's state invariants, groups A to E (#1683, tasks #1676 and #1677):
+// statements about the fields of stage that hold after every unit forward takes,
+// judged by violated. The IDs and their wording are docs/timing/invariants.md's
+// (PR #1673); the production call site, its counter and its WARN are #1678's.
+// Every bound read here is the stage's own: suspectBound, the grid, the lip-sync
+// bound max(20 ms, half a frame). D, conservation, reads no bound: the stage
+// counts each unit it declines (counted) and the caller each unit it forwards.
 //
 // Several of the nineteen judge the output against the state, or the state
 // against what it was (A2, A4, A5, B1–B4, C2, D1, E1, E2), and the stage keeps
@@ -38,8 +37,8 @@ var invariantIDs = []string{
 // invariantClauses are the clauses violated keys apart from their invariant's
 // ID, each red at HEAD on shapes where the invariant's other clauses still
 // have to be judged: an expected-red class listed under one excuses that
-// clause alone (review r1 of PR #1707). B1's repeated decode time is #1702's;
-// A1's stage holding units with no grid is #1680 F1's.
+// clause alone (#1707). B1's repeated decode time is #1702's; A1's stage
+// holding units with no grid is #1680 F1's.
 var invariantClauses = []string{"A1 no grid", "B1 repeat"}
 
 // watch is what a caller saw of a stage up to one check: the units it emitted
@@ -267,10 +266,9 @@ func (s *stage) violated(w watch) []string {
 		broke("B5", "%d units are parked behind %s's epoch, past its bound %d", len(s.parked), s.reference, bound)
 	}
 
-	// C4: an inherited timeline sets none of the cut rule's or the band's
-	// state (timing/predicates.md §2). Not noise: the residual estimator is
-	// reported and read by no decision (decision 15), on any timeline (user,
-	// 2026-11-09 on #1704).
+	// C4: an inherited timeline sets none of the cut rule's or the band's state
+	// (timing/predicates.md §2). Not noise: the residual estimator is reported
+	// and read by no decision (decision 15), on any timeline (#1704).
 	if s.options.InheritedTimeline {
 		if n := len(s.judging) + len(s.baseline) + len(s.lastIDR) + len(s.bands); n > 0 {
 			broke("C4", "an inherited timeline holds arrival-time state: %d judging, %d baseline, %d lastIDR, %d bands",
@@ -330,7 +328,7 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 	// B1: lastPlaced is the decode time of the track's last placed unit (the
 	// pacer's newest, or the last emitted), unwrapped; placed is a window
 	// of at most suspectBound decode times, which may still hold the closed
-	// Interval's across an anchor break (user, 2026-11-09 on #1702); and two
+	// Interval's across an anchor break (#1702); and two
 	// units a track places one after the other on one anchor and one
 	// Configuration never share a decode time (B1 repeat, #1702). The last is
 	// read off the output: across a break two timelines may meet on one decode
@@ -403,9 +401,9 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 	}
 
 	// B4: a track in flight is placed by the replaced anchor, below the new
-	// boundary (epic #1254 decisions 26 and 33), read on the track's own map:
-	// the channel's, or its map of its own (#2106); below a stepped IDR's
-	// lattice boundary, on its carrier alone (carriedBy, #2149).
+	// boundary (#1254), read on the track's own map: the channel's, or its map
+	// of its own (#2106); below a stepped IDR's lattice boundary, on its carrier
+	// alone (carriedBy, #2149).
 	if s.inFlight[t] && s.abandonedAnchor == (Anchor{}) {
 		broke("B4", "%s is in flight with no replaced anchor", t)
 	}
@@ -430,7 +428,7 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 
 	// B5: the suspect hold is in arrival order and within suspectBound (C4's
 	// margin; #1459). A held unit may decode behind lastPlaced: a backward unit
-	// is held on that fact alone (#269; user, 2026-11-09 on #1702).
+	// is held on that fact alone (#269; #1702).
 	if run, holding := s.suspect[t]; holding && len(run.held) > 0 {
 		for i := 1; i < len(run.held); i++ {
 			if run.held[i].ArrivalTS.Before(run.held[i-1].ArrivalTS) {
@@ -443,7 +441,7 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 		}
 		// B6: a track is in at most one of suspect and judging. In flight is no
 		// hold: it names which anchor places the track's next unit, and carriedBy
-		// judges every unit a hold later releases (user, 2026-11-09 on #1703).
+		// judges every unit a hold later releases (#1703).
 		if _, judging := s.judging[t]; judging {
 			broke("B6", "%s is suspect and judging at once", t)
 		}
@@ -501,11 +499,10 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 
 	// E1: positions do not go back on one track within one Interval, read per
 	// anchor: units on a track's own map (an audio override, which opens no
-	// Interval) are compared with each other and not with the channel
-	// anchor's before it. Its domain is every input but a step back of more
-	// than a frame, which places content behind the units before it (user,
-	// 2026-10-28 on #1256): a unit that stepped back so is not judged
-	// (stepBack).
+	// Interval) are compared with each other and not with the channel anchor's
+	// before it. Its domain is every input but a step back of more than a frame,
+	// which places content behind the units before it (#1256): a unit that
+	// stepped back so is not judged (stepBack).
 	previous, seen = w.last[t]
 	record := w.steps[t]
 	for _, gu := range emitted {
@@ -553,8 +550,8 @@ func (s *stage) holding() (int, string) {
 // order rises by one of the track's frames a unit, so it stepped back by more
 // than a frame from where it was due (the runner's measure of the feed,
 // monotonicApplies, read off the output), and the track's later units, ahead
-// again, are judged (review r2 of PR #1730). The frame is the track's own
-// duration, not the channel's (user, 2026-11-09).
+// again, are judged (#1730). The frame is the track's own duration, not the
+// channel's.
 func stepBack(r decoded, gu GridUnit) decoded {
 	if r.high.Anchor != gu.Anchor || r.high.Unit.TrackID == "" || gu.Unit.DTS > r.high.Unit.DTS {
 		return decoded{high: gu}
@@ -569,8 +566,8 @@ func stepBack(r decoded, gu GridUnit) decoded {
 // reference, while the grid has not yet replayed what it held. forward holds
 // a unit before chooseAnchor reads it, and the count ends the wait first, so
 // a reference IDR held where the count ends came after the wait, by design
-// (#1390): the scan stops one short (review r1 of PR #1707). The end is
-// waitEnd's, the room under MaxHeld the rate measurement needs (#1416).
+// (#1390): the scan stops one short (#1707). The end is waitEnd's, the room
+// under MaxHeld the rate measurement needs (#1416).
 func (s *stage) referenceWaited() int {
 	if !s.estimating() || !s.anchored || s.options.ReferenceVideo == "" || s.anchorIndex < 0 || s.anchorIndex >= len(s.held) {
 		return -1

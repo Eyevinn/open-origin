@@ -120,7 +120,7 @@ type ChannelConfig struct {
 	// SwitchBack is what the redundancy arbiter does once a failed active input
 	// is healthy again: SwitchBackManual or SwitchBackPreferred. The window a
 	// preferred return is believed on is Filler.Hysteresis and not a field of
-	// its own (ING-13, m3-contribution AD-5).
+	// its own (ING-13).
 	SwitchBack string `json:"switchBack"`
 
 	// Schedule is where the channel's planned Programmes come from
@@ -195,10 +195,10 @@ type FillerAppearance struct {
 type Input struct {
 	Address Address `json:"address"`
 
-	// Role is "active" or "standby" (ING-13, m3-contribution AD-5). The schema
-	// defaults it to "active", so every input a document said nothing about is
-	// one — which is why a channel that predates redundancy decodes to exactly
-	// what it decoded to before.
+	// Role is "active" or "standby" (ING-13). The schema defaults it to
+	// "active", so every input a document said nothing about is one — which is
+	// why a channel that predates redundancy decodes to exactly what it decoded
+	// to before.
 	Role string `json:"role"`
 
 	Tracks []Track `json:"tracks"`
@@ -513,7 +513,7 @@ const AnchorArrivalTime = "arrival-time"
 
 // AnchorCMAFIngestTfdt is ADR-0002's deterministic source, and the one this
 // build implements beside the fallback: the anchor is the fragment's own tfdt
-// divided by the segment duration, exactly (ING-14, m3-contribution AD-6).
+// divided by the segment duration, exactly (ING-14).
 //
 // It is reproducible on another node because the position is a division of two
 // integers the encoder chose — its own tfdt, and the segment duration the
@@ -551,8 +551,7 @@ const CarriageOutOfBand = "out-of-band"
 // carriage the sets are in the init, so any change to them is a change to the
 // init and therefore a Configuration (TIME-6); under inband carriage the init
 // does not carry them, so a change that alters no init-defining field alters
-// no byte the player has to re-initialise for (ADR-0004,
-// m3-contribution AD-8).
+// no byte the player has to re-initialise for (ADR-0004).
 //
 // What is *not* enforced here: PKG-1 reserves out-of-band for encrypted
 // content, and this configuration has no content-encryption field to refuse
@@ -687,19 +686,17 @@ func (c ChannelConfig) Hash() string {
 // up the new snapshot. A channel with an hls-pull input has one exception,
 // stated at LiveFields.
 //
-// LiveFields is the whole difference and it is five fields today — window,
-// hlsWindow, presentationDelay, periodPolicy and schedule. A field belongs there only if every consumer
-// resolves it from config.Store per use; window qualifies because all of its
-// consumers do, except on a channel with an hls-pull input (internal/output's
-// channelWindow per request, internal/store's Retention per sweep, the
-// thumbnail stage's floor on each jump; the pulled source's playlist bound,
-// internal/channel's playlistEntries, is built when the pipeline is) and it is
-// the knob Phase 5 exists to make turnable,
-// hlsWindow and presentationDelay because their one consumer each, internal/output's
-// HLS window and DASH delay lookups, does too, periodPolicy because its one consumer, the writer, reads it as each
-// Interval opens, and schedule because the channel's poll loop reads it at each
-// poll and /api/streams per request (internal/schedule's Followed; the
-// user's decision on #1423 that an EPG edit interrupts no media).
+// LiveFields is the whole difference and it is five fields today — window, hlsWindow,
+// presentationDelay, periodPolicy and schedule. A field belongs there only if every consumer
+// resolves it from config.Store per use; window qualifies because all of its consumers do, except
+// on a channel with an hls-pull input (internal/output's channelWindow per request,
+// internal/store's Retention per sweep, the thumbnail stage's floor on each jump; the pulled
+// source's playlist bound, internal/channel's playlistEntries, is built when the pipeline is) and
+// it is the knob Phase 5 exists to make turnable, hlsWindow and presentationDelay because their one
+// consumer each, internal/output's HLS window and DASH delay lookups, does too, periodPolicy
+// because its one consumer, the writer, reads it as each Interval opens, and schedule because the
+// channel's poll loop reads it at each poll and /api/streams per request (internal/schedule's
+// Followed; #1423 that an EPG edit interrupts no media).
 //
 // **The name is not MediaHash**, which is what the structure outline asked for,
 // and the rename is the point rather than a preference. The question this

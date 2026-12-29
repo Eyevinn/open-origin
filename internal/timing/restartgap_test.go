@@ -1065,12 +1065,12 @@ func TestAReturnOntoABreaksMapAfterAnOwnOverrideIsNotMarked(t *testing.T) {
 	t.Logf("%d units on the break's map marked, %d on the override and %d back on the map not", before, own, back)
 }
 
-// TestABreaksBoundaryOwedPastAFollowIsMarked is #1963's other side (review
-// 2157 r1): the video steps 500 ms inside the drift tolerance with the audio
-// unstepped, so after the stall's break the audio's first units follow on its
-// own map and still owe the break's Boundary. The unit that pays it opens the
-// audio's Interval on the break's map, a real seam, so it is marked, and so is
-// every audio unit after it on that map.
+// TestABreaksBoundaryOwedPastAFollowIsMarked is #1963's other side (2157 r1):
+// the video steps 500 ms inside the drift tolerance with the audio unstepped,
+// so after the stall's break the audio's first units follow on its own map and
+// still owe the break's Boundary. The unit that pays it opens the audio's
+// Interval on the break's map, a real seam, so it is marked, and so is every
+// audio unit after it on that map.
 func TestABreaksBoundaryOwedPastAFollowIsMarked(t *testing.T) {
 	t.Parallel()
 	f := timingshapes.ReturnAfterOwnOverride()

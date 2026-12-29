@@ -289,7 +289,7 @@ func TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks(t *testing.T) {
 		t.Errorf("the warning is at %q, want channels.news.segmentDuration", warning.Path)
 	}
 	// The rules the user's decision names, among the ones the loader skips, and
-	// the node's readiness bound, which reads every channel's d (review of #1731).
+	// the node's readiness bound, which reads every channel's d (#1731).
 	for _, field := range []string{"presentationDelay", "hlsWindow", "window", "chunkDuration",
 		"readiness.freshnessBound"} {
 		if !strings.Contains(warning.Msg, field) {

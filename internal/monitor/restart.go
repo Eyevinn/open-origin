@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// Restarter is the console's Restart (user, 2026-11-25, #2397): a press starts
-// serve --takeover with the node's own arguments, which takes this node over as
-// ADR-0017 states; the node exits once the successor answers.
+// Restarter is the console's Restart (#2397): a press starts serve --takeover
+// with the node's own arguments, which takes this node over as ADR-0017 states;
+// the node exits once the successor answers.
 type Restarter interface {
 	// Restart starts the successor and returns once it is started, without
 	// waiting on it. An error wrapping ErrRestartRefused is a node that cannot
@@ -31,7 +31,7 @@ type RestartOutcome struct {
 	Reason string
 }
 
-// The two states node.restart.state takes (user, 2026-11-25).
+// The two states node.restart.state takes.
 const (
 	RestartTakingOver = "taking-over"
 	RestartRefused    = "refused"

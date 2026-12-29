@@ -143,7 +143,7 @@ func TestASheetStatesItsMeasuredRateOverTheSheet(t *testing.T) {
 
 // TestARetainedFloorTakesTheSheetsItHasLetGoOutOfTheRun. A sheet is stored
 // under its last tile's position, so a floor one past sheet 2's last tile
-// (+40) has let sheet 2 go, and the run starts at sheet 3 (review N1).
+// (+40) has let sheet 2 go, and the run starts at sheet 3.
 func TestARetainedFloorTakesTheSheetsItHasLetGoOutOfTheRun(t *testing.T) {
 	in := withThumbnails(renderEpoch.Add(2 * time.Minute))
 	in.RetainedFrom = map[api.TrackID]int64{thumbsTrack: epochPosition + 41}
@@ -159,8 +159,7 @@ func TestARetainedFloorTakesTheSheetsItHasLetGoOutOfTheRun(t *testing.T) {
 
 // TestAPeriodHandedOverOnASheetBoundaryNumbersItsSheetsFromItsStart. A
 // handover at +15, a multiple of 3k, keeps manifest.mpd's flat template, whose
-// first $Number$ is the Period's start over 3k: sheet epochSheet+1, not 0
-// (review N2).
+// first $Number$ is the Period's start over 3k: sheet epochSheet+1, not 0.
 func TestAPeriodHandedOverOnASheetBoundaryNumbersItsSheetsFromItsStart(t *testing.T) {
 	in := thumbnailsHandedOver(renderEpoch.Add(2*time.Minute), 30*time.Second)
 
@@ -178,7 +177,7 @@ func TestAPeriodHandedOverOnASheetBoundaryNumbersItsSheetsFromItsStart(t *testin
 
 // TestARetiredPeriodsSheetsStateTheNominalRate. The measured peak describes
 // the Configuration in force, so the Period before it states the nominal
-// figure, as bandwidthOf does for a media track (review N3).
+// figure, as bandwidthOf does for a media track.
 func TestARetiredPeriodsSheetsStateTheNominalRate(t *testing.T) {
 	in := thumbnailsHandedOver(renderEpoch.Add(2*time.Minute), 20*time.Second)
 	in.MeasuredPeak = map[api.TrackID]int{thumbsTrack: 120_000}

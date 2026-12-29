@@ -90,9 +90,9 @@ func TestARejectedChannelIsListedAsStopped(t *testing.T) {
 }
 
 // TestARejectedChannelIsNotListedWhileItsLeftoverRuns is OUT-13's 2026-12-10
-// note (the user's decision on #2663), read off GET /channels: a reapply that
-// rejects ch-a while its stop overruns leaves the old pipeline running under
-// the id, and the channel is absent from the list, as from /api/streams
+// note (#2663), read off GET /channels: a reapply that rejects ch-a while its
+// stop overruns leaves the old pipeline running under the id, and the channel
+// is absent from the list, as from /api/streams
 // (internal/monitor/axes_test.go's P2), until that pipeline ends; then it is
 // listed, STOPPED, as any rejected channel is. The list is newOrigin's, over a
 // real hub, so what it reads is hub.Snapshot's filter and not a stub's copy of

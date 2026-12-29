@@ -24,18 +24,17 @@ import (
 
 // TestTheObservationBoundIsDerivedFromTheStartGraceAndTheTracksRates pins
 // maxObservationUnits at four settings of its source (#2677 row 5): the declared
-// tracks' unit rates summed, one 50 fps video and one audio track at 48 kHz over
-// 256 samples, 237.5 a second, over the start grace and one segment more,
-// (5 + 1)·d, and on a channel with an hls-pull input over its window W too (the user,
-// 2026-12-12). A pushed channel's bound does not read its window: 237.5 × 12 =
-// 2850 at d = 2 s and 237.5 × 36 = 8550 at d = 6 s, each with a window set. A
-// pulled one's is 237.5 × (12 + 60) = 17100 at d = 2 s, W = 60 s, and
-// 237.5 × (36 + 120) = 37050 at d = 6 s, W = 120 s. All four are written out
-// rather than read from the derivation, which a moved rule would agree with.
-// The tracks are declared as stages.go declares them, with no timescale, so the
-// audio track's rate is the one an undescribed track takes. Every unit arrives
-// at one instant and none states parameter sets, so neither the grace nor a
-// description decides: only the count can.
+// tracks' unit rates summed, one 50 fps video and one audio track at 48 kHz over 256
+// samples, 237.5 a second, over the start grace and one segment more, (5 + 1)·d, and
+// on a channel with an hls-pull input over its window W too. A pushed channel's bound
+// does not read its window: 237.5 × 12 = 2850 at d = 2 s and 237.5 × 36 = 8550 at d =
+// 6 s, each with a window set. A pulled one's is 237.5 × (12 + 60) = 17100 at d = 2
+// s, W = 60 s, and 237.5 × (36 + 120) = 37050 at d = 6 s, W = 120 s. All four are
+// written out rather than read from the derivation, which a moved rule would agree
+// with. The tracks are declared as stages.go declares them, with no timescale, so the
+// audio track's rate is the one an undescribed track takes. Every unit arrives at one
+// instant and none states parameter sets, so neither the grace nor a description
+// decides: only the count can.
 func TestTheObservationBoundIsDerivedFromTheStartGraceAndTheTracksRates(t *testing.T) {
 	t.Parallel()
 	for _, step := range []struct {
@@ -103,9 +102,9 @@ func TestTheObservationBoundIsDerivedFromTheStartGraceAndTheTracksRates(t *testi
 // declared rates (2850 at 50 fps, 2550 at 25 fps, both refused with the window
 // term removed); the 84- and 90-segment rows are past 4096 too. The last row is
 // review r2's: on the arrival-time anchor the hls-pull input has a pushed
-// standby beside it, which every-input-pulled would leave to the push bound.
-// The channel must start and write the catch-up, not refuse it (the user,
-// 2026-12-12: the bound of a channel with an hls-pull input covers its window).
+// standby beside it, which every-input-pulled would leave to the push bound. The
+// channel must start and write the catch-up, not refuse it (the bound of a
+// channel with an hls-pull input covers its window).
 func TestAResumedPulledChannelWithSeparateAudioStartsOnItsCatchUp(t *testing.T) {
 	t.Parallel()
 	for _, row := range catchUpRows {

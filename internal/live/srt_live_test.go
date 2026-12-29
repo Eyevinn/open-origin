@@ -19,8 +19,7 @@ import (
 // transport is structurally the same as UDP: srtReader is a third
 // datagramReader behind #155's producer seam and the payload reaches the demux
 // session UDP already feeds, so "the same bytes arrive" is true by construction
-// (m3-contribution AD-2) and the lanes only have to show that bytes arrive at
-// all.
+// and the lanes only have to show that bytes arrive at all.
 //
 // What is genuinely new is the loss signal. lossDetector.observe treats
 // SourceLost as authoritative — a closed socket is a fact, not an inference —
@@ -346,9 +345,9 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 // The claim is structural before it is measured: srtReader is a third
 // datagramReader behind #155's producer seam, b.tsSession wraps it in the demux
 // session UDP already feeds, and there is one demuxer, one grid and one set of
-// parsers (m3-contribution AD-2). So the only thing that can differ between two
-// datagram transports is which bytes arrive — and on the same capture, the same
-// bytes do. This lane is the confirmation, not the argument.
+// parsers. So the only thing that can differ between two datagram transports is
+// which bytes arrive — and on the same capture, the same bytes do. This lane is
+// the confirmation, not the argument.
 //
 // It is one node with two channels and **one feeder**, because the one thing
 // that is not deterministic across two runs is the anchor: every source in this

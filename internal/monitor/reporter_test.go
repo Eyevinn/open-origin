@@ -238,8 +238,8 @@ func TestAMissingTrackIsNamedRatherThanImplied(t *testing.T) {
 // anchor this build accepted was arrival time. It is 0 now, and present at 0:
 // that channel's position is the encoder's own tfdt over d, so a 1 on it would
 // be a channel that declared the deterministic anchor and is not running on it —
-// which is the only reading of this series that is a fault
-// (m3-contribution AD-6, docs/runbook.md section 6).
+// which is the only reading of this series that is a fault (docs/runbook.md
+// section 6).
 func TestArrivalTimeAnchoringIsFlaggedAsNonDeterministic(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)

@@ -409,10 +409,10 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 				refusedDecodes, reason)
 		}
 	}
-	// No elapsed bound on these ten thousand calls: the deadline is on the
-	// decoder's clock, which is scripted here, so how long real compute took on
-	// this machine is not this test's verdict (user decision, 2026-11-09, #1433).
-	// That the deadline fires is TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited.
+	// No elapsed bound on these ten thousand calls: the deadline is on the decoder's
+	// clock, which is scripted here, so how long real compute took on this machine is not
+	// this test's verdict (#1433). That the deadline fires is
+	// TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited.
 	if reached == 0 {
 		t.Errorf("no refusal in %d decodes reached a decoder; the corpus never gets past the budget",
 			refusedDecodes)

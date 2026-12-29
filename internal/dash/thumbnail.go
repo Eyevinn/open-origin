@@ -13,8 +13,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A thumbnail track (ADR-0010, epic #477) is rendered as DASH-IF's tiled
-// thumbnails: an image AdaptationSet whose one Representation is a sheet of
+// A thumbnail track (ADR-0010, #477) is rendered as DASH-IF's tiled thumbnails:
+// an image AdaptationSet whose one Representation is a sheet of
 // preview.SheetTiles tiles side by side, one tile every k grid positions
 // (timing.ThumbnailCadence), so one sheet stands for 3k positions. Sheet s
 // covers positions s·3k to s·3k+3k−1 of the absolute grid, its last tile is
@@ -60,8 +60,8 @@ func renderThumbnailSet(
 	in api.ManifestInput, span periodSpan, address sheetAddressing,
 ) (*mpd.AdaptationSetType, error) {
 	if !in.Window.To.IsZero() {
-		// A programme's document carries no thumbnails (epic #1500's Skipped),
-		// as its HLS ladder names no image stream (#1501).
+		// A programme's document carries no thumbnails (#1500 Skipped), as its HLS
+		// ladder names no image stream (#1501).
 		return nil, nil
 	}
 	var ref *api.InitRef

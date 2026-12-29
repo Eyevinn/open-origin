@@ -32,8 +32,7 @@ import (
 const datagramSize = 7 * 188
 
 // handoffPath is a hand-off socket under a short /tmp directory: t.TempDir()
-// under a long $TMPDIR and test name passes what sun_path holds (user,
-// 2026-11-22).
+// under a long $TMPDIR and test name passes what sun_path holds.
 func handoffPath(t *testing.T) string {
 	t.Helper()
 	return filepath.Join(testsupport.ShortTempDir(t), "handoff.sock")
@@ -61,7 +60,7 @@ func serveOffer(t *testing.T, path string, offer func() Offer) {
 		t.Fatal(err)
 	}
 	if mode := info.Mode().Perm(); mode != 0o600 {
-		t.Errorf("the hand-off socket is mode %o, want 0600 (user, 2026-11-18)", mode)
+		t.Errorf("the hand-off socket is mode %o, want 0600", mode)
 	}
 }
 
@@ -198,11 +197,10 @@ func waitFor(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid is #2264's step 4 (task 002, restored by the user on
-// 2026-11-24): the running node seals only once the taker cut a position on
-// every track as it did, and a position cut differently ends the takeover
-// before the seal, the taker told. The taker's first position per track began
-// before the forwarding did, so it is never compared.
+// TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid is #2264's step 4 (task 002,
+// restored): the running node seals only once the taker cut a position on every track as it did,
+// and a position cut differently ends the takeover before the seal, the taker told. The taker's
+// first position per track began before the forwarding did, so it is never compared.
 func TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid(t *testing.T) {
 	track := api.TrackRef{Channel: "one", ConfigID: 1, Track: "video"}
 	other := api.TrackRef{Channel: "one", ConfigID: 1, Track: "audio"}
@@ -414,11 +412,10 @@ func boundSocket(t *testing.T) (key string, conn *net.UDPConn) {
 	return key, conn
 }
 
-// TestAStallAfterTheAnswerEndsWithTheReadsStopped is decision (3) of #2314
-// (the user, 2026-11-24): a taker that stopped reading after it answered is
-// not waited for. End stops this node's reads, then closes the connection
-// rather than send 'E', and the taker reads that end after the seal as its cue
-// to read its sockets.
+// TestAStallAfterTheAnswerEndsWithTheReadsStopped is decision (3) of #2314: a
+// taker that stopped reading after it answered is not waited for. End stops
+// this node's reads, then closes the connection rather than send 'E', and the
+// taker reads that end after the seal as its cue to read its sockets.
 func TestAStallAfterTheAnswerEndsWithTheReadsStopped(t *testing.T) {
 	key, _ := boundSocket(t)
 	h, taking := pausedTakeover(t, onlySocket(key))
@@ -466,12 +463,12 @@ func TestAStallAfterTheAnswerEndsWithTheReadsStopped(t *testing.T) {
 	}
 }
 
-// TestEndSizesTheDatagramsItDiscards is #2689's decision (the user,
-// 2026-12-10): End sizes what a stall after the seal kept and the taker was
-// not sent, counting only the datagrams whose frames the connection did not
-// take whole, since a short write delivers its head. The taker frees a little
-// of the connection, so End's write is short, and every datagram forwarded is
-// either read whole by the taker or counted.
+// TestEndSizesTheDatagramsItDiscards is #2689's decision: End sizes what a
+// stall after the seal kept and the taker was not sent, counting only the
+// datagrams whose frames the connection did not take whole, since a short
+// write delivers its head. The taker frees a little of the connection, so
+// End's write is short, and every datagram forwarded is either read whole by
+// the taker or counted.
 func TestEndSizesTheDatagramsItDiscards(t *testing.T) {
 	key, _ := boundSocket(t)
 	h, taking := pausedTakeover(t, onlySocket(key))
@@ -557,13 +554,13 @@ func TestEndCountsAFrameItsShortWriteEndsOnAsSent(t *testing.T) {
 	}
 }
 
-// TestATakeoverOfAnotherProtocolVersionIsRefusedBeforeTheSeal is #2348 (the
-// user, 2026-11-24) on the running node's half: the header carries its
-// version, and a taker that answers another, or none (one from before
-// versions, whose first frame is a cut), has the same-cut gate decided against
-// the takeover, with an error naming both versions, so the node refuses it
-// before the seal and runs on. With no track to gate, the gate waits for the
-// version rather than passing at once.
+// TestATakeoverOfAnotherProtocolVersionIsRefusedBeforeTheSeal is #2348 on the
+// running node's half: the header carries its version, and a taker that
+// answers another, or none (one from before versions, whose first frame is a
+// cut), has the same-cut gate decided against the takeover, with an error
+// naming both versions, so the node refuses it before the seal and runs on.
+// With no track to gate, the gate waits for the version rather than passing at
+// once.
 func TestATakeoverOfAnotherProtocolVersionIsRefusedBeforeTheSeal(t *testing.T) {
 	cut := mustFrame(t, frameCut, Cut{Track: api.TrackRef{Channel: "one", Track: "video"}, Seg: 1})
 	for _, tc := range []struct {

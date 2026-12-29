@@ -100,9 +100,9 @@ func TestRunPollsOnItsClockUntilItsContextEnds(t *testing.T) {
 	if observed, _ := s.Observed(clock.Now()); !observed.Equal(utc("2026-10-22T14:00:10Z")) {
 		t.Errorf("the first poll's read is observed at %v, want Run's start", observed)
 	}
-	// Run asked for its ticker before its first poll, so no advance is lost.
-	// The file is not looked at again before PollInterval has passed (decision,
-	// user, 2026-10-22): a second short of it, the rewrite is still unread.
+	// Run asked for its ticker before its first poll, so no advance is lost. The
+	// file is not looked at again before PollInterval has passed: a second short
+	// of it, the rewrite is still unread.
 	writeXMLTV(t, path, utc("2026-10-22T13:01:00Z"), scheduleB)
 	early := clock.Advance(PollInterval - time.Second)
 	if !clock.SettleTicks(testsupport.WaitCap(t)) {

@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// The lanes of #2446 (coverage gap 13 of epic #2390): three origin shapes the
+// The lanes of #2446 (coverage gap 13 of #2390): three origin shapes the
 // feed-trial fixes were proved on only against Go httptest origins, here on
 // the poster's HLS origin (-master-redirect, -pdt-every, -segment-fragments).
 

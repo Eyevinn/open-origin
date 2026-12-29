@@ -59,7 +59,7 @@ func TestTheFuzzTargetsSeedEveryMp4ffChangelogShape(t *testing.T) {
 		})
 		for _, seed := range target.seeds {
 			if !seeded[seed] {
-				t.Errorf("%s no longer seeds %s, one of the mp4ff v0.56.0 changelog shapes (m3-codecs-hdr FR-10);\n"+
+				t.Errorf("%s no longer seeds %s, one of the mp4ff v0.56.0 changelog shapes;\n"+
 					"  put the f.Add back, or move the shape in this list in the same commit", target.name, seed)
 			}
 		}

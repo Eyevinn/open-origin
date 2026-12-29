@@ -634,10 +634,10 @@ func NominalAudioBandwidth(channels int) int {
 }
 
 // ThumbnailCadence is k, the grid positions one thumbnail tile stands for:
-// max(1, round(10 s / d)) (epic #477 O2, decided 2026-09-30). 2 s gives 5,
-// 3.2 s gives 3 and 6 s gives 2. A tile is a position's first picture (PKG-6),
-// so the cadence is a whole number of positions, and rounding keeps it about
-// 10 s on every legal grid.
+// max(1, round(10 s / d)) (#477 O2, decided 2026-09-30). 2 s gives 5, 3.2 s
+// gives 3 and 6 s gives 2. A tile is a position's first picture (PKG-6), so
+// the cadence is a whole number of positions, and rounding keeps it about 10 s
+// on every legal grid.
 func ThumbnailCadence(grid api.GridConfig) int64 {
 	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
 		return 1
@@ -647,7 +647,7 @@ func ThumbnailCadence(grid api.GridConfig) int64 {
 }
 
 // SheetTiles is how many tiles one thumbnail sheet holds, left to right (3x1,
-// epic #477 PRD F1, decided 2026-09-30). internal/preview composes by it.
+// #477 PRD F1, decided 2026-09-30). internal/preview composes by it.
 const SheetTiles = 3
 
 // SheetSpan is 3k, the grid positions one thumbnail sheet stands for: SheetTiles

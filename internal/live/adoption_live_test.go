@@ -19,7 +19,7 @@ import (
 )
 
 // The format-adoption lanes: what a re-emitted parameter set costs a running
-// channel, measured under each carriage on one recipe (m3-contribution AD-8).
+// channel, measured under each carriage on one recipe.
 //
 // The feed is the only part of this that needed inventing, and test/tsfeed's
 // README records why: a mid-stream bitrate change cannot be produced by one
@@ -1131,10 +1131,10 @@ func (m *adoptionMonitor) stop() adoptionEvidence {
 // Out of the init bytes and not out of the configuration: what matters is what a
 // player is handed, and the init is what both documents point at. avc1 carries
 // its parameter sets in the avcC of the sample entry; avc3 requires none there
-// and the sets ride in every sync sample instead (ADR-0004, m3-contribution
-// AD-8). The wrong entry with the right records is a stream Safari will play and
-// a stream an inband decoder will not, and vice versa, so it is asserted as an
-// exclusive choice rather than as a presence.
+// and the sets ride in every sync sample instead (ADR-0004). The wrong entry
+// with the right records is a stream Safari will play and a stream an inband
+// decoder will not, and vice versa, so it is asserted as an exclusive choice
+// rather than as a presence.
 //
 // It reads the init of the Configuration the documents describe at the end of
 // the run. On a lane that retires the first one, that Configuration's init is

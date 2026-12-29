@@ -103,9 +103,9 @@ func TestTheScheduleRouteAnswersThePlannedEntriesOverlappingTheSpan(t *testing.T
 			[]string{"ch-b 11:00 0–60", "ch-b 12:00 60–120", "ch-b 13:00 120–180"}},
 		// A file never read good is no planned schedule.
 		{"a file never read", scheduleTarget(2, 0, h(12)), []string{}},
-		// Every entry the feed plans in the span, a nested one beside the one
-		// it sits in (decision, user, 2026-11-02, #1559); of two with one
-		// start, the first in the file is kept (#1422).
+		// Every entry the feed plans in the span, a nested one beside the one it
+		// sits in (#1559); of two with one start, the first in the file is kept
+		// (#1422).
 		{"a nested entry, from before both", scheduleTarget(3, h(-0.5), h(11.5)), []string{"Film 0–120", "Inner 30–40"}},
 		{"a nested entry, from inside it", scheduleTarget(3, h(35.0/60), h(2)), []string{"Film 0–120", "Inner 30–40"}},
 		{"a nested entry, from past it", scheduleTarget(3, h(0.75), h(2)), []string{"Film 0–120"}},

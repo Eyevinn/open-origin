@@ -408,7 +408,7 @@ func TestYieldNamesThePositionsTheTakerServesFromTheVolume(t *testing.T) {
 	}
 	for seg, want := range map[int64]bool{
 		0: true, 1: true, 4: true, 6: true, 7: true, // (c) held by the volume, never in the ring
-		2: false, // alike: the ring's copy is the volume's (#2490's review B2)
+		2: false, // alike: the ring's copy is the volume's (#2490)
 		3: true,  // given up
 		5: false, // (a) the volume lacks it: the taker serves its own
 		8: false, // (b) growing at Yield: the ring keeps the taker's cut (F4)
@@ -649,8 +649,8 @@ func TestAHeldTiersIdleChannelKeepsItsPacksAndTheyLeaveOneWindowAfterTheRelease(
 // criterion 1, the self-review's M1: a taker's start-up sweep runs on a held
 // tier, after the running node's seal and before the answer, and its config
 // lacks channel A. The takeover is taken back: the taker drops and the running
-// node releases and runs on, over every pack and record it had (user,
-// 2026-12-10: book only until release).
+// node releases and runs on, over every pack and record it had (book only
+// until release).
 func TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack(t *testing.T) {
 	dir := t.TempDir()
 	terms := newSharedTerms()
@@ -764,7 +764,7 @@ func TestAHeldTakersBookedRemovalsHappenAtItsRelease(t *testing.T) {
 		t.Error("after the release the removed channel's directory is still on the volume")
 	}
 	assertRecovered(t, taker, footerless, segments, order)
-	// Its own channel's, ch-a's, not the last one the walk entered (#2697 review B1).
+	// Its own channel's, ch-a's, not the last one the walk entered (#2697).
 	if !taker.Unfinished(refFor(trackV0, 1)) {
 		t.Error("after the release Unfinished(ch-a/1/v0) = false: the recovered pack is kept under another channel")
 	}

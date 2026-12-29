@@ -19,7 +19,7 @@ import (
 
 // The format-adoption lane for the Enhanced RTMP extended video path: what an
 // **out-of-band announcement and nothing else** costs a running channel
-// (m3-contribution AD-8, MEDIA-2, #187, #167, #164 criterion 6).
+// (MEDIA-2, #187, #167, #164 criterion 6).
 //
 // It is the third adoption lane and it reads the same documents through the
 // same sampler and the same assertions as the two over a transport stream. What

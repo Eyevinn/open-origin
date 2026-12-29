@@ -1483,12 +1483,12 @@ func TestSpliceLaysALostHeadsSlateFromMediaReanchoredInsideItsPosition(t *testin
 // TestSpliceEndsALostHeadsSlateWhereTheNextPositionsMediaStarts: a lost head's
 // slate, closed by push on the next position's first unit, ends where that
 // unit starts when it starts within a frame past d·(N+1), not at d·(N+1) with
-// a hole before it (user, 2026-11-10 on #1799). On #1799's shape, the oracle's
-// in-contract ladder whose v720 starts every position 7,085 ticks past d·N,
-// the late slate's whole frames reach it. On the 100,000 draw's two shapes,
-// a slate opened at d·N and a late one whose run ends 4,504 ticks short, the
-// last frame stretches to it. Closed by the deadline, with no next unit in
-// hand, the slate ends at d·(N+1) and the hole stays, as the decision says.
+// a hole before it (#1799). On #1799's shape, the oracle's in-contract ladder
+// whose v720 starts every position 7,085 ticks past d·N, the late slate's
+// whole frames reach it. On the 100,000 draw's two shapes, a slate opened at
+// d·N and a late one whose run ends 4,504 ticks short, the last frame
+// stretches to it. Closed by the deadline, with no next unit in hand, the
+// slate ends at d·(N+1) and the hole stays, as the decision says.
 func TestSpliceEndsALostHeadsSlateWhereTheNextPositionsMediaStarts(t *testing.T) {
 	ladder := func(phase time.Duration, legs []timingshapes.Leg, at int, step int64, order ...api.TrackID) timingshapes.Feed {
 		return timingshapes.Feed{

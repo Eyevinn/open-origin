@@ -95,12 +95,12 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 		return nil, "", fmt.Errorf("hls: %s has no segment to list yet: %w", ref.Track, api.ErrNothingListed)
 	}
 
-	// A live window's runs are on the grid in force (listable's one-grid
-	// rule), so every figure below is stated on in.Grid. A programme keeps
-	// every grid its [From, To) spans (decision, user 2026-11-02, #1501), so
-	// each run's boundaries are stated on its own grid and the target is the
-	// largest d listed. If d rises while a programme airs, the target rises
-	// with it once: the user's accepted deviation from RFC 8216 §6.2.1.
+	// A live window's runs are on the grid in force (listable's one-grid rule),
+	// so every figure below is stated on in.Grid. A programme keeps every grid
+	// its [From, To) spans (#1501), so each run's boundaries are stated on its
+	// own grid and the target is the largest d listed. If d rises while a
+	// programme airs, the target rises with it once: the user's accepted
+	// deviation from RFC 8216 §6.2.1.
 	gridOf := func(run mediaRun) api.GridConfig {
 		if programme {
 			return run.span.Grid
@@ -142,8 +142,8 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// where its successor's begin (see configuration.go). It has to be set before
 	// the first append: the library numbers appended segments from it. A
 	// programme across a d change is the one exception: its numbering counts on
-	// through the handover (decision, user 2026-11-02, #1501), so past it a
-	// media sequence number is not the grid position, alike on every rendition.
+	// through the handover (#1501), so past it a media sequence number is not the
+	// grid position, alike on every rendition.
 	playlist.SeqNo = uint64(seq)
 
 	// TARGETDURATION comes from d rather than from the segments in this window, and
@@ -291,7 +291,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// and no other tag, so it is never retyped VOD (decision, user 2026-11-02,
 	// #1501). RebaseToZero changes nothing here: a playlist carries no
 	// presentation offset, and EXT-X-PROGRAM-DATE-TIME stays as the one
-	// wall-clock link the viewer has (decision, user 2026-10-30, #1501).
+	// wall-clock link the viewer has (#1501).
 	if !in.Window.To.IsZero() {
 		playlist.MediaType = m3u8.EVENT
 		if closed(in, runs, chain, ref.Track) {
@@ -306,22 +306,21 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	return []byte(playlist.String()), contentType, nil
 }
 
-// closed reports whether runs are a whole programme: the window's To is at or
-// before the view instant, and the run listed last reaches the last position
-// below To, packaged or ruled missing. Until it does the document stays the
-// open start-over playlist, because a playlist carrying ENDLIST is not
-// reloaded and one closed in the packaging lag after To would stay a segment short for the
-// player that got it (lead decision 2026-11-02, #1501). The newest run is the
-// only one PackagedThrough trims, and one it trimmed to nothing is not listed,
-// so a run listed last that stops short of To, whichever Configuration it is,
-// is that same "not yet".
+// closed reports whether runs are a whole programme: the window's To is at or before the
+// view instant, and the run listed last reaches the last position below To, packaged or
+// ruled missing. Until it does the document stays the open start-over playlist, because a
+// playlist carrying ENDLIST is not reloaded and one closed in the packaging lag after To
+// would stay a segment short for the player that got it (#1501). The newest run is the
+// only one PackagedThrough trims, and one it trimmed to nothing is not listed, so a run
+// listed last that stops short of To, whichever Configuration it is, is that same "not
+// yet".
 //
 // A retired run listed last is listed to its bound, with no watermark of its
 // own, so it counts as packaged only once the in-force watermark (track's) is
 // at or past the in-force handover: a retired writer stops at the handover, so
-// the new grid's first position packaged is the first fact that the old run
-// is finished (lead decision 2026-11-02 on #1502, review-1520-r3 B2). An
-// unclaimed watermark keeps PackagedThrough's meaning: nobody is claiming.
+// the new grid's first position packaged is the first fact that the old run is
+// finished (#1502, review-1520-r3 B2). An unclaimed watermark keeps
+// PackagedThrough's meaning: nobody is claiming.
 func closed(in api.ManifestInput, runs []mediaRun, chain []timing.ConfigSpan, track api.TrackID) bool {
 	if in.Window.To.IsZero() || in.Window.To.After(viewInstant(in)) {
 		return false

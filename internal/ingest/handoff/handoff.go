@@ -15,15 +15,15 @@ import (
 
 // The hand-off (ADR-0017, #2263): a running node passes its listening sockets and
 // each channel's anchor to the process taking it over, over a Unix socket at
-// <segdir>/.state/handoff.sock (user, 2026-11-21), the sockets as descriptors
-// (SCM_RIGHTS). A passed descriptor is the same socket, so nothing is bound
-// twice and no flow is split between two sockets on one port: a datagram queued
-// in it is read once, by whichever process reads next. Which one reads when is
-// the takeover sequence's (rule e, #2264), not this file's.
+// <segdir>/.state/handoff.sock, the sockets as descriptors (SCM_RIGHTS). A passed
+// descriptor is the same socket, so nothing is bound twice and no flow is split
+// between two sockets on one port: a datagram queued in it is read once, by
+// whichever process reads next. Which one reads when is the takeover sequence's
+// (rule e, #2264), not this file's.
 //
 // SRT is not passed: gosrt binds its own socket and takes no descriptor, so the
-// old process closes its SRT door when it seals and the new one binds it after
-// (user, 2026-11-22). Its encoders reconnect.
+// old process closes its SRT door when it seals and the new one binds it after.
+// Its encoders reconnect.
 
 // Offer is what a node passes: its listening sockets by key, and each
 // channel's anchor.
@@ -38,9 +38,9 @@ type Offer struct {
 // (#2343's 'S' body), so it differs as any other version does.
 const Version = 1
 
-// ErrVersion is a takeover refused before the seal because the running
-// node and the taker speak different hand-off protocol versions (#2348, the
-// user 2026-11-24): the running node runs on and the taker exits.
+// ErrVersion is a takeover refused before the seal because the running node
+// and the taker speak different hand-off protocol versions (#2348): the
+// running node runs on and the taker exits.
 var ErrVersion = errors.New("the running node and the taker speak different hand-off protocol versions")
 
 // versionDiffers is ErrVersion naming both versions, the running node's
@@ -71,12 +71,11 @@ type header struct {
 
 // sizeBuffer asks for sockbuf.UDP per forwarded socket as the hand-off
 // connection's send buffer on the running node's end, send, and its receive
-// buffer on the taker's (#2314, the user 2026-11-24), and returns the ask and
-// what the kernel reports it took, as a udp socket's buffer is read back. A
-// datagram socket's own buffer holds sockbuf.UDP while its reader waits, so
-// the connection holds as long a wait of the taker for each; a kernel that caps
-// it takes the largest size it allows (sockbuf.SizeReceive). Nothing forwarded
-// asks for nothing.
+// buffer on the taker's (#2314), and returns the ask and what the kernel
+// reports it took, as a udp socket's buffer is read back. A datagram socket's
+// own buffer holds sockbuf.UDP while its reader waits, so the connection holds
+// as long a wait of the taker for each; a kernel that caps it takes the largest
+// size it allows (sockbuf.SizeReceive). Nothing forwarded asks for nothing.
 func sizeBuffer(conn *net.UnixConn, send bool, forwarded int) (asked, granted int) {
 	if forwarded == 0 {
 		return 0, 0

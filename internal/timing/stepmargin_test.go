@@ -19,8 +19,7 @@ import (
 // This is the shape test/tsfeed.py --ppm produces and the only shape that
 // reproduces a clock skew at all: drift is measured against arrival (stage.go's
 // drift), so a fast source clock is the same timestamps delivered sooner in
-// wall time and never a rewritten PTS (the build's choice, epic #1254 decision
-// 10).
+// wall time and never a rewritten PTS (the build's choice, #1254).
 //
 // PTS runs reorderDelay frames ahead of DTS so that nothing here can be
 // measured on a presentation clock by accident.

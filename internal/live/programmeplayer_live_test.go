@@ -13,21 +13,21 @@ import (
 	"time"
 )
 
-// The viewer-page epic's player lane (#1505, PRD SC-1, SC-2): hls.js and dash.js
-// each play a programme from its start to its end through the programme's own
-// documents (/channels/{channel}/programmes/{from}/…), a recorded one and the
-// airing one, and stop with `ended` within half a segment of its length and with
-// no media past it (#1532). The live channel is the other TestPlayers* lanes',
-// unchanged (criterion 3).
+// The viewer-page epic's player lane (#1505, SC-2): hls.js and dash.js each play
+// a programme from its start to its end through the programme's own documents
+// (/channels/{channel}/programmes/{from}/…), a recorded one and the airing one,
+// and stop with `ended` within half a segment of its length and with no media
+// past it (#1532). The live channel is the other TestPlayers* lanes', unchanged
+// (criterion 3).
 //
 // The channel's schedule is a run of short programmes, so within one lane a
 // programme ends and the next airs. The driver picks each attempt's programme
 // off the origin's programme list (test/player/assertions.mjs, pickProgramme)
 // and loads the page with programme=<from>.
 
-// programmeLength is the fixture's programme length (decision, user,
-// 2026-10-30, #1505): 4 × segmentDuration, the shortest span that holds a whole
-// GOP chain and keeps the lane under a minute per player.
+// programmeLength is the fixture's programme length (#1505): 4 ×
+// segmentDuration, the shortest span that holds a whole GOP chain and keeps the
+// lane under a minute per player.
 const programmeLength = 4 * matrixSegment
 
 // programmeLaneWindow is the scenario's window, which the ladder template's 20 s
@@ -243,17 +243,16 @@ func TestPlayersStartOverAProgrammeBehindTheLiveEdge(t *testing.T) {
 }
 
 // TestPlayersPlayAProgrammeOffTheGrid is #1577's lane: every programme starts
-// and ends half a segment past the grid, so its documents start at the
-// position holding From and end on the position holding To, trimmed at To
-// (decisions, user, 2026-11-02). hls.js and dash.js each play a recorded one
-// and start over the airing one to its end, dash.js on both MPDs, and fire
-// `ended` within half a segment of what the documents state, To less the start
-// of From's position (pickProgramme), with no media past it and none stopping a
-// quarter segment short of it, three times each. The last is what sees #1577:
-// ending at the grid position before To is half a segment short here, which
-// the half-segment bound on currentTime admits (evaluateProgrammeEnded).
-// Its window is programmeLaneWindow plus the offset, which that length adds to
-// evaluateProgrammeEnded's timeout.
+// and ends half a segment past the grid, so its documents start at the position
+// holding From and end on the position holding To, trimmed at To. hls.js and
+// dash.js each play a recorded one and start over the airing one to its end,
+// dash.js on both MPDs, and fire `ended` within half a segment of what the
+// documents state, To less the start of From's position (pickProgramme), with
+// no media past it and none stopping a quarter segment short of it, three times
+// each. The last is what sees #1577: ending at the grid position before To is
+// half a segment short here, which the half-segment bound on currentTime admits
+// (evaluateProgrammeEnded). Its window is programmeLaneWindow plus the offset,
+// which that length adds to evaluateProgrammeEnded's timeout.
 func TestPlayersPlayAProgrammeOffTheGrid(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)

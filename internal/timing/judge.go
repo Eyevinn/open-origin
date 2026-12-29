@@ -30,12 +30,12 @@ type segmentOnSource struct {
 
 // cellOf is a unit's position: the floor of its grid time, except that a video
 // IDR within half a frame below a boundary opens that boundary's position (the
-// cut rule, epic #1254 decision 10). Its timestamps are not rewritten: the
-// packager moves the position's presentation by the IDR's offset, so its first
-// picture lands at d·N (normOf). Placed by the floor, it opened the position
-// before on a keyframe one tick early and left its own to open on a non-sync
-// frame, which the packager dropped whole (loseHead, #1103). Never on an
-// inherited timeline, whose positions are the encoder's (ING-14).
+// cut rule, #1254). Its timestamps are not rewritten: the packager moves the
+// position's presentation by the IDR's offset, so its first picture lands at
+// d·N (normOf). Placed by the floor, it opened the position before on a
+// keyframe one tick early and left its own to open on a non-sync frame, which
+// the packager dropped whole (loseHead, #1103). Never on an inherited
+// timeline, whose positions are the encoder's (ING-14).
 func (s *stage) cellOf(unit api.MediaUnit, trackGrid TrackGrid, anchor Anchor) int64 {
 	t := anchor.GridTime(s.grid, s.placedBy(unit), trackGrid.Timescale)
 	segment := trackGrid.Segment(t)
@@ -180,12 +180,12 @@ func (s *stage) lateAgain(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // jump either way. An anchor replaced while the IDR was held leaves it nothing
 // to judge against, so it is placed. So is a unit that does not continue the
 // last one judged (continues, within stepTolerance): another run's first unit
-// is no evidence about the IDR, which is placed as jitter, and the unit goes
-// on to anomalous, which re-anchors its step on its own IDR (#1624, T-Q1).
-// One exemption, the FLV repeat: on the FLV door a unit on the last judged
-// unit's own decode time is the same run, flvmux clamped onto it (#1786), so it
-// stays evidence (user, 2026-11-10). A unit that carries parameter sets is no
-// repeat (flvRepeat, #1817): it opens its own Interval, as on any other door.
+// is no evidence about the IDR, which is placed as jitter, and the unit goes on
+// to anomalous, which re-anchors its step on its own IDR (#1624, T-Q1). One
+// exemption, the FLV repeat: on the FLV door a unit on the last judged unit's
+// own decode time is the same run, flvmux clamped onto it (#1786), so it stays
+// evidence. A unit that carries parameter sets is no repeat (flvRepeat, #1817):
+// it opens its own Interval, as on any other door.
 //
 // kept says unit was taken into the judgement; otherwise the IDR and the
 // frames held with it are out, and unit goes on as any other.
@@ -204,11 +204,11 @@ func (s *stage) judge(
 		if n := len(held.after); n > 0 {
 			last = held.after[n-1]
 		}
-		// The FLV repeat: continues admits no zero step, and on the FLV door a
-		// unit on its track's last decode time is lawful (#1786), so a P-frame
-		// clamped onto the held IDR's stamp continues its run (user, 2026-11-10).
-		// A keyframe that carries parameter sets is no repeat, as placement and
-		// B1 say (#1817): it opens its own Interval, as on any other door.
+		// The FLV repeat: continues admits no zero step, and on the FLV door a unit
+		// on its track's last decode time is lawful (#1786), so a P-frame clamped
+		// onto the held IDR's stamp continues its run. A keyframe that carries
+		// parameter sets is no repeat, as placement and B1 say (#1817): it opens its
+		// own Interval, as on any other door.
 		repeat := s.flvDoor() && s.flvRepeat(unit, last.DTS)
 		jump = knownIDR && knownBase && magnitude(fromIDR) < magnitude(fromBase) &&
 			(repeat || continues(last.DTS, unit.DTS, s.stepTolerance()))

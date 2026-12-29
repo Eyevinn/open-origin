@@ -311,9 +311,8 @@ type serviceBlock struct {
 //
 // ObservedAt is the schedule's last good read: for an XMLTV file, when a rewrite
 // of it was last read and parsed; for the hourly default, which reads nothing,
-// the snapshot's own instant. Stale says the read is older than twice the
-// file's refresh (decision, user, 2026-10-22, #1294); the hourly default is
-// never stale.
+// the snapshot's own instant. Stale says the read is older than twice the file's
+// refresh (#1294); the hourly default is never stale.
 type programmeBlock struct {
 	Now  *programmeEntry `json:"now,omitempty"`
 	Next *programmeEntry `json:"next,omitempty"`
@@ -418,10 +417,10 @@ func (h *controlHandler) snapshot() streamsResponse {
 
 // reason is the channel's reason token, and for a channel held out for its first
 // read while a failure of that read is held, the token and the failure's
-// sentence after it, through sanitise like the other free text here (#1639).
-// The hub's State.Reason stays the token: only this body carries the sentence.
+// sentence after it, through sanitise like the other free text here (#1639). The
+// hub's State.Reason stays the token: only this body carries the sentence.
 // Either shows the channel's hls-pull masters as their hosts alone, as the
-// endpoint does (the user's D-2538-1 on #2538); the logs keep the path.
+// endpoint does (the user's #2538 on #2538); the logs keep the path.
 func (h *controlHandler) reason(state hub.State, channel config.ChannelConfig) string {
 	var masters []string
 	for _, input := range channel.Inputs {
@@ -607,7 +606,7 @@ func renderProgramme(
 		Now:        renderEntry(now),
 		Next:       renderEntry(next),
 		ObservedAt: observed.UTC().Format(time.RFC3339),
-		// Stale past twice the file's refresh; the hourly default is never stale (decision, user, 2026-10-22, #1294).
+		// Stale past twice the file's refresh; the hourly default is never stale (#1294).
 		Stale: source != nil && at.Sub(observed) > 2*source.XMLTV.Refresh.Duration(),
 	}
 }

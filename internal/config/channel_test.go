@@ -549,8 +549,7 @@ func TestTheConfigHashCoversEveryScheduleLeaf(t *testing.T) {
 // TestAScheduleEditIsAnUpdateAndNotARestart is #1423's criterion 1, unit half:
 // adding a schedule, moving any of its leaves, and removing it each move Hash,
 // so reconcile sees the edit and hands the channel the new configuration, and
-// none moves RestartHash, so the channel is not restarted for it (decision,
-// user, 2026-10-27).
+// none moves RestartHash, so the channel is not restarted for it.
 func TestAScheduleEditIsAnUpdateAndNotARestart(t *testing.T) {
 	moved := distinctSchedule()
 	moved.XMLTV.File = "/var/lib/open-origin/epg/svt2.xml"

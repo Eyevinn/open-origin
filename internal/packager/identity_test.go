@@ -385,7 +385,7 @@ func TestAReturnOntoABreaksMapAfterAnOwnOverrideIsHeldToTheEXTINF(t *testing.T) 
 	}
 }
 
-// Laws 3 and 7 of the timing oracle (epic #1254, task #1256), over what the
+// Laws 3 and 7 of the timing oracle (#1254, task #1256), over what the
 // packager writes for the oracle's shapes: internal/timing's oracle_test.go
 // holds the stage's laws, and these drive timing.Stage into a packager because
 // loseHead is the packager's and the packager imports internal/timing. Each
@@ -530,12 +530,11 @@ func lawNoOrphanedFrame(t *testing.T, f timingshapes.Feed, w *recordingWriter) [
 // being the cadence or a longer boundary-straddling step, up to two. A track's
 // chain restarts where an Interval opens: at a position holding a Boundary unit
 // or opening on another anchor than the one before it. A track the stage
-// refused units of is held to it like any other (user, 2026-10-28 on #1256).
-// A lost head's spliced slate is held exactly, across an Interval too: it ends
-// at the next position's tfdt whenever that tfdt lies within a frame past
-// d·(N+1), the next unit being in hand when push closes the slate (user,
-// 2026-11-10 on #1799).
-// Every chain break is a violation of its own.
+// refused units of is held to it like any other (#1256). A lost head's spliced
+// slate is held exactly, across an Interval too: it ends at the next position's
+// tfdt whenever that tfdt lies within a frame past d·(N+1), the next unit being
+// in hand when push closes the slate (#1799). Every chain break is a violation
+// of its own.
 func lawTFDTChain(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w *recordingWriter) []string {
 	t.Helper()
 	var out []string
@@ -623,9 +622,8 @@ func lawTFDTChain(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w
 
 // identityShapes is every shape laws 3 and 7 range over: the named shapes, the
 // budget's fuzzed shapes drawn across every family, and, under the make
-// switch, the bound, on every input, inside the input contract or not (user,
-// 2026-10-29 on #1256), and the draw the expected-red list records them
-// under.
+// switch, the bound, on every input, inside the input contract or not (#1256),
+// and the draw the expected-red list records them under.
 func identityShapes(t *testing.T) (iter.Seq[timingshapes.Feed], int) {
 	shapes, seed, err := timingshapes.Budget()
 	if err != nil {

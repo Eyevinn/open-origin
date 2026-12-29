@@ -9,11 +9,11 @@ import (
 )
 
 // TestALoneUnkeptRowIsNotAnOpenSpanToTheResumingRun is #2664 at the resume
-// (#2702 review B1). An unkept span is written closed, as two rows, so a lone
-// row is a refused second append, closed at its own extent. A run resuming the
-// same Configuration over that log reads it so: it adopts no hole from the
-// row's From to its handover, and the playlist marks no stored position after
-// the row's own as EXT-X-GAP.
+// (#2702). An unkept span is written closed, as two rows, so a lone row is a
+// refused second append, closed at its own extent. A run resuming the same
+// Configuration over that log reads it so: it adopts no hole from the row's
+// From to its handover, and the playlist marks no stored position after the
+// row's own as EXT-X-GAP.
 func TestALoneUnkeptRowIsNotAnOpenSpanToTheResumingRun(t *testing.T) {
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
 	units := readFixture(t)

@@ -25,10 +25,10 @@
 // packages need this verdict. internal/channel reaches it per track, to decide
 // when the generator stands in for an input (GEN-7). internal/ingest reaches it
 // per input, to decide when a redundant group's active leg has gone and the
-// standby should carry the channel (m3-contribution AD-5, ING-13). But
-// internal/channel imports internal/ingest directly (internal/channel/stages.go
-// builds the composite source), so internal/ingest may never import
-// internal/channel, and the rule cannot live where it started.
+// standby should carry the channel (ING-13). But internal/channel imports
+// internal/ingest directly (internal/channel/stages.go builds the composite
+// source), so internal/ingest may never import internal/channel, and the rule
+// cannot live where it started.
 //
 // internal/timing is the only existing leaf both of them already share, and it
 // is a package about grids, anchors and intervals — a gap detector in it would

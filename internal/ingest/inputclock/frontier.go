@@ -44,18 +44,17 @@ import (
 // With no track counting, the clock is the wall clock: every other transport's,
 // and this channel's before its first load.
 //
-// A resumed channel catches up before it goes live (#2520, D-2520-2): the stage
-// build sets where (Resume), each track's first join of a session starts there
+// A resumed channel catches up before it goes live (#2520): the stage build
+// sets where (Resume), each track's first join of a session starts there
 // (CatchUp) and reports every segment it fetched once its units have left the
-// session (Fetched). While any track
-// catches up the clock is the lowest track's newest fetched end, extrapolated
-// one d per d as a listing is and never above that track's listing, and the
-// cap's floor and the stale-listing drop yield (D-2520-7), so a backlog the
-// origin still lists falls due as it is fetched, not as it was listed. Once
-// every listed track's fetched edge has reached its listed edge, or a track's
-// fetched end stands more than the window behind its listed edge (D-2520-8, an
-// origin that outruns the fetch), the catch-up is over for this Frontier's life
-// and the rules above apply again.
+// session (Fetched). While any track catches up the clock is the lowest track's
+// newest fetched end, extrapolated one d per d as a listing is and never above
+// that track's listing, and the cap's floor and the stale-listing drop yield
+// (#2520), so a backlog the origin still lists falls due as it is fetched, not
+// as it was listed. Once every listed track's fetched edge has reached its
+// listed edge, or a track's fetched end stands more than the window behind its
+// listed edge (#2520, an origin that outruns the fetch), the catch-up is over
+// for this Frontier's life and the rules above apply again.
 //
 // One Frontier per channel, built by internal/channel for this anchor alone;
 // every other channel has none, and a nil Frontier reads the wall clock. An
@@ -76,8 +75,8 @@ type Frontier struct {
 	// The catch-up (#2520): from is the volume's newest position + 1, set by
 	// Resume; caught is each catching-up track's newest fetched end; over says
 	// it ended and does not start again. The end waits for every configured
-	// track, but none longer than loss after the caught ones reached their
-	// edge (waiting, D-2520-14).
+	// track, but none longer than loss after the caught ones reached their edge
+	// (waiting, #2520).
 	from          int64
 	resumes, over bool
 	caught        map[api.TrackID]listing
@@ -172,12 +171,11 @@ func (f *Frontier) read(t time.Time) (at, floor time.Time, ok bool) {
 		if f.window <= 0 || held <= f.window {
 			return at, time.Time{}, true
 		}
-		// The hold behind the listings passed the window (D-2520-8): an origin
-		// that outruns the fetch. Measured against the listing, not the wall
-		// clock, since a start the window bound (D-2520-6) is already the window
-		// behind the listed edge at the rejoin. The catch-up is over and the cap
-		// applies again; what has left the origin's playlist by then the
-		// follower skips as left.
+		// The hold behind the listings passed the window (#2520): an origin that
+		// outruns the fetch. Measured against the listing, not the wall clock, since
+		// a start the window bound (#2520) is already the window behind the listed
+		// edge at the rejoin. The catch-up is over and the cap applies again; what
+		// has left the origin's playlist by then the follower skips as left.
 		f.end(catchUpOutrun)
 		at, ok = time.Time{}, false
 	}
@@ -214,11 +212,11 @@ func (f *Frontier) counts(track api.TrackID, t time.Time) bool {
 }
 
 // Resume sets where a resumed channel's catch-up starts: from, the lowest
-// track's newest position on the volume plus one (#2520), the configured
-// tracks its end waits for, and loss, the channel's lossTimeout, the longest it
-// waits for one that has not joined (D-2520-14); log, nil for none, is told of
-// its end (#2665). The stage build sets it, before any follower joins. A nil
-// Frontier records nothing.
+// track's newest position on the volume plus one (#2520), the configured tracks
+// its end waits for, and loss, the channel's lossTimeout, the longest it waits
+// for one that has not joined (#2520); log, nil for none, is told of its end
+// (#2665). The stage build sets it, before any follower joins. A nil Frontier
+// records nothing.
 func (f *Frontier) Resume(from int64, tracks []api.TrackID, loss time.Duration, log *slog.Logger) {
 	if f == nil {
 		return
@@ -309,7 +307,7 @@ func (f *Frontier) Fetched(track api.TrackID, end, at time.Time) {
 
 // settle ends the catch-up at at once every listed track's fetched edge has
 // reached its listed edge and every configured track joined, or lossTimeout
-// passed waiting for one that did not (D-2520-14): per channel, since the views
+// passed waiting for one that did not (#2520): per channel, since the views
 // read the lowest track. Called with mu held.
 func (f *Frontier) settle(at time.Time) {
 	if len(f.caught) == 0 {
@@ -327,9 +325,9 @@ func (f *Frontier) settle(at time.Time) {
 
 // catchUpStart is where a resumed channel's catch-up starts (#2520): the latest
 // of the volume's newest position + 1 (from, at d each), the origin's oldest
-// listed segment plus 2·d (D-2520-5) and the origin's edge at the rejoin less the
-// window (D-2520-6; none for a channel with no window). What the volume lacks
-// below it stays a closed missing span.
+// listed segment plus 2·d (#2520) and the origin's edge at the rejoin less the
+// window (#2520; none for a channel with no window). What the volume lacks below
+// it stays a closed missing span.
 func catchUpStart(from int64, segment, window time.Duration, oldest, edge time.Time) time.Time {
 	start := time.Unix(0, 0).UTC().Add(time.Duration(from) * segment)
 	if margin := oldest.Add(2 * segment); margin.After(start) {
@@ -456,17 +454,16 @@ func (v *FrontierView) At(t time.Time) time.Time {
 // is the stamp a track's arrival takes for the silence clauses. Stamped on At,
 // the minimum over every track, a track's arrival sat as far behind as a
 // sibling still held the clock back, and once the sibling let go its silence
-// read that much longer at once (#1342, review r3). AtFor is never below At,
-// so a stamp can sit above the shared reading a verdict is taken at; that only
-// delays the verdict, by at most the hold. The one exception is the loss
-// detector's edge: Detector.Saw advances it to the stamp, so its timeout
-// clause can run up to a sibling's hold early for a track still on the held
-// clock. Down also needs presence's starvation, judged on the shared reading
-// and, on this anchor, by the track's own clauses alone, never its position
-// against its siblings' (decided by the user, 2026-12-03, #2515), so that
-// comes earlier only where LossTimeout is above the starvation threshold (not
-// the 2·d default), and never ahead of the wall clock or more
-// than the cap ahead of the shared reading.
+// read that much longer at once (#1342). AtFor is never below At, so a stamp
+// can sit above the shared reading a verdict is taken at; that only delays the
+// verdict, by at most the hold. The one exception is the loss detector's edge:
+// Detector.Saw advances it to the stamp, so its timeout clause can run up to a
+// sibling's hold early for a track still on the held clock. Down also needs
+// presence's starvation, judged on the shared reading and, on this anchor, by
+// the track's own clauses alone, never its position against its siblings'
+// (#2515), so that comes earlier only where LossTimeout is above the
+// starvation threshold (not the 2·d default), and never ahead of the wall
+// clock or more than the cap ahead of the shared reading.
 func (v *FrontierView) AtFor(track api.TrackID, t time.Time) time.Time {
 	if v == nil {
 		return t

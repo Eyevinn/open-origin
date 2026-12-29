@@ -14,9 +14,8 @@ import (
 // A programme is a window with both bounds set (ARC-4's trim-to-programme). Its
 // media playlist is an EVENT playlist listing from From, the start-over one,
 // and closes by appending EXT-X-ENDLIST once To has passed and its last
-// position below To is accounted for: RFC 8216 §6.2.1 lets a server add
-// ENDLIST between reloads and no other tag, so it is never retyped VOD
-// (decision, user 2026-11-02, #1501).
+// position below To is accounted for: RFC 8216 §6.2.1 lets a server add ENDLIST
+// between reloads and no other tag, so it is never retyped VOD (#1501).
 
 // TestAClosedProgrammeIsAnEventPlaylistWithEndlist: three positions, every one
 // of [From, To), an EVENT playlist closed by EXT-X-ENDLIST and never retyped
@@ -38,19 +37,19 @@ func TestAClosedProgrammeIsAnEventPlaylistWithEndlist(t *testing.T) {
 		t.Errorf("an ended programme lists %d positions, want every one of [From, To), %d:\n%s", got, want, body)
 	}
 
-	// RebaseToZero is no operation on HLS (decision, user 2026-10-30).
+	// RebaseToZero is no operation on HLS.
 	in.Window.RebaseToZero = true
 	if rebased := mustRender(t, in); rebased != body {
 		t.Errorf("RebaseToZero changed the HLS playlist:\n%s\n---\n%s", body, rebased)
 	}
 }
 
-// TestAProgrammeOffTheGridEndsOnThePositionHoldingTo (decision, user,
-// 2026-11-02, #1577): with To off the grid the position holding it is the
-// programme's last, listed for what it presents, To less its start; with From
-// off the grid too, the playlist starts at the position holding From. So it
-// lists To less the start of From's position, the length both DASH documents
-// state, and closes only once that last position is complete and packaged.
+// TestAProgrammeOffTheGridEndsOnThePositionHoldingTo (#1577): with To off the
+// grid the position holding it is the programme's last, listed for what it
+// presents, To less its start; with From off the grid too, the playlist
+// starts at the position holding From. So it lists To less the start of
+// From's position, the length both DASH documents state, and closes only once
+// that last position is complete and packaged.
 func TestAProgrammeOffTheGridEndsOnThePositionHoldingTo(t *testing.T) {
 	at := func(through int64, view time.Time) api.ManifestInput {
 		in := endedProgramme(through)
@@ -103,7 +102,7 @@ func TestAProgrammeStillAiringIsALivePlaylistFromItsStart(t *testing.T) {
 // TestAnEndedProgrammeClosesOnlyOnceItsLastPositionIsAccountedFor: a playlist
 // carrying EXT-X-ENDLIST is not reloaded, so one closed in the packaging lag
 // after To would stay a segment short. It stays open until the last position
-// below To is packaged or ruled missing (lead decision 2026-11-02).
+// below To is packaged or ruled missing.
 func TestAnEndedProgrammeClosesOnlyOnceItsLastPositionIsAccountedFor(t *testing.T) {
 	last := firstSegment + 2
 
@@ -149,10 +148,10 @@ func TestAProgrammeAcrossAReconfigurationClosesOnTheConfigurationThatEndsIt(t *t
 }
 
 // TestAProgrammeEndingOnARetiredConfigurationClosesOnceTheHandoverIsPackaged
-// (lead decision 2026-11-02 on #1502, which binds HLS; review-1520-r3 B2): the
-// retired run is listed to its bound with no watermark of its own, so it
-// counts as packaged only once the in-force watermark is at or past the
-// in-force handover. A watermark nobody claims keeps its "not claiming" meaning.
+// (#1502, which binds HLS; review-1520-r3 B2): the retired run is listed to its
+// bound with no watermark of its own, so it counts as packaged only once the
+// in-force watermark is at or past the in-force handover. A watermark nobody
+// claims keeps its "not claiming" meaning.
 func TestAProgrammeEndingOnARetiredConfigurationClosesOnceTheHandoverIsPackaged(t *testing.T) {
 	in := reconfiguredTrack(hlsHandoverAt.Add(time.Second))
 	in.Window = api.Window{From: hlsHandoverAt.Add(-8 * time.Second), To: hlsHandoverAt}
@@ -171,8 +170,7 @@ func TestAProgrammeEndingOnARetiredConfigurationClosesOnceTheHandoverIsPackaged(
 // TestAFinishedProgrammeOutlivesALaterSegmentDurationChange: the #533 one-grid
 // rule is judged over the Configurations that overlap [From, To) alone, so a
 // programme wholly under cfg-1 (d = 2 s) is still listed after cfg-2 takes
-// over on another d, numbered, targeted and counted on cfg-1's grid (decision,
-// user 2026-11-02, #1501).
+// over on another d, numbered, targeted and counted on cfg-1's grid (#1501).
 func TestAFinishedProgrammeOutlivesALaterSegmentDurationChange(t *testing.T) {
 	for _, d2 := range []time.Duration{4 * time.Second, time.Second} {
 		t.Run(d2.String(), func(t *testing.T) {
@@ -202,13 +200,12 @@ func TestAFinishedProgrammeOutlivesALaterSegmentDurationChange(t *testing.T) {
 	}
 }
 
-// TestAProgrammeAcrossASegmentDurationChangeKeepsBothGrids (decision, user
-// 2026-11-02, #1501): an EVENT playlist never drops its head, so #533's
-// one-grid rule is the live window's alone. A programme over a d change lists
-// cfg-1's positions and then cfg-2's, with EXT-X-DISCONTINUITY at the handover
-// and the media sequence counting on through it, a target duration of the
-// largest d listed, and the handover dated, since the two grids need not meet
-// at one instant.
+// TestAProgrammeAcrossASegmentDurationChangeKeepsBothGrids (#1501): an EVENT
+// playlist never drops its head, so #533's one-grid rule is the live window's
+// alone. A programme over a d change lists cfg-1's positions and then cfg-2's,
+// with EXT-X-DISCONTINUITY at the handover and the media sequence counting on
+// through it, a target duration of the largest d listed, and the handover
+// dated, since the two grids need not meet at one instant.
 func TestAProgrammeAcrossASegmentDurationChangeKeepsBothGrids(t *testing.T) {
 	for _, d2 := range []time.Duration{6 * time.Second, time.Second} {
 		t.Run(d2.String(), func(t *testing.T) {
@@ -343,7 +340,7 @@ func TestAProgrammesLadderIsDescribedOnItsOwnGrid(t *testing.T) {
 }
 
 // TestAProgrammesLadderNamesNoIFrameOrImageStream: the image playlist never
-// closes, and both are skipped for a programme view (epic #1500).
+// closes, and both are skipped for a programme view (#1500).
 func TestAProgrammesLadderNamesNoIFrameOrImageStream(t *testing.T) {
 	in := withThumbnails(viewInstant10s)
 	live := mustRender(t, in)

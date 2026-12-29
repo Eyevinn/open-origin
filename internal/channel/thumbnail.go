@@ -16,12 +16,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The thumbnail stage is PKG-12's image track (ADR-0010, epic #477): on a
-// channel that declares thumbnails: true, the first sample of every k-th grid
-// position of the tile track (timing.ThumbnailCadence) is decoded to a tile,
-// three tiles make a sheet (preview.SheetTiles), and each sheet is written once
-// under its last tile's position (timing.SheetPosition), which is also what
-// moves the image track's watermark (O7).
+// The thumbnail stage is PKG-12's image track (ADR-0010, #477): on a channel
+// that declares thumbnails: true, the first sample of every k-th grid position
+// of the tile track (timing.ThumbnailCadence) is decoded to a tile, three tiles
+// make a sheet (preview.SheetTiles), and each sheet is written once under its
+// last tile's position (timing.SheetPosition), which is also what moves the
+// image track's watermark (O7).
 //
 // The tile track is the one /preview.jpg is taken from (previewTrack, O8), and
 // the decode is the node's one preview.Decoder, so a channel's tile and its

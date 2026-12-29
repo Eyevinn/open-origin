@@ -17,14 +17,14 @@ import (
 
 // TestTheSweepLeavesTheHandoffSocketAlone is #2263's sweep half: the socket a
 // running node answers a takeover on, or a stopped one left, sits beside the
-// timeline's database (user, 2026-11-21), and a start keeps it without counting
-// it foreign. Under a short /tmp directory, which sun_path holds.
+// timeline's database, and a start keeps it without counting it foreign. Under
+// a short /tmp directory, which sun_path holds.
 func TestTheSweepLeavesTheHandoffSocketAlone(t *testing.T) {
 	dir := testsupport.ShortTempDir(t)
 	seedCommittedPack(t, dir, "ladder", "1", "v720", 0, 2)
 	path := HandoffSocket(dir)
 	if path != filepath.Join(dir, ".state", "handoff.sock") {
-		t.Errorf("HandoffSocket = %s, want <segdir>/.state/handoff.sock (user, 2026-11-21)", path)
+		t.Errorf("HandoffSocket = %s, want <segdir>/.state/handoff.sock", path)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), spillDirMode); err != nil {
 		t.Fatal(err)

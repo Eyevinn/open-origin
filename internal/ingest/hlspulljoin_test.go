@@ -114,9 +114,9 @@ func (o *svtOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // positions between the audio's earliest segment and the video's, and the time
 // from the session's opening to the audio's first segment. A segment fetched
 // past its deadline, or a late or repeated WARN, fails the test: its units are
-// dropped (#2428 review r4, B4). A silence past zero then fails the audio's
-// playlist for that long after its first segment, and the session is followed
-// until two segments after it ends; the log is returned.
+// dropped (#2428). A silence past zero then fails the audio's playlist for
+// that long after its first segment, and the session is followed until two
+// segments after it ends; the log is returned.
 func svtJoin(t *testing.T, server string, origin *svtOrigin, silence time.Duration) (int64, time.Duration, string) {
 	t.Helper()
 	origin.mu.Lock()
@@ -241,7 +241,7 @@ func TestAudioAndVideoStartAtTheSamePositionOnEveryDial(t *testing.T) {
 	// An audio that waited, then whose playlist failed for 30 s, past the video's
 	// first position leaving the playlist: it joins at the earliest segment still
 	// deliverable, fetching none past its deadline (svtJoin), not at the oldest
-	// listed (review r4 on #2428, B4).
+	// listed (#2428).
 	clock.Advance(svtD + 100*time.Millisecond)
 	origin.audioFrom, origin.audioUntil = clock.Now().Add(time.Millisecond), clock.Now().Add(30*time.Second)
 	gap, wait, _ := svtJoin(t, server.URL, origin, 0)
@@ -441,13 +441,13 @@ func (s slowSegments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// TestAnAudiosFirstJoinSkipsASegmentItsFetchCannotReachInTime is D-2536-1
-// (#2536): withVideo keeps a segment only if its deadline is more than the
-// session's video's first fetch away, so an audio whose earliest segment from
-// the video's first position is due sooner than that skips it for the next,
-// rather than fetching it late, dropping its units and saying so. Every segment
-// fetch takes 40 ms on the scripted clock; the audio loads its playlist 20 ms
-// before that segment's deadline.
+// TestAnAudiosFirstJoinSkipsASegmentItsFetchCannotReachInTime is #2536 (#2536):
+// withVideo keeps a segment only if its deadline is more than the session's
+// video's first fetch away, so an audio whose earliest segment from the video's
+// first position is due sooner than that skips it for the next, rather than
+// fetching it late, dropping its units and saying so. Every segment fetch takes
+// 40 ms on the scripted clock; the audio loads its playlist 20 ms before that
+// segment's deadline.
 func TestAnAudiosFirstJoinSkipsASegmentItsFetchCannotReachInTime(t *testing.T) {
 	const took = 40 * time.Millisecond
 	clock := timing.NewScriptedClock(time.Unix(0, time.Now().UnixNano()/int64(svtD)*int64(svtD)).Add(svtD / 2))

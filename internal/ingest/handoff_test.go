@@ -188,12 +188,11 @@ func waitFor(t *testing.T, ch <-chan struct{}, what string) {
 }
 
 // TestOneProcessReadsEachSocketThroughATakeover is #2264's criterion 1 at the
-// read, under rule b (the user, 2026-11-24): the running node goes on reading
-// after it passed its sockets and forwards every datagram it reads; the taker
-// reads only those, in order, until the running node stopped reading (End),
-// and the socket after them. So one process reads the socket at a time, and
-// every datagram is the taker's once, none lost between the two and none read
-// twice.
+// read, under rule b: the running node goes on reading after it passed its
+// sockets and forwards every datagram it reads; the taker reads only those,
+// in order, until the running node stopped reading (End), and the socket
+// after them. So one process reads the socket at a time, and every datagram
+// is the taker's once, none lost between the two and none read twice.
 func TestOneProcessReadsEachSocketThroughATakeover(t *testing.T) {
 	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	key := address.String()
@@ -365,13 +364,13 @@ func TestARefusedTakerNeverReadsItsSocket(t *testing.T) {
 	}
 }
 
-// TestATakerThatStopsReadingHasTheTakeoverTakenBack is #2314's criterion (the
-// user, 2026-11-24): with the taker's reads stopped, the running node's udp
-// reader reads on, forwarding what it can and never waiting; the first frame
-// the hand-off connection cannot take at once ends the forwarding and decides
-// the gate against the takeover, and the taker, reading the connection's end
-// before a seal, never reads its socket. Both ends asked for sockbuf.UDP per
-// forwarded socket (decision 2).
+// TestATakerThatStopsReadingHasTheTakeoverTakenBack is #2314's criterion:
+// with the taker's reads stopped, the running node's udp reader reads on,
+// forwarding what it can and never waiting; the first frame the hand-off
+// connection cannot take at once ends the forwarding and decides the gate
+// against the takeover, and the taker, reading the connection's end before a
+// seal, never reads its socket. Both ends asked for sockbuf.UDP per forwarded
+// socket (decision 2).
 func TestATakerThatStopsReadingHasTheTakeoverTakenBack(t *testing.T) {
 	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	key := address.String()
@@ -502,7 +501,7 @@ func pauseLogged(h *handoff.Handoff) *safeBuffer {
 }
 
 // TestAStallBetweenTheSealAndTheAnswerPausesTheReadsUntilTheTakerAnswers is
-// #2314's decision for a stall between 'S' and 'A' (the user, 2026-11-24): the
+// #2314's decision for a stall between 'S' and 'A': the
 // running node stops reading and keeps the connection open, so what arrives
 // waits in the socket's own buffer; once the taker answers and reads, End
 // sends what the node read and could not send ahead of its 'E', and the taker
@@ -579,8 +578,8 @@ func TestAStallBetweenTheSealAndTheAnswerPausesTheReadsUntilTheTakerAnswers(t *t
 }
 
 // TestATakerGoneBetweenTheSealAndTheAnswerResumesTheReads is the other end of
-// that pause (the user, 2026-11-24): a taker that goes instead of answering
-// leaves the running node reading again, from what waited in its socket.
+// that pause: a taker that goes instead of answering leaves the running node
+// reading again, from what waited in its socket.
 func TestATakerGoneBetweenTheSealAndTheAnswerResumesTheReads(t *testing.T) {
 	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	key := address.String()
@@ -628,8 +627,8 @@ func TestATakerGoneBetweenTheSealAndTheAnswerResumesTheReads(t *testing.T) {
 	}
 }
 
-// TestATakerResumedAfterTheTakeBackReadsNoSocket is #2347 (R2-1 of the #2343
-// review): a taker wedged past the drain timeout after the seal has a full
+// TestATakerResumedAfterTheTakeBackReadsNoSocket is #2347 (R2-1 of the
+// #2343): a taker wedged past the drain timeout after the seal has a full
 // connection, so the running node's refusal is kept and never sent, and its
 // take-back closes the connection. The resumed taker reads 'S' and the end;
 // that is no hand-over, since the running node may have taken its terms back,

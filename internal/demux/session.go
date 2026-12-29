@@ -54,8 +54,8 @@ const syncByte = 0x47
 // — so a tear is stamped on the media that resumes rather than arriving after
 // something upstream has declared the input down and built this session again.
 //
-// So it is written as that derivation (user, 2026-12-10, #2677): twice
-// patInterval, 1 s. It is exported for that refusal.
+// So it is written as that derivation (#2677): twice patInterval, 1 s. It is
+// exported for that refusal.
 const MaxArrivalSilence = 2 * patInterval
 
 // patInterval is TR 101 290's PAT_error bound: a PAT no more than 500 ms apart.

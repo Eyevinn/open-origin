@@ -44,7 +44,7 @@ func (f Feed) Outside() string {
 	// A rendition that starts the packager's grace (timing.DeadlineGraceSegments,
 	// two segments) or more behind the instant its first unit maps to, or more
 	// than DriftTolerance ahead of it until #1794, the snap of the reference's
-	// anchor included, is refused rather than placed (#1459, user 2026-11-10).
+	// anchor included, is refused rather than placed (#1459).
 	if f.Lag != nil {
 		ref := f.Lag(f.Reference(), 0)
 		snap := Epoch.Add(f.Phase+ref).Sub(time.Unix(0, 0)) % f.Segment
@@ -56,18 +56,18 @@ func (f Feed) Outside() string {
 		}
 	}
 	// Audio ahead of its video is placed on the channel's first map up to one
-	// segment plus DriftTolerance, the anchor's margin (#1465, user 2026-11-12).
+	// segment plus DriftTolerance, the anchor's margin (#1465).
 	if lead := f.audioLead(); f.Audio && (lead > f.Segment+f.Policy().DriftTolerance || -lead > f.Policy().DriftTolerance) {
-		return "audio arriving more than a segment and a half ahead of its video, or more than half a segment behind it (#1109, accepted on #1263; user 2026-10-28, #1465)"
+		return "audio arriving more than a segment and a half ahead of its video, or more than half a segment behind it (#1109, accepted on #1263; #1465)"
 	}
 	return ""
 }
 
 // audioLead is audio's lead on its video at media 0 as the feed sends it:
 // AudioLead and each track's Lag, read as the sibling predicate reads them
-// (#1770, user 2026-11-11), less its snap: the snap is common to both tracks,
-// so it cancels in audio against its video. Under Reorder the video presents
-// its Reorder frames past its arrival, so the audio leads by that much less.
+// (#1770), less its snap: the snap is common to both tracks, so it cancels in
+// audio against its video. Under Reorder the video presents its Reorder
+// frames past its arrival, so the audio leads by that much less.
 func (f Feed) audioLead() time.Duration {
 	lead := f.AudioLead - time.Duration(int64(f.Reorder)*int64(time.Second)*f.Rate.Den/f.Rate.Num)
 	if f.Lag != nil {
@@ -80,8 +80,8 @@ func (f Feed) audioLead() time.Duration {
 // guide's alignment row states it: more than half a frame of the reference
 // early, or one of the rendition's own frames or more late, a frame being, on
 // a millisecond clock, the frame as the clock stamps it (33 ms at 29.97 fps;
-// user, 2026-10-29 on #1476). A rendition that steps apart from the reference
-// is outside only where the step takes its keyframes out of it.
+// #1476). A rendition that steps apart from the reference is outside only
+// where the step takes its keyframes out of it.
 func (f Feed) OutOfBand(units []Unit) bool {
 	for track, offsets := range f.KeyframeOffsets(units) {
 		for _, rel := range offsets {
@@ -125,7 +125,7 @@ func (f Feed) KeyframeOffsets(units []Unit) map[api.TrackID][]int64 {
 }
 
 // Clause is one row of the clause → predicate → law → shape index (#1679,
-// epic #1683): a clause of REQUIREMENTS.md's TIME table, or a predicate of the
+// #1683): a clause of REQUIREMENTS.md's TIME table, or a predicate of the
 // input contract (docs/timing/predicates.md's C1–C16, PR #1673, whose IDs are
 // held here), with the oracle's laws and the stage's invariants that judge it
 // and the named shapes that carry it. None says why no law or shape can reach

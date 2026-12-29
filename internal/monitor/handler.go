@@ -607,7 +607,7 @@ func (h *controlHandler) getConfig(w http.ResponseWriter, _ *http.Request) {
 	// this API can honour. A tag over the effective bytes alone would let a
 	// reload that moved only the generation answer with a second representation
 	// under one tag, and that is the one thing a strong tag promises cannot
-	// happen (internal/config/render.go, corrected in #142's review).
+	// happen (internal/config/render.go, corrected in #142).
 	//
 	// The writable half is deliberately outside it. Whether this node has a
 	// document it may write is a fact about the process's sources and not about

@@ -15,8 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The guard's blast radius, measured on a two-leg channel (NFR-4, ING-12,
-// m3-contribution AD-9).
+// The guard's blast radius, measured on a two-leg channel (NFR-4, ING-12).
 //
 // Each of the three doors already proves that a panic costs one *connection* and
 // the door goes on accepting: TestAPanicInTheStreamIDParserCostsOneConnection…

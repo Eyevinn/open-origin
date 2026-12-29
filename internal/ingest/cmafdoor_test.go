@@ -2600,21 +2600,21 @@ func refusedAndNotLost(t *testing.T, refusals *recordingRefusals, session *cmafS
 	if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 1 {
 		refusals.mu.Lock()
 		defer refusals.mu.Unlock()
-		t.Errorf("%s = %d, want 1 (user, 2026-11-12, #1960): %v", RefusedFragmentMalformed, got, refusals.byWho)
+		t.Errorf("%s = %d, want 1 (#1960): %v", RefusedFragmentMalformed, got, refusals.byWho)
 	}
 	select {
 	case lost := <-session.lost:
-		t.Errorf("a loss was reported (%v), want the refusal alone (user, 2026-11-12, #1960)", lost)
+		t.Errorf("a loss was reported (%v), want the refusal alone (#1960)", lost)
 	default:
 	}
 }
 
 // Over HTTP/2 a POST reset or dropped inside a fragment, with or without a
-// Content-Length, is refused fragment-malformed and is not a loss (row 1, user,
-// 2026-11-12, #1960). Go's h2 server body reports a RST_STREAM as an
-// http2StreamError and a dropped connection as "client disconnected", neither
-// io.ErrUnexpectedEOF nor ECONNRESET. An h2 encoder that dies mid-POST gets no
-// immediate SourceLost; the user accepted that.
+// Content-Length, is refused fragment-malformed and is not a loss (row 1,
+// #1960). Go's h2 server body reports a RST_STREAM as an http2StreamError and a
+// dropped connection as "client disconnected", neither io.ErrUnexpectedEOF nor
+// ECONNRESET. An h2 encoder that dies mid-POST gets no immediate SourceLost;
+// the user accepted that.
 func TestOverHTTP2APostResetOrDroppedInsideAFragmentIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -2635,10 +2635,10 @@ func TestOverHTTP2APostResetOrDroppedInsideAFragmentIsRefused(t *testing.T) {
 }
 
 // Over HTTP/2 an END_STREAM short of the declared Content-Length is a loss and
-// not a refusal, the HTTP/2 form of HTTP/1's body cut short of it (user,
-// 2026-11-12, #1790: "short body = loss"). Go's h2 server ends that body with an
-// error that has no type of its own, which doorBody matches by its words; this
-// row goes red if Go rewords it.
+// not a refusal, the HTTP/2 form of HTTP/1's body cut short of it (#1790: "short
+// body = loss"). Go's h2 server ends that body with an error that has no type of
+// its own, which doorBody matches by its words; this row goes red if Go rewords
+// it.
 func TestOverHTTP2ABodyShortOfItsContentLengthIsALoss(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
@@ -2740,8 +2740,8 @@ func TestOverHTTP2ABodyLongerThanItsContentLengthIsRefused(t *testing.T) {
 // At node shutdown the node closes the door's connections under any POST still
 // being read (Drain, then output.Listeners.CloseIngest). That POST is refused
 // fragment-malformed and is not a loss, over HTTP/1, where the read sees
-// net.ErrClosed, and over HTTP/2 (row 3, user, 2026-11-12, #1960: "Refuse,
-// declare WARN"). The drain and restart live lanes declare the WARN.
+// net.ErrClosed, and over HTTP/2 (row 3, #1960: "Refuse, declare WARN"). The
+// drain and restart live lanes declare the WARN.
 func TestAPostTheNodeClosesAtShutdownIsRefused(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "HTTP/1", true: "HTTP/2"}[h2], func(t *testing.T) {
@@ -2762,8 +2762,8 @@ func TestAPostTheNodeClosesAtShutdownIsRefused(t *testing.T) {
 
 // Outside a drain the node closes a door's connections only on Serve's failure
 // path. An HTTP/1 POST it closes there reads net.ErrClosed, and is refused
-// fragment-malformed and not a loss (row 4, user, 2026-11-12, #1960), unlike
-// the peer's own reset or mid-box EOF, which is a loss (#1491).
+// fragment-malformed and not a loss (row 4, #1960), unlike the peer's own
+// reset or mid-box EOF, which is a loss (#1491).
 func TestOverHTTP1APostTheNodeClosesOutsideADrainIsRefused(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
@@ -2776,8 +2776,8 @@ func TestOverHTTP1APostTheNodeClosesOutsideADrainIsRefused(t *testing.T) {
 
 // A peer's cut inside a fragment in the window between Drain and CloseIngest is
 // refused fragment-malformed and is not a loss, over HTTP/1 and HTTP/2 alike
-// (row 5, user, 2026-11-12, #1960: "Refuse both, declare WARN"). Over HTTP/1 the
-// same cut outside a drain is a loss (#1491).
+// (row 5, #1960: "Refuse both, declare WARN"). Over HTTP/1 the same cut outside
+// a drain is a loss (#1491).
 func TestAPeersCutWhileTheNodeDrainsIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

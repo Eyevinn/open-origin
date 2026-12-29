@@ -63,7 +63,7 @@ func placements(placed []clockedUnit) []string {
 // The wall clock's ticks then release nothing: released, the first session's
 // audio the pacer still held went out ahead of the break that discards it, and
 // the packager kept up to 24 frames more of it and that many fewer of the
-// replay's (#2153 review r2, blocking 1).
+// replay's (#2153, blocking 1).
 //
 // A pause leaves the placement the steady replay's, as it did without the wait.
 // In a stall, no unit goes out while the feed is silent, and what arrived by

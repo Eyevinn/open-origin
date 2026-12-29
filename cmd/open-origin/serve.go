@@ -515,11 +515,10 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		return err
 	}
 	// The start line names every port this node took, contribution doors
-	// included (m3-contribution AD-4): an operator who declared a door and
-	// cannot find it here declared it somewhere this process did not read. The
-	// two lines are built in one loop because they answer the same question in
-	// two places, and a node that declares no door prints exactly what it
-	// always did.
+	// included: an operator who declared a door and cannot find it here declared
+	// it somewhere this process did not read. The two lines are built in one
+	// loop because they answer the same question in two places, and a node that
+	// declares no door prints exactly what it always did.
 	doors := listeners.IngestAddrs()
 	if srt != nil {
 		// The SRT door is not one of output.Bind's, so it is added here rather
@@ -590,12 +589,12 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// A taker accepts once the node it took over has sealed, been answered and
 	// stopped accepting (#2264). It begins its first reads before it waits for
 	// the seal, which the same-cut gate gives only once the taker's pull has cut
-	// what the running node's did (#2402, the user 2026-11-27): a read begun
-	// after the seal would wait on a seal that waits on it. The re-apply a read
-	// triggers starts the pulled channel with the taker's writes held, as every
-	// channel of a taker is until the seal; a read that resolves another d or
-	// another rendition cuts nothing alike, so the gate refuses the takeover and
-	// the running node runs on.
+	// what the running node's did (#2402): a read begun after the seal would
+	// wait on a seal that waits on it. The re-apply a read triggers starts the
+	// pulled channel with the taker's writes held, as every channel of a taker
+	// is until the seal; a read that resolves another d or another rendition
+	// cuts nothing alike, so the gate refuses the takeover and the running node
+	// runs on.
 	if taking != nil {
 		beginReads()
 		if err := takeOverWrites(start, taking, cfg, logger, fenced, segments, events, predecessor, srt); err != nil {
@@ -761,9 +760,9 @@ func logTimeline(ctx context.Context, events *timeline.InProcess, logger *slog.L
 // corrupt file, a volume that refuses it — costs the history and never the
 // start: the log is in memory for this run, and the channels resume through
 // each one's .configuration as a node did before the database. The file is
-// marked untrusted (user, 2026-11-21), since this run's rows will not be in it,
-// so the next start that can open it sets it aside as timeline.db.broken-<time>
-// rather than replay an older log over what this run served.
+// marked untrusted, since this run's rows will not be in it, so the next start
+// that can open it sets it aside as timeline.db.broken-<time> rather than
+// replay an older log over what this run served.
 //
 // A file a newer binary wrote is marked too (HA-10): a rollback serves rows it
 // never writes there, and the re-upgrade that reads the file again would replay
@@ -1008,8 +1007,8 @@ func startLoad(flags *serveFlags, load func(...config.Source) (*config.Config, e
 // onRunningTier is a chain loaded for the disk tier this process opened at start
 // from node, which a reload does not reopen: an unset window defaults from that
 // tier and not from the node.segdir the chain's file names, so a reload that adds
-// a segdir leaves a defaulted window at "60s" until the restart (#1523, the
-// user's 2026-11-02 decision). Every load after the start's goes through it.
+// a segdir leaves a defaulted window at "60s" until the restart (#1523,
+// decision). Every load after the start's goes through it.
 func onRunningTier(sources []config.Source, node config.NodeConfig) []config.Source {
 	return append(sources, config.RunningTier(node.Spills()))
 }
@@ -1513,14 +1512,13 @@ func (s supervision) sealOpenPacks(drainTimeout time.Duration) {
 }
 
 // markUnwritten logs every position the spill tier still holds unwritten as a
-// closed missing span the volume did not keep, at the process's last commit:
-// the drain's seal, or a takeover's once the taker answered (D-2576-1,
-// D-2576-3, #2576). The ring marks such a position as it lets it go (#2523); one it
-// still holds when the process ends is never let go, and the next process
-// would list it with no gap mark. On a drain it runs after the channels'
-// writers have closed, so its rows follow their IntervalClosed, as a retired
-// Configuration's marks do. A tier with no such books, or no log, marks
-// nothing; a SIGKILL or a crash marks nothing either.
+// closed missing span the volume did not keep, at the process's last commit: the
+// drain's seal, or a takeover's once the taker answered (#2576). The ring marks
+// such a position as it lets it go (#2523); one it still holds when the process
+// ends is never let go, and the next process would list it with no gap mark. On a
+// drain it runs after the channels' writers have closed, so its rows follow their
+// IntervalClosed, as a retired Configuration's marks do. A tier with no such books,
+// or no log, marks nothing; a SIGKILL or a crash marks nothing either.
 func markUnwritten(events api.Timeline, spill any, clock timing.Clock, logger *slog.Logger) {
 	tier, local := spill.(interface{ Unwritten() []store.Unwritten })
 	if !local || events == nil {
@@ -1919,15 +1917,14 @@ func reclaimSegDir(logger *slog.Logger, tier store.WriteThrough, cfg *config.Con
 			"mib", mebibytes(done.Bytes))
 	}
 	if done.Unfinished > 0 {
-		// Warn, and not Error, and this is the crash-parity half of #57. A
-		// draining process seals its open packs, so a footerless one under a
-		// channel this node still runs is now evidence rather than routine: the
-		// previous run did not reach the end of its drain. That is worth a
-		// louder line than the reclamation above — but it must not be an error
-		// and must not stop anything, because a node whose predecessor was
-		// killed is the node that most needs to start. Since #2261 the sweep
-		// keeps their whole segments, so the line says what was kept and what
-		// was dropped (user, 2026-11-21).
+		// Warn, and not Error, and this is the crash-parity half of #57. A draining
+		// process seals its open packs, so a footerless one under a channel this
+		// node still runs is now evidence rather than routine: the previous run did
+		// not reach the end of its drain. That is worth a louder line than the
+		// reclamation above — but it must not be an error and must not stop
+		// anything, because a node whose predecessor was killed is the node that
+		// most needs to start. Since #2261 the sweep keeps their whole segments, so
+		// the line says what was kept and what was dropped.
 		logger.Warn("a previous run left spill packs with no commit footer, so it did not finish "+
 			"draining: it was killed, it crashed, or the volume refused a footer. Every whole "+
 			"segment in them was kept and its pack committed; the bytes after the last whole "+
@@ -2162,7 +2159,7 @@ func ingestDoors(
 }
 
 // cmafIngestHandler builds the CMAF-Ingest door's one http.Handler, or returns
-// nil on a document that declares no such door (ING-14, m3-contribution AD-4).
+// nil on a document that declares no such door (ING-14).
 //
 // internal/output binds the socket and terminates its TLS; what answers on it is
 // internal/ingest's, and connecting the two is this function's whole job. The
@@ -2248,11 +2245,11 @@ func cmafIngestCredential(listeners config.ListenersConfig) ([]byte, error) {
 //
 // It is here and not in internal/output because SRT terminates no TLS and binds
 // no net.Listener: its encryption is AES with a pre-shared key negotiated in a
-// UDP handshake (m3-contribution AD-4), so there is nothing for that package's
-// bind-and-TLS-wrap path to do. What this function is, is the rest of what a
-// composition root owes a contribution door — the resolved credentials, the
-// declared bounds, and the view of the document a node-level listener needs to
-// tell four kinds of wrong streamid apart.
+// UDP handshake, so there is nothing for that package's bind-and-TLS-wrap path
+// to do. What this function is, is the rest of what a composition root owes a
+// contribution door — the resolved credentials, the declared bounds, and the
+// view of the document a node-level listener needs to tell four kinds of wrong
+// streamid apart.
 //
 // Every #SecretRef is resolved in this package: the door's own here, once, at
 // bind, and each SRT input's here for the generation the node starts on. For
@@ -2860,7 +2857,7 @@ func srtRouteDeclaration(configs *config.Store) func(string, string) ingest.Rout
 }
 
 // doorLimits translates one door's declared bounds into the shared limiter's
-// (ING-12, m3-contribution AD-9).
+// (ING-12).
 //
 // Four lines, and they earn a named function for the reason the limiter's own
 // bounds are a struct of internal/ingest's rather than config.DoorLimits: that

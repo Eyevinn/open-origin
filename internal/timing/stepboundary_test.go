@@ -124,16 +124,16 @@ func openers(placed []GridUnit, track api.TrackID) map[int64]bool {
 // boundary and re-anchors on the IDR after it, one cadence on at the same
 // distance short (#1097).
 //
-// The cut rule (epic #1254) changes two kinds of row. A step of up to half a
-// frame either way leaves the step's first boundary IDR that far off its
-// boundary, and the frame after it as far: a shift that persists, so that IDR
-// opens the Interval itself and no position is lost (decisions 11 and 13,
-// replacing the 2026-10-15 rule of #1073/#1077, which waited for a lost
-// position). A step late by more than half a frame that lands on the IDR
-// opening its position re-anchors on that IDR too (decision 20). Such an IDR
-// is held until the frame after it says which (JudgeFrames, one frame), so a
-// sync unit may come out up to a frame after it arrived; every other unit sent
-// is placed as it arrives, on the stage's clock (ADR-0008's 2026-10-16 note).
+// The cut rule (#1254) changes two kinds of row. A step of up to half a frame
+// either way leaves the step's first boundary IDR that far off its boundary,
+// and the frame after it as far: a shift that persists, so that IDR opens the
+// Interval itself and no position is lost (decisions 11 and 13, replacing the
+// 2026-10-15 rule of #1073/#1077, which waited for a lost position). A step
+// late by more than half a frame that lands on the IDR opening its position
+// re-anchors on that IDR too (decision 20). Such an IDR is held until the
+// frame after it says which (JudgeFrames, one frame), so a sync unit may come
+// out up to a frame after it arrived; every other unit sent is placed as it
+// arrives, on the stage's clock (ADR-0008's 2026-10-16 note).
 //
 // A feed sent in decode order with B-frames has the same verdict: the rule
 // reads PTS for position and DTS for steps and openers (#1625).
@@ -255,7 +255,7 @@ func TestARunWhoseIDRsMissTheirBoundariesReanchorsAtTheNextIDR(t *testing.T) {
 // the first three have locked the cadence: each pair of early IDRs opens a
 // position off a sync unit after one its on-time IDR opened, and no two IDR
 // steps in a row are equal, so the cadence stays locked and no step it reads
-// equals it (review B1 on #1101).
+// equals it (#1101).
 func jittered(k int) int64 {
 	if k < 3 {
 		return 0
@@ -268,13 +268,12 @@ func jittered(k int) int64 {
 // came, a loss nothing flagged, move no IDR, whether the IDR was among them or
 // not, at GOP = d or shorter; a scene-cut IDR sits mid-position in a position
 // its cadence's IDR opened, alone or after a loss, and one in a position whose
-// head IDR was lost waits for the next position, which opens on its IDR
-// (review B4 on #1079: it re-anchored twice); and a cadence that does not
-// divide d (refused at a channel's start, TIME-9) leaves positions off a sync
-// unit before any step, so a step there is no new run; and IDRs early by
-// different amounts under half a frame are jitter, not a step (#1097). Each
-// opens no Interval
-// and places every unit sent, in the order it came.
+// head IDR was lost waits for the next position, which opens on its IDR (#1079:
+// it re-anchored twice); and a cadence that does not divide d (refused at a
+// channel's start, TIME-9) leaves positions off a sync unit before any step, so
+// a step there is no new run; and IDRs early by different amounts under half a
+// frame are jitter, not a step (#1097). Each opens no Interval and places every
+// unit sent, in the order it came.
 func TestARunWhoseIDRsStayOnTheirBoundariesOpensNothing(t *testing.T) {
 	t.Parallel()
 	const frames = 500
@@ -576,24 +575,24 @@ func TestALadderReanchorsOnlyWhenItsReferenceLegSteps(t *testing.T) {
 	}
 }
 
-// TestAMixedRateLadderReanchorsWhenItsLegsStepTogether is #1086: a ladder of
-// a 25 fps leg (GOP 50) and a 50 fps leg (GOP 100), stepping together by more
+// TestAMixedRateLadderReanchorsWhenItsLegsStepTogether is #1086: a ladder of a
+// 25 fps leg (GOP 50) and a 50 fps leg (GOP 100), stepping together by more
 // than half a 50 fps frame and less than a 25 fps frame. The 25 fps leg's IDR
-// still opens its position, late; the 50 fps leg's position opens on the
-// frame before its IDR, which the packager drops whole, for every later
-// position. The sibling veto read the 25 fps leg as agreeing with the anchor
-// because its position opened on a sync unit, though its IDR sits as far off
-// the lattice as the 50 fps leg's. Stepped together, the ladder opens one
-// Interval on the 50 fps leg's IDR, and every later position of either leg
-// opens on an IDR on its boundary. The 50 fps leg stepping alone is its own
-// loss (ADR-0012). A step of 10 ms either way, under half a 50 fps frame,
-// persists on both legs, so the ladder opens one Interval on the step's first
-// boundary IDR (epic #1254 decisions 11 and 13; it used to move no opener, or
-// wait for a lost position going back, #1097). The 25 fps leg stepping
-// 30 ms back alone is its own loss too when it is not the reference, though its
-// units come first among the same instant's (#1100: it re-anchored the channel,
-// and the 50 fps leg lost positions after); as the reference it moves the map
-// (#1262), and the 50 fps leg, 30 ms late on the new map, is refused.
+// still opens its position, late; the 50 fps leg's position opens on the frame
+// before its IDR, which the packager drops whole, for every later position. The
+// sibling veto read the 25 fps leg as agreeing with the anchor because its
+// position opened on a sync unit, though its IDR sits as far off the lattice as
+// the 50 fps leg's. Stepped together, the ladder opens one Interval on the 50
+// fps leg's IDR, and every later position of either leg opens on an IDR on its
+// boundary. The 50 fps leg stepping alone is its own loss (ADR-0012). A step of
+// 10 ms either way, under half a 50 fps frame, persists on both legs, so the
+// ladder opens one Interval on the step's first boundary IDR (#1254; it used to
+// move no opener, or wait for a lost position going back, #1097). The 25 fps
+// leg stepping 30 ms back alone is its own loss too when it is not the
+// reference, though its units come first among the same instant's (#1100: it
+// re-anchored the channel, and the 50 fps leg lost positions after); as the
+// reference it moves the map (#1262), and the 50 fps leg, 30 ms late on the new
+// map, is refused.
 func TestAMixedRateLadderReanchorsWhenItsLegsStepTogether(t *testing.T) {
 	t.Parallel()
 	const frames, at = 500, 263 * videoStep // 25 fps frames; the step's source instant
@@ -719,14 +718,14 @@ func lostPositions(placed []GridUnit, track api.TrackID) int {
 }
 
 // TestAKeyframeWithinHalfAFrameOfItsBoundaryLosesNoPosition is #1103 and the
-// cut rule's criterion 1 (epic #1254 decision 10). Placed by the floor of its
-// timestamp, an IDR one tick early opened the position before its boundary, and
-// its own position opened on the frame after it, which the packager dropped
-// whole: OBS at 59.94 fps on a millisecond clock truncates every other
-// boundary IDR of a 1.5015 s segment half a millisecond early, and lost 200 of
-// 400 positions. Each IDR here takes the position whose boundary it is
-// nearest, so none is lost, and no frame is refused: one tick early, one tick
-// late, ±1 ms on every frame of a 90 kHz feed, and the OBS shape.
+// cut rule's criterion 1 (#1254). Placed by the floor of its timestamp, an IDR
+// one tick early opened the position before its boundary, and its own position
+// opened on the frame after it, which the packager dropped whole: OBS at 59.94
+// fps on a millisecond clock truncates every other boundary IDR of a 1.5015 s
+// segment half a millisecond early, and lost 200 of 400 positions. Each IDR
+// here takes the position whose boundary it is nearest, so none is lost, and no
+// frame is refused: one tick early, one tick late, ±1 ms on every frame of a 90
+// kHz feed, and the OBS shape.
 func TestAKeyframeWithinHalfAFrameOfItsBoundaryLosesNoPosition(t *testing.T) {
 	t.Parallel()
 	const frames = 500
@@ -818,13 +817,12 @@ func TestAHoleOnTheLatticeIsAGapAtAnyLength(t *testing.T) {
 }
 
 // TestAJumpTheJudgementOpenedIsMeasuredFromItsOwnIDR is the cut rule's
-// criterion 10 (epic #1254 decision 16, the bounded check's findings 1 and 2).
-// After a jump the judgement opened, the track's baseline is the jumping IDR's
-// own offset, 0: taken from the next IDR instead, a jitter on that one made a
-// later IDR exactly on the lattice open a second Interval onto the same map.
-// And a shift of exactly half a frame that lasts is a jump late as early: the
-// frame after the IDR is measured against the IDR's own slot, not rounded to
-// the far one.
+// criterion 10 (#1254, the bounded check's findings 1 and 2). After a jump the
+// judgement opened, the track's baseline is the jumping IDR's own offset, 0:
+// taken from the next IDR instead, a jitter on that one made a later IDR
+// exactly on the lattice open a second Interval onto the same map. And a shift
+// of exactly half a frame that lasts is a jump late as early: the frame after
+// the IDR is measured against the IDR's own slot, not rounded to the far one.
 func TestAJumpTheJudgementOpenedIsMeasuredFromItsOwnIDR(t *testing.T) {
 	t.Parallel()
 	const frames = 500
@@ -864,13 +862,13 @@ func TestAJumpTheJudgementOpenedIsMeasuredFromItsOwnIDR(t *testing.T) {
 }
 
 // TestNoUnitTakesAPositionBelowItsTracksLastIDR is the cut rule's criterion 11
-// (epic #1254 decision 16, the bounded check's finding 5). An IDR half a frame
-// early opens the position whose boundary it is nearest; a frame after it
-// still before that boundary, but not before the IDR, belongs to the IDR's
-// position, where the packager's shift presents it at or after d·N. Floored,
-// it went to the position before, which the packager had settled. A frame
-// presenting before the IDR would present before d·N even moved, so it is
-// refused (TIME-1), and counted.
+// (#1254, the bounded check's finding 5). An IDR half a frame early opens the
+// position whose boundary it is nearest; a frame after it still before that
+// boundary, but not before the IDR, belongs to the IDR's position, where the
+// packager's shift presents it at or after d·N. Floored, it went to the
+// position before, which the packager had settled. A frame presenting before
+// the IDR would present before d·N even moved, so it is refused (TIME-1), and
+// counted.
 func TestNoUnitTakesAPositionBelowItsTracksLastIDR(t *testing.T) {
 	t.Parallel()
 	report := &recordingReporter{}
@@ -989,11 +987,10 @@ func TestALadderAnchorsOnItsReferenceLegWhicheverArrivesFirst(t *testing.T) {
 }
 
 // TestAnInheritedTimelineIsNeitherJudgedNorMoved is the cut rule's criterion 13
-// (epic #1254 decisions 4 and 16): on an inherited timeline the encoder's own
-// tfdt is the position (ING-14, and the stateless hls-program-date-time rule),
-// so an IDR a tick early and a step of 10 ms that lasts are placed by their own
-// decode time over d, in the order they came, held by nothing and opening no
-// Interval.
+// (#1254): on an inherited timeline the encoder's own tfdt is the position
+// (ING-14, and the stateless hls-program-date-time rule), so an IDR a tick
+// early and a step of 10 ms that lasts are placed by their own decode time over
+// d, in the order they came, held by nothing and opening no Interval.
 func TestAnInheritedTimelineIsNeitherJudgedNorMoved(t *testing.T) {
 	t.Parallel()
 	const d = 2 * MPEG2TSTimescale
@@ -1039,13 +1036,13 @@ func TestAnInheritedTimelineIsNeitherJudgedNorMoved(t *testing.T) {
 }
 
 // TestJudgeFramesIsOneToTheFramesLeftInTheGOP is the cut rule's criterion 5
-// (epic #1254 decisions 13 and 25): the stage refuses a policy that judges no
-// frame, or fewer, naming the range; it takes the frames left in the GOP as the
-// upper bound where the GOP is known, as it judges, so a value past the GOP
-// decides on the next IDR. Judging three frames, a shift the third frame
-// leaves is jitter, and one all three carry is a jump. A judgement longer than
-// stepTolerance measures each frame's continuity from the frame judged before
-// it, so one all its frames carry is still a jump (#1624).
+// (#1254): the stage refuses a policy that judges no frame, or fewer, naming
+// the range; it takes the frames left in the GOP as the upper bound where the
+// GOP is known, as it judges, so a value past the GOP decides on the next IDR.
+// Judging three frames, a shift the third frame leaves is jitter, and one all
+// three carry is a jump. A judgement longer than stepTolerance measures each
+// frame's continuity from the frame judged before it, so one all its frames
+// carry is still a jump (#1624).
 func TestJudgeFramesIsOneToTheFramesLeftInTheGOP(t *testing.T) {
 	t.Parallel()
 	for _, frames := range []int{0, -1} {
@@ -1167,18 +1164,17 @@ func TestAJudgedJumpKeepsItsPositionWhateverItsArrival(t *testing.T) {
 	}
 }
 
-// TestAJudgedJumpMovesTheAnchorInstantByItsStep is TIME-8's bound (#1642, user
-// 2026-11-13) at 30000/1001 fps, a 90 kHz clock and a GOP of d, with the audio
-// muxed 400 ms behind its video. A step from IDR 360 within the cut rule's half
-// a frame, early or late, is a judged jump whose map pins IDR 360 to its
-// boundary: the instant the new anchor gives it moved from the one the anchor it
-// replaced gave it by the step, at most half a frame. A late step past half a
-// frame and under a frame is judged too, and moves it by more (decision 33): the
-// replaced anchor carries the closed Interval's audio only below the new
-// boundary, none on that anchor past it, and the one AAC frame that straddles
-// the boundary on the new map is discarded on ReanchorEdge (the
-// closed position may be short by that one frame). Within half a frame every
-// audio unit is placed.
+// TestAJudgedJumpMovesTheAnchorInstantByItsStep is TIME-8's bound (#1642) at
+// 30000/1001 fps, a 90 kHz clock and a GOP of d, with the audio muxed 400 ms
+// behind its video. A step from IDR 360 within the cut rule's half a frame,
+// early or late, is a judged jump whose map pins IDR 360 to its boundary: the
+// instant the new anchor gives it moved from the one the anchor it replaced gave
+// it by the step, at most half a frame. A late step past half a frame and under
+// a frame is judged too, and moves it by more (decision 33): the replaced anchor
+// carries the closed Interval's audio only below the new boundary, none on that
+// anchor past it, and the one AAC frame that straddles the boundary on the new
+// map is discarded on ReanchorEdge (the closed position may be short by that one
+// frame). Within half a frame every audio unit is placed.
 func TestAJudgedJumpMovesTheAnchorInstantByItsStep(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1256,15 +1252,15 @@ func TestAJudgedJumpMovesTheAnchorInstantByItsStep(t *testing.T) {
 }
 
 // TestAJudgedJumpCarriesTheClosedIntervalsAudio is the cut rule's decision 26
-// (epic #1254), from the live jitter lane's teardown sweep: a transport stream
-// muxes its audio behind its video, so when a judged jump re-anchors on a video
-// IDR the closed Interval's audio is still in flight. The new anchor maps it
-// below its own boundary, and it was discarded on the re-anchor edge: 296 a-main
-// units over 18 Intervals in five minutes, the position before each jump
-// concealed 200 to 700 ms short. A judged jump moves the lattice by at most half
-// a frame, so the anchor it replaced still places that audio where it was
-// going: every unit is placed, none is discarded, and the closed Interval's
-// audio keeps the map its video was placed by.
+// (#1254), from the live jitter lane's teardown sweep: a transport stream muxes
+// its audio behind its video, so when a judged jump re-anchors on a video IDR
+// the closed Interval's audio is still in flight. The new anchor maps it below
+// its own boundary, and it was discarded on the re-anchor edge: 296 a-main units
+// over 18 Intervals in five minutes, the position before each jump concealed 200
+// to 700 ms short. A judged jump moves the lattice by at most half a frame, so
+// the anchor it replaced still places that audio where it was going: every unit
+// is placed, none is discarded, and the closed Interval's audio keeps the map
+// its video was placed by.
 func TestAJudgedJumpCarriesTheClosedIntervalsAudio(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1330,20 +1326,20 @@ func TestAJudgedJumpCarriesTheClosedIntervalsAudio(t *testing.T) {
 	}
 }
 
-// TestALateStepOfAFrameUnderJitterReanchorsWithinAGOP is criterion 12 under
-// ±1 ms jitter on every video timestamp (decision 32; review r1 B1 on #1389):
-// a one-frame late step, mid-GOP or on the IDR, over 40 draws. Unjittered it
-// re-anchors on the step's IDR (mid-GOP, the frame before it lands on the
-// boundary and misplaced takes the position) or on the next (on the IDR, which
-// opens its position a frame late), and costs at most one position. Jittered,
-// the frame before an IDR often lands below its boundary, so the IDR opens its
-// own position a frame late and misplaced never sees it, and the frames after
-// it cannot tell a whole-frame step from jitter: positions presented a frame
-// late, GOP after GOP, until a judgement happened to read jitter as a jump. An
-// IDR as late as the one before it re-anchors (lateAgain), so within a GOP of
-// the step an Interval opens, no more positions open off a sync unit than one,
-// and from the next GOP on every IDR opens its position within half a frame of
-// its boundary.
+// TestALateStepOfAFrameUnderJitterReanchorsWithinAGOP is criterion 12 under ±1
+// ms jitter on every video timestamp (decision 32; #1389): a one-frame late
+// step, mid-GOP or on the IDR, over 40 draws. Unjittered it re-anchors on the
+// step's IDR (mid-GOP, the frame before it lands on the boundary and misplaced
+// takes the position) or on the next (on the IDR, which opens its position a
+// frame late), and costs at most one position. Jittered, the frame before an
+// IDR often lands below its boundary, so the IDR opens its own position a
+// frame late and misplaced never sees it, and the frames after it cannot tell
+// a whole-frame step from jitter: positions presented a frame late, GOP after
+// GOP, until a judgement happened to read jitter as a jump. An IDR as late as
+// the one before it re-anchors (lateAgain), so within a GOP of the step an
+// Interval opens, no more positions open off a sync unit than one, and from
+// the next GOP on every IDR opens its position within half a frame of its
+// boundary.
 func TestALateStepOfAFrameUnderJitterReanchorsWithinAGOP(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1563,16 +1559,15 @@ func TestAKeyframeLateOnItsOwnTwiceInARowOpensNothing(t *testing.T) {
 	}
 }
 
-// TestAnEarlyStepPastHalfAFrameLosesAtMostOnePosition is #1384 (epic #1254
-// decision 21; #1256 law 4; ADR-0008's #1156 correction): a step back by more
-// than half a frame and less than one puts the step's first IDR in the tail of
-// the position before its boundary, which loses the position after it, and
-// re-anchors on the next IDR it misplaces, whatever the jitter on the IDRs
-// after it. On or off the step's IDR, before the cadence locks (frames 30 and
-// 75) and after, with every level of the bounded check on the IDR after the
-// step's first, that IDR back on its boundary with a scene cut after it, or
-// ±1 ms and a tick on every IDR, an Interval opens and at most one position is
-// lost.
+// TestAnEarlyStepPastHalfAFrameLosesAtMostOnePosition is #1384 (#1254; #1256
+// law 4; ADR-0008's #1156 correction): a step back by more than half a frame
+// and less than one puts the step's first IDR in the tail of the position
+// before its boundary, which loses the position after it, and re-anchors on
+// the next IDR it misplaces, whatever the jitter on the IDRs after it. On or
+// off the step's IDR, before the cadence locks (frames 30 and 75) and after,
+// with every level of the bounded check on the IDR after the step's first,
+// that IDR back on its boundary with a scene cut after it, or ±1 ms and a tick
+// on every IDR, an Interval opens and at most one position is lost.
 //
 // The opener after the step's first IDR read the step's own short interval as
 // its frame, and so a lost head IDR's gap, for as long as it stayed in the
@@ -1819,16 +1814,16 @@ func TestAnEarlyStepOnAMillisecondClockWithItsNextIDRJitteredBackLosesAtMostOneP
 }
 
 // TestAStepAtGOPHalfOfDWithItsNextIDRJitteredBackPastHalfAFrameReanchors is
-// review r1 B1 on #1408 at a GOP of d/2 (#1410, review r2 N3): a one-frame late
-// step, on an IDR or mid-GOP, whose IDR on the next boundary jitter put back
-// three quarters of a frame or a whole one, and a step back by more than half a
-// frame and less than one, on an IDR, whose next IDR jitter put three quarters
-// of a frame late. The next IDR's position opens off a sync unit with the IDR
-// on the lattice, and the cadence's IDR after it is more than half a frame off
-// one cadence from it, so misplaced does not judge it there. Every later
-// position then followed one that opened off a sync unit: refused as a run
-// misplaced had had its IDR for, 17 positions were lost. The cadence's IDR in
-// the position after re-anchors: at most ADR-0008's two segments.
+// review r1 B1 on #1408 at a GOP of d/2 (#1410): a one-frame late step, on an
+// IDR or mid-GOP, whose IDR on the next boundary jitter put back three quarters
+// of a frame or a whole one, and a step back by more than half a frame and less
+// than one, on an IDR, whose next IDR jitter put three quarters of a frame
+// late. The next IDR's position opens off a sync unit with the IDR on the
+// lattice, and the cadence's IDR after it is more than half a frame off one
+// cadence from it, so misplaced does not judge it there. Every later position
+// then followed one that opened off a sync unit: refused as a run misplaced had
+// had its IDR for, 17 positions were lost. The cadence's IDR in the position
+// after re-anchors: at most ADR-0008's two segments.
 func TestAStepAtGOPHalfOfDWithItsNextIDRJitteredBackPastHalfAFrameReanchors(t *testing.T) {
 	t.Parallel()
 	options := twoTracks()
@@ -1868,15 +1863,15 @@ func TestAStepAtGOPHalfOfDWithItsNextIDRJitteredBackPastHalfAFrameReanchors(t *t
 	}
 }
 
-// TestASteadyOffNominalRateLosesNothing is the TIME-5 note (epic #1254
-// decisions 22, 27 and 35; the PRD's camera row): a source whose timestamps run
-// steadily off the rate the channel declares, as the capture cameras of the
-// 2026-10-26 replay ran about 570 ppm fast against their declared 30 fps, or a
-// 29.97 fps encoder feeds a channel declared 30. Each keyframe sits a little
-// further from its slot than the last, and the frame after it as far: a shift
-// that persists, so it is a jump (decision 11), judged against that keyframe's
-// own offset of 0 after it (decision 16). It loses no position and places every
-// unit, at the cost of at most one Interval per keyframe.
+// TestASteadyOffNominalRateLosesNothing is the TIME-5 note (#1254; the PRD's
+// camera row): a source whose timestamps run steadily off the rate the channel
+// declares, as the capture cameras of the 2026-10-26 replay ran about 570 ppm
+// fast against their declared 30 fps, or a 29.97 fps encoder feeds a channel
+// declared 30. Each keyframe sits a little further from its slot than the last,
+// and the frame after it as far: a shift that persists, so it is a jump
+// (decision 11), judged against that keyframe's own offset of 0 after it
+// (decision 16). It loses no position and places every unit, at the cost of at
+// most one Interval per keyframe.
 func TestASteadyOffNominalRateLosesNothing(t *testing.T) {
 	t.Parallel()
 	const frames, gop = 1800, 60 // a minute at 30 fps, a keyframe every 2 s
@@ -2004,13 +1999,13 @@ func TestAnIntervalNotJudgedSnapsItsKeyframesArrival(t *testing.T) {
 	}
 }
 
-// TestAStepRightAfterAJitteredKeyframeOpensOneInterval is #1624 (self-review
-// T-2, M3): IDR 150 stamped 0.3 frame off its slot is held for judgement, and
-// the source steps on frame 151, the unit that judges it. judge read that unit
-// on lattice distances alone, so a step landing nearer the IDR's lattice than
-// the baseline's re-anchored the pre-step IDR, and the step re-anchored again
-// on its own IDR a GOP later: two Intervals where one was owed. A unit that
-// does not continue the IDR within stepTolerance is no evidence about it (user,
+// TestAStepRightAfterAJitteredKeyframeOpensOneInterval is #1624 (self-T-2, M3):
+// IDR 150 stamped 0.3 frame off its slot is held for judgement, and the source
+// steps on frame 151, the unit that judges it. judge read that unit on lattice
+// distances alone, so a step landing nearer the IDR's lattice than the
+// baseline's re-anchored the pre-step IDR, and the step re-anchored again on
+// its own IDR a GOP later: two Intervals where one was owed. A unit that does
+// not continue the IDR within stepTolerance is no evidence about it (user,
 // 2026-11-03, T-Q1 (a)): the IDR is placed as jitter, and the step opens the
 // one Interval it opens with the IDR on time. A step of a whole number of
 // frames never landed nearer the IDR. +0.14 s, 3.5 frames, continues the IDR
@@ -2054,12 +2049,12 @@ func TestAStepRightAfterAJitteredKeyframeOpensOneInterval(t *testing.T) {
 }
 
 // TestAnFLVClampedPFrameAfterAShiftedKeyframeCarriesTheJump is the FLV repeat
-// in judge (#1624, user 2026-11-10): on the eRTMP door's millisecond clock,
-// every video stamp from IDR 300 moves by a persisting shift under half a
-// frame, and frame 301 is clamped onto IDR 300's own stamp, as flvmux writes it
-// after a re-publish (#1786). That P-frame is the IDR's run, so it carries the
-// jump: the Interval opens at IDR 300, as it does with frame 301 unclamped, and
-// no position is lost.
+// in judge (#1624): on the eRTMP door's millisecond clock, every video stamp
+// from IDR 300 moves by a persisting shift under half a frame, and frame 301 is
+// clamped onto IDR 300's own stamp, as flvmux writes it after a re-publish
+// (#1786). That P-frame is the IDR's run, so it carries the jump: the Interval
+// opens at IDR 300, as it does with frame 301 unclamped, and no position is
+// lost.
 func TestAnFLVClampedPFrameAfterAShiftedKeyframeCarriesTheJump(t *testing.T) {
 	t.Parallel()
 	publish := func(shift int64, clamp bool) []api.MediaUnit {

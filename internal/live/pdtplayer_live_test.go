@@ -191,8 +191,8 @@ func segmentNotFounds(requests []string, channel string) []string {
 }
 
 // TestTheRequestCountsReadTheRecordedShape holds countRequests and segmentNotFounds to what
-// drive.mjs --log-requests records: "METHOD path status", the method first (#2750 review: a
-// prefix without it matched nothing).
+// drive.mjs --log-requests records: "METHOD path status", the method first (#2750: a prefix
+// without it matched nothing).
 func TestTheRequestCountsReadTheRecordedShape(t *testing.T) {
 	requests := []string{
 		"GET /channels/ladder/hls/" + thumbnailTrack + ".m3u8 200",

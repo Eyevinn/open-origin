@@ -72,13 +72,13 @@ func TestALateReturnThatMovesTheMapSaysSoOnce(t *testing.T) {
 // placed on the anchor in force behind audio that went on on time (#2355).
 const behindItsAudioLine = "a track returned later than the drift tolerance behind audio that went on on time"
 
-// TestALateReturnPlacedBehindItsAudioSaysSoOnce is #2355's note (user
-// 2026-11-25). A video return late by more than the tolerance, behind audio
-// fetched apart that went on on time, is placed on the anchor in force and
-// opens no Interval, so the node says so in one INFO line, as a return that
-// moves the map does (#1432): an operator sees the lateness the map did not
-// take. A feed that came back late on both tracks moves the map and says that
-// line instead, and a pulled feed with nothing lost says nothing.
+// TestALateReturnPlacedBehindItsAudioSaysSoOnce is #2355's note. A video
+// return late by more than the tolerance, behind audio fetched apart that
+// went on on time, is placed on the anchor in force and opens no Interval, so
+// the node says so in one INFO line, as a return that moves the map does
+// (#1432): an operator sees the lateness the map did not take. A feed that
+// came back late on both tracks moves the map and says that line instead, and
+// a pulled feed with nothing lost says nothing.
 func TestALateReturnPlacedBehindItsAudioSaysSoOnce(t *testing.T) {
 	t.Parallel()
 	late := map[int]time.Duration{20: 11567 * time.Millisecond}

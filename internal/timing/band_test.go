@@ -321,24 +321,24 @@ func TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder(t *testing.T
 	}
 }
 
-// TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition is
-// decision O3's return on the paths band is not asked on (#1450's outsideBand,
-// review r1 B2 on PR #1456). Two 29.97 fps legs share one ±10 ms jitter on a
-// millisecond clock, as an RTMP publish per rung does, under a declared 500/11
-// the stream contradicts (TIME-3 keeps a declaration and says so once). On
-// that grid v540's cadence locks at a length the 2.002 s d does not divide:
-// band leaves such a leg to the sink's PKG-6 check (checkGOP) and judges it no
-// more. v540 leaves the band 15 ms early, one WARN says so, and its media is
-// refused on A26 through place. Its next keyframe that opens its position,
-// 0 ms off, comes back through place too, and only there can v540 come back:
-// one INFO, and its media placed again from that keyframe. Refused there, v540
-// stayed refused to the input's end. That keyframe is the first v540 unit to
-// carry the cadence locked, 2.003 s, which GOPDividesSegment refuses: the sink
-// stops the channel there on PKG-6, so the row ends at the return and asserts
-// the refusal the keyframe carries (#1462 N1). The feed is the W probe's row
-// (PR #1105) at seed 29, which before #1467's fix reached this undeclared: the
-// last step's rate locked was 500/11. Undeclared now, or declared 30000/1001,
-// it locks 30000/1001 and v540 never leaves the band.
+// TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition is decision
+// O3's return on the paths band is not asked on (#1450's outsideBand, #1456).
+// Two 29.97 fps legs share one ±10 ms jitter on a millisecond clock, as an
+// RTMP publish per rung does, under a declared 500/11 the stream contradicts
+// (TIME-3 keeps a declaration and says so once). On that grid v540's cadence
+// locks at a length the 2.002 s d does not divide: band leaves such a leg to
+// the sink's PKG-6 check (checkGOP) and judges it no more. v540 leaves the
+// band 15 ms early, one WARN says so, and its media is refused on A26 through
+// place. Its next keyframe that opens its position, 0 ms off, comes back
+// through place too, and only there can v540 come back: one INFO, and its
+// media placed again from that keyframe. Refused there, v540 stayed refused to
+// the input's end. That keyframe is the first v540 unit to carry the cadence
+// locked, 2.003 s, which GOPDividesSegment refuses: the sink stops the channel
+// there on PKG-6, so the row ends at the return and asserts the refusal the
+// keyframe carries (#1462 N1). The feed is the W probe's row (PR #1105) at
+// seed 29, which before #1467's fix reached this undeclared: the last step's
+// rate locked was 500/11. Undeclared now, or declared 30000/1001, it locks
+// 30000/1001 and v540 never leaves the band.
 func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing.T) {
 	t.Parallel()
 	const (
@@ -419,13 +419,12 @@ func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing
 }
 
 // TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace is #1459
-// (user, 2026-11-10, twice): a ladder leg other than the reference with
-// nothing placed is placed on the map in force past anomalous's margin, d +
-// DriftTolerance behind, while its units sit less than the packager's grace,
-// DeadlineGraceSegments·d, behind or ahead of their map (ahead: #1794, user
-// 2026-11-10), and the band judges it there by its keyframes. The map does not
-// move (decision O1). Further off it keeps the refusal it had: one WARN, its
-// media refused on A26.
+// (twice): a ladder leg other than the reference with nothing placed is placed
+// on the map in force past anomalous's margin, d + DriftTolerance behind,
+// while its units sit less than the packager's grace, DeadlineGraceSegments·d,
+// behind or ahead of their map (ahead: #1794), and the band judges it there by
+// its keyframes. The map does not move (decision O1). Further off it keeps the
+// refusal it had: one WARN, its media refused on A26.
 //
 // Two legs at 29.97 fps on a millisecond clock, as an RTMP publish per rung
 // is, with a GOP of 60 frames that is d = 2.002 s, both present from their
@@ -437,15 +436,14 @@ func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing
 //
 // Inside the grace, v540 was held at the base: its run read Reconfigured, which
 // only the reference may act on (canBreakAnchor), and was refused at
-// suspectBound with one WARN, and every run after it the same way, since
-// nothing was ever placed, so a strict start failed. Outside it, placed, an
-// in-phase leg far behind is dropped at the packager's deadline with no line
-// naming it, one off phase stops a degraded channel on PKG-6 (internal/channel's
-// band_test), and one more than 60 s off is counted implausible alone: so it is
-// refused, as at the base (the review of PR #1789). Ahead inside the grace it
-// is placed: what it has waiting in the pacer when the reference moves the map
-// is re-placed on the new anchor (#1794,
-// TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor).
+// suspectBound with one WARN, and every run after it the same way, since nothing
+// was ever placed, so a strict start failed. Outside it, placed, an in-phase leg
+// far behind is dropped at the packager's deadline with no line naming it, one
+// off phase stops a degraded channel on PKG-6 (internal/channel's band_test),
+// and one more than 60 s off is counted implausible alone: so it is refused, as
+// at the base (#1789). Ahead inside the grace it is placed: what it has waiting
+// in the pacer when the reference moves the map is re-placed on the new anchor
+// (#1794, TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor).
 func TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace(t *testing.T) {
 	const (
 		gop, frames = 60, 1800
@@ -573,14 +571,14 @@ func TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace(t *test
 	}
 }
 
-// TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor is #1794 (user,
-// 2026-11-10): on a paced stage, a ladder leg placed ahead of its map waits in
-// the pacer for its grid instant, and when the reference moves the map by a
-// judged jump, what it has waiting at or past the new boundary is re-placed on
-// the new anchor, the Boundary the jump owes the leg on the first of it. At the
-// base it left on the replaced anchor past the new boundary, which B4 forbids:
-// once per frame of lead. And the leg is placed up to DeadlineGraceSegments·d
-// ahead, as behind (#1459), where the base refused it past DriftTolerance.
+// TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor is #1794: on a paced
+// stage, a ladder leg placed ahead of its map waits in the pacer for its grid
+// instant, and when the reference moves the map by a judged jump, what it has
+// waiting at or past the new boundary is re-placed on the new anchor, the
+// Boundary the jump owes the leg on the first of it. At the base it left on the
+// replaced anchor past the new boundary, which B4 forbids: once per frame of
+// lead. And the leg is placed up to DeadlineGraceSegments·d ahead, as behind
+// (#1459), where the base refused it past DriftTolerance.
 //
 // TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace's two
 // legs, paced, with v540 in phase from frame 120 and arriving lag before
@@ -689,12 +687,12 @@ func TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor(t *testing.T) {
 	}
 }
 
-// TestASiblingPastTheGraceAtTheReferencesJumpIsRefused is #1809 (user,
-// 2026-11-10, option A): when the reference moves the map, a ladder leg's held
-// run is judged on the new anchor as hold judges it (anomalous): inside the
-// packager's grace it is placed, past it it is refused, one WARN and its media
-// on A26. At the base releaseFrom placed it unjudged, more than 2·d ahead, and
-// the leg, placed, ran on there for the rest of the stream.
+// TestASiblingPastTheGraceAtTheReferencesJumpIsRefused is #1809 (option A):
+// when the reference moves the map, a ladder leg's held run is judged on the
+// new anchor as hold judges it (anomalous): inside the packager's grace it is
+// placed, past it it is refused, one WARN and its media on A26. At the base
+// releaseFrom placed it unjudged, more than 2·d ahead, and the leg, placed,
+// ran on there for the rest of the stream.
 //
 // TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor's stage, with v540
 // arriving 4.1 s before v1080's unit of the same instant: past the grace, so
@@ -777,13 +775,13 @@ func TestASiblingPastTheGraceAtTheReferencesJumpIsRefused(t *testing.T) {
 }
 
 // TestAnAudioRunTheReferencesReanchorLeavesOffTheNewMapIsRemapped is #1809's
-// judgement on an audio track (user, 2026-11-10: a released sibling run is
-// judged as hold judges it). The whole ladder restarts and the audio comes
-// back on a timeline of its own, 3 s ahead of its video's. It holds a run
-// when the reference re-anchors, and the new anchor cannot place it either:
-// hold gives such a run the track's own map onto its video's offset
-// (reanchorTrack, #233), and released unjudged it was placed 3 s ahead of its
-// video and ran on there.
+// judgement on an audio track (a released sibling run is judged as hold
+// judges it). The whole ladder restarts and the audio comes back on a
+// timeline of its own, 3 s ahead of its video's. It holds a run when the
+// reference re-anchors, and the new anchor cannot place it either: hold gives
+// such a run the track's own map onto its video's offset (reanchorTrack,
+// #233), and released unjudged it was placed 3 s ahead of its video and ran
+// on there.
 //
 // And 1.5 s ahead (#1840): the new map's snap leaves the video 0.6 s behind
 // its arrival, so the audio drifts 0.9 s from its own, inside DriftTolerance.
@@ -916,7 +914,7 @@ func TestAnAudioTailTheMuxsSkewPutsAfterTheReanchorHeadsNoRun(t *testing.T) {
 // measured of it is of the new encode's media on that map, 1 s here. Kept in
 // the target, it left the audio 1 s off its video after its re-map and lost an
 // eighth of it, and a quarter of it where the restart came less than a segment
-// after the Interval opened (review r1 on #1846). A lead is the mux's skew only
+// after the Interval opened (#1846). A lead is the mux's skew only
 // when it was read a segment or more before the break. Without one the audio
 // goes where its video's offset puts it, as before (#1843), and lands on it
 // here, where the mux has no skew. The units the old map placed first are

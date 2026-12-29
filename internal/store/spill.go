@@ -814,14 +814,13 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 
 // SealBound is how long a seal of the packs this tier holds now may take: the
 // slowest of each track's latest pack commit, times the packs a seal would wait for
-// (each open one not refused, and each roll still committing; a refused
-// pack has nothing to commit), and never below floor (the
-// user, 2026-11-25, #2359). It answers the two numbers it came from as well, so
-// the caller's log can say where the bound came from. A rolled pack's commit is
-// the work an open pack's is, over a whole partition rather than part of one, so
-// its cost bounds an open pack's from above; and the commits overlap, so the
-// product is a ceiling rather than an estimate. Before any commit has landed the
-// cost is zero and the bound is floor.
+// (each open one not refused, and each roll still committing; a refused pack has
+// nothing to commit), and never below floor (#2359). It answers the two numbers it
+// came from as well, so the caller's log can say where the bound came from. A
+// rolled pack's commit is the work an open pack's is, over a whole partition rather
+// than part of one, so its cost bounds an open pack's from above; and the commits
+// overlap, so the product is a ceiling rather than an estimate. Before any commit
+// has landed the cost is zero and the bound is floor.
 func (s *Spill) SealBound(floor time.Duration) (bound, perPack time.Duration, packs int) {
 	s.mu.Lock()
 	for _, cost := range s.commitCost {
@@ -844,7 +843,7 @@ func (s *Spill) SealBound(floor time.Duration) (bound, perPack time.Duration, pa
 // set out to commit, so a takeover's seal can say whether every one of them
 // committed (takeover.go). A refused pack is not among them: it has nothing to
 // commit, and its positions are booked unwritten already (refuseLocked), so it
-// does not fail the seal, whatever refused it (the user, 2026-12-10, #2685).
+// does not fail the seal, whatever refused it (#2685).
 func (s *Spill) commitOpenPacks(ctx context.Context) (int, int, error) {
 	var sealed, attempted atomic.Int64
 	done := make(chan struct{})
@@ -1535,7 +1534,7 @@ func (s *Spill) unwrittenLocked(key trackKey, positions ...int64) {
 }
 
 // takeUnwritten hands over, once, track's unwritten positions below below: the
-// ones the ring has let go, so nothing serves them now (D-2523-2).
+// ones the ring has let go, so nothing serves them now (#2523).
 func (s *Spill) takeUnwritten(track api.TrackRef, below int64) []Unwritten {
 	s.mu.Lock()
 	var positions []int64

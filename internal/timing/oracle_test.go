@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The timing oracle (epic #1254, task #1256; PRD F10): laws 1a, 1b, 2, 4, 5 and 6
+// The timing oracle (#1254, task #1256; PRD F10): laws 1a, 1b, 2, 4, 5 and 6
 // over the stage, each judged on what leaves newStage and forward for fuzzed
 // shapes drawn from a logged seed, for every named shape, and, under the make
 // switch, for every shape of the cut rule's bound. Laws 3 and 7 are
@@ -275,7 +275,7 @@ type oracleLaw struct {
 func inContract(f timingshapes.Feed) bool { return f.Outside() == "" }
 
 // anyInput is the domain of the laws that hold on every input: 2 and 6 here,
-// and monotonic (user, 2026-10-29 on #1256).
+// and monotonic (#1256).
 func anyInput(timingshapes.Feed) bool { return true }
 
 // one is a law's single violation, or none.
@@ -724,11 +724,10 @@ func perInterval(f timingshapes.Feed, track api.TrackID) int {
 
 // monotonic is the bound's last claim, which every law leans on: no track's
 // positions go backward, and the stage never gives up (TIME-8; ARC-1). Its
-// domain is every input (user, 2026-10-29 on #1256) but a step back of more
-// than a frame: that puts the frame after an IDR behind the IDR, content
-// placed where its timestamps say, behind the units before it, which the
-// packager truncates (ADR-0008's #1156 correction, "a unit decoding behind the
-// held one"; user, 2026-10-28 on #1256).
+// domain is every input (#1256) but a step back of more than a frame: that
+// puts the frame after an IDR behind the IDR, content placed where its
+// timestamps say, behind the units before it, which the packager truncates
+// (ADR-0008's #1156 correction, "a unit decoding behind the held one"; #1256).
 func monotonicApplies(f timingshapes.Feed) bool {
 	return f.StepAt < 0 || float64(f.Step) >= -f.FrameTicks()
 }
@@ -749,7 +748,7 @@ func monotonic(r oracleRun) string {
 
 // c4 is invariant C4 judged as a law over the inherited vector: an inherited
 // timeline sets none of the cut rule's or the band's state after any unit
-// (internal/timing/invariants.go; user, 2026-11-09 on #1704).
+// (internal/timing/invariants.go; #1704).
 var c4 = oracleLaw{
 	name:     "C4",
 	claim:    "an inherited timeline holds no judging, baseline, lastIDR or bands",
@@ -852,15 +851,15 @@ var law9 = oracleLaw{
 	},
 }
 
-// law10 is law 9's converse (#2121 review, #2115): a ladder whose every leg
-// restarts on one instant, behind where it left, follows its reference onto
-// the map the restart set whatever its legs' arrivals do, so every track is
-// placed there, A26 refuses nothing and nothing is logged at WARN. Arrival is
-// not a timestamp.
+// law10 is law 9's converse (#2121, #2115): a ladder whose every leg restarts
+// on one instant, behind where it left, follows its reference onto the map
+// the restart set whatever its legs' arrivals do, so every track is placed
+// there, A26 refuses nothing and nothing is logged at WARN. Arrival is not a
+// timestamp.
 var law10 = oracleLaw{
 	name:   "10",
 	claim:  "a ladder restarting together is placed on its new map whatever its arrivals, with no A26 and no WARN",
-	source: "#2113's converse (#2121 review); ADR-0012",
+	source: "#2113's converse (#2121); ADR-0012",
 	applies: func(f timingshapes.Feed) bool {
 		return restartsBehind(f) && len(f.Legs) > 1 && f.Restart.Legs == nil
 	},
@@ -995,7 +994,7 @@ func readBound(t *testing.T, f timingshapes.Feed) boundRun {
 // hole-step with decision 19. no-loss is law 1a as first written and
 // law4-one-position law 4 as first written, both counted for the table run.sh
 // prints and not judged; law-1a, decision 18's qualifier with it, and law-4,
-// ADR-0008's #1156 wording (user, 2026-10-28 on #1256), are (#1480).
+// ADR-0008's #1156 wording (#1256), are (#1480).
 type boundClaim struct {
 	name, source string
 	judged       bool
@@ -1085,14 +1084,13 @@ func testOracleBound(t *testing.T) {
 	}
 }
 
-// oracleNamedRows are the rows each fixing task proved itself with, gathered
-// by reference (decision 24): the row stays in its own file as that task's
-// proof, and its shape, ported into timingshapes.Named under the tag listed
-// here, runs through every law whose domain holds it. #1109's row is #1465's,
-// audio ahead at start; the rest of #1109 stays a known limit in both
-// directions (user 2026-10-28, #1465), so the fuzzed "lead" family more than
-// d + DriftTolerance ahead or DriftTolerance behind is outside the loss and sync
-// laws' domains (timingshapes.Feed.Outside).
+// oracleNamedRows are the rows each fixing task proved itself with, gathered by
+// reference (decision 24): the row stays in its own file as that task's proof,
+// and its shape, ported into timingshapes.Named under the tag listed here, runs
+// through every law whose domain holds it. #1109's row is #1465's, audio ahead
+// at start; the rest of #1109 stays a known limit in both directions (#1465), so
+// the fuzzed "lead" family more than d + DriftTolerance ahead or DriftTolerance
+// behind is outside the loss and sync laws' domains (timingshapes.Feed.Outside).
 var oracleNamedRows = []struct{ issue, test, file, shape string }{
 	{"#1102", "TestATornReturnsAudioResumesAtTheVideosPosition", "stranded_test.go", "#1102"},
 	{"#1121", "TestAReanchorsOwnIDRIsNotTheClosedIntervalsTail", "stranded_test.go", "#1121"},

@@ -78,9 +78,9 @@ type InputSpec struct {
 	Tracks []demux.TrackBinding
 
 	// Standby is whether this input is the passive half of a hot/standby pair
-	// (ING-13, m3-contribution AD-5). A standby is an ordinary branch — bound,
-	// demuxed and metered continuously — and the only thing its role changes is
-	// whether merge forwards what it produces.
+	// (ING-13). A standby is an ordinary branch — bound, demuxed and metered
+	// continuously — and the only thing its role changes is whether merge
+	// forwards what it produces.
 	Standby bool
 
 	// Limits bounds the demuxer's allocations for this input.
@@ -179,7 +179,7 @@ type CompositeOptions struct {
 	Logger *slog.Logger
 
 	// SegmentDuration is the channel's grid d, and it is set only for a channel
-	// whose anchor is the encoder's own timeline (ING-14, m3-contribution AD-6).
+	// whose anchor is the encoder's own timeline (ING-14).
 	//
 	// A door that knows d can check that a fragment boundary lands on the grid,
 	// and that is the one thing an inherited timeline needs of its encoder that
@@ -412,9 +412,9 @@ func (o CompositeOptions) branches(arbitrating *atomic.Pointer[arbiter]) []Compo
 // withPDTOf is o as one input's branch is built with: its PDT is the input's
 // view of the channel's facts, which passes a fact on only while the input
 // carries the channel, so a hot standby's PDT step or missing PDT, for media
-// the channel never carried, is discarded as its units are (N3 of #1307's
-// review, #1249). Before the arbiter is built, and on a channel with no
-// standby, every input not declared a standby carries it.
+// the channel never carried, is discarded as its units are (N3 of #1307,
+// #1249). Before the arbiter is built, and on a channel with no standby,
+// every input not declared a standby carries it.
 //
 // Its Frontier is the input's view of the channel's on the same terms: a
 // standby's origin, which may stand at another lag, never sets the clock the
@@ -1134,7 +1134,7 @@ func (b *branch) reportUnsupportedCodecs(source unsupportedCodecCounter) {
 //
 // The demux's EIT present/following readout (Session.Programmes) is not read:
 // a channel's now/next comes from its planned schedule (internal/schedule,
-// MON-5 as amended for epic #1291).
+// MON-5 as amended for #1291).
 type serviceInformationSource interface {
 	ServiceInfo() (demux.ServiceInfo, bool)
 }
@@ -1221,8 +1221,8 @@ func (b *branch) emit(event api.SourceEvent) {
 // downstream is entitled to it and a hole in the timeline is the result. A
 // standby exists precisely so that its media is *not* the channel's while the
 // active leg is healthy — two legs carrying one piece of content, one of them
-// ignored by construction (m3-contribution AD-5) — so declining to forward it
-// is the arbiter working, not the trunk losing anything.
+// ignored by construction — so declining to forward it is the arbiter working,
+// not the trunk losing anything.
 //
 // The consequence is a rule and not a preference: a discarded standby unit is
 // counted on a series of its own or on none, and **never** on

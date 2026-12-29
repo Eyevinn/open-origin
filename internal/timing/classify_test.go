@@ -18,7 +18,7 @@ var classifyPolicy = api.ClassificationPolicy{DriftTolerance: 0, Debounce: 3}
 // inbandPolicy is classifyPolicy with PKG-1's other carriage, and it is the
 // only difference between the rows it appears in and the rows above them: the
 // parameter sets are not in the init, so an epoch stops being definitive on its
-// own (m3-contribution AD-8).
+// own.
 var inbandPolicy = api.ClassificationPolicy{DriftTolerance: 0, Debounce: 3, InbandParamSets: true}
 
 func TestTheClassifyDecisionTableIsAGolden(t *testing.T) {
@@ -243,7 +243,7 @@ func TestAParamsetEpochShortCircuitsDebounce(t *testing.T) {
 // TestTheCarriageDecidesWhetherAnEpochIsDefinitive is the gate, both ways, on
 // one held run. It is the whole of what this task changed in classify: the same
 // units and the same evidence reach two different verdicts because of one bool
-// the Configuration published (PKG-1, m3-contribution AD-8).
+// the Configuration published (PKG-1).
 //
 // Out-of-band is asserted first and it is the default: the sets are in the
 // init, so the epoch is the boundary and nothing about the run's timing can

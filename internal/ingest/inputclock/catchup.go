@@ -7,12 +7,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The reasons a catch-up ends, as the line that tells of it names them (#2665,
-// the user 2026-12-10).
+// The reasons a catch-up ends, as the line that tells of it names them
+// (#2665).
 const (
 	catchUpCaughtUp    = "caught-up"          // every track fetched its listed edge
-	catchUpOutrun      = "outrun"             // a track's fetch fell more than the window behind (D-2520-8)
-	catchUpNeverJoined = "track-never-joined" // lossTimeout passed waiting for a configured track (D-2520-14)
+	catchUpOutrun      = "outrun"             // a track's fetch fell more than the window behind (#2520)
+	catchUpNeverJoined = "track-never-joined" // lossTimeout passed waiting for a configured track (#2520)
 	catchUpDisarmed    = "disarmed"           // the channel opened on something else before any track joined
 )
 
@@ -24,7 +24,7 @@ func endedCatchUp(log *slog.Logger, reason string) {
 }
 
 // catchUpWait is the catch-up's wait for the configured tracks it has not seen
-// join (D-2520-14). From the first join, each holds the clock where that join
+// join (#2520). From the first join, each holds the clock where that join
 // started, as if it had joined there too, so a late first read finds its
 // positions not yet due. Once every track it caught reached its listed edge,
 // one that has not joined within the channel's lossTimeout no longer holds the

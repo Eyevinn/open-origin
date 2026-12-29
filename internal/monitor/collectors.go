@@ -629,12 +629,11 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		// anchor, and a series describing one would be a claim about arithmetic
 		// that has not happened yet.
 		//
-		// The label is what the channel declared and the value is what the build
-		// is doing about it, which is the whole point of the pair: arrival-time
-		// is the one source in ADR-0002's hierarchy that is not reproducible on
-		// another node (config.AnchorArrivalTime says why), and cmaf-ingest-tfdt
-		// numbers a fragment by its own tfdt over d (ING-14,
-		// m3-contribution AD-6) and reads 0.
+		// The label is what the channel declared and the value is what the build is
+		// doing about it, which is the whole point of the pair: arrival-time is the
+		// one source in ADR-0002's hierarchy that is not reproducible on another
+		// node (config.AnchorArrivalTime says why), and cmaf-ingest-tfdt numbers a
+		// fragment by its own tfdt over d (ING-14) and reads 0.
 		//
 		// Present at 0 rather than absent, so an alarm can compare it — and a 1
 		// under a source that claims determinism is then the reading that is a

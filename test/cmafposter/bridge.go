@@ -25,19 +25,18 @@
 // just ended. Not three target durations from the end (§6.3.3): that cushion is
 // a player's buffer, and a packager has its own deadline, 2 d past a position's
 // end. Joined there, the first audio arrived 4.5 to 6.8 s behind the wall clock
-// against a 4 s bound, on every start (user decision, 2026-10-21, #1244; the
-// poster's -wallclock joins the same way since #328). After a load that found
-// new segments it is reloaded when the next segment should have ended: the
-// newest listed segment's PDT plus twice its EXTINF, the next one's not being
-// listed yet. That is now at the earliest and a target duration at the latest,
-// for a PDT ahead of the bridge's clock. After a load that found none it is
-// reloaded half a target duration later. RFC 8216 §6.3.4 says a whole target
-// duration after a changed playlist, which over SVT's 3.2 s segments under a
-// 4 s target slipped 0.8 s a segment past the packager's deadline (user
-// decision, 2026-10-21, #1265; a deviation for the join's reason). A request
-// is bounded by the playlist's target duration once one is known. It does not
-// retry a segment beyond following the playlist: a segment that fails to
-// arrive or to shift is logged and its position is the node's to fill.
+// against a 4 s bound, on every start (#1244; the poster's -wallclock joins the
+// same way since #328). After a load that found new segments it is reloaded
+// when the next segment should have ended: the newest listed segment's PDT plus
+// twice its EXTINF, the next one's not being listed yet. That is now at the
+// earliest and a target duration at the latest, for a PDT ahead of the bridge's
+// clock. After a load that found none it is reloaded half a target duration
+// later. RFC 8216 §6.3.4 says a whole target duration after a changed playlist,
+// which over SVT's 3.2 s segments under a 4 s target slipped 0.8 s a segment
+// past the packager's deadline (#1265; a deviation for the join's reason). A
+// request is bounded by the playlist's target duration once one is known. It
+// does not retry a segment beyond following the playlist: a segment that fails
+// to arrive or to shift is logged and its position is the node's to fill.
 package main
 
 import (

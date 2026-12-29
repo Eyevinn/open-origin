@@ -62,11 +62,11 @@ import (
 // connectionless, so nothing fails and no SourceLost is emitted. The arbiter
 // therefore reaches the starvation verdict — the clock-driven half of the rule
 // — after lossTimeout, which is also when the filler decides to stand in. The
-// two thresholds are the same number on purpose (m3-contribution AD-3: one
-// answer per channel), so a failover on this transport costs a short filler
-// span, and the lane asserts the positions under it are whole rather than
-// pretending they are not there. A connection-oriented door switches on the
-// close instead and costs none; that is #156's lane, not this one.
+// two thresholds are the same number on purpose (one answer per channel), so
+// a failover on this transport costs a short filler span, and the lane asserts
+// the positions under it are whole rather than pretending they are not there.
+// A connection-oriented door switches on the close instead and costs none;
+// that is #156's lane, not this one.
 func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "redundancy")

@@ -39,8 +39,8 @@ func sameRows(a, b []api.ProgrammeEntry) bool {
 // The journal reads back the rows it was given, metadata and all, in the order
 // they were recorded, less those whose span has left the window. A line a
 // crash cut short costs that line alone and is reported, and the read leaves
-// the file holding only the rows it returned (user, 2026-11-04: recordings
-// survive a restart, kept as JSON lines).
+// the file holding only the rows it returned (recordings survive a restart,
+// kept as JSON lines).
 func TestAProgrammeJournalReadsBackTheRowsStillInTheWindow(t *testing.T) {
 	dir := t.TempDir()
 	spill := newSpillIn(t, dir)
@@ -222,11 +222,11 @@ func TestTheSweepKeepsALiveChannelsProgrammeJournalAndDropsADeconfiguredOnes(t *
 }
 
 // An hls-pull channel does not know its d until its first playlist read, which
-// comes after this sweep (user, 2026-11-04: svt1's start-over must reach back
-// past a restart). The loader gives every channel a window, so the sweep keeps
-// its packs, resumption record and journal on the window alone: "configured
-// and evictable" would delete all three, since evictable also asks for a d.
-// The caller names such a channel pending, which changes nothing here, so this
+// comes after this sweep (svt1's start-over must reach back past a restart).
+// The loader gives every channel a window, so the sweep keeps its packs,
+// resumption record and journal on the window alone: "configured and
+// evictable" would delete all three, since evictable also asks for a d. The
+// caller names such a channel pending, which changes nothing here, so this
 // test does not.
 func TestAChannelAwaitingItsFirstReadKeepsItsPacksRecordAndJournal(t *testing.T) {
 	dir := t.TempDir()

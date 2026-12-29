@@ -15,8 +15,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A thumbnail track (ADR-0010, epic #477) is rendered as an Image Media Playlist
-// (the HLS image playlist specification, v0.4): one EXT-X-IMAGE-STREAM-INF in the
+// A thumbnail track (ADR-0010, #477) is rendered as an Image Media Playlist (the
+// HLS image playlist specification, v0.4): one EXT-X-IMAGE-STREAM-INF in the
 // multivariant playlist, and a media playlist marked EXT-X-IMAGES-ONLY whose
 // segments are the sheets, each described by EXT-X-TILES.
 //

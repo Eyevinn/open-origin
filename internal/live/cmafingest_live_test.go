@@ -14,9 +14,9 @@ import (
 	"time"
 )
 
-// DASH-IF CMAF-Ingest end to end (ING-14, FR-3, m3-contribution AD-9): three
-// lanes at the node's own CMAF-Ingest door — this repository's own poster, then
-// ffmpeg's dash muxer, then one oversize fragment.
+// DASH-IF CMAF-Ingest end to end (ING-14, FR-3): three lanes at the node's own
+// CMAF-Ingest door — this repository's own poster, then ffmpeg's dash muxer,
+// then one oversize fragment.
 //
 // What these measure that no unit test can is the whole path an encoder takes:
 // a real POST over a real socket, through the bounded reader and the box

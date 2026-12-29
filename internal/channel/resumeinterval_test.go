@@ -81,10 +81,10 @@ var resumeArms = []resumeArm{
 	// back, and the restart keeps it (#2260), as the mid-run arm below does.
 	{name: "it arrives 100ms earlier, in the cell before", shift: skewed(0, -100*time.Millisecond),
 		intervals: []api.IntervalID{1, 2}},
-	// The restart keeps the map exactly when a live gap of the same length
-	// would (user, 2026-11-23 on #2260): its first IDR within DriftTolerance of
-	// the drift the Interval opened with, which the log records. 2.4 s off it
-	// is outside 1 s, so it re-anchors, as the mid-run arm below does.
+	// The restart keeps the map exactly when a live gap of the same length would
+	// (#2260): its first IDR within DriftTolerance of the drift the Interval
+	// opened with, which the log records. 2.4 s off it is outside 1 s, so it
+	// re-anchors, as the mid-run arm below does.
 	{name: "it arrives 2.4s later", shift: skewed(0, 2400*time.Millisecond),
 		intervals: []api.IntervalID{1, 2}, moved: true},
 	{name: "it arrives 3.4s later", shift: skewed(0, 3400*time.Millisecond),
@@ -322,10 +322,10 @@ func TestARestartThatMarksTheReferenceVideoDerivesItsAnchorAfresh(t *testing.T) 
 
 // A return 1.3 s late on the same map (#1421) keeps the Interval and reads its
 // drift again, and the log records the new reading (api.IntervalDriftMeasured),
-// so a restart is judged against the drift in force when the node stopped, as
-// a live gap is (user, 2026-11-23 on #2260; OUT-8). The restart's feed sits 2 s
-// behind the arrivals the Interval opened on: 0.7 s off the recorded reading,
-// inside the 1 s tolerance, and 2 s off the opening drift, outside it.
+// so a restart is judged against the drift in force when the node stopped, as a
+// live gap is (#2260; OUT-8). The restart's feed sits 2 s behind the arrivals
+// the Interval opened on: 0.7 s off the recorded reading, inside the 1 s
+// tolerance, and 2 s off the opening drift, outside it.
 func TestARestartAfterASameMapReleaseKeepsTheMapTheReleaseRecorded(t *testing.T) {
 	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)

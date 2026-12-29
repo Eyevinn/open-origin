@@ -762,9 +762,9 @@ type unwrittenSource interface {
 
 // recordUnwritten logs each run the store's ring let go of unwritten as a
 // closed missing span the volume did not keep, two rows as adoptedHoles states
-// one: nothing serves those positions now (D-2523-2). The store hands a run
-// over once, so a span whose rows do not append is lost: it is logged, and a
-// later process lists those positions with no gap mark.
+// one: nothing serves those positions now (#2523). The store hands a run over
+// once, so a span whose rows do not append is lost: it is logged, and a later
+// process lists those positions with no gap mark.
 func (w *Writer) recordUnwritten() {
 	source, hands := w.segments.(unwrittenSource)
 	if !hands {
@@ -794,10 +794,10 @@ func unkept(run store.Unwritten, at time.Time) api.SegmentsMissing {
 // MarkUnwritten logs each run as recordUnwritten does, two rows of a closed
 // span the volume did not keep, through an append session of its own per run:
 // the runs a process's last commit leaves, the drain's seal or a takeover's,
-// which no writer of its own is left to record (D-2576-1, #2576). Its scope's
-// term is a writer's, unset (internal/channel's stoppedBetweenConfigurations
-// says why). A run whose rows do not append is named in the error; nothing
-// tries it again.
+// which no writer of its own is left to record (#2576). Its scope's term is a
+// writer's, unset (internal/channel's stoppedBetweenConfigurations says why).
+// A run whose rows do not append is named in the error; nothing tries it
+// again.
 func MarkUnwritten(events api.Timeline, runs []store.Unwritten, at time.Time) error {
 	var errs []error
 	for _, run := range runs {
@@ -1244,8 +1244,7 @@ func (s *segmentWriter) Complete() error {
 
 // warnProgramme logs a failed Programme append once per kind of failure for the
 // writer's life, a superseded term or any other: the append is tried again after
-// every segment, so a line per try would be one per segment (decision, user,
-// 2026-10-27, #1422).
+// every segment, so a line per try would be one per segment (#1422).
 func (w *Writer) warnProgramme(err error) {
 	warned := &w.appendWarned
 	if errors.Is(err, api.ErrStaleTerm) {

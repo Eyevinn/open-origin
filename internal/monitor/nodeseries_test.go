@@ -121,10 +121,9 @@ func TestTheNodeSeriesRouteKeepsEachInstance(t *testing.T) {
 }
 
 // TestTheNodeSeriesRouteRefusesAsTheChannelRouteDoes: a name that is not a node
-// series, a channel series among them, a repeated name and a span over the
-// bound are each a 400 that sends Prometheus nothing; no open-origin node scraped
-// is a 200 saying so, which the control listener counts as no 5xx (user
-// decision D1, #1602).
+// series, a channel series among them, a repeated name and a span over the bound
+// are each a 400 that sends Prometheus nothing; no open-origin node scraped is a
+// 200 saying so, which the control listener counts as no 5xx (D1, #1602).
 func TestTheNodeSeriesRouteRefusesAsTheChannelRouteDoes(t *testing.T) {
 	fake := newFakePrometheus(t)
 	handler, _ := seriesHandler(t, fake.server.URL+"/prom", fake.client(), "ch-a")

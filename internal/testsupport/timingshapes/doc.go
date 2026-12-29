@@ -1,4 +1,4 @@
-// Package timingshapes is the timing oracle's shape generator (epic #1254, task
+// Package timingshapes is the timing oracle's shape generator (#1254, task
 // #1256): feeds an encoder, or a ladder of them, could send, described as data and
 // rendered as the []api.MediaUnit the anchoring stage reads, each unit beside the
 // frame it is and its offset from that frame's slot on the lattice.

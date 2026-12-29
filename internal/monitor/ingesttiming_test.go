@@ -54,8 +54,8 @@ func TestAnSRTInputsStatisticsAreReadAtEachScrapeAndItsCountersOnlyRise(t *testi
 }
 
 // TestAClosedSRTConnectionTakesBackOnlyItsOwnRead is the hand-over's ownership
-// (#1663 review r1): a connection that closes after a newer one on the same
-// input registered, a reapply's leftover pipeline (#771) sharing the channel's
+// (#1663): a connection that closes after a newer one on the same input
+// registered, a reapply's leftover pipeline (#771) sharing the channel's
 // health, leaves the newer read live, and its own counts, kept when it was
 // replaced, are not kept twice.
 func TestAClosedSRTConnectionTakesBackOnlyItsOwnRead(t *testing.T) {

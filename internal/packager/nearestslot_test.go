@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the cut rule's nearest-slot placement (epic #1254): a keyframe that
+// Concern: the cut rule's nearest-slot placement (#1254): a keyframe that
 // opens off its boundary still starts a segment at d*N, and in-flight audio is
 // packaged in the position the judged jump gives it.
 
@@ -40,16 +40,16 @@ func cutRuleFeed(shift func(k int) int64, lost [2]int) []api.MediaUnit {
 }
 
 // TestAPositionAKeyframeOpensOffItsBoundaryStillStartsAtDN is the cut rule's
-// packager half (epic #1254 decision 10; criteria 3, 6 and 12 of #1257),
-// through the real stage. An IDR up to half a frame off its boundary, early or
-// late, opens that boundary's position, and the packager moves the position by
-// the IDR's offset: tfdt = d·N and the first picture at d·N (TIME-3). Placed
-// as it was, a late IDR's position had tfdt = d·N + ε, and so had every one
-// after a late step past half a frame, which now re-anchors. Every position's
-// decode times run on from the one before's (the chain is unbroken) and sum to
-// d. A hole on the lattice is a gap: the position it is in ends at the hole and
-// the policy covers the rest (ADR-0008, no frame stretched over it), and the
-// next position opens on its IDR at d·N.
+// packager half (#1254; criteria 3, 6 and 12 of #1257), through the real stage.
+// An IDR up to half a frame off its boundary, early or late, opens that
+// boundary's position, and the packager moves the position by the IDR's offset:
+// tfdt = d·N and the first picture at d·N (TIME-3). Placed as it was, a late
+// IDR's position had tfdt = d·N + ε, and so had every one after a late step
+// past half a frame, which now re-anchors. Every position's decode times run on
+// from the one before's (the chain is unbroken) and sum to d. A hole on the
+// lattice is a gap: the position it is in ends at the hole and the policy
+// covers the rest (ADR-0008, no frame stretched over it), and the next position
+// opens on its IDR at d·N.
 func TestAPositionAKeyframeOpensOffItsBoundaryStillStartsAtDN(t *testing.T) {
 	idrs := func(ticks int64) func(int) int64 {
 		return func(k int) int64 {
@@ -174,9 +174,9 @@ func TestAPositionAKeyframeOpensOffItsBoundaryStillStartsAtDN(t *testing.T) {
 }
 
 // TestAJudgedJumpsInFlightAudioIsPackagedInItsPosition is decision 26's
-// packager half (epic #1254): a transport stream muxes its audio behind its
-// video, so a judged jump on a video IDR finds the closed Interval's audio for
-// the position before it still in flight. The stage carries that audio on the
+// packager half (#1254): a transport stream muxes its audio behind its video,
+// so a judged jump on a video IDR finds the closed Interval's audio for the
+// position before it still in flight. The stage carries that audio on the
 // anchor the jump replaced, and the packager takes it into the position it was
 // going to, still open on the audio track: no unit dropped, no position
 // concealed. Discarded, it left that position 480 ms short here, padded.

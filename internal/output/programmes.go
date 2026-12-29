@@ -52,10 +52,9 @@ type programmeView struct {
 
 // programmes is channel's programme.entry rows started by now, ordered by From,
 // and the window's floor, which the list and the documents judge them against.
-// A programme with several rows is its last appended row alone (decision,
-// user, 2026-11-02, #1563), judged against now as any other; rows after now
-// are a pinned ?nowMS's future and are left out, so the answer is a function
-// of the timeline and the view instant.
+// A programme with several rows is its last appended row alone (#1563), judged
+// against now as any other; rows after now are a pinned ?nowMS's future and are
+// left out, so the answer is a function of the timeline and the view instant.
 func (o *Origin) programmes(channel api.ChannelID, now time.Time) ([]api.ProgrammeEntry, time.Time, error) {
 	window := o.windowFor(channel)
 	if window <= 0 {
@@ -128,19 +127,18 @@ func programmeSpan(held []api.ProgrammeEntry, start, floor time.Time, playable b
 	return api.Window{}, errNoSuchProgramme
 }
 
-// programmeInits is the ladder a programme's documents name (decision, user,
-// 2026-11-02, #1503): the tracks every Configuration overlapping in.Window's
-// [From, To) carries, narrowed to track when one is asked for. Each is
-// described by the newest of those Configurations, whose init the programme's
-// last positions were packaged under: while the programme airs it is the one
-// in force, so an airing programme describes its renditions as live does. The
-// overlap is timing.Listed over the programme's window, less every
-// Configuration taking over at or after To, the cut internal/hls makes.
+// programmeInits is the ladder a programme's documents name (#1503): the
+// tracks every Configuration overlapping in.Window's [From, To) carries,
+// narrowed to track when one is asked for. Each is described by the newest of
+// those Configurations, whose init the programme's last positions were
+// packaged under: while the programme airs it is the one in force, so an
+// airing programme describes its renditions as live does. The overlap is
+// timing.Listed over the programme's window, less every Configuration taking
+// over at or after To, the cut internal/hls makes.
 //
 // The measured peak and average are the describing Configuration's only while
 // it is the one in force: the node keeps no measurement of a retired one, so a
-// programme described by one states no measurement (decision, lead,
-// 2026-11-02, #1503).
+// programme described by one states no measurement (decision, #1503).
 func programmeInits(in *api.ManifestInput, lock api.TimingLock, track api.TrackID) error {
 	var spans []timing.ListedSpan
 	for _, span := range timing.Listed(*in, lock, time.UnixMilli(in.NowMS).UTC()) {
@@ -234,20 +232,20 @@ func viewOf(entry api.ProgrammeEntry, state string, playable bool) programmeView
 	}
 }
 
-// programmeEnd is where a programme's media stops on one track (decision, user,
-// 2026-11-02, #1532): no track's media runs past the programme's stated end,
-// the instant static's @mediaPresentationDuration counts to. end is the first
-// position of the path's own grid starting at or past To (timing.PositionPast), so
-// the position holding an off-grid To is the programme's last (#1577). ticks
-// is To in the track's timescale, where the last position is trimmed: audio,
-// whose last frame runs over by its phase (TIME-4), and video when To is off
-// the grid. It is 0 for video on the grid, whose last position presents up to
-// To (TIME-3), and for a thumbnail track, whose sheets are cut by position
-// (serveSheet); an I-frame track is cut as video, its one sample shortened
-// (endAt). It holds whatever the window's floor (programmeSpan). ok is false
-// on a live path, and on a programme path naming no row or one not started, or
-// whose log does not project at the view instant, whose segments keep the live
-// answer: its documents are refused already. holdUntil is endRefusedFrom's.
+// programmeEnd is where a programme's media stops on one track (#1532): no track's
+// media runs past the programme's stated end, the instant static's
+// @mediaPresentationDuration counts to. end is the first position of the path's
+// own grid starting at or past To (timing.PositionPast), so the position holding
+// an off-grid To is the programme's last (#1577). ticks is To in the track's
+// timescale, where the last position is trimmed: audio, whose last frame runs over
+// by its phase (TIME-4), and video when To is off the grid. It is 0 for video on
+// the grid, whose last position presents up to To (TIME-3), and for a thumbnail
+// track, whose sheets are cut by position (serveSheet); an I-frame track is cut as
+// video, its one sample shortened (endAt). It holds whatever the window's floor
+// (programmeSpan). ok is false on a live path, and on a programme path naming no
+// row or one not started, or whose log does not project at the view instant, whose
+// segments keep the live answer: its documents are refused already. holdUntil is
+// endRefusedFrom's.
 //
 // The row and the path's grid come from one read of the log (#1627): events
 // when the caller has read it already (gridOf's), or this function's own read
@@ -321,8 +319,7 @@ func (o *Origin) programmeEnd(
 // With shorten, a sample that starts presenting before end and runs past it is
 // kept with its duration cut at end instead of going: an I-frame track's one
 // sample stands for its whole position, and dropping it would leave the
-// position empty where its playlist lists To less its start (decision, user,
-// 2026-11-03, #1577).
+// position empty where its playlist lists To less its start (#1577).
 func endAt(segment []byte, end uint64, shorten bool) ([]byte, error) {
 	file, err := mp4.DecodeFile(bytes.NewReader(segment))
 	if err != nil {

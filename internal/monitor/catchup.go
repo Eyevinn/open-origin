@@ -14,8 +14,7 @@ import (
 // catchUpResponse is GET /api/channels/{id}/catchup: each programme the
 // public programmes route lists as recorded or airing, with what the timeline
 // holds over its span. They are what an operator can catch up on, which keeps
-// nothing, and not Recordings, which are durable (CONTEXT.md; user decision
-// D2, #1602).
+// nothing, and not Recordings, which are durable (CONTEXT.md; D2, #1602).
 type catchUpResponse struct {
 	Channel    string             `json:"channel"`
 	At         string             `json:"at"`
@@ -54,10 +53,10 @@ type catchUpProgramme struct {
 //     re-anchor IntervalReason names.
 //
 // It is on the control listener alone, so operator data stays off the public
-// one (decision, user, 2026-11-02, #1551). The list is the programmes route's
-// own rule, restated here because internal/output imports this package: a
-// programme's last appended programme.entry row, started by now, whose span
-// ends after the window's floor. ?nowMS pins now, as it does there.
+// one (#1551). The list is the programmes route's own rule, restated here
+// because internal/output imports this package: a programme's last appended
+// programme.entry row, started by now, whose span ends after the window's
+// floor. ?nowMS pins now, as it does there.
 func (h *controlHandler) catchUpRoute(w http.ResponseWriter, r *http.Request) {
 	channel := api.ChannelID(chi.URLParam(r, "id"))
 	if h.events == nil {

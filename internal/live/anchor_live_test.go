@@ -18,8 +18,8 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
-// The two-node byte-identity lane (ING-14, m3-contribution AD-6, HA-4's
-// precursor and PKG-15's gate).
+// The two-node byte-identity lane (ING-14, HA-4's precursor and PKG-15's
+// gate).
 //
 // It is the clear-text precursor of Milestone HA's byte-identity release gate,
 // not that gate: it compares what both nodes list, by SHA-256, not a

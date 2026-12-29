@@ -18,11 +18,11 @@ import (
 // schedule file the node cannot read reaches the log (#1294).
 
 // A channel's schedule file that does not parse is logged once per rewrite, on
-// the node's own logger (decision, user, 2026-10-26, #1294). The logger reaches
-// the schedules through one argument of serve, schedule.NewSchedules(logger),
-// which no completeness guard sees: with nil there, a broken file goes silent
-// again with every other gate green. This test runs serve itself and reads its
-// log, so it asserts the line and not the literal.
+// the node's own logger (#1294). The logger reaches the schedules through one
+// argument of serve, schedule.NewSchedules(logger), which no completeness guard
+// sees: with nil there, a broken file goes silent again with every other gate
+// green. This test runs serve itself and reads its log, so it asserts the line
+// and not the literal.
 func TestTheNodeLogsAScheduleFileItCannotRead(t *testing.T) {
 	broken := filepath.Join(t.TempDir(), "epg.xml")
 	if err := os.WriteFile(broken, []byte("not XMLTV at all"), 0o600); err != nil {

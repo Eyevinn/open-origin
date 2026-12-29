@@ -159,13 +159,12 @@ func TestALadderRestartingTogetherKeepsEverySiblingWhateverItsLegsArrivalsDo(t *
 }
 
 // TestAReferenceOutageReturningLateKeepsTheSiblingsThatShareItsClock is the
-// other side of #2113 (#2121 review): the reference and the audio lose frames
-// four seconds in, their encoder counting on through the loss, and come back
-// late, so the reference re-anchors and the map moves by the lateness. The
-// siblings lost the same frames or none, never restarted, and share the
-// reference's clock, so they follow it onto the new map. Only a reference whose
-// timeline began again behind where it left strands its siblings
-// (offItsReference).
+// other side of #2113 (#2121): the reference and the audio lose frames four
+// seconds in, their encoder counting on through the loss, and come back late,
+// so the reference re-anchors and the map moves by the lateness. The siblings
+// lost the same frames or none, never restarted, and share the reference's
+// clock, so they follow it onto the new map. Only a reference whose timeline
+// began again behind where it left strands its siblings (offItsReference).
 func TestAReferenceOutageReturningLateKeepsTheSiblingsThatShareItsClock(t *testing.T) {
 	t.Parallel()
 	const outFrom, frames = 100, 450 // four seconds in, on a GOP boundary
@@ -228,15 +227,13 @@ func TestAReferenceOutageReturningLateKeepsTheSiblingsThatShareItsClock(t *testi
 	}
 }
 
-// TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused is #2124: the
-// reference (v1080) and the audio step forward onto a new timeline four seconds
-// in, their arrivals unbroken, while v720 and v540 keep counting. The map moves
-// by the step, and the siblings, which did not follow, are missing data, refused
-// on A26 with one WARN naming each (user decision on #2124). At 2 s, one whole
-// position, their keyframes stayed aligned and the band placed them one position
-// behind the reference, uncounted; from 1.2 s to 3.5 s some or all of their
-// units were placed, or held off the map uncounted. A late return after an outage moves the map forward too,
-// but its siblings stay placed
+// TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused is #2124: the reference (v1080) and
+// the audio step forward onto a new timeline four seconds in, their arrivals unbroken, while v720
+// and v540 keep counting. The map moves by the step, and the siblings, which did not follow, are
+// missing data, refused on A26 with one WARN naming each (#2124). At 2 s, one whole position, their
+// keyframes stayed aligned and the band placed them one position behind the reference, uncounted;
+// from 1.2 s to 3.5 s some or all of their units were placed, or held off the map uncounted. A late
+// return after an outage moves the map forward too, but its siblings stay placed
 // (TestAReferenceOutageReturningLateKeepsTheSiblingsThatShareItsClock).
 func TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused(t *testing.T) {
 	t.Parallel()

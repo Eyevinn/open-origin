@@ -12,12 +12,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The second anchor (ING-14, m3-contribution AD-6): an encoder that owns its own
-// timeline states where its fragments sit, so the anchor is arithmetic on the
-// fragment's tfdt and nothing else. These tests hold it to the three properties
-// the epic's byte-identity claim rests on — it reads no arrival stamp, it refuses
-// rather than rounds, and the map it establishes does not depend on which
-// fragment happened to anchor it.
+// The second anchor (ING-14): an encoder that owns its own timeline states where
+// its fragments sit, so the anchor is arithmetic on the fragment's tfdt and
+// nothing else. These tests hold it to the three properties the epic's
+// byte-identity claim rests on — it reads no arrival stamp, it refuses rather
+// than rounds, and the map it establishes does not depend on which fragment
+// happened to anchor it.
 
 // inheritedGrid is the 2 s grid at 25 fps every test here runs, counted from the
 // epoch. d is 480000 ticks of 240000 and 180000 ticks of the 90 kHz the

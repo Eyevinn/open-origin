@@ -124,11 +124,11 @@ func TestABrokenInvariantCountsOncePerUnitAndWarnsOncePerInterval(t *testing.T) 
 // TestTheProductionCheckCountsWhatTheRunnerJudges holds the production check
 // to the invariant runner over the named shapes and the oracle's draw under
 // each of its vectors (oracleVectors), an inherited shape's class listed under
-// the invariant's ID and " inherited": on
-// each shape, the stage built as the oracle builds it (the option on) counts
-// exactly the invariants the runner finds broken, a clause as its invariant,
-// and only where the expected-red list holds the shape in a class for that
-// invariant (review r1 of PR #1730: E1 outside its domain).
+// the invariant's ID and " inherited": on each shape, the stage built as the
+// oracle builds it (the option on) counts exactly the invariants the runner
+// finds broken, a clause as its invariant, and only where the expected-red
+// list holds the shape in a class for that invariant (#1730: E1 outside its
+// domain).
 func TestTheProductionCheckCountsWhatTheRunnerJudges(t *testing.T) {
 	t.Parallel()
 	shapes, seed := oracleBudget(t)
@@ -210,10 +210,10 @@ func checked(t *testing.T, f timingshapes.Feed) *recordingReporter {
 }
 
 // TestE1JudgesATrackAgainOnceItsDecodeTimePassesTheNewest is E1's domain per
-// unit (review r2 of PR #1730): a unit decoding behind its track's newest is
-// outside it, and the track's later units, ahead again, are inside it. A
-// position going back while the decode time rises, after a back-step on the
-// same anchor, is E1 broken.
+// unit (#1730): a unit decoding behind its track's newest is outside it, and
+// the track's later units, ahead again, are inside it. A position going back
+// while the decode time rises, after a back-step on the same anchor, is E1
+// broken.
 func TestE1JudgesATrackAgainOnceItsDecodeTimePassesTheNewest(t *testing.T) {
 	t.Parallel()
 	f := timingshapes.Named()[0]

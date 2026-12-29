@@ -19,9 +19,9 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A resumed hls-pull channel catches up before it goes live (#2520, D-2520-2),
-// from an origin over HTTP: what its follower fetches, and when the clock is
-// told of it. The clocks' own rules are held by inputclock's catchup_test.go.
+// A resumed hls-pull channel catches up before it goes live (#2520), from an
+// origin over HTTP: what its follower fetches, and when the clock is told of
+// it. The clocks' own rules are held by inputclock's catchup_test.go.
 
 // catchUpOrigin lists media sequences from oldest to newest at d = 3.2 s and T
 // = 4 s, segment n's PDT n·d from the Unix epoch and its tfdt the same instant,
@@ -63,13 +63,13 @@ func (o *catchUpOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // TestAResumedPDTChannelFetchesALongDowntimeTheOriginStillListsAndCountsNothingLate
-// is the long-downtime PDT row (review E, step 3): d = 3.2 s, T = 4 s, so the
-// cap is 12 s, and the node was down 8·d = 25.6 s, more than 2·d + the cap,
-// inside the 20 segments the origin lists. The volume holds through newest − 8.
-// The first load joins at newest − 7 and fetches every segment from there to
-// the newest, one load back to back, and not one unit is counted late, so every
-// position the volume lacks is offered from the very segments an uninterrupted
-// run fetched. The catch-up is over once the branch has passed that load on.
+// is the long-downtime PDT row (E, step 3): d = 3.2 s, T = 4 s, so the cap is 12 s,
+// and the node was down 8·d = 25.6 s, more than 2·d + the cap, inside the 20
+// segments the origin lists. The volume holds through newest − 8. The first load
+// joins at newest − 7 and fetches every segment from there to the newest, one load
+// back to back, and not one unit is counted late, so every position the volume
+// lacks is offered from the very segments an uninterrupted run fetched. The
+// catch-up is over once the branch has passed that load on.
 func TestAResumedPDTChannelFetchesALongDowntimeTheOriginStillListsAndCountsNothingLate(t *testing.T) {
 	const newest = 600_000_000
 	origin := &catchUpOrigin{t: t, oldest: newest - 19, newest: newest}
@@ -189,9 +189,9 @@ func TestACatchUpHoldsTheClockUntilItsMediaIsPassedOn(t *testing.T) {
 }
 
 // TestAResumedArrivalTimeFollowersDeadlineMovesWithTheHeldClock is the follower's
-// half of the arrival-time hold (D-2520-10 (3)): two tracks resumed 30 positions
-// (60 s) behind the listed edge hold the clock by those 60 s, and a segment falls
-// due that much later until both have fetched that edge.
+// half of the arrival-time hold (#2520 (3)): two tracks resumed 30 positions (60
+// s) behind the listed edge hold the clock by those 60 s, and a segment falls due
+// that much later until both have fetched that edge.
 func TestAResumedArrivalTimeFollowersDeadlineMovesWithTheHeldClock(t *testing.T) {
 	arrivals := inputclock.NewArrivals(edgeWindow, edgeD)
 	arrivals.Resume(edgeEpoch.Unix()/int64(edgeD/time.Second)+90, nil, 0, nil) // a seed counts from the Unix epoch

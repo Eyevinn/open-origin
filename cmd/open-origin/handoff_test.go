@@ -44,7 +44,7 @@ import (
 // handoff_test.go holds the sequence's wire half under the same basename.
 
 // handoffConfig is a node on a segdir under a short /tmp directory, which
-// sun_path holds (user, 2026-11-22), with the pair on loopback.
+// sun_path holds, with the pair on loopback.
 func handoffConfig(t *testing.T, ids ...api.ChannelID) *config.Config {
 	t.Helper()
 	dir := testsupport.ShortTempDir(t)
@@ -301,9 +301,9 @@ func TestANodeWhoseHandoffPathIsTooLongStartsWithoutItAndRefusesTakeover(t *test
 }
 
 // TestASignalEndsATakeoverWhoseRunningNodeNeverAnswers is the user's decision
-// on #2263 (review F7): serve --takeover connected to a hand-off socket that
-// accepts and never writes ends its wait at a SIGTERM, with one ERROR and an
-// error that fails the exit, rather than waiting for a SIGKILL.
+// on #2263: serve --takeover connected to a hand-off socket that accepts and
+// never writes ends its wait at a SIGTERM, with one ERROR and an error that
+// fails the exit, rather than waiting for a SIGKILL.
 func TestASignalEndsATakeoverWhoseRunningNodeNeverAnswers(t *testing.T) {
 	cfg := handoffConfig(t)
 	path := store.HandoffSocket(cfg.Node.SegDir)
@@ -578,7 +578,7 @@ func unkeptRows(t *testing.T, log *timeline.InProcess) map[[2]int64]int {
 // first case at a takeover: a refused position the running node's ring still
 // holds is never let go, so it would reach no mark. Once the taker answered,
 // and before the drop and the 'E', the running node marks it through its held
-// log (D-2576-3), and the taker adopts the mark at its release (D-2576-2): the
+// log (#2576), and the taker adopts the mark at its release (#2576): the
 // taker's view and a later process's read it as a closed span the volume did
 // not keep. A takeover the seal refuses, or one taken back after the seal
 // because the taker went away before it answered, marks nothing, in the file or
@@ -680,7 +680,7 @@ func TestARunningNodeMarksWhatItHoldsUnwrittenOnceTheTakerAnswered(t *testing.T)
 // than the running node, so it serves the volume's bytes there, and its log
 // write no concealment row for it; a position past the seal stays its own. Its
 // journal says which concealment rows it withdrew, in one INFO line, since it
-// logged them at append (the user, on #2491).
+// logged them at append (#2491).
 func TestATakerAnswersWithTheVolumesBytesWhereItCutUnlikeTheRunningNode(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	tier := newHeldTier()
@@ -852,10 +852,10 @@ func TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeWriting(t *testing.T)
 }
 
 // TestTheRunningNodeLogsWhatItsGatePassedOnBeforeItSeals is what #2402's lane
-// reads (the lead, 2026-11-27): a takeover that seals has passed the same-cut
-// gate on digests, so the running node logs, before its seal line, each track
-// the gate judged with the position both cut alike and both sha256s. The seal
-// line alone is no proof: a gate with no track to judge passes at once.
+// reads: a takeover that seals has passed the same-cut gate on digests, so
+// the running node logs, before its seal line, each track the gate judged
+// with the position both cut alike and both sha256s. The seal line alone is
+// no proof: a gate with no track to judge passes at once.
 func TestTheRunningNodeLogsWhatItsGatePassedOnBeforeItSeals(t *testing.T) {
 	for _, transport := range []string{ingest.TransportUDP, ingest.TransportHLSPull} {
 		t.Run(transport, func(t *testing.T) {
@@ -886,12 +886,12 @@ func TestTheRunningNodeLogsWhatItsGatePassedOnBeforeItSeals(t *testing.T) {
 	}
 }
 
-// TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout is #2331 (the user,
-// 2026-11-24): a taker alive but wedged after the seal (SIGSTOP, a debugger,
-// swap) neither answers nor closes its connection, and the running node waited
-// for it for good. It waits the drain timeout from the seal, then ends the
-// takeover as for a gone taker, with one ERROR: it takes its writer terms back,
-// closes the connection and serves on.
+// TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout is #2331: a taker
+// alive but wedged after the seal (SIGSTOP, a debugger, swap) neither answers
+// nor closes its connection, and the running node waited for it for good. It
+// waits the drain timeout from the seal, then ends the takeover as for a gone
+// taker, with one ERROR: it takes its writer terms back, closes the connection
+// and serves on.
 func TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	drain := time.Second // what the red run waits out, twice
@@ -928,13 +928,13 @@ func TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout(t *testing.T) {
 	}
 }
 
-// TestARunningNodeStoppedBeforeTheAnswerWritesWhatItHeld is #2662 (the user,
-// 2026-12-10, "Release + WARN"): a running node stopped (SIGTERM, SIGINT)
-// after it sealed and before the taker answered returned with its writes still
-// held, so the rows and Puts its drain made after the seal never reached the
-// volume, and nothing said so. Its stop now ends the takeover as a take-back
-// does, with one WARN, and returns only once what it held is written, so the
-// log is closed after the release.
+// TestARunningNodeStoppedBeforeTheAnswerWritesWhatItHeld is #2662 ("Release +
+// WARN"): a running node stopped (SIGTERM, SIGINT) after it sealed and before
+// the taker answered returned with its writes still held, so the rows and Puts
+// its drain made after the seal never reached the volume, and nothing said so.
+// Its stop now ends the takeover as a take-back does, with one WARN, and
+// returns only once what it held is written, so the log is closed after the
+// release.
 func TestARunningNodeStoppedBeforeTheAnswerWritesWhatItHeld(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	// The configured input is not the one carrying, so the gate has no track
@@ -1063,13 +1063,12 @@ func TestARunningNodeStoppedWhileItSealsNeverTellsTheTaker(t *testing.T) {
 	}
 }
 
-// TestATakerThatResumesAfterTheDrainTimeoutTakesNothing is review-2343-r1 B1
-// (the user, 2026-11-24): a taker frozen past the drain timeout resumes, reads
-// the seal, and took a newer writer term than the one the running node took
-// back, fencing out the node that said it runs on. The seal carries the term
-// the running node held, and the taker takes a term only from it, so the
-// resumed taker ends its run having taken and written nothing, and logs the
-// running node's refusal.
+// TestATakerThatResumesAfterTheDrainTimeoutTakesNothing is review-2343-r1 B1:
+// a taker frozen past the drain timeout resumes, reads the seal, and took a
+// newer writer term than the one the running node took back, fencing out the
+// node that said it runs on. The seal carries the term the running node held,
+// and the taker takes a term only from it, so the resumed taker ends its run
+// having taken and written nothing, and logs the running node's refusal.
 func TestATakerThatResumesAfterTheDrainTimeoutTakesNothing(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	drain := time.Second // what the red run waits out, twice
@@ -1163,12 +1162,11 @@ func TestATakeoverOfANodeFedOverAConnectionSealsWithNoCutToCompare(t *testing.T)
 	}
 }
 
-// TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone is #2665 (4) (the
-// user, 2026-12-10): a taker whose deferred SRT bind fails does not retry it,
-// and its ERROR says it serves on with no srt door. The port is held by a plain
-// UDP socket, not a second door: the door sets SO_REUSEADDR, which on Linux lets
-// two doors share one port, so only a holder without it refuses the bind on
-// every platform (#2808).
+// TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone is #2665 (4): a taker
+// whose deferred SRT bind fails does not retry it, and its ERROR says it serves
+// on with no srt door. The port is held by a plain UDP socket, not a second
+// door: the door sets SO_REUSEADDR, which on Linux lets two doors share one
+// port, so only a holder without it refuses the bind on every platform (#2808).
 func TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	tier := newHeldTier()
@@ -1220,16 +1218,16 @@ func TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone(t *testing.T) {
 	}
 }
 
-// TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards is #2337: the
-// taker serves its doors only once it has caught up, so a position the running
-// node packaged of an eRTMP-fed track during the takeover, which the taker can
+// TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards is #2337: the taker
+// serves its doors only once it has caught up, so a position the running node
+// packaged of an eRTMP-fed track during the takeover, which the taker can
 // package only once its doors serve, held both until the drain timeout and
-// failed the channel. The taker catches up on forwarded tracks only (the user,
-// 2026-11-24): with none, it has caught up once the node ends; a udp- or
-// rtp-fed track still holds it until it has packaged the node's newest
-// position (#2364: an rtp input is forwarded as a udp one is), and so does an
-// hls-pull-fed one once its first read is applied: the taker pulls it itself,
-// and the gate judges it (#2402); before that read it is not gated.
+// failed the channel. The taker catches up on forwarded tracks only: with
+// none, it has caught up once the node ends; a udp- or rtp-fed track still
+// holds it until it has packaged the node's newest position (#2364: an rtp
+// input is forwarded as a udp one is), and so does an hls-pull-fed one once
+// its first read is applied: the taker pulls it itself, and the gate judges it
+// (#2402); before that read it is not gated.
 func TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards(t *testing.T) {
 	const awaiting = ingest.TransportHLSPull + " awaiting its first read"
 	for _, transport := range []string{ingest.TransportERTMP, ingest.TransportUDP, ingest.TransportRTP,
@@ -1296,11 +1294,11 @@ func TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards(t *testing.T) {
 }
 
 // TestATakeoverOfAUDPActiveFailedOverToAnSRTStandbySeals is #2313: the gate
-// judges only the tracks the running node forwards when it runs (the user,
-// 2026-11-24). A channel whose udp active failed over to an srt standby
-// carrying the same track forwards the taker nothing of it, so the taker cuts
-// none and the gate has nothing to compare: it seals rather than waiting on a
-// cut that never comes. Judged by declaration, it hung with no line.
+// judges only the tracks the running node forwards when it runs. A channel
+// whose udp active failed over to an srt standby carrying the same track
+// forwards the taker nothing of it, so the taker cuts none and the gate has
+// nothing to compare: it seals rather than waiting on a cut that never comes.
+// Judged by declaration, it hung with no line.
 func TestATakeoverOfAUDPActiveFailedOverToAnSRTStandbySeals(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	channel := cfg.Channels["news"]
@@ -1388,16 +1386,16 @@ func TestTheGateJudgesTheTracksItsStartForwarded(t *testing.T) {
 	stillRuns(t, done)
 }
 
-// TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn is the bound of #2313
-// (the user, 2026-11-24): a gate not agreed when its bound passes refuses the
-// takeover with an ERROR, and the running node serves on. Here the taker cuts
-// nothing of a udp-fed track, as of a udp input silent at the takeover; with no
-// bound the running node waited with no line, and the taker with it. The bound
-// is the same cut's own, from d, and not the drain timeout, which is shorter
-// here (#2469): the refusal comes no sooner and names the bound and its d. An
-// hls-pull-fed track is judged as well, though forwarded nothing (#2402, the
-// user 2026-11-27): a taker that cuts none of what the node pulls is refused,
-// where sealing would leave the positions between the two pulls a hole.
+// TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn is the bound of #2313: a
+// gate not agreed when its bound passes refuses the takeover with an ERROR, and
+// the running node serves on. Here the taker cuts nothing of a udp-fed track,
+// as of a udp input silent at the takeover; with no bound the running node
+// waited with no line, and the taker with it. The bound is the same cut's own,
+// from d, and not the drain timeout, which is shorter here (#2469): the refusal
+// comes no sooner and names the bound and its d. An hls-pull-fed track is
+// judged as well, though forwarded nothing (#2402): a taker that cuts none of
+// what the node pulls is refused, where sealing would leave the positions
+// between the two pulls a hole.
 func TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn(t *testing.T) {
 	for _, transport := range []string{ingest.TransportUDP, ingest.TransportHLSPull} {
 		t.Run(transport, func(t *testing.T) { refusedNeverAgreeing(t, transport) })
@@ -1469,8 +1467,8 @@ func refusedNeverAgreeing(t *testing.T, transport string) {
 // the node forwards, or among all its channels when it forwards none; the
 // drain timeout is not read. With no d, no channel or none whose d is read yet
 // (an hls-pull channel before its first read), the drain timeout bounds the
-// wait for the taker's version alone (the user on PR #2472). The refusal names
-// where its bound came from (review r1 of PR #2472).
+// wait for the taker's version alone (#2472). The refusal names where its
+// bound came from (#2472).
 func TestASameCutBoundIsFivePositionsOfTheLargestForwardedD(t *testing.T) {
 	withD := func(ds map[api.ChannelID]time.Duration) *config.Config {
 		var ids []api.ChannelID
@@ -2002,10 +2000,10 @@ func ended(t *testing.T, conn *net.UnixConn) {
 }
 
 // TestATakerThatStopsReadingBeforeTheGateAgreesIsTakenBackFrom is #2314 at the
-// node (N3 of PR #2335's review): a taker that reads nothing the running node
-// forwards stalls the hand-off connection before the gate agrees, and the
-// running node takes the takeover back with one WARN, never asking its tier to
-// seal, and serves on.
+// node (N3 of PR #2335): a taker that reads nothing the running node forwards
+// stalls the hand-off connection before the gate agrees, and the running node
+// takes the takeover back with one WARN, never asking its tier to seal, and
+// serves on.
 func TestATakerThatStopsReadingBeforeTheGateAgreesIsTakenBackFrom(t *testing.T) {
 	if !aloneInAProcess(t) {
 		return
@@ -2131,11 +2129,11 @@ func sendUntilStalled(t *testing.T, sender *net.UDPConn, taker *net.UnixConn, bu
 	return fmt.Errorf("the hand-off connection took %d datagrams and never stalled", 1<<16)
 }
 
-// TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom is #2314's
-// other take-back at the node (N3 of PR #2335's review): the gate agreed, the
-// taker stops reading while the running node seals, so the hand-off connection
-// stalls before 'S' is sent. The node never tells the seal: it writes what it
-// held with one WARN and serves on.
+// TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom is #2314's other
+// take-back at the node (N3 of PR #2335): the gate agreed, the taker stops
+// reading while the running node seals, so the hand-off connection stalls
+// before 'S' is sent. The node never tells the seal: it writes what it held
+// with one WARN and serves on.
 func TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom(t *testing.T) {
 	if !aloneInAProcess(t) {
 		return
@@ -2274,11 +2272,10 @@ func TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits(t *testin
 	ended(t, taker)
 }
 
-// TestAShortHandoffSendBufferIsSaidOnce is #2314's decision 2 at the node (the
-// user, 2026-11-24, as #2266's udp line): a send buffer the kernel grants short
-// of the ask is one WARN naming net.core.wmem_max, however many takeovers try.
-// Three forwarded sockets ask 12 MiB, past macOS's 8 MiB cap and a default
-// Linux wmem_max.
+// TestAShortHandoffSendBufferIsSaidOnce is #2314's decision 2 at the node (as
+// #2266's udp line): a send buffer the kernel grants short of the ask is one
+// WARN naming net.core.wmem_max, however many takeovers try. Three forwarded
+// sockets ask 12 MiB, past macOS's 8 MiB cap and a default Linux wmem_max.
 func TestAShortHandoffSendBufferIsSaidOnce(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	udpBranches(t, 3)
@@ -2324,7 +2321,7 @@ func (w wedgedAfterTerm) TakeTermFrom(channel api.ChannelID, from api.Term) erro
 }
 
 // TestATakerWhoseAnswerCameLateWritesNothingAndExits is #2347 (R2-2 of the
-// #2343 review) under D-2516-1 (the user, 2026-12-03): a taker whose answer
+// #2343 review) under #2516: a taker whose answer
 // reaches the running node after its drain timeout finds the takeover taken
 // back. Whether the running node's refusal reached it or was kept behind a full
 // connection, or the taker wedged after taking its term so that the take-back
@@ -2562,20 +2559,20 @@ func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
 	}
 }
 
-// TestATakerResolvesItsPulledChannelBeforeTheSeal is #2402's ordering (the user,
-// 2026-11-27, T=1): the same-cut gate judges a pulled channel's tracks once the
-// running node's first read is applied, and seals only once the taker has cut
-// them too, so a taker must make its own first read, and the re-apply that
-// starts the channel, while it waits for the seal. Begun after the seal, as
-// serve did when the gate judged no pulled track, the read waited on a seal
-// that waited on it, and every press on an hls-pull channel was refused. This
-// serve --takeover is the real one, and its channel is resolved by its own read
-// of the origin, never set by hand; the running node's gate waits for a cut it
-// never gets here, so it has not sealed while the taker reads. Its d is the
-// one a first read of this origin resolves, its target duration, so it gives
-// up on the taker within the same-cut bound a node pulling this origin has
-// (sameCutBound): a taker that waits for the seal before it reads is refused
-// within it, having read nothing, which is the red this test shows.
+// TestATakerResolvesItsPulledChannelBeforeTheSeal is #2402's ordering (T=1): the
+// same-cut gate judges a pulled channel's tracks once the running node's first
+// read is applied, and seals only once the taker has cut them too, so a taker
+// must make its own first read, and the re-apply that starts the channel, while
+// it waits for the seal. Begun after the seal, as serve did when the gate judged
+// no pulled track, the read waited on a seal that waited on it, and every press
+// on an hls-pull channel was refused. This serve --takeover is the real one, and
+// its channel is resolved by its own read of the origin, never set by hand; the
+// running node's gate waits for a cut it never gets here, so it has not sealed
+// while the taker reads. Its d is the one a first read of this origin resolves,
+// its target duration, so it gives up on the taker within the same-cut bound a
+// node pulling this origin has (sameCutBound): a taker that waits for the seal
+// before it reads is refused within it, having read nothing, which is the red
+// this test shows.
 func TestATakerResolvesItsPulledChannelBeforeTheSeal(t *testing.T) {
 	const target = 2 // the origin's EXT-X-TARGETDURATION, in seconds
 	origin, masters := firstReadOrigin(t, target, "2.000")

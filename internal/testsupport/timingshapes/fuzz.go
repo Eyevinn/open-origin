@@ -34,13 +34,12 @@ const FollowerJitter = "follower"
 // no drawn shape's seed moves (#1767).
 const SameMapLag = "same-map lag"
 
-// Fuzz draws one shape of the family from r, the rate declared (user,
-// 2026-10-28 on #1256): an undeclared rate is #1467's shape, reached on
-// Named's shapes alone, so no fuzzed shape reaches rate detection. The ranges are the bounded
-// check's families widened along every axis the bound leaves out (formal/SKILL.md
-// "Not covered"): other rates, GOPs and d, the grid phase, a millisecond clock,
-// ladders whose legs step apart or together in every arrival order, and audio
-// arriving ahead of or behind its video.
+// Fuzz draws one shape of the family from r, the rate declared (#1256): an undeclared rate is
+// #1467's shape, reached on Named's shapes alone, so no fuzzed shape reaches rate detection.
+// The ranges are the bounded check's families widened along every axis the bound leaves out
+// (formal/SKILL.md "Not covered"): other rates, GOPs and d, the grid phase, a millisecond
+// clock, ladders whose legs step apart or together in every arrival order, and audio arriving
+// ahead of or behind its video.
 //
 //   - rate: one of Rates; GOP: one or two seconds of frames, or half a second
 //     where that is whole; d: one or two GOPs, so every position opens on an IDR.

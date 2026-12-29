@@ -200,10 +200,10 @@ func TestTheDryRunOfAddingASegdirToARAMOnlyNodeKeepsTheDefaultedWindow(t *testin
 	}
 }
 
-// The same reload with a's window unset (#1523, the user's 2026-11-02 decision):
-// an unset window is 4h on a node running with a disk tier, and the tier that
-// decides is the one this node opened, so the generation keeps "60s" and the
-// RAM-only ring does not grow to 4h before the restart that opens the segdir.
+// The same reload with a's window unset (#1523, decision): an unset window is 4h
+// on a node running with a disk tier, and the tier that decides is the one this
+// node opened, so the generation keeps "60s" and the RAM-only ring does not grow
+// to 4h before the restart that opens the segdir.
 func TestAReloadThatAddsASegdirToARAMOnlyNodeKeepsItsDefaultedWindow(t *testing.T) {
 	for _, arrival := range generationArrivals {
 		t.Run(arrival, func(t *testing.T) {

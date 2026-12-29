@@ -17,8 +17,8 @@ import (
 // the boundary and opens N+1. The B-frames decoded after it present before the
 // boundary, which places them back in N (TIME-1, presentation placement). They
 // reference a P that N does not hold, so the stage refuses them and counts them
-// on StageEdge (user, 2026-11-16 on #2019). Before this, it passed them on one
-// position back, and the packager dropped them.
+// on StageEdge (#2019). Before this, it passed them on one position back, and
+// the packager dropped them.
 //
 // The shapes are the issue's forward step and three members of the oracle's
 // draw at seed 1256: a step back on the stepped track, a step back larger than

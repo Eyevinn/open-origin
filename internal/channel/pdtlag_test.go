@@ -45,8 +45,8 @@ const lagged = api.TrackID("v720")
 // detector's edge, moved by the siblings' own stamps (Detector.Saw → Advance),
 // stood 2·d past v720's last stamp, so Down held and fillLost back-dated
 // filler over positions v720's media was on its way to. On the PDT anchor the
-// relative clause no longer applies (the user, 2026-12-03). The other two rows
-// are the controls the root cause names: neither condition alone fills.
+// relative clause no longer applies. The other two rows are the controls the
+// root cause names: neither condition alone fills.
 func TestARenditionListedASegmentBehindItsSiblingsIsNotFilledOnThePDTAnchor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

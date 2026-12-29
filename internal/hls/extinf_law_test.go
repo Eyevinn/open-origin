@@ -21,8 +21,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Law 8 of the timing oracle (epic #1254, task #1256; Apple HLS authoring 8.1):
-// a playlist's EXTINF sum matches the media within one frame. EXTINF is written
+// Law 8 of the timing oracle (#1254, task #1256; Apple HLS authoring 8.1): a
+// playlist's EXTINF sum matches the media within one frame. EXTINF is written
 // here, from the timeline's rows and never from the bytes (ARC-3, media.go), so
 // the law is held here: each oracle shape is placed by timing.Stage, packaged by
 // internal/packager under each GEN-8 policy, and every track's playlist is
@@ -262,18 +262,18 @@ func lawMedia(t *testing.T, body []byte, timescale int64) (media, last time.Dura
 	return at(ticks), at(step)
 }
 
-// lawEXTINFSum is law 8 over one packaged shape, as #1259's runtime check
-// reads it (its decisions 3 to 5 and its choice 4): each complete position a
-// track's playlist lists beside media holds that media within one frame of its
-// EXTINF. A frame is the track's own, or longer where a step straddling one of
-// the position's boundaries was (audio, whose frames do not divide d, TIME-4;
-// a judged jump's step), up to two. A padded or spliced position's row records
+// lawEXTINFSum is law 8 over one packaged shape, as #1259's runtime check reads
+// it (its decisions 3 to 5 and its choice 4): each complete position a track's
+// playlist lists beside media holds that media within one frame of its EXTINF.
+// A frame is the track's own, or longer where a step straddling one of the
+// position's boundaries was (audio, whose frames do not divide d, TIME-4; a
+// judged jump's step), up to two. A padded or spliced position's row records
 // the head it opened late on, which it is listed at nominal without (media.go):
 // it holds from nominal less that shortfall. A position holding units on two
 // anchors, a re-anchor's seam, holds more than its span by design and is left
 // out (#1259's decision 3). A track the stage refused units of is held to it
-// like any other (user, 2026-10-28 on #1256). Each position off its media is a
-// violation of its own.
+// like any other (#1256). Each position off its media is a violation of its
+// own.
 func lawEXTINFSum(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w *lawWriter) []string {
 	t.Helper()
 	var out []string

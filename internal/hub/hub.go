@@ -431,9 +431,9 @@ func (h *Hub) stop(ctx context.Context, atBoundary bool, cause error) error {
 // the leftover's, and a rejected, admitted or stopped word beside it breaks
 // SM1.I1 (#2663). So a rejected record has no row, and an admitted and waiting
 // or a stopped-before-start one reads the leftover's stopping record, all of
-// it (the user's decision on #2663). That lasts until the leftover's pipeline
-// ends, which nothing bounds (awaitLeftover). A channel that started keeps its
-// own record, restarting and failed included.
+// it (#2663). That lasts until the leftover's pipeline ends, which nothing
+// bounds (awaitLeftover). A channel that started keeps its own record,
+// restarting and failed included.
 func (h *Hub) Snapshot() []State {
 	h.mu.RLock()
 	defer h.mu.RUnlock()

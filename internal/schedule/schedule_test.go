@@ -81,8 +81,8 @@ func titleOn(t *testing.T, s *Schedule, polled, at time.Time) string {
 
 // A rewritten file is picked up at the first poll after it, and not before; a
 // truncated or unparsable rewrite keeps the schedule last read (#1292
-// criterion 3, PRD FR-2). Each poll is one step of Run's loop, taken here by
-// hand at the instant Run's ticker would.
+// criterion 3). Each poll is one step of Run's loop, taken here by hand at
+// the instant Run's ticker would.
 func TestARewrittenScheduleIsPickedUpWithinOnePollAndABrokenOneKeepsTheLast(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "svt1.xml")
 	s := New("svt1", xmltvSchedule(path))
@@ -124,8 +124,8 @@ func TestARewrittenScheduleIsPickedUpWithinOnePollAndABrokenOneKeepsTheLast(t *t
 
 // An XMLTV file that is empty or does not parse at its first read gives no
 // schedule, never the hourly default in its place, and is not observed, so
-// /api/streams serves no block for it (PRD FR-1, no fallback chain; #1404
-// criterion 4).
+// /api/streams serves no block for it (no fallback chain; #1404 criterion
+// 4).
 func TestABrokenFileBeforeAnyGoodReadGivesNoSchedule(t *testing.T) {
 	for name, body := range map[string]string{
 		"empty": "", "not XMLTV": "not XMLTV at all", "truncated": scheduleA[:len(scheduleA)/2],
@@ -147,7 +147,7 @@ func TestABrokenFileBeforeAnyGoodReadGivesNoSchedule(t *testing.T) {
 }
 
 // Past an XMLTV schedule's last entry there is no now and no next, never the
-// last title held over (#1292 criterion 5, PRD FR-5).
+// last title held over (#1292 criterion 5).
 func TestPastTheLastXMLTVEntryThereIsNoNowAndNoNext(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "svt1.xml")
 	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), scheduleA)
@@ -248,12 +248,12 @@ func TestATableHandsEveryReaderOneSchedulePerSource(t *testing.T) {
 }
 
 // A reader's Lookup answers the instance the channel's stage installed, with
-// its own source or any other, and never installs one of its own: a
-// scrape that took the configuration before a reapply changed the channel's
-// schedule cannot displace the instance the restarted channel's poll loop reads
-// into, which would leave every later reader on one nobody polls (#1402 review,
-// N3). For a channel the table holds nothing for it answers a new schedule, and
-// keeps it no more than before (#1637 criterion 2).
+// its own source or any other, and never installs one of its own: a scrape that
+// took the configuration before a reapply changed the channel's schedule cannot
+// displace the instance the restarted channel's poll loop reads into, which
+// would leave every later reader on one nobody polls (#1402). For a channel the
+// table holds nothing for it answers a new schedule, and keeps it no more than
+// before (#1637 criterion 2).
 func TestALookupNeverDisplacesTheChannelsSchedule(t *testing.T) {
 	schedules := NewSchedules(nil)
 	running := schedules.For("svt1", xmltvSchedule("/new.xml"))
@@ -286,8 +286,7 @@ func TestALookupNeverDisplacesTheChannelsSchedule(t *testing.T) {
 
 // A read of a changed file stamp that fails logs one WARN line naming the
 // channel, the file and the error; the same stamp failing again at later polls
-// logs nothing more, and a new stamp that fails logs again (decision, user,
-// 2026-10-26, #1294).
+// logs nothing more, and a new stamp that fails logs again (#1294).
 func TestAFailedReadWarnsOncePerFileStamp(t *testing.T) {
 	var logged strings.Builder
 	path := filepath.Join(t.TempDir(), "svt1.xml")
@@ -323,8 +322,7 @@ func TestAFailedReadWarnsOncePerFileStamp(t *testing.T) {
 
 // A file that does not exist logs one WARN line naming the channel, the file
 // and the error, however many polls find it missing; once it appears it is read
-// at the next poll, and a later absence warns again (#1422 criterion 1;
-// decision, user, 2026-10-27).
+// at the next poll, and a later absence warns again (#1422 criterion 1).
 func TestAMissingFileWarnsOncePerAbsenceAndIsReadWhenItAppears(t *testing.T) {
 	var logged strings.Builder
 	path := filepath.Join(t.TempDir(), "svt1.xml")
@@ -362,7 +360,7 @@ func TestAMissingFileWarnsOncePerAbsenceAndIsReadWhenItAppears(t *testing.T) {
 
 	// The file comes back unchanged, at the stamp last read good (a flapping
 	// mount, a sync tool keeping its mtime), so it is not read again; going
-	// missing once more is a third absence (#1422 review r1, B1).
+	// missing once more is a third absence (#1422).
 	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), scheduleA)
 	s.poll(t0.Add(7 * PollInterval))
 	if err := os.Remove(path); err != nil {
@@ -417,7 +415,7 @@ func TestAFileWithNoProgrammeForItsChannelWarnsOncePerStamp(t *testing.T) {
 // read one schedule on one clock but take their instants apart, so one may read
 // a rewrite at a later instant than the other asks at; the earlier asker is told
 // the schedule was observed at its own instant, never in its future, so the age
-// it serves is never negative (#1294 review).
+// it serves is never negative (#1294).
 func TestObservedIsNeverAfterTheInstantAsked(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "svt1.xml")
 	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), scheduleA)

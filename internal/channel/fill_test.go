@@ -2621,7 +2621,7 @@ func TestASilenceNoTickRuledOnInsideTheDebounceIsFilled(t *testing.T) {
 // TestASilenceATickRuledOnInsideTheDebounceIsFilled is #2300: the failover
 // lane's silence when a tick does find it down inside the debounce, and the
 // media is back before the debounce ends. It is filled, as
-// TestASilenceTheDebounceHeldOffIsFilled's is (the user's decision, 2026-11-23).
+// TestASilenceTheDebounceHeldOffIsFilled's is.
 //
 // The lane's timeline at its 2 s loss timeout and 3 s hysteresis, with the poll
 // at x.5 s: the first silence, 4 s to 8 s, is filled by the tick and the verdict

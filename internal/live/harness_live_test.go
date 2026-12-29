@@ -46,7 +46,7 @@ import (
 
 // Ports is one scenario's port set: the node's two listeners, the three input
 // ports it reads media on, the three relay ports the PTS taps forward from —
-// and the three contribution doors (m3-contribution AD-4).
+// and the three contribution doors.
 //
 // The doors are reserved for every scenario and named by only the templates
 // that declare one, which is the same bargain INPUT_MID_PORT and INPUT_LO_PORT
@@ -55,8 +55,8 @@ import (
 // of them are handed to the node.
 //
 // SRT is a **UDP** port and comes from the datagram pool: the SRT door is a
-// UDP socket with its own encryption (m3-contribution AD-4), not a TCP one.
-// eRTMP and CMAF-Ingest are TCP and come from the stream pool.
+// UDP socket with its own encryption, not a TCP one. eRTMP and CMAF-Ingest
+// are TCP and come from the stream pool.
 //
 // Standby and RelayStandby are a *fourth* input leg and its tap, added for the
 // redundancy scenario (ING-13). It is a fourth rather than a reuse of Mid
@@ -137,11 +137,11 @@ type Harness struct {
 	sender string
 
 	// adoption marks the format-adoption scenarios, whose feed is tsfeed
-	// splicing one encode into another at a PAT boundary (m3-contribution
-	// AD-8). A template flag for rtp's reason — the feed command is a
-	// different program rather than a different argument to the same one — and
-	// a prefix match rather than one name, because the same channel is run once
-	// per carriage and only the template differs.
+	// splicing one encode into another at a PAT boundary. A template flag for
+	// rtp's reason — the feed command is a different program rather than a
+	// different argument to the same one — and a prefix match rather than one
+	// name, because the same channel is run once per carriage and only the
+	// template differs.
 	adoption bool
 
 	// srtListener and srtCaller mark the two SRT scenarios, and they are two

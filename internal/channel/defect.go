@@ -131,12 +131,12 @@ func misalignedTracks(cause error) error { return permanentDefect{cause.Error()}
 // others; the cause after it names the one and the duration to type.
 //
 // "No video" is said only when no video unit was held (timing.ErrHeldBeforeVideo);
-// a hold with video in it is video that states no grid (#2528, D-2528-3). And on a
-// pulled input no video held is not a defect but the one case here that trying
-// again helps: its followers deliver each track a segment at a time in the order
-// their fetches complete, so its audio can fill the hold before its first video
-// arrives, and a new join is a new order. That cause is returned as a plain error
-// for the hub's restart path to retry (D-2528-2).
+// a hold with video in it is video that states no grid (#2528). And on a pulled
+// input no video held is not a defect but the one case here that trying again
+// helps: its followers deliver each track a segment at a time in the order their
+// fetches complete, so its audio can fill the hold before its first video arrives,
+// and a new join is a new order. That cause is returned as a plain error for the
+// hub's restart path to retry (#2528).
 func unanchorableStream(cause error, pulled bool) error {
 	switch {
 	case errors.Is(cause, timing.ErrSegmentMisfit):

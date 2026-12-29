@@ -141,11 +141,11 @@ func withNALLengthSize(t *testing.T, header []byte, box string, offset int, minu
 }
 
 // The fourcc alone is not a record: a conformant 4-byte header that carries the
-// bytes "avcC" or "hvcC" somewhere other than its sample entry — here a free
-// box in the moov, each fourcc with a plausible size in front of it, a
+// bytes "avcC" or "hvcC" somewhere other than its sample entry — here a free box
+// in the moov, each fourcc with a plausible size in front of it, a
 // configurationVersion of 1 after it and a length-size byte of 2 where a record
-// keeps one — is admitted (#408 review). A false refusal of a conformant encoder
-// is an outage, so the door reads the byte only in a sample entry's own child.
+// keeps one — is admitted (#408). A false refusal of a conformant encoder is an
+// outage, so the door reads the byte only in a sample entry's own child.
 func TestANALLengthFourCCOutsideTheSampleEntryIsNotReadAsARecord(t *testing.T) {
 	for name, init := range map[string]func(t *testing.T) *mp4.InitSegment{
 		"avc1": func(t *testing.T) *mp4.InitSegment { return testAVCInit(t, 90000) },

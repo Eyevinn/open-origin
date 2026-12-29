@@ -181,10 +181,9 @@ func audioOffItsVideo(placed []GridUnit) int {
 // IDR, 3.55 s late where the IDR, 19 frames on, was 2.65 s late, the audio's
 // offset sat about 0.9 s off the video's, and the next late return (#233's
 // override, judged from it) put 259 audio units more than 100 ms off their
-// video. Three cuts, each
-// returning late (the reviewer's seed 98, without its jitter): the first moves
-// the map by d, the second lands its IDR on the map in force, and the third
-// returns 2 s late.
+// video. Three cuts, each returning late (the seed 98, without its jitter): the
+// first moves the map by d, the second lands its IDR on the map in force, and
+// the third returns 2 s late.
 func TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap(t *testing.T) {
 	t.Parallel()
 	options := twoTracks()
@@ -204,10 +203,10 @@ func TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap(t *testing.T
 }
 
 // TestARateChangeOnTheMapInForceStillOpensAConfiguration is the guard's other
-// side (review N2 on #1430): a run that settled at a new frame rate opens a
-// Configuration whatever its anchor, since the rate is the Configuration's
-// (TIME-1). Here the encoder stopped for 10 s and came back at 50 fps on the
-// wall clock, 1.3 s late, so its IDR snaps onto the map in force.
+// side (#1430): a run that settled at a new frame rate opens a Configuration
+// whatever its anchor, since the rate is the Configuration's (TIME-1). Here
+// the encoder stopped for 10 s and came back at 50 fps on the wall clock, 1.3
+// s late, so its IDR snaps onto the map in force.
 func TestARateChangeOnTheMapInForceStillOpensAConfiguration(t *testing.T) {
 	t.Parallel()
 	at := func(pts int64) time.Time {
@@ -254,10 +253,10 @@ func TestARateChangeOnTheMapInForceStillOpensAConfiguration(t *testing.T) {
 // Recorded only from the IDR's PTS on, that reading came seconds into the
 // catch-up, a different phase from the one the override was measured at, and
 // the next late return's override stacked on it: the audio sat 4.3 s off its
-// video in a feed never more than 3.64 s late (the reviewer's seed 242, without
-// its jitter). A unit on an override records as the re-anchor did, at once.
-// The audio still sits 1.88 s off here, on the override its first return was
-// given, as at the epic's base, where the re-anchor left the same override.
+// video in a feed never more than 3.64 s late (the seed 242, without its
+// jitter). A unit on an override records as the re-anchor did, at once. The
+// audio still sits 1.88 s off here, on the override its first return was given,
+// as at the epic's base, where the re-anchor left the same override.
 func TestAnAudioOverrideAfterASameMapReleaseStaysWithinTheFeedsLateness(t *testing.T) {
 	t.Parallel()
 	const latest = 3640 * time.Millisecond

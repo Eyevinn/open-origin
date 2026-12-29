@@ -171,9 +171,8 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 				}
 				switch {
 				case math.Abs(want) < 2*tolerance:
-					// A node that tracked the source would read a slope near 0,
-					// and so does want when this host's wall clock slews near
-					// the source's own rate (review r1 N5 on #1413).
+					// A node that tracked the source would read a slope near 0, and so does want
+					// when this host's wall clock slews near the source's own rate (#1413).
 					t.Skipf("inconclusive-harness: want %+.2f ppm is within twice the %.0f ppm tolerance of 0, so a "+
 						"corrected skew would pass too; the other arm decides", want, tolerance)
 				default:

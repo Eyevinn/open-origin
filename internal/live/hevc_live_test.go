@@ -479,8 +479,8 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 			last, hevcCycles, refusals, dir)
 	}
 
-	// Epic #91's invariants, on the positions nothing is wrong with. They are
-	// the reason this lane reads bytes at all: #84 and #86 both satisfied every
+	// #91's invariants, on the positions nothing is wrong with. They are the
+	// reason this lane reads bytes at all: #84 and #86 both satisfied every
 	// playlist-level assertion in this suite, and both were holes in served
 	// media.
 	//
@@ -489,10 +489,10 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	// on cycles 1 to 19 TIME-8 has nothing to re-anchor and no interval.closed
 	// row is written — the commoner of the two recoveries an operator sees, and
 	// the one M2's switchover scenario runs as its first arm for that reason.
-	// Cycle 20 is the held-return arm: its return comes back later than the
-	// drift tolerance and re-anchors by design, so every run now has exactly one
+	// Cycle 20 is the held-return arm: its return comes back later than the drift
+	// tolerance and re-anchors by design, so every run now has exactly one
 	// boundary. Whether to call assertBytesEitherSideOfEachReanchor on it is left
-	// to a later change (#1445's review, N1).
+	// to a later change (#1445).
 	//
 	// The one Interval a cut may open is declared (#1432): a return the node held
 	// as later than its drift tolerance whose IDR moves the map re-anchors by

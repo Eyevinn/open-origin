@@ -100,18 +100,18 @@ func referenceLadder(segment time.Duration, gop, join, idr int) (StageOptions, [
 	return options, units, held
 }
 
-// TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor is #1416: the stage
-// waits for ReferenceVideo's IDR for one segment by arrival from lo's, or
-// while MaxHeld has room for the rate measurement, whichever ends first
-// (chooseAnchor). The count's end is derived, not tuned (user, 2026-11-10):
-// lo's rate is measured during the wait, so a ladder on a broadcast rate
-// waits until about two frames' units are left under MaxHeld, about 5.2 s
-// for two legs and AAC at 25 fps (DefaultMaxHeld kept, criterion 1 narrowed
-// to that window). Before #1416 the count was half of MaxHeld, about 2.6 s,
-// and both rows anchored on lo (TestAReferenceLegPastHalfOfMaxHeldIsNotWaitedFor,
-// accepted on #1390). Each row anchors on hi's IDR: the channel's first
-// Interval is pinned on it, none re-opens, no leg loses a position, and
-// invariant A4, which reads the same end, counts nothing.
+// TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor is #1416: the stage waits
+// for ReferenceVideo's IDR for one segment by arrival from lo's, or while MaxHeld
+// has room for the rate measurement, whichever ends first (chooseAnchor). The
+// count's end is derived, not tuned: lo's rate is measured during the wait, so a
+// ladder on a broadcast rate waits until about two frames' units are left under
+// MaxHeld, about 5.2 s for two legs and AAC at 25 fps (DefaultMaxHeld kept,
+// criterion 1 narrowed to that window). Before #1416 the count was half of
+// MaxHeld, about 2.6 s, and both rows anchored on lo
+// (TestAReferenceLegPastHalfOfMaxHeldIsNotWaitedFor, accepted on #1390). Each row
+// anchors on hi's IDR: the channel's first Interval is pinned on it, none
+// re-opens, no leg loses a position, and invariant A4, which reads the same end,
+// counts nothing.
 func TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -149,12 +149,12 @@ func TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor(t *testing.T) {
 }
 
 // TestAReferenceLegPastWhatMaxHeldHoldsIsNotWaitedFor pins what MaxHeld still
-// costs (#1416, DefaultMaxHeld kept by the user on 2026-11-10). hi is on air
-// from the start and its first IDR comes at 5.2 s, within d = 6 s by arrival
-// but held about 506th, with less room under MaxHeld than its own rate
-// measurement needs: latched there, it would have no rate when the held count
-// reached MaxHeld, and the stage would fault (ING-12). The stage anchors on lo
-// with lo's rate, measured during the wait, and places at once.
+// costs (#1416, DefaultMaxHeld kept). hi is on air from the start and its
+// first IDR comes at 5.2 s, within d = 6 s by arrival but held about 506th,
+// with less room under MaxHeld than its own rate measurement needs: latched
+// there, it would have no rate when the held count reached MaxHeld, and the
+// stage would fault (ING-12). The stage anchors on lo with lo's rate, measured
+// during the wait, and places at once.
 //
 // lo gives the map and no authority (#1262, decision O1 of 2026-10-28): hi's
 // first IDR, more than half a frame early, opens no position on lo's map, so it
@@ -442,8 +442,7 @@ func noInvariantCounted(t *testing.T, report *recordingReporter) {
 // what the stage held (abandon, #658), and the production check that follows
 // judges a stage that holds nothing, so nothing is still waited for: a stage
 // left waiting on an index into the emptied held, A3's "firstIDR indexes
-// nothing", is a false red the sweep after every live lane reads (review r1
-// of #1760, finding 2).
+// nothing", is a false red the sweep after every live lane reads (#1760).
 func TestAStreamThatEndsInTheStartWaitBreaksNoInvariant(t *testing.T) {
 	t.Parallel()
 	options := ladderTracks()

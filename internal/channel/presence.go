@@ -27,10 +27,10 @@ import (
 // segments behind it has missed a whole segment while its neighbours were
 // producing. It needs no clock, which is why it works under a ScriptedClock that
 // never advances, and it is what carries every mid-stream rendition loss on
-// every anchor but hls-program-date-time. It does not apply there (decided by
-// the user, 2026-12-03, #2515; see ownClauses): an origin may list one
-// rendition a segment or more after its siblings, so a track on that anchor is
-// missing only by the absolute clause, a missed deadline or its fill.
+// every anchor but hls-program-date-time. It does not apply there (#2515; see
+// ownClauses): an origin may list one rendition a segment or more after its
+// siblings, so a track on that anchor is missing only by the absolute clause, a
+// missed deadline or its fill.
 //
 // The absolute clause: nothing has been accepted for this track since the
 // previous poll, and the last unit that was accepted arrived longer ago than the
@@ -188,14 +188,13 @@ type presence struct {
 	// shape, and the input is the sink's to know.
 	lag int64
 
-	// ownClauses drops the relative clause, on an hls-program-date-time
-	// channel (decided by the user, 2026-12-03, #2515). There a segment's
-	// fate is its own PDT on the channel clock, never a sibling's position:
-	// an origin may list one rendition a segment or more after the others,
-	// and that rendition is starving only by its own silence, its own missed
-	// deadline or its fill. A stopped one is then ruled at the silence
-	// clause, later than the relative clause would have: its fill 0 to 0.5·d
-	// (a tick) later and DEGRADED 0 to 1·d later, by when its last reload
+	// ownClauses drops the relative clause, on an hls-program-date-time channel
+	// (#2515). There a segment's fate is its own PDT on the channel clock, never
+	// a sibling's position: an origin may list one rendition a segment or more
+	// after the others, and that rendition is starving only by its own silence,
+	// its own missed deadline or its fill. A stopped one is then ruled at the
+	// silence clause, later than the relative clause would have: its fill 0 to
+	// 0.5·d (a tick) later and DEGRADED 0 to 1·d later, by when its last reload
 	// landed and whether the audio overhangs the grid boundary.
 	ownClauses bool
 

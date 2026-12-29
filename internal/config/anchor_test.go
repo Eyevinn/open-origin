@@ -5,10 +5,10 @@ import (
 	"testing"
 )
 
-// The anchor vocabulary is two words now (ING-14, m3-contribution AD-6). What
-// these tests hold is the pair of rules that go with the second one: a channel
-// asking for it must have written its format down, and a channel asking for a
-// third word is told both of the two it may have, in the schema's order.
+// The anchor vocabulary is two words now (ING-14). What these tests hold is
+// the pair of rules that go with the second one: a channel asking for it must
+// have written its format down, and a channel asking for a third word is told
+// both of the two it may have, in the schema's order.
 
 // inheritedChannel is a contribution channel on the deterministic anchor, with
 // the whole of its media format declared.

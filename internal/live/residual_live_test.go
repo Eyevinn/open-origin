@@ -43,7 +43,7 @@ channels: %s: {
 `
 
 // residualBuckets are open_origin_ingest_pts_residual_seconds's le values as the
-// exposition writes them (epic #1254 decision 12).
+// exposition writes them (#1254).
 var residualBuckets = []string{"0.0005", "0.001", "0.002", "0.005", "0.01", "0.02", "0.04", "+Inf"}
 
 // encode25 writes a 25 fps, GOP 50 transport stream of d seconds, muxed at

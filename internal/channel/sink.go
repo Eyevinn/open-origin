@@ -213,16 +213,16 @@ type SinkOptions struct {
 	SourceSegment time.Duration
 
 	// Pulled says every input of this channel is hls-pull, whose followers deliver
-	// each track a whole segment at a time in the order their fetches complete,
-	// so audio that fills the anchoring stage's hold before any video is that
-	// order's and not the feed's, and a new join is retried (#2528, D-2528-2).
-	// stages.go reads it off the inputs (pulled).
+	// each track a whole segment at a time in the order their fetches complete, so
+	// audio that fills the anchoring stage's hold before any video is that order's
+	// and not the feed's, and a new join is retried (#2528). stages.go reads it
+	// off the inputs (pulled).
 	Pulled bool
 
 	// AnyPulled says at least one input of this channel is hls-pull, so a resumed
 	// channel's catch-up (#2520) can feed the sink: on the arrival-time anchor an
 	// hls-pull leg beside a pushed one joins it too. maxObservationUnits reads it
-	// (#2677; the user, 2026-12-12). stages.go reads it off the inputs (anyPulled).
+	// (#2677). stages.go reads it off the inputs (anyPulled).
 	AnyPulled bool
 
 	// SourceTimescale is the timescale inbound timestamps are counted in — the
@@ -283,7 +283,7 @@ type SinkOptions struct {
 
 	// InheritedTimeline says AnchorSource is the encoder's own timeline, so the
 	// anchoring stage takes each fragment's position from its own tfdt over d
-	// and estimates nothing (ING-14, m3-contribution AD-6).
+	// and estimates nothing (ING-14).
 	//
 	// It is the translated form of the same declaration AnchorSource carries as
 	// a word, translated in stages.go the way fillerThresholds translates
@@ -580,10 +580,10 @@ func (s *Sink) stampAt(track api.TrackID, wall time.Time) time.Time {
 }
 
 // letGo moves the stamps presence and the loss detector keep forward by as
-// much of the catch-up's hold as was let go since they were taken (#2520,
-// D-2520-16). Taken Lag behind the wall, they would read that much as
-// silence: a catch-up ending at once let 2·d go and filled the next position
-// on every track over its own media.
+// much of the catch-up's hold as was let go since they were taken (#2520).
+// Taken Lag behind the wall, they would read that much as silence: a
+// catch-up ending at once let 2·d go and filled the next position on every
+// track over its own media.
 func (s *Sink) letGo() {
 	lag := s.options.Arrivals.Lag()
 	if drop := s.stampHold - lag; drop > 0 {
@@ -1065,12 +1065,11 @@ func (s *Sink) starvationThreshold() time.Duration {
 // source is the delivery's length when it carries more than one segment (below);
 // 0 is one segment per delivery, which is what a CMAF-Ingest object is.
 //
-// A delivery may carry more than one segment: an hls-pull source whose EXTINF
-// is longer than the channel's d, which d defaulting to 2 s on arrival-time
-// makes of any longer source with nothing pinned (#1285). A delivery is then
-// k = ceil(source / d) segments, so a healthy track is silent for k·d between two of them, and
-// missingLag deliveries is 2·k·d: d/2 + 2·k·d on the d/2 poll, which is the
-// 2.5·d above at k = 1 (the user, 2026-10-22, on #1285; ADR-0015).
+// A delivery may carry more than one segment: an hls-pull source whose EXTINF is longer than
+// the channel's d, which d defaulting to 2 s on arrival-time makes of any longer source with
+// nothing pinned (#1285). A delivery is then k = ceil(source / d) segments, so a healthy track
+// is silent for k·d between two of them, and missingLag deliveries is 2·k·d: d/2 + 2·k·d on
+// the d/2 poll, which is the 2.5·d above at k = 1 (#1285; ADR-0015).
 func starvationThreshold(segment, poll time.Duration, granular bool, source time.Duration) time.Duration {
 	threshold := segment - poll
 	if threshold <= 0 {
@@ -1332,7 +1331,7 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 // catch-up's video before any grace fires. The catch-up starts no further back
 // than the window (internal/ingest's catchUpStart), so the window is its extent;
 // the reader's playlist cap of W/d + 3 segments is what bounds such a channel's
-// hold where the window is long (the user, 2026-12-12, #2677).
+// hold where the window is long (#2677).
 func (s *Sink) maxObservationUnits() int {
 	fps := s.observed.grid.Config().FrameRate
 	rate := 0.0

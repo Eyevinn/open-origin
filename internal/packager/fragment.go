@@ -504,12 +504,12 @@ const noSegment int64 = math.MinInt64
 
 // DeadlineBackstop bounds how many overdue positions one CheckDeadlines call
 // resolves before giving up: the positions the channel's window holds,
-// ceil(window / d) (user, 2026-12-10, #2677), 30 at the defaults. A poll that
-// runs every fraction of a segment duration never sees more than a handful at
-// once; a backlog past the window is a caller that stopped polling for longer
-// than anything the channel still lists, and failing loudly, which restarts the
-// channel, beats looping on a scheduler that is not calling back. It was 100000,
-// about 55 hours at d = 2 s, with no source.
+// ceil(window / d) (#2677), 30 at the defaults. A poll that runs every fraction
+// of a segment duration never sees more than a handful at once; a backlog past
+// the window is a caller that stopped polling for longer than anything the
+// channel still lists, and failing loudly, which restarts the channel, beats
+// looping on a scheduler that is not calling back. It was 100000, about 55 hours
+// at d = 2 s, with no source.
 //
 // Zero states no window, a box-level test's: the backstop then resolves every
 // overdue position it finds. internal/ingest's wall-clock bound is derived from
@@ -1036,10 +1036,10 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	// Under inband carriage the parameter sets ride in front of every sync
 	// sample's own NAL units, and in front of no other sample: avc3/hev1 say a
 	// decoder can find the sets in the band, and the place it can start from is
-	// an IDR (PKG-1, m3-contribution AD-8). One prepend per IDR rather than one
-	// per frame — a set restated on a non-sync sample would cost the whole GOP's
-	// worth of bytes for a decoder that cannot start there anyway, and
-	// startsWithSAP is the property that makes the sync sample the right one.
+	// an IDR (PKG-1). One prepend per IDR rather than one per frame — a set
+	// restated on a non-sync sample would cost the whole GOP's worth of bytes
+	// for a decoder that cannot start there anyway, and startsWithSAP is the
+	// property that makes the sync sample the right one.
 	//
 	// Empty under out-of-band carriage, so this is the one expression the two
 	// carriages share, and the sample below holds the unit's own payload.
@@ -1617,10 +1617,10 @@ func (f *fragmenter) normOf(gu timing.GridUnit) int64 {
 		return 0
 	}
 	if !f.packager.inherited {
-		// On an arrival anchor, an IDR the stage placed up to half a frame off
-		// d·N, early or late (the cut rule, epic #1254 decision 10): the
-		// position presents that much later or earlier, so its first picture
-		// is at d·N and its timestamps are the source's (TIME-3).
+		// On an arrival anchor, an IDR the stage placed up to half a frame off d·N,
+		// early or late (the cut rule, #1254): the position presents that much later
+		// or earlier, so its first picture is at d·N and its timestamps are the
+		// source's (TIME-3).
 		if off := f.gridPresentationTime(gu) - trackGrid.PresentationStart(gu.Segment); f.shifted(gu, off) {
 			return off
 		}

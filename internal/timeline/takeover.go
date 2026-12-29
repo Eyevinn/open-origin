@@ -73,9 +73,9 @@ func (t *InProcess) TakeBack() {
 // It also adopts into memory, not into the file again, each segments.missing
 // row the volume did not keep (Unkept) that another process wrote to the file
 // after this one loaded it: the running node's marks, made after the taker's
-// start or at its answer (D-2576-2, #2576). A taker reads the file once, at
-// Open, so without them it would list each of those positions with no gap
-// mark. Release adopts every such row whole; ReleaseServing leaves out the
+// start or at its answer (#2576). A taker reads the file once, at Open, so
+// without them it would list each of those positions with no gap mark.
+// Release adopts every such row whole; ReleaseServing leaves out the
 // positions this process serves itself.
 func (t *InProcess) Release(fromVolume func(api.TrackRef, int64) bool) error {
 	return t.ReleaseServing(fromVolume, nil)
@@ -239,11 +239,11 @@ func (t *InProcess) adopt(record Record) {
 // WriteUnkept writes to the file, while the log is held, each held
 // segments.missing row the volume did not keep (Unkept) whose span's other row
 // is held too, after the file's newest row, and keeps the hold: Release does
-// not write them again, and Drop
-// leaves them in the file. It is the running node's, once a taker's answer has
-// succeeded and before it drops (D-2576-3, #2576): those marks are true of the
-// volume the taker serves from, and every other held row describes positions
-// the taker cut itself. A log not held, or with no file, writes nothing.
+// not write them again, and Drop leaves them in the file. It is the running
+// node's, once a taker's answer has succeeded and before it drops (#2576):
+// those marks are true of the volume the taker serves from, and every other
+// held row describes positions the taker cut itself. A log not held, or with
+// no file, writes nothing.
 func (t *InProcess) WriteUnkept() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()

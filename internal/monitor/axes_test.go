@@ -94,9 +94,9 @@ func TestADrainedChannelPairsOpenContentOnlyWithRunningOrStopping(t *testing.T) 
 // already the reapply's: SM1 table P rows P2, P4 and P12. Each test waits on
 // the hub's own trace for the record it puts beside the leftover, and asks that
 // the read after it saw the leftover's open content under the id, or, for a
-// rejected record, no row at all (the user's decision on #2663), so the
-// invariant is not held over a window that never opened. The window lasts until
-// the leftover's pipeline ends, which nothing bounds.
+// rejected record, no row at all (#2663), so the invariant is not held over a
+// window that never opened. The window lasts until the leftover's pipeline
+// ends, which nothing bounds.
 
 // TestARejectedChannelNeverPairsWithItsLeftoversContent is P2: a reapply that
 // rejects ch-a, whose stop overruns. ch-a has no row while its leftover runs.

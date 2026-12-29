@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-// TestNeitherManifestRendererCanReachTheStore pins the second half of CX FR-8
-// (m3-codecs-hdr): VIDEO-RANGE here and the DASH CICP triplet are "derived from
-// timeline facts, never from the store". The store keeps the init, and
+// TestNeitherManifestRendererCanReachTheStore pins the second half of CX FR-8:
+// VIDEO-RANGE here and the DASH CICP triplet are "derived from timeline facts,
+// never from the store". The store keeps the init, and
 // api.SegmentStore.ReadInit exists so a stateless view can read one back, so a
 // renderer that wanted colour could take it off the stored colr box rather than
 // off api.ManifestInput. Nothing would notice that until an init and its

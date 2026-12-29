@@ -220,7 +220,7 @@ func TestAProgrammeAfterTheTermIsSupersededIsRefusedAndNotLogged(t *testing.T) {
 // A Programme row that fails to append after a segment is tried again after
 // every segment, and logged once per kind of failure, not once per segment: five
 // segments under a superseded term log one WARN, and five more against a closed
-// timeline log one more (#1422 criterion 3; decision, user, 2026-10-27).
+// timeline log one more (#1422 criterion 3).
 func TestAFailedProgrammeAppendWarnsOncePerKind(t *testing.T) {
 	hour := time.Date(2026, time.October, 26, 10, 0, 0, 0, time.UTC)
 	clk := timing.NewScriptedClock(hour.Add(50 * time.Minute))
@@ -265,7 +265,7 @@ func TestAFailedProgrammeAppendWarnsOncePerKind(t *testing.T) {
 // the Programme on air, never one that started and ended before it. On an
 // XMLTV schedule every held entry whose From has passed is due, so a producer
 // that appended what is due would record the two past entries as well (#1292
-// review note 1).
+// note 1).
 func TestAWriterOpenedAfterPastProgrammesRecordsOnlyTheOneOnAir(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "guide.xml")
 	if err := os.WriteFile(file, []byte(`<tv>
@@ -405,7 +405,7 @@ func rewriteGuide(t *testing.T, plan *schedule.Schedule, clk *timing.ScriptedClo
 // criterion 2): a rewrite of the file after a row is written changes and
 // removes nothing on the log. A rewrite that renames the Programme on air keeps
 // its id and adds no row; one that moves its start mints a new ProgrammeID, so
-// the same air time gets a second row (decision, user, 2026-10-26).
+// the same air time gets a second row.
 func TestARecordedProgrammeIsNeverRetracted(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "guide.xml")
 	guide := func(start, title string) string {
@@ -471,11 +471,11 @@ func TestANewTermOverAProgrammeTheLogHoldsAddsNoSecondRow(t *testing.T) {
 	}
 }
 
-// The journal's side of the writer (user, 2026-11-04: recordings survive a
-// restart). The rows a restart read back from the volume (Replayed) go on the
-// log once, at the opening, the one on air included and with what the schedule
-// said of it then; each Programme the writer records itself goes to Journal
-// once; and no replayed row is journalled again.
+// The journal's side of the writer (recordings survive a restart). The rows
+// a restart read back from the volume (Replayed) go on the log once, at the
+// opening, the one on air included and with what the schedule said of it then;
+// each Programme the writer records itself goes to Journal once; and no
+// replayed row is journalled again.
 func TestARestartsJournalledProgrammesGoBackOnTheLogAndOnlyNewOnesAreJournalled(t *testing.T) {
 	hour := time.Date(2026, time.October, 26, 10, 0, 0, 0, time.UTC)
 	clk := timing.NewScriptedClock(hour.Add(30 * time.Minute))

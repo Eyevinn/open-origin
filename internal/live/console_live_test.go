@@ -22,8 +22,8 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// The operator console's live lane (#1513, epic #1506): a node of two channels,
-// a Prometheus in Docker scraping it and real Chrome driven through the console
+// The operator console's live lane (#1513, #1506): a node of two channels, a
+// Prometheus in Docker scraping it and real Chrome driven through the console
 // by test/player/console.mjs, with the rig's own gates (Docker, the pinned
 // image) and its Prometheus readers beside the one test.
 
@@ -32,8 +32,8 @@ import (
 // #1513). The lane never pulls it; requireDocker names the pull.
 const consolePrometheusImage = "prom/prometheus@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2"
 
-// consoleScrape is the scrape interval (user decision on #1513): the shortest
-// a lane of a few minutes fills a chart with.
+// consoleScrape is the scrape interval (#1513): the shortest a lane of a few
+// minutes fills a chart with.
 const consoleScrape = 5 * time.Second
 
 // requireDocker is requirePlayerDriver's gate for the lane's Prometheus: skip,
@@ -125,18 +125,15 @@ func prometheusSamples(h *Harness, query string) (int, string, error) {
 	return n, string(body), err
 }
 
-// TestPlayersDriveTheOperatorConsole is the operator console driven in real
-// Chrome against a node of two channels, one cut to filler, and a real
-// Prometheus (#1513, epic #1506, PRD SC-1 to SC-6; redesigned in #1550):
-// test/player/console.mjs checks the overview and its fleet line, the channel
-// page's layout and its folded sections, the trends, the player over HLS and
-// then DASH, each bar spanning its own window, the programme table's catch-up
-// programmes with their health, a recorded programme caught up on from its
-// start over HLS and over DASH with Back to live returning to the edge
-// (#1551), the timeline's filler span, and the edit drawer: the player playing
-// on under it, an expression's evaluated value, an edit applied, one
-// refused as stale and one refused per field. Named TestPlayers* so `make live-player` runs it
-// (lead decision on #1513).
+// TestPlayersDriveTheOperatorConsole is the operator console driven in real Chrome against a
+// node of two channels, one cut to filler, and a real Prometheus (#1513, #1506; redesigned in
+// #1550): test/player/console.mjs checks the overview and its fleet line, the channel page's
+// layout and its folded sections, the trends, the player over HLS and then DASH, each bar
+// spanning its own window, the programme table's catch-up programmes with their health, a
+// recorded programme caught up on from its start over HLS and over DASH with Back to live
+// returning to the edge (#1551), the timeline's filler span, and the edit drawer: the player
+// playing on under it, an expression's evaluated value, an edit applied, one refused as stale
+// and one refused per field. Named TestPlayers* so `make live-player` runs it (#1513).
 //
 // The sender is the harness's own ffmpeg ladder over UDP, as every player
 // lane's: the lane is about the page, not about ingest.

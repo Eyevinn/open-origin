@@ -64,10 +64,9 @@ func takeOver(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ha
 // under withdrawn each concealment row as channel/configID/track/position, and
 // under missing_withdrawn each missing span as channel/configID/track/from-to,
 // named once though both its rows go (#2501). The journal logged each at
-// append, and no route or file holds it any longer (the user, on #2491). The
-// two keys are apart so a count of withdrawn concealment rows reads
-// withdrawn alone. A release that withdrew none
-// logs nothing, as the running node's never do.
+// append, and no route or file holds it any longer (#2491). The two keys are
+// apart so a count of withdrawn concealment rows reads withdrawn alone. A
+// release that withdrew none logs nothing, as the running node's never do.
 func logWithdrawn(logger *slog.Logger, rows []timeline.Record) {
 	var concealed, missing []string
 	for _, record := range rows {
@@ -161,7 +160,7 @@ var errTakerUnanswered = errors.New("the taker did not answer")
 
 // errStoppedBeforeAnswer is a sealed takeover whose running node was stopped
 // (SIGTERM, SIGINT) before the taker answered: it ends the takeover as a gone
-// taker's, so what it held is written before it exits (#2662, the user 2026-12-10).
+// taker's, so what it held is written before it exits (#2662).
 var errStoppedBeforeAnswer = errors.New("this node was stopped before the taker answered")
 
 // takeoverTier is what a takeover asks of a node's spill tier (*store.Spill),
@@ -245,7 +244,7 @@ func takeOverWrites(start *startWatch, taking *handoff.Taking, cfg *config.Confi
 	// says once that the wait has passed the drain timeout of the answer. A SIGTERM
 	// or SIGINT is waited out for the drain timeout from when this wait sees it,
 	// then this node exits having written nothing; an 'E' that has arrived by then
-	// is the takeover still (D-2516-3, D-2516-7, the user 2026-12-03).
+	// is the takeover still (#2516).
 	drain := cfg.Listeners.DrainTimeout.Duration()
 	unconfirmed := time.NewTimer(drain)
 	defer unconfirmed.Stop()
@@ -294,7 +293,7 @@ func takeOverWrites(start *startWatch, taking *handoff.Taking, cfg *config.Confi
 	}
 	// Only now, with the running node's writes dropped, does this node write
 	// what it held since its start: a late answer leaves the volume and the log
-	// the running node's alone (D-2516-1, the user 2026-12-03).
+	// the running node's alone (#2516).
 	unwritten, err := tier.Release()
 	if booked, ok := tier.(bookedReclaimer); ok {
 		done, reclaimErr := booked.Reclaimed()
@@ -327,7 +326,7 @@ func takeOverWrites(start *startWatch, taking *handoff.Taking, cfg *config.Confi
 	} else {
 		logWithdrawn(logger, events.Withdrawn())
 	}
-	// Said only once no take-back is found, so a fenced taker logs its ERROR alone (the user, on #2347).
+	// Said only once no take-back is found, so a fenced taker logs its ERROR alone (#2347).
 	logger.Info("the running node sealed and this node answered: it writes from here on")
 	taking.Hand()
 	if srt != nil {
@@ -340,8 +339,8 @@ func takeOverWrites(start *startWatch, taking *handoff.Taking, cfg *config.Confi
 	}
 	// The running node drains within its drain timeout (takenOver), waited for
 	// here from the end of this node's Release, however late its 'E' came
-	// (D-2516-6, the user 2026-12-03). One whose connection ended with no 'E'
-	// never said what it had and has gone: this node serves at once (D-2516-9).
+	// (#2516). One whose connection ended with no 'E' never said what it had and
+	// has gone: this node serves at once (#2516).
 	expiry := time.NewTimer(drain)
 	defer expiry.Stop()
 	expired := false
@@ -418,26 +417,22 @@ func (w *startWatch) takeOver(cfg *config.Config, logger *slog.Logger) (*handoff
 // serveHandoff opens the hand-off socket a later serve --takeover takes this
 // node's listening sockets and anchors from (ADR-0017, #2263), and returns what
 // closes it. A node that cannot open it starts without it, says so once, and
-// cannot be taken over (user, 2026-11-22).
+// cannot be taken over.
 //
-// Once a taker has the sockets this node runs on as before, reading,
-// packaging and writing, and forwards what it reads (rule b, user 2026-11-24).
-// Each pack it cuts is the same-cut gate's: once both processes cut a position
-// alike on every track it forwards (forwardedTracks), it seals; a position cut differently, or no
-// agreement within sameCutBound, refuses the takeover before the seal. The seal holds its log and spill writes and
-// commits every pack it has open; a pack it cannot commit refuses the takeover
-// and the node writes again (user, 2026-11-24). Once the taker answers,
-// the held writes are dropped and the loop stops the node (takenOver). A taker
-// gone before it answers, or silent for the drain timeout after the seal
-// (#2331), leaves the node to take its writer terms back and write what it
-// held: it never stopped serving. Forwarding never waits on the
-// taker: one that stops reading before it is told the seal has the takeover
-// taken back; once it was told, this node stops reading its sockets until the
-// taker answers or goes, so what arrives waits in the sockets' buffers; and
-// after it answered, an end it cannot take at once closes the connection
-// (#2314, the user 2026-11-24). The send buffer a kernel grants short of the
-// ask is said once (as #2266's udp line). channels is what the hub runs, which
-// the gate is limited to (runningChannels); nil counts every configured one.
+// Once a taker has the sockets this node runs on as before, reading, packaging and writing, and
+// forwards what it reads (rule b). Each pack it cuts is the same-cut gate's: once both processes
+// cut a position alike on every track it forwards (forwardedTracks), it seals; a position cut
+// differently, or no agreement within sameCutBound, refuses the takeover before the seal. The seal
+// holds its log and spill writes and commits every pack it has open; a pack it cannot commit
+// refuses the takeover and the node writes again. Once the taker answers, the held writes are
+// dropped and the loop stops the node (takenOver). A taker gone before it answers, or silent for
+// the drain timeout after the seal (#2331), leaves the node to take its writer terms back and write
+// what it held: it never stopped serving. Forwarding never waits on the taker: one that stops
+// reading before it is told the seal has the takeover taken back; once it was told, this node stops
+// reading its sockets until the taker answers or goes, so what arrives waits in the sockets'
+// buffers; and after it answered, an end it cannot take at once closes the connection (#2314). The
+// send buffer a kernel grants short of the ask is said once (as #2266's udp line). channels is what
+// the hub runs, which the gate is limited to (runningChannels); nil counts every configured one.
 func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Listeners,
 	events *timeline.InProcess, configs *config.Store, clock timing.Clock, health *monitor.Health,
 	channels func() []hub.State, tier takeoverTier, answers chan<- answeredTakeover,
@@ -493,10 +488,10 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		h.GateOn(forwarded)
 		tier.Observe(h.Record)
 		defer tier.Observe(nil)
-		// The gate, the taker's cuts and its hand-off protocol version (#2348),
-		// is waited for at most its own bound (sameCutBound, #2469), counted
-		// from its start; undecided then, the takeover is refused and this node
-		// runs on (#2313, the user 2026-11-24).
+		// The gate, the taker's cuts and its hand-off protocol version (#2348), is
+		// waited for at most its own bound (sameCutBound, #2469), counted from its
+		// start; undecided then, the takeover is refused and this node runs on
+		// (#2313).
 		bound, within := sameCutBound(current, forwarded)
 		expiry := time.NewTimer(bound)
 		defer expiry.Stop()
@@ -556,14 +551,13 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 		// Logged before 'S' is sent, so the line is on the log before the taker
 		// can act on the seal.
 		logger.Info("sealed for the process taking this node over; running on until it answers", derived...)
-		// A taker that cannot be told is gone, which Answered says; one that
-		// stopped reading was never told, so this node takes the takeover back
-		// and writes what it held (#2314).
-		// The seal carries each channel's writer term as it stands, so the taker
-		// takes a term only while it is still that one: once this node takes its
-		// terms back, a taker that resumes takes nothing (#2331, the user
-		// 2026-11-24). WriterTerm never fails: a database that does falls back to
-		// the term this process holds.
+		// A taker that cannot be told is gone, which Answered says; one that stopped
+		// reading was never told, so this node takes the takeover back and writes
+		// what it held (#2314). The seal carries each channel's writer term as it
+		// stands, so the taker takes a term only while it is still that one: once
+		// this node takes its terms back, a taker that resumes takes nothing
+		// (#2331). WriterTerm never fails: a database that does falls back to the
+		// term this process holds.
 		terms := map[api.ChannelID]api.Term{}
 		for _, id := range current.ChannelIDs() {
 			terms[id], _ = events.WriterTerm(id)
@@ -590,9 +584,8 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 				err)
 			return
 		}
-		// The answer is waited for at most the drain timeout from the seal: a
-		// taker alive but wedged is ended as a gone one is, with an ERROR (#2331,
-		// the user 2026-11-24).
+		// The answer is waited for at most the drain timeout from the seal: a taker
+		// alive but wedged is ended as a gone one is, with an ERROR (#2331).
 		wait := current.Listeners.DrainTimeout.Duration()
 		answer := time.NewTimer(wait)
 		defer answer.Stop()
@@ -640,12 +633,12 @@ func serveHandoff(cfg *config.Config, logger *slog.Logger, listeners *output.Lis
 				"takes its writer terms back and runs on", err)
 			return
 		}
-		// The taker answered, so the positions the tier holds unwritten, the
-		// ring's hot tail included, will not be let go: they are marked now, and
-		// written through the held log with each one the ring let go since the
-		// seal, before the drop and the 'E' the taker waits for to read them
-		// (D-2576-1, D-2576-3). A takeover refused or taken back marks nothing
-		// here, so this node lists no gap over media its ring still serves.
+		// The taker answered, so the positions the tier holds unwritten, the ring's
+		// hot tail included, will not be let go: they are marked now, and written
+		// through the held log with each one the ring let go since the seal, before
+		// the drop and the 'E' the taker waits for to read them (#2576). A takeover
+		// refused or taken back marks nothing here, so this node lists no gap over
+		// media its ring still serves.
 		markUnwritten(events, tier, clock, logger)
 		if err := events.WriteUnkept(); err != nil {
 			logger.Warn(unmarkedSpans, "error", err)
@@ -852,14 +845,13 @@ func (r *restarter) ranOn(reason string) {
 // hls-pull one, which the taker pulls from the origin itself: the only ones
 // both cut before the seal (the same-cut gate, #2264). An hls-pull track is
 // forwarded nothing; gating it is what keeps a taker that cuts it differently,
-// so would leave a hole, from sealing (#2402, the user 2026-11-27). One of a
-// channel still awaiting its first read has nothing cut yet, so is not gated.
-// Of a redundant group only the input health reports carrying counts: a udp
-// active failed over to an srt standby forwards the taker nothing of the tracks
-// it declares (#2313, the user 2026-11-24). Only a channel the hub runs is
-// gated, when runs says which (runningChannels): one it refused or that failed
-// packages nothing on either process, so gating it would refuse every press
-// (review r4 of #2482, B5).
+// so would leave a hole, from sealing (#2402). One of a channel still awaiting
+// its first read has nothing cut yet, so is not gated. Of a redundant group
+// only the input health reports carrying counts: a udp active failed over to an
+// srt standby forwards the taker nothing of the tracks it declares (#2313).
+// Only a channel the hub runs is gated, when runs says which (runningChannels):
+// one it refused or that failed packages nothing on either process, so gating
+// it would refuse every press (#2482).
 func forwardedTracks(cfg *config.Config, health *monitor.Health,
 	runs map[api.ChannelID]bool) map[api.ChannelID][]api.TrackID {
 	out := map[api.ChannelID][]api.TrackID{}
@@ -929,7 +921,7 @@ const sameCutPositions = 5
 // #2469). Below about d = 1 s its last position is thin: the close latency it
 // covers, measured up to 0.84 s, does not shrink with d (a known limit, the
 // user on PR #2472). With no d to count in, no channel, so no cut to share
-// (the user on PR #2472), or none whose d is read yet (an hls-pull channel
+// (#2472), or none whose d is read yet (an hls-pull channel
 // before its first read), the taker's version alone is waited for, up to the
 // drain timeout, as before #2469. A node whose forwarded channels all have no
 // d yet (an arrival-time channel with an hls-pull and a udp input, #2475)

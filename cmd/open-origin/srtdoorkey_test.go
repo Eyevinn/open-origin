@@ -230,13 +230,13 @@ func TestAnSRTCallerInputAddedAfterStartupDialsWithItsOwnKey(t *testing.T) {
 }
 
 // TestAnSRTInputRemovedByAGenerationKeepsItsKeyUntilItHasStopped is the window
-// between the swap and the reconcile's stop (#450's review). The generation that
-// removes a channel installs its keys before the reconcile runs, and the stop
-// that takes the removed input's route off the door runs inside the reconcile.
-// Installing the new generation's keys alone at that point took the removed
-// input's key away while its route was still registered: keyFor fell back to the
-// door's key, the door here has none, and an unencrypted peer was admitted for as
-// long as the stop took.
+// between the swap and the reconcile's stop (#450). The generation that removes a
+// channel installs its keys before the reconcile runs, and the stop that takes
+// the removed input's route off the door runs inside the reconcile. Installing
+// the new generation's keys alone at that point took the removed input's key away
+// while its route was still registered: keyFor fell back to the door's key, the
+// door here has none, and an unencrypted peer was admitted for as long as the
+// stop took.
 //
 // The reconcile is held open on its first plan line — the stop — and the route
 // is dialled unencrypted while it is. The route belongs to a branch this test

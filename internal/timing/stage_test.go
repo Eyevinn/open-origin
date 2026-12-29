@@ -43,7 +43,7 @@ func TestTheAnchorSnapsAGOPStartIDRsArrivalDownToTheGridBoundary(t *testing.T) {
 		t.Errorf("the anchor landed at %s, want the grid boundary %s", anchor.At, want)
 	}
 	if anchor.PTS != 126000 {
-		t.Errorf("the anchor's PTS is %d, want the unit's own 126000 — PTS is never rewritten (the build's choice, epic #1254 decision 10)",
+		t.Errorf("the anchor's PTS is %d, want the unit's own 126000 — PTS is never rewritten (the build's choice, #1254)",
 			anchor.PTS)
 	}
 
@@ -642,9 +642,9 @@ func TestATrackNeverPlacesOneDecodeTimeTwiceInARow(t *testing.T) {
 }
 
 // TestAConfigurationOpeningIDROnTheLastDecodeTimeIsPlaced is the one repeated
-// decode time that is input, not a defect (review r1 of #1715): a redundancy
-// trunk's takeover whose parameter sets differ forwards the returning leg's
-// IDR whatever its DTS (#719, #825), so on a switch-back of a pair in step it
+// decode time that is input, not a defect (#1715): a redundancy trunk's
+// takeover whose parameter sets differ forwards the returning leg's IDR
+// whatever its DTS (#719, #825), so on a switch-back of a pair in step it
 // lands on the decode time the other leg's unit of that instant just took.
 // The two go out under two Configurations, and the new one has to open on
 // that IDR: refused, its sets rode on the next P frame (#719 one layer down)
@@ -699,11 +699,11 @@ func TestAConfigurationOpeningIDROnTheLastDecodeTimeIsPlaced(t *testing.T) {
 }
 
 // TestARepeatInFlightWritesNoOpeningOnTheNewAnchor is the refused repeat's
-// noteOpening kept off for a unit in flight, as on the normal path (review r2
-// of #1715): after a judged jump on the reference, a sibling video
-// rendition's closed-Interval units are still arriving, placed by the anchor
-// the jump replaced. One of them repeated is refused, and writes no opening
-// against the new anchor's cell, which the sibling's misplaced would read.
+// noteOpening kept off for a unit in flight, as on the normal path (#1715):
+// after a judged jump on the reference, a sibling video rendition's
+// closed-Interval units are still arriving, placed by the anchor the jump
+// replaced. One of them repeated is refused, and writes no opening against
+// the new anchor's cell, which the sibling's misplaced would read.
 func TestARepeatInFlightWritesNoOpeningOnTheNewAnchor(t *testing.T) {
 	t.Parallel()
 	const (

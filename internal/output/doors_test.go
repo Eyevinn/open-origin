@@ -20,11 +20,11 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// The contribution doors (m3-contribution AD-4). A door is a node-level ingest
-// listener a document declared: listeners.cmafIngest is HTTP and takes one
-// handler, listeners.rtmp is TCP and takes one accept loop. This package binds
-// them and terminates their TLS because the socket is its; what answers on them
-// is internal/ingest's, and today nothing does.
+// The contribution doors. A door is a node-level ingest listener a document
+// declared: listeners.cmafIngest is HTTP and takes one handler, listeners.rtmp
+// is TCP and takes one accept loop. This package binds them and terminates
+// their TLS because the socket is its; what answers on them is
+// internal/ingest's, and today nothing does.
 //
 // The tests here are about the three properties that are this package's and
 // that no test in internal/ingest could see: a declared door holds its port and

@@ -404,11 +404,11 @@ type YieldedTrack struct {
 	committed, kept []int64
 }
 
-// FromVolume reports whether the taker serves position seg of ref as the
-// volume holds it, the running node's cut, rather than as it cut it: the volume
-// held seg at Yield and the ring did not keep it, whether it gave seg up or
-// never held it. A position the volume lacks, one the ring kept, and every one
-// above the volume's top are the taker's own (#2491's review, blocking 2).
+// FromVolume reports whether the taker serves position seg of ref as the volume
+// holds it, the running node's cut, rather than as it cut it: the volume held
+// seg at Yield and the ring did not keep it, whether it gave seg up or never
+// held it. A position the volume lacks, one the ring kept, and every one above
+// the volume's top are the taker's own (#2491, blocking 2).
 func (y Yielded) FromVolume(ref api.TrackRef, seg int64) bool {
 	track := y[ref]
 	_, held := slices.BinarySearch(track.committed, seg)
@@ -425,7 +425,7 @@ func (y Yielded) FromVolume(ref api.TrackRef, seg int64) bool {
 // growing, one the volume does not hold, and every one above the newest
 // committed keep their ring copy. A read of the volume that fails other than as
 // a miss is answered before anything is dropped, so the ring is left as it was
-// (#2491's review F5).
+// (#2491).
 func (m *Memory) Yield() (Yielded, error) {
 	if m.durable == nil {
 		return nil, nil
@@ -454,7 +454,7 @@ func (m *Memory) Yield() (Yielded, error) {
 		top := committed[len(committed)-1]
 		m.mu.Lock()
 		state, ok := m.tracks[keyOf(ref)]
-		if !ok { // swept since the refs were listed (#2491's review F3)
+		if !ok { // swept since the refs were listed (#2491)
 			m.mu.Unlock()
 			continue
 		}
@@ -471,9 +471,8 @@ func (m *Memory) Yield() (Yielded, error) {
 			ours, done := found.data, found.completed
 			found.mu.Unlock()
 			theirs, err := m.durable.Get(ref, seg)
-			// A miss keeps the taker's copy, even of a position the volume
-			// listed: a sweep at the window's tail removes packs between the
-			// two reads (#2491's review r2 N1).
+			// A miss keeps the taker's copy, even of a position the volume listed: a
+			// sweep at the window's tail removes packs between the two reads (#2491).
 			if !done || errors.Is(err, ErrNotFound) || (err == nil && bytes.Equal(ours, theirs)) {
 				track.kept = append(track.kept, seg)
 				continue
@@ -663,7 +662,7 @@ func (s *session) AppendChunk(track api.TrackID, seg int64, chunk []byte) error 
 // that no pack holds though the ring was answered "written" for them: the
 // volume refused them (Decision 14), a pack's commit failed, or a takeover's
 // Release could not write them (#2523). The ring served them until now, which
-// is why they are handed over here and not at the refusal (D-2523-2). The
+// is why they are handed over here and not at the refusal (#2523). The
 // session's writer logs them; this tier writes no timeline.
 func (s *session) Unwritten() []Unwritten {
 	s.mu.Lock()

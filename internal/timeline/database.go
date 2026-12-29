@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 
 	// The driver is pure Go, so the binary keeps building with CGO_ENABLED=0
-	// (Makefile, build:; user, 2026-11-18).
+	// (Makefile, build:).
 	_ "modernc.org/sqlite"
 )
 
@@ -76,11 +76,11 @@ var ErrNewerSchema = errors.New("timeline: the database was written by a newer s
 // decides what a start without it costs.
 //
 // A row that cannot be written later is logged once, nothing more is written,
-// and the file is marked untrusted (user, 2026-11-21): it no longer holds what
-// the run served, so the next Open sets it aside, beside it as
-// timeline.db.broken-<time> for whoever looks into it, and starts an empty one.
-// That start resumes each channel from its packs and .configuration, exactly as
-// a node without the database does.
+// and the file is marked untrusted: it no longer holds what the run served, so
+// the next Open sets it aside, beside it as timeline.db.broken-<time> for
+// whoever looks into it, and starts an empty one. That start resumes each
+// channel from its packs and .configuration, exactly as a node without the
+// database does.
 func Open(path string, logger *slog.Logger) (*InProcess, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
 		return nil, fmt.Errorf("timeline: creating the directory of %s: %w", path, err)
@@ -216,8 +216,8 @@ func (t *InProcess) TakeTerm(channel api.ChannelID) (api.Term, error) {
 // TakeTermFrom raises channel's writer term by one only while it is still from,
 // and returns the new one; a term another process has raised since is refused
 // with api.ErrStaleTerm. A taker takes each term so from the one the running
-// node sealed under, so a running node that took its terms back is never
-// fenced out by a taker that resumes after (#2331, the user 2026-11-24).
+// node sealed under, so a running node that took its terms back is never fenced
+// out by a taker that resumes after (#2331).
 func (t *InProcess) TakeTermFrom(channel api.ChannelID, from api.Term) (api.Term, error) {
 	return t.take(channel, &from)
 }
@@ -320,7 +320,7 @@ const (
 // MarkUntrusted marks the file at path untrusted, so the next Open sets it
 // aside: what the caller is about to serve will not be in it. It is how a start
 // whose Open failed keeps a later one from replaying the older log the file
-// still holds (user, 2026-11-21).
+// still holds.
 //
 // The marker and its directory are synced: the rows are synced FULL, and a
 // power cut that kept them and lost the marker would have the next start trust
@@ -421,7 +421,7 @@ func setAsideNow(path string) error {
 // taken reports whether any of name's files is already on the volume. A name
 // that cannot be read at all is not taken: the rename that follows fails on the
 // same volume and says why, where counting it taken would loop for good under
-// the lock every append takes (review r3).
+// the lock every append takes.
 func taken(name string, suffixes []string) bool {
 	for _, suffix := range suffixes {
 		if _, err := os.Lstat(name + suffix); err == nil {

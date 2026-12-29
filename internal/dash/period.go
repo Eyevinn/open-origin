@@ -193,16 +193,16 @@ func intervalPeriods(in api.ManifestInput, first periodSpan, now time.Time) []pe
 
 // programmePeriods is a programme's Periods (Window.To set): a Period with no
 // position starting below To is not the programme's (the cut internal/output's
-// programmeInits makes), and every Period starts no
-// earlier than From's position, so the first one starts at From and the
-// document rebases to it (availabilityStart). A start raised to From is not a
-// takeover in this document. The filter is here and not in timing.Listed,
-// which internal/output reads retention floors by (lead decision 2026-11-02).
+// programmeInits makes), and every Period starts no earlier than From's
+// position, so the first one starts at From and the document rebases to it
+// (availabilityStart). A start raised to From is not a takeover in this
+// document. The filter is here and not in timing.Listed, which internal/output
+// reads retention floors by.
 //
 // in.Inits is the programme's ladder, the renditions every Configuration
-// overlapping [From, To) carries (decision, user 2026-11-02, #1503). The Period
-// in force describes it already; a retired Period renders its own row's inits,
-// so it is narrowed to the same tracks here.
+// overlapping [From, To) carries (#1503). The Period in force describes it
+// already; a retired Period renders its own row's inits, so it is narrowed to
+// the same tracks here.
 func programmePeriods(in api.ManifestInput, spans []periodSpan) []periodSpan {
 	spans = slices.DeleteFunc(spans, func(s periodSpan) bool {
 		return s.start >= timing.PositionPast(s.Grid, in.Window.To)

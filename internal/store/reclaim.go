@@ -105,11 +105,11 @@ import (
 const segDirMarker = ".open-origin-segdir"
 
 // stateDir is the dot-directory under segdir that holds the node's state rather
-// than media, and timelineDatabase the timeline's file in it (HA-1, #2259; user,
-// 2026-11-21). A dotfile for the marker's reason. A channel whose id is ".state"
-// writes to the same directory, and no file clashes: its namespaces are decimal
-// directories and its records are dotfiles, so the sweep walks the directory as
-// the channel's and leaves the database's three files alone (isTimelineDatabase).
+// than media, and timelineDatabase the timeline's file in it (HA-1, #2259). A
+// dotfile for the marker's reason. A channel whose id is ".state" writes to the
+// same directory, and no file clashes: its namespaces are decimal directories and
+// its records are dotfiles, so the sweep walks the directory as the channel's and
+// leaves the database's three files alone (isTimelineDatabase).
 const (
 	stateDir         = ".state"
 	timelineDatabase = "timeline.db"
@@ -122,7 +122,7 @@ func TimelineDatabase(segdir string) string {
 }
 
 // HandoffSocket is where a running node answers the process taking it over
-// (ADR-0017, #2263; user, 2026-11-21), mode 0600, beside the timeline's database.
+// (ADR-0017, #2263), mode 0600, beside the timeline's database.
 func HandoffSocket(segdir string) string {
 	return filepath.Join(segdir, stateDir, handoffSocket)
 }
@@ -698,11 +698,11 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) (gone bool
 			w.keep(path, partition, size)
 			return false
 		}
-		// Booked, it is still on the volume, and so is its directory: one it
-		// then unlinks at Release leaves that directory empty, which reads as no
-		// packs, and the next start's sweep removes it. A booked recovery runs
-		// once the walk has moved on, so it keeps the pack under the channel and
-		// Configuration it was found under (#2697 review B1).
+		// Booked, it is still on the volume, and so is its directory: one it then
+		// unlinks at Release leaves that directory empty, which reads as no packs,
+		// and the next start's sweep removes it. A booked recovery runs once the
+		// walk has moved on, so it keeps the pack under the channel and
+		// Configuration it was found under (#2697).
 		channel, configID := w.channel, w.configID
 		return w.act(func() bool {
 			w.channel, w.configID = channel, configID
@@ -749,10 +749,10 @@ func (w *sweep) unlink(path string, size int64, unfinished bool) bool {
 }
 
 // act runs one removal or recovery and reports whether its file is gone, or,
-// on a held tier, books it for Release and reports booked (#2683, user
-// 2026-12-10): the process the tier is held for may still serve the file, and
-// a take-back finds it in place. A walk books in the order it would act, so a
-// directory's removal comes after its files'.
+// on a held tier, books it for Release and reports booked (#2683): the
+// process the tier is held for may still serve the file, and a take-back
+// finds it in place. A walk books in the order it would act, so a directory's
+// removal comes after its files'.
 func (w *sweep) act(do func() bool, booked bool) bool {
 	if w.booking {
 		w.booked = append(w.booked, do)

@@ -86,10 +86,10 @@ func newHoleRelay(t *testing.T, target string, hole uint32) *holeRelay {
 }
 
 // TestAPacketTSBPDSkippedIsTheConnectionsDropAndTheReadersGap is MON-17's drop
-// count against a real gosrt receiver (#2239, user 2026-11-19): one packet the
-// sender sent and retransmitted, none of which arrived, is skipped by TSBPD,
-// and that skip is what the connection's Dropped reads, the same gap the reader
-// reports on the ingest-demux edge.
+// count against a real gosrt receiver (#2239): one packet the sender sent and
+// retransmitted, none of which arrived, is skipped by TSBPD, and that skip is
+// what the connection's Dropped reads, the same gap the reader reports on the
+// ingest-demux edge.
 func TestAPacketTSBPDSkippedIsTheConnectionsDropAndTheReadersGap(t *testing.T) {
 	t.Parallel()
 

@@ -59,12 +59,12 @@ func TestAPlainServeOnASegdirARunningNodeHoldsIsRefused(t *testing.T) {
 	}
 }
 
-// TestATakeoverThatCannotHoldTheSegdirNeverStartsTheHandoff is review r1's N4
-// on #2262: the hand-off closes the running node's SRT door, so serve
-// --takeover holds the segdir before it connects, and one that cannot leaves the
-// running node whole. Here a plain start's exclusive step holds the segdir. The
+// TestATakeoverThatCannotHoldTheSegdirNeverStartsTheHandoff is review r1's N4 on
+// #2262: the hand-off closes the running node's SRT door, so serve --takeover
+// holds the segdir before it connects, and one that cannot leaves the running
+// node whole. Here a plain start's exclusive step holds the segdir. The
 // refusal's one ERROR line is the takeover's own, not the plain start's, which
-// tells the user to run the serve --takeover they just ran (review r2).
+// tells the user to run the serve --takeover they just ran.
 func TestATakeoverThatCannotHoldTheSegdirNeverStartsTheHandoff(t *testing.T) {
 	segdir := testsupport.ShortTempDir(t)
 	held, err := os.OpenFile(filepath.Join(segdir, ".open-origin-segdir.lock"), os.O_RDWR|os.O_CREATE, 0o600)

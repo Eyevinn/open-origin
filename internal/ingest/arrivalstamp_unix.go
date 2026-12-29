@@ -17,7 +17,7 @@ var stampSpace = unix.CmsgSpace(int(unsafe.Sizeof(unix.Timeval{})))
 // (SO_TIMESTAMP), before the bind: a stamp is only kept for a datagram queued
 // after the option is set (#2265). A kernel that refuses it leaves each read
 // stamped with its own instant (next), and dialSocket says so once per input
-// (warnUnstamped; the user, 2026-11-21).
+// (warnUnstamped).
 func stampArrivals(conn syscall.RawConn) {
 	_ = conn.Control(func(fd uintptr) {
 		_ = unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_TIMESTAMP, 1)

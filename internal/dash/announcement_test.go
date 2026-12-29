@@ -21,7 +21,7 @@ import (
 // So the cadence is shortened *around* the handover, and "around" is a count of
 // refreshes rather than a duration: the bound is adoptionRefreshes grid
 // positions either side of the takeover, which at the nominal cadence is that
-// many refreshes and scales with d on its own (m3-contribution AD-8).
+// many refreshes and scales with d on its own.
 //
 // The two things it must not touch are asserted here too, because they are set
 // from the same `segment` value one line below it. @minBufferTime is a client's

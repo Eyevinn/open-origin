@@ -80,9 +80,9 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 
 	video, audio, iframes, thumbnail := renditions(in)
 	if !in.Window.To.IsZero() {
-		// A programme's ladder names no I-frame or image stream: the image
-		// playlist never closes (image.go), and both are skipped for a
-		// programme view (epic #1500, lead decision 2026-11-02 on #1501).
+		// A programme's ladder names no I-frame or image stream: the image playlist
+		// never closes (image.go), and both are skipped for a programme view (#1500,
+		// #1501).
 		iframes, thumbnail = nil, nil
 	}
 
@@ -107,9 +107,8 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	if !in.Window.To.IsZero() {
 		// A programme's renditions are described by the newest Configuration
 		// overlapping it, whose inits internal/output hands this renderer, so
-		// FRAME-RATE and the nominal BANDWIDTH come from its grid too (lead
-		// decision 2026-11-02 on #1503). Set after the hold above, which
-		// projects the chain from the grid in force.
+		// FRAME-RATE and the nominal BANDWIDTH come from its grid too (#1503). Set
+		// after the hold above, which projects the chain from the grid in force.
 		spans := overlapping(in, configurations(in, lock, viewInstant(in)))
 		in.Grid = spans[len(spans)-1].Grid
 	}

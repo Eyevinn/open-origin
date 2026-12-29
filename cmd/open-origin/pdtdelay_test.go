@@ -14,15 +14,15 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// An hls-program-date-time channel's manifest.mpd is a SegmentTimeline document
-// whose suggestedPresentationDelay is 2·d plus its playlists' T (ADR-0015's
-// 2026-10-31 amendment, the user's decision, replacing #1357's 2·d plus the
-// cap). The T reaches the origin through two lines of serve: the
-// table the channel's stage records its Frontier in (channel.Options.Frontiers),
-// and the lookup the origin reads it from (output.OriginOptions.PresentationDelay).
-// The player lane is opt-in and never reads the delay, so with either line gone
-// the delay falls back to 2·d, which leaves no room for the origin's listing lag,
-// with every gate green. This test runs serve itself, and so asserts neither literal.
+// An hls-program-date-time channel's manifest.mpd is a SegmentTimeline document whose
+// suggestedPresentationDelay is 2·d plus its playlists' T (ADR-0015's 2026-10-31
+// amendment, replacing #1357's 2·d plus the cap). The T reaches the origin through
+// two lines of serve: the table the channel's stage records its Frontier in
+// (channel.Options.Frontiers), and the lookup the origin reads it from
+// (output.OriginOptions.PresentationDelay). The player lane is opt-in and never reads
+// the delay, so with either line gone the delay falls back to 2·d, which leaves no
+// room for the origin's listing lag, with every gate green. This test runs serve
+// itself, and so asserts neither literal.
 
 // pdtOrigin lists one rendition of 2 s segments, the newest of which ended just
 // now, so that the playlist's T is 2 s and the channel's d resolves to 2 s.

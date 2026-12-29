@@ -104,16 +104,15 @@ func (s *stage) runCause(track api.TrackID) ReanchorCause {
 	return CauseTimeline
 }
 
-// steppedWithItsVideo reports whether track's held run stepped back as far as
-// the reference did inside its GOP (referenceStep), to within the lip-sync
-// bound, max(20 ms, half a frame). Such a run is concealed onto the anchor in force
-// rather than given a map of its own (#1470): the reference's run is concealed
-// there by its own continuation, and its video placed there a step off until
-// its next IDR moves the map, so the audio given its own map sat the step off
-// its video for a position. Waiting for the break instead, audio arriving
-// later than its video was still held when the map moved, below the new
-// boundary, and dropped: seconds of it at a lag of a second, where the split
-// had placed it (review r1 on #1897).
+// steppedWithItsVideo reports whether track's held run stepped back as far as the
+// reference did inside its GOP (referenceStep), to within the lip-sync bound,
+// max(20 ms, half a frame). Such a run is concealed onto the anchor in force rather
+// than given a map of its own (#1470): the reference's run is concealed there by
+// its own continuation, and its video placed there a step off until its next IDR
+// moves the map, so the audio given its own map sat the step off its video for a
+// position. Waiting for the break instead, audio arriving later than its video was
+// still held when the map moved, below the new boundary, and dropped: seconds of it
+// at a lag of a second, where the split had placed it (#1897).
 //
 // Only a run that corroborated after the reference's run opened is judged so:
 // audio arriving ahead of its video by more than its debounce corroborates
@@ -648,20 +647,19 @@ func (s *stage) breakAnchor(
 		// on every jump rather than once a channel), and the new Interval
 		// numbered every position after it a segment early.
 		//
-		// So does a misplaced IDR that arrived late by more than the
-		// tolerance (user 2026-11-16, #2099), strays' included, since realign
-		// marks both misplaced: its timeline continues, and
-		// snapped from its arrival the map took on the stall that made it
-		// late, the video seconds behind its lattice rows and its audio held.
-		// Off the lattice, it sits inside the position the frames before it
-		// opened on the anchor in force, so it opens the next one, where a
-		// return late by less than the tolerance is snapped: put at its own
-		// position's start, the map moved back by the IDR's offset in it, up
-		// to a segment, and the media sat that much further behind its
-		// arrival (-2.60 s against the lattice rows' -0.60 s at d = 2 s).
-		// So does a return behind audio that went on on time past it
-		// (behindItsAudio): snapped from its arrival, its audio took a map of
-		// its own by the lateness and sat that far off its video (#2355).
+		// So does a misplaced IDR that arrived late by more than the tolerance
+		// (#2099), strays' included, since realign marks both misplaced: its
+		// timeline continues, and snapped from its arrival the map took on the stall
+		// that made it late, the video seconds behind its lattice rows and its audio
+		// held. Off the lattice, it sits inside the position the frames before it
+		// opened on the anchor in force, so it opens the next one, where a return
+		// late by less than the tolerance is snapped: put at its own position's
+		// start, the map moved back by the IDR's offset in it, up to a segment, and
+		// the media sat that much further behind its arrival (-2.60 s against the
+		// lattice rows' -0.60 s at d = 2 s). So does a return behind audio that went
+		// on on time past it (behindItsAudio): snapped from its arrival, its audio
+		// took a map of its own by the lateness and sat that far off its video
+		// (#2355).
 		trackGrid, anchorInForce := s.tracks[track], s.anchorFor(track)
 		position := s.cellOf(run[idr], trackGrid, anchorInForce)
 		if t := anchorInForce.GridTime(s.grid, s.placedBy(run[idr]), trackGrid.Timescale); !suspect.judged &&
@@ -686,12 +684,12 @@ func (s *stage) breakAnchor(
 	// its video again). The offsets are measured again only from the IDR's PTS
 	// on (remeasure), as a re-anchor's are from its boundary: from audio that
 	// returned ahead of the IDR, later than the IDR, the audio's sat that much
-	// off the video's (review B1 on #1430). A unit on its own override (#233)
-	// records at once, as under a re-anchor: it reads the override's offset, and
-	// read seconds into the catch-up, the next override stacked on a phase the
-	// first was not measured at. And the IDR is judged from its run,
-	// not from the unit before the cut: alone in the run, that step read it as a
-	// lone outlier and refused it.
+	// off the video's (#1430). A unit on its own override (#233) records at
+	// once, as under a re-anchor: it reads the override's offset, and read
+	// seconds into the catch-up, the next override stacked on a phase the first
+	// was not measured at. And the IDR is judged from its run, not from the unit
+	// before the cut: alone in the run, that step read it as a lone outlier and
+	// refused it.
 	if !s.remapAwaiting(ctx, out) {
 		return false
 	}
@@ -703,8 +701,8 @@ func (s *stage) breakAnchor(
 		// break measured still holds on it, until the next break drops it.
 		s.carriedDrift = s.carryDrift(track, s.anchor, anchor, grid, s.tracks)
 		// Placed on the map in force behind audio that went on on time, a late
-		// return opens no Interval, so it is said here instead, once, as the
-		// one that re-anchors is below (user 2026-11-25 on #2355).
+		// return opens no Interval, so it is said here instead, once, as the one
+		// that re-anchors is below (#2355).
 		if late := s.suspect[track].late; behind && late > 0 {
 			s.note("timing: a track returned later than the drift tolerance behind audio that went on "+
 				"on time, so it is placed on the anchor in force and no Interval opens",
@@ -929,22 +927,22 @@ type following struct {
 	sure                       bool
 }
 
-// followFrom sets aside, at every break, the map each other track takes if
-// its timeline continued across the video's: the new anchor, its timestamps
-// behind the video's by the step the video's timeline took here, plus any it
-// was already following (PKG-6, #2103). Its own arrival does not say where it
+// followFrom sets aside, at every break, the map each other track takes if its
+// timeline continued across the video's: the new anchor, its timestamps behind
+// the video's by the step the video's timeline took here, plus any it was
+// already following (PKG-6, #2103). Its own arrival does not say where it
 // goes: a feed that stalled and caught up delivers the audio from before the
-// step in the burst with the video's IDR after it, so the drift a re-map
-// reads off that audio is late by the span between, and at a same-map release
-// (#1421) the audio is never re-mapped at all, the step off its video (user
-// 2026-11-16). Only a timeline break steps: a judged jump, a realign and a
-// splice place the video on its own timeline, and carry a lag already held.
-// An encoder restart, whose audio steps too, does not continue, and follows
-// nothing. The step a skip in the track's timeline is told from a lost stretch
-// by is the video's own skip less its arrival's pause across the break, as
-// stepOn reads a step: a break across a cut the feed returned late from has a
-// step of the media lost and the lateness for this, and audio that returned as
-// late stepped with it, not paused (#2152; user 2026-11-18).
+// step in the burst with the video's IDR after it, so the drift a re-map reads
+// off that audio is late by the span between, and at a same-map release
+// (#1421) the audio is never re-mapped at all, the step off its video. Only a
+// timeline break steps: a judged jump, a realign and a splice place the video
+// on its own timeline, and carry a lag already held. An encoder restart, whose
+// audio steps too, does not continue, and follows nothing. The step a skip in
+// the track's timeline is told from a lost stretch by is the video's own skip
+// less its arrival's pause across the break, as stepOn reads a step: a break
+// across a cut the feed returned late from has a step of the media lost and
+// the lateness for this, and audio that returned as late stepped with it, not
+// paused (#2152).
 func (s *stage) followFrom(track api.TrackID, first api.MediaUnit, anchor Anchor) {
 	var step int64
 	prev, placed := s.lastPlaced[track]
@@ -998,17 +996,17 @@ func (s *stage) followBy(track api.TrackID, step, by int64, stepped time.Time, a
 		if kept || !f.decided {
 			was = f.carry
 		}
-		// A track that already placed past the end of the video's skip did not
-		// step with it: the skip is media the video lost while its timeline went
-		// on, as a segment given up at its deadline is, and followed as a step
-		// it put the track the lost stretch off its video (#2355). A track
-		// fetched a segment at a time is placed that far past a genuine forward
-		// step shorter than a segment too: the video's return tells them apart,
-		// kept pace after a lost stretch, early by the step after a step
-		// (keptPace; review of #2407). A genuine step of X whose return arrives
-		// more than X − DriftTolerance (d/2) late is read as loss, as base reads
-		// it too. Below that limit keptPace alone holds the step; above it the
-		// misplaced read in anomalous (evidence.go) decides, keptPace a second guard.
+		// A track that already placed past the end of the video's skip did not step
+		// with it: the skip is media the video lost while its timeline went on, as a
+		// segment given up at its deadline is, and followed as a step it put the
+		// track the lost stretch off its video (#2355). A track fetched a segment at
+		// a time is placed that far past a genuine forward step shorter than a
+		// segment too: the video's return tells them apart, kept pace after a lost
+		// stretch, early by the step after a step (keptPace; #2407). A genuine step
+		// of X whose return arrives more than X − DriftTolerance (d/2) late is read
+		// as loss, as base reads it too. Below that limit keptPace alone holds the
+		// step; above it the misplaced read in anomalous (evidence.go) decides,
+		// keptPace a second guard.
 		skip := step
 		if step > 0 && last >= prev+step && lost {
 			skip = 0
@@ -1049,10 +1047,10 @@ func (s *stage) followBy(track api.TrackID, step, by int64, stepped time.Time, a
 // the units before it by the step. The pace is the earliest one in the window:
 // units caught up after an earlier late return arrived late against their
 // decode time, and against them a later loss's return reads early, as a step
-// (review of #2407). It is read off the first unit of each arrival, not every
-// unit: a pulled segment stamps one arrival on all its units, so its first one
-// arrives a segment late against its last, as the return's own first unit
-// does. The window's oldest unit may be part of an arrival and is not read.
+// (#2407). It is read off the first unit of each arrival, not every unit: a
+// pulled segment stamps one arrival on all its units, so its first one arrives
+// a segment late against its last, as the return's own first unit does. The
+// window's oldest unit may be part of an arrival and is not read.
 func (s *stage) keptPace(track api.TrackID, dts int64, at time.Time) bool {
 	if at.IsZero() {
 		return false
@@ -1084,33 +1082,27 @@ type owedStep struct {
 	continued                   map[api.TrackID]bool
 }
 
-// stepOn notes a step the reference video's timeline takes on the map in force
-// (#2138): a unit more than a frame off one frame after the last one measured
-// or placed (stepBase), which no anomaly held. Forward within the drift tolerance it makes no break,
-// and the other tracks, whose timelines did not step, are left the step off it
-// until a break or the fallback follows it (followBy, followStep). The bound is
-// the cut rule's: a frame within half a frame of its slot is on it, so two on
-// their slots are within a frame of one frame apart, and a frame's own wobble is
-// no step. A frame lost shows the same decode times; the arrival tells them
-// apart. A step arrives one frame after the last unit, a lost stretch the step
-// plus one frame after, and the step is counted when the arrival is nearer the
-// first. The frame is the grid's, which is the reference's own rate
-// (observeRate): the track's unitStep is the step itself once a step is placed.
-// Once one is noted every unit after it adds its own offset, so a wobble on the
-// step's frame is taken back by the next, and a sum within half a frame of none
-// is none. A break at a jittered IDR re-anchors on the IDR, its jitter with it,
-// so the track follows the newest offset there (lag). That jitter is no step of
-// the timeline, and carried to the next break it left the audio half a frame
-// off its video (review r1 on #2145): what is carried (kept) is, while a unit
-// is within a frame of the one before, the middle of the newest three units'
-// offsets, so one frame's wobble, the newest's or one the newest takes back, is
-// none. So a real step of a frame or less that lands on the break's own IDR is
-// read as that jitter: the follow takes it (lag), the carry does not (kept),
-// and the next break leaves the audio up to a frame off its video (review r2
-// on #2145). The sum is kept on the source clock times the grid's timescale,
-// where the grid's frame is whole: a frame rounded to the source clock (3753
-// ticks for 3753.75 at 23.976 fps on 90 kHz) would add its rounding as step on
-// every unit.
+// stepOn notes a step the reference video's timeline takes on the map in force (#2138): a unit more
+// than a frame off one frame after the last one measured or placed (stepBase), which no anomaly
+// held. Forward within the drift tolerance it makes no break, and the other tracks, whose timelines
+// did not step, are left the step off it until a break or the fallback follows it (followBy,
+// followStep). The bound is the cut rule's: a frame within half a frame of its slot is on it, so
+// two on their slots are within a frame of one frame apart, and a frame's own wobble is no step. A
+// frame lost shows the same decode times; the arrival tells them apart. A step arrives one frame
+// after the last unit, a lost stretch the step plus one frame after, and the step is counted when
+// the arrival is nearer the first. The frame is the grid's, which is the reference's own rate
+// (observeRate): the track's unitStep is the step itself once a step is placed. Once one is noted
+// every unit after it adds its own offset, so a wobble on the step's frame is taken back by the
+// next, and a sum within half a frame of none is none. A break at a jittered IDR re-anchors on the
+// IDR, its jitter with it, so the track follows the newest offset there (lag). That jitter is no
+// step of the timeline, and carried to the next break it left the audio half a frame off its video
+// (#2145): what is carried (kept) is, while a unit is within a frame of the one before, the middle
+// of the newest three units' offsets, so one frame's wobble, the newest's or one the newest takes
+// back, is none. So a real step of a frame or less that lands on the break's own IDR is read as
+// that jitter: the follow takes it (lag), the carry does not (kept), and the next break leaves the
+// audio up to a frame off its video (#2145). The sum is kept on the source clock times the grid's
+// timescale, where the grid's frame is whole: a frame rounded to the source clock (3753 ticks for
+// 3753.75 at 23.976 fps on 90 kHz) would add its rounding as step on every unit.
 func (s *stage) stepOn(unit api.MediaUnit) {
 	last, placed := s.stepBase[unit.TrackID]
 	s.baseSteps(unit)
@@ -1273,16 +1265,15 @@ func (s *stage) continuedSince(track api.TrackID, from, by int64, stepped time.T
 // pausedFor reports whether a skip in a track's timeline, from decode time
 // from, which arrived at at, to to, which arrived at arrived, is a stretch the
 // feed lost while the timeline went on: the skip less its arrival's pause is
-// within half of by, the video's step the caller tests against, of none (user
-// 2026-11-18 on #2152). Audio that lost the same second as its video continued
-// across it; one that stepped with its video shows a skip longer than its
-// pause by the step, and one off both by more is neither. Half the video's
-// step, not the track's own frame: a demux stamps one arrival on every frame
-// of a PES (demux.Session's emit), so with n AAC frames to a PES
-// the pause is up to n-1 frames off the skip, and arrival jitters; half a frame
-// missed both (#2152), while an audio co-step of less than a frame read as a
-// frame's wobble to a bound of a whole frame, past lip sync's max(20 ms, half a
-// frame).
+// within half of by, the video's step the caller tests against, of none
+// (#2152). Audio that lost the same second as its video continued across it;
+// one that stepped with its video shows a skip longer than its pause by the
+// step, and one off both by more is neither. Half the video's step, not the
+// track's own frame: a demux stamps one arrival on every frame of a PES
+// (demux.Session's emit), so with n AAC frames to a PES the pause is up to n-1
+// frames off the skip, and arrival jitters; half a frame missed both (#2152),
+// while an audio co-step of less than a frame read as a frame's wobble to a
+// bound of a whole frame, past lip sync's max(20 ms, half a frame).
 func (s *stage) pausedFor(from int64, at time.Time, to int64, arrived time.Time, by int64) bool {
 	return to > from && !at.IsZero() && !arrived.IsZero() &&
 		2*magnitude(to-from-TicksIn(arrived.Sub(at), s.options.SourceTimescale)) <= magnitude(by)
@@ -1349,9 +1340,9 @@ func (s *stage) releaseFrom(ctx context.Context, track api.TrackID, idr int, out
 	// Every other track's held run is evidence of the same break and the new
 	// anchor is what places it. In a stable order, because a map's is not one.
 	// One the new anchor cannot place either (anomalous) is judged as hold
-	// judges it: a ladder leg's refused, an audio track's re-mapped (#233),
-	// and still held while its verdict is open. Placed unjudged, it ran on
-	// off its map (#1809; user, 2026-11-10).
+	// judges it: a ladder leg's refused, an audio track's re-mapped (#233), and
+	// still held while its verdict is open. Placed unjudged, it ran on off its
+	// map (#1809).
 	for _, id := range s.heldTracks() {
 		for _, unit := range s.suspect[id].held {
 			s.followItsVideo(unit)
@@ -1397,13 +1388,13 @@ func (s *stage) aheadOfItsVideo(unit api.MediaUnit, trackGrid TrackGrid) bool {
 }
 
 // steppedOffLattice decides a reference video run whose stepped IDR would
-// snap behind media already placed (#2149, user 2026-11-17, V1). Breaking
-// there truncates every frame until the next fragment, so the IDR is instead
-// concealed on the anchor in force as its continuation (continued maps the
-// stepped stream the way the anchor in force mapped the old one), and the map
-// moves at the first unit of the next position, provided that unit is an IDR
-// on that position's lattice, as the lattice variant does (#1470). The anchor
-// returned then is that IDR's snap, timed from its position's start.
+// snap behind media already placed (#2149, V1). Breaking there truncates
+// every frame until the next fragment, so the IDR is instead concealed on the
+// anchor in force as its continuation (continued maps the stepped stream the
+// way the anchor in force mapped the old one), and the map moves at the first
+// unit of the next position, provided that unit is an IDR on that position's
+// lattice, as the lattice variant does (#1470). The anchor returned then is
+// that IDR's snap, timed from its position's start.
 //
 // It does not decide, and the break stays as it was, when the snap is not
 // behind placed media, when the continuation lands within half a frame of a

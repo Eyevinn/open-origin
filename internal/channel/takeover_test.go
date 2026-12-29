@@ -141,7 +141,7 @@ func TestATakerWhosePredecessorStoppedJudgesARestartedFeedOnItsDrift(t *testing.
 // #2333's red: the map opened on an encoder 2.3 s behind its own timestamps
 // (ffmpeg at 0.06x under load), which had caught up by the hand-off. The
 // taker reads that node's feed gapless, so it keeps the map on the half-frame
-// rule alone (user, 2026-11-24), and its first IDR, 2 s ahead of its arrival on
+// rule alone, and its first IDR, 2 s ahead of its arrival on
 // that map, is not broken off it; a cold start onto the same feed still derives
 // afresh, as a live gap that long would (#2260).
 func TestATakerKeepsTheRunningNodesMapThoughItsFeedCaughtUpFromALateStart(t *testing.T) {
@@ -186,18 +186,16 @@ func TestATakerKeepsTheRunningNodesMapThoughItsFeedCaughtUpFromALateStart(t *tes
 	}
 }
 
-// TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused is #2341: the
-// map opened on an encoder further behind its own timestamps than the margin
-// audio with nothing placed is judged on ahead of its map (d + DriftTolerance,
-// evidence.go:440 and :451), and the encoder caught up before the hand-off.
-// The taker keeps the map and its video on it (#2333), but its audio's first
-// unit is not spared (user, 2026-11-24 on #2341): judged on its drift, it is
-// held and given a map of its own (reanchorTrack), off the one the running
-// node cuts it on. So no audio position is cut alike on the two nodes, and the
-// same-cut gate (handoff/takeover.go), which passes only once every forwarded
-// track has a position cut alike, refuses the takeover before the seal. Half a segment past the margin, so the arrival
-// skew between the tracks cannot decide it; the control is half a segment
-// short of it, where the audio is placed on the kept map.
+// TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused is #2341: the map opened on an encoder
+// further behind its own timestamps than the margin audio with nothing placed is judged on ahead of
+// its map (d + DriftTolerance, evidence.go:440 and :451), and the encoder caught up before the
+// hand-off. The taker keeps the map and its video on it (#2333), but its audio's first unit is not
+// spared (#2341): judged on its drift, it is held and given a map of its own (reanchorTrack), off
+// the one the running node cuts it on. So no audio position is cut alike on the two nodes, and the
+// same-cut gate (handoff/takeover.go), which passes only once every forwarded track has a position
+// cut alike, refuses the takeover before the seal. Half a segment past the margin, so the arrival
+// skew between the tracks cannot decide it; the control is half a segment short of it, where the
+// audio is placed on the kept map.
 func TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused(t *testing.T) {
 	t.Parallel()
 	declared := sinkOptions(nil, nil, sinkEpoch)
@@ -287,19 +285,19 @@ func TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused(t *testing.T) {
 }
 
 // TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime is the
-// premise #2402's design rests on (the user, 2026-11-27): a taker of an
-// hls-pull channel is forwarded nothing and pulls the origin itself, so on an
-// arrival-time channel its positions are byte-identical to the running node's
-// only if the map it keeps from the log places the same media alike though its
-// own fetches arrive later. Both pull an origin of 2 s segments, each segment
-// arriving whole once it is listed (inDeliveriesOf); the taker joins at the
-// segment the origin lists newest when it starts and fetches each one later
-// than the running node did: by half the target duration, the most a reload
-// trails another's on a playlist with no PDT (hlspull.go's pacing), and 0.7 s
-// of a slow fetch. Every position both cut, but the taker's first (which it
-// does not tell, handoff.Taking.Cut) and each one's last, is the same bytes. A
-// taker trailing by 2.3 s here (measured on #2402; 2.1 s still cuts alike) cuts
-// its audio differently, so the same-cut gate refuses it and nothing is lost.
+// premise #2402's design rests on: a taker of an hls-pull channel is forwarded
+// nothing and pulls the origin itself, so on an arrival-time channel its
+// positions are byte-identical to the running node's only if the map it keeps
+// from the log places the same media alike though its own fetches arrive later.
+// Both pull an origin of 2 s segments, each segment arriving whole once it is
+// listed (inDeliveriesOf); the taker joins at the segment the origin lists
+// newest when it starts and fetches each one later than the running node did:
+// by half the target duration, the most a reload trails another's on a playlist
+// with no PDT (hlspull.go's pacing), and 0.7 s of a slow fetch. Every position
+// both cut, but the taker's first (which it does not tell, handoff.Taking.Cut)
+// and each one's last, is the same bytes. A taker trailing by 2.3 s here
+// (measured on #2402; 2.1 s still cuts alike) cuts its audio differently, so
+// the same-cut gate refuses it and nothing is lost.
 func TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime(t *testing.T) {
 	t.Parallel()
 	const fetchedLater = sinkSegment/2 + 700*time.Millisecond
@@ -379,8 +377,8 @@ func TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime(t *te
 // channel cuts; no row or byte is set by hand.
 //
 // On the arrival-time arm the concealed position is in the taker's ring, which
-// gives it up. On the PDT arm (#2491's review, blocking 2) the taker conceals
-// a position below the first it may write (generation.go's held), so it never
+// gives it up. On the PDT arm (#2491, blocking 2) the taker conceals a
+// position below the first it may write (generation.go's held), so it never
 // holds it, and the volume's bytes are served while its row was kept. That
 // arm's grid counts from the Unix epoch, so its arrivals and clocks are put
 // there, as a PDT that is the wall clock puts them.

@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testroutes"
 )
 
-// SEC-1 on the one contribution door that is HTTP (m3-contribution AD-4).
+// SEC-1 on the one contribution door that is HTTP.
 //
 // `listeners.cue`'s doc comment says a open-origin node's listeners are split and
 // that "there is no way to write a configuration that gives them one port". Two

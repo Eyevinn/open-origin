@@ -64,9 +64,9 @@ channels: %s: {
 // The same splice with nothing on the wire saying so re-anchored nothing under
 // #1062's criterion 5 as first written, and every video position after it was
 // lost at the packager: concealed, the step put each IDR 100 ms past its
-// position's boundary. Since #1073 and #1077 (the user's decisions) it
+// position's boundary. Since #1073 and #1077 it
 // re-anchored at the first IDR of the first position that opened off a sync
-// frame, at the cost of that position. Since the cut rule (#1257, epic #1254
+// frame, at the cost of that position. Since the cut rule (#1257, #1254
 // decision 20) the step's own IDR, which opens its position more than half a
 // frame late, is judged and re-anchors on itself, so no position is lost and
 // the packager drops no video, signalled or not. The unsignalled arm stays LIVE

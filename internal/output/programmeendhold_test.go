@@ -14,12 +14,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAPastEndRefusalIsHeldUntilToPlus3d is #1899 (decision, user, 2026-11-11):
-// on a programme path a request for a position at or past the programme's end
-// is held from To and answered its 404 at To + 2·d + MUP, 3·d with MUP = d,
-// the instant every client following manifest.mpd holds its static document.
-// Before To, at or past the bound, or with its view time pinned, it is answered
-// at once.
+// TestAPastEndRefusalIsHeldUntilToPlus3d is #1899: on a programme path a
+// request for a position at or past the programme's end is held from To and
+// answered its 404 at To + 2·d + MUP, 3·d with MUP = d, the instant every
+// client following manifest.mpd holds its static document. Before To, at or
+// past the bound, or with its view time pinned, it is answered at once.
 func TestAPastEndRefusalIsHeldUntilToPlus3d(t *testing.T) {
 	const d = 2 * time.Second // the fixture's grid
 	_, written := fixture(t)
@@ -109,12 +108,12 @@ func TestAHeldPastEndRefusalEndsWhenTheClientGoesAway(t *testing.T) {
 	}
 }
 
-// TestADeliveryDrainAnswersAHeldPastEndRefusalAtOnce is #1932 (decision, user,
-// 2026-11-12): a delivery drain releases every held past-end refusal (#1899)
-// with its 404 as it begins, so it never waits on a hold. http.Server.Shutdown
-// waits for active handlers and leaves their contexts alone, so without the
-// release the drain ran to its deadline and the client got a reset. The
-// origin's clock is never stepped: the answer comes at To, well before To + 3·d.
+// TestADeliveryDrainAnswersAHeldPastEndRefusalAtOnce is #1932: a delivery drain
+// releases every held past-end refusal (#1899) with its 404 as it begins, so it
+// never waits on a hold. http.Server.Shutdown waits for active handlers and
+// leaves their contexts alone, so without the release the drain ran to its
+// deadline and the client got a reset. The origin's clock is never stepped: the
+// answer comes at To, well before To + 3·d.
 func TestADeliveryDrainAnswersAHeldPastEndRefusalAtOnce(t *testing.T) {
 	_, written := fixture(t)
 	whole := programmeAt(0, 8*time.Second, "Whole")

@@ -19,28 +19,26 @@ import (
 //
 // The clock runs at most window − 2·d behind the wall clock, the second term of
 // Frontier's cap and for its reason: the channel's newest segment stays inside
-// the window a wall-clock client may still fetch (the user, 2026-11-21). A
-// reader stuck behind a full queue is judged at that bound.
+// the window a wall-clock client may still fetch. A reader stuck behind a full
+// queue is judged at that bound.
 //
 // It decides when a position is due and nothing else. It is not a Frontier, so
 // a push channel's renderers keep the view instant and its documents do not
-// change (the user, 2026-11-21); timing.MissingSegments states what that
-// leaves.
+// change; timing.MissingSegments states what that leaves.
 //
-// A resumed arrival-time channel catches up before it goes live (#2520,
-// D-2520-10), as Frontier's does on the PDT anchor: the stage build sets where
-// (Resume), each hls-pull track's first join of a session starts there
-// (CatchUp) and reports what is still listed past each segment it fetched
-// (Fetched). Its listings carry no PDT, so a segment's instant is read back from
-// the load: the edge at the instant it was loaded, each segment one EXTINF
-// before the next. While a track catches up the clock is held by the most any
-// track's fetched media stands behind (Lag), with no limit, so a backlog the
-// origin still lists falls due as it is fetched, and the stage judges its units
-// on the map its log left (timing.Adoptable.CatchUp). The catch-up ends, for
-// this Arrivals' life, once every track that joined fetched its listed edge or
-// one's fetched media stands more than the window behind its listed edge (an
-// origin that outruns the fetch, D-2520-8): both against the listing, not the
-// wall clock.
+// A resumed arrival-time channel catches up before it goes live (#2520), as
+// Frontier's does on the PDT anchor: the stage build sets where (Resume), each
+// hls-pull track's first join of a session starts there (CatchUp) and reports
+// what is still listed past each segment it fetched (Fetched). Its listings
+// carry no PDT, so a segment's instant is read back from the load: the edge at
+// the instant it was loaded, each segment one EXTINF before the next. While a
+// track catches up the clock is held by the most any track's fetched media
+// stands behind (Lag), with no limit, so a backlog the origin still lists falls
+// due as it is fetched, and the stage judges its units on the map its log left
+// (timing.Adoptable.CatchUp). The catch-up ends, for this Arrivals' life, once
+// every track that joined fetched its listed edge or one's fetched media stands
+// more than the window behind its listed edge (an origin that outruns the fetch,
+// #2520): both against the listing, not the wall clock.
 //
 // One Arrivals per channel, built by internal/channel. An input's branch holds a
 // view of it (While) whose sockets count only while the input carries the
@@ -102,8 +100,8 @@ func (a *Arrivals) While(carrying func() bool) *Arrivals {
 // Resume sets where a resumed channel's catch-up starts: from, the lowest
 // track's newest position on the volume plus one, at d each from the grid's
 // epoch (#2520), and, as Frontier.Resume, the configured tracks its end waits
-// for, the longest it waits for one (D-2520-14) and the log told of its end.
-// The stage build sets it, before any follower joins. A nil Arrivals records
+// for, the longest it waits for one (#2520) and the log told of its end. The
+// stage build sets it, before any follower joins. A nil Arrivals records
 // nothing.
 func (a *Arrivals) Resume(from int64, tracks []api.TrackID, loss time.Duration, log *slog.Logger) {
 	if a == nil {
@@ -145,8 +143,8 @@ func (a *Arrivals) Disarm() {
 // EXTINFs after it), which is where its media stands on the channel's grid: it
 // arrived as it was listed. The start is the newest the volume reaches, so one
 // it may already hold (the sink drops what a position holds), and no further
-// back than the oldest listed plus 2·d (D-2520-5) or the window before the edge
-// (D-2520-6). A track already catching up starts from its own fetched edge. It
+// back than the oldest listed plus 2·d (#2520) or the window before the edge
+// (#2520). A track already catching up starts from its own fetched edge. It
 // registers track as catching up from there.
 func (a *Arrivals) CatchUp(track api.TrackID, extinfs []time.Duration, loaded time.Time) (int, bool) {
 	if a == nil || len(extinfs) == 0 {
@@ -241,8 +239,8 @@ func (a *Arrivals) Fetched(track api.TrackID, behind time.Duration, loaded, at t
 	c.behind = behind
 	a.caught[track] = c
 	a.reached(at)
-	// The end (D-2520-8): this track stands more than the window behind its
-	// listed edge, or every track that joined fetched its own.
+	// The end (#2520): this track stands more than the window behind its listed
+	// edge, or every track that joined fetched its own.
 	if a.window > 0 && behind > a.window {
 		a.end(catchUpOutrun, at)
 		return

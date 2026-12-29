@@ -30,13 +30,13 @@ import (
 // those cuts with its own (the same-cut gate, #2260): a position cut
 // differently refuses the takeover ('R') while the running node runs on, and
 // one that matches on every track lets it seal. It seals only when every open
-// pack commits (user, 2026-11-24), else it refuses; then it tells the
-// taker ('S'). The taker writes from then on, skipping what the seal holds, and
-// answers ('A'). The running node then stops reading, every datagram it read
-// forwarded, and says so with the newest position it packaged per track ('E');
-// the taker reads its sockets from then on, and accepts HTTP once it has
-// packaged that far, after the running node stopped accepting. So one process
-// reads each socket and one accepts on each listener at any instant.
+// pack commits, else it refuses; then it tells the taker ('S'). The taker
+// writes from then on, skipping what the seal holds, and answers ('A'). The
+// running node then stops reading, every datagram it read forwarded, and says
+// so with the newest position it packaged per track ('E'); the taker reads its
+// sockets from then on, and accepts HTTP once it has packaged that far, after
+// the running node stopped accepting. So one process reads each socket and one
+// accepts on each listener at any instant.
 //
 // A taker refused, or whose running node went away before sealing, never reads
 // a socket and exits; the running node never stopped. A taker that goes away
@@ -54,17 +54,17 @@ import (
 // takeover, so the running node refuses it before the seal and runs on; the
 // taker exits on the header's alone.
 //
-// The running node never waits on the taker (#2314, the user 2026-11-24): it
-// writes each frame without waiting, and the first the connection cannot take
-// whole stops the forwarding. Before the seal is sent that takes the takeover
-// back: the connection is closed, and the taker reads its end before a seal.
-// Once the seal is sent this node stops reading its sockets instead and keeps
-// what it read but could not send, so what arrives waits in the sockets' own
-// buffers (the user, 2026-11-24): the taker's answer ends the takeover as
-// before, End sending what was kept ahead of its 'E', and its going resumes
-// the reads. An 'E' the connection still cannot take at once is not waited
-// for: End closes the connection, the reads already stopped, which the taker
-// reads after the seal as its cue to read its sockets.
+// The running node never waits on the taker (#2314): it writes each frame
+// without waiting, and the first the connection cannot take whole stops the
+// forwarding. Before the seal is sent that takes the takeover back: the
+// connection is closed, and the taker reads its end before a seal. Once the
+// seal is sent this node stops reading its sockets instead and keeps what it
+// read but could not send, so what arrives waits in the sockets' own buffers:
+// the taker's answer ends the takeover as before, End sending what was kept
+// ahead of its 'E', and its going resumes the reads. An 'E' the connection
+// still cannot take at once is not waited for: End closes the connection, the
+// reads already stopped, which the taker reads after the seal as its cue to
+// read its sockets.
 const (
 	frameDatagram = 'D'
 	frameCut      = 'C'
@@ -399,10 +399,10 @@ func (h *Handoff) decideLocked(err error) {
 
 // GiveUp decides the same-cut gate against the takeover, unless it is decided
 // already: what a running node does once it has waited for the taker's
-// agreement as long as it waits, within, which names that bound and what it
-// was derived from (#2313, #2469). A taker whose version never arrived sent
-// none, version 0, which differs (#2348, the user 2026-11-24): with no track to
-// cut, a taker from before versions is refused only here.
+// agreement as long as it waits, within, which names that bound and what it was
+// derived from (#2313, #2469). A taker whose version never arrived sent none,
+// version 0, which differs (#2348): with no track to cut, a taker from before
+// versions is refused only here.
 func (h *Handoff) GiveUp(within string) {
 	h.gate.Lock()
 	defer h.gate.Unlock()
@@ -583,8 +583,7 @@ func (h *Handoff) StopForwarding() {
 // position is cut after the reads that complete it, so a later one may be cut
 // from reads already made (#2689). The taker catches up on those only. A track
 // fed over a connection reaches the taker only through its doors, which serve
-// once it has caught up, so it has nothing there to catch up on (#2337, the
-// user 2026-11-24).
+// once it has caught up, so it has nothing there to catch up on (#2337).
 func (h *Handoff) Newest() []Cut {
 	h.gate.Lock()
 	defer h.gate.Unlock()
@@ -865,7 +864,7 @@ func (t *Taking) Refused() error {
 }
 
 // SentEnd says whether the running node sent its end ('E'); read once Ended is
-// closed. With none its connection ended, and it never said what it had (D-2516-9).
+// closed. With none its connection ended, and it never said what it had (#2516).
 func (t *Taking) SentEnd() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()

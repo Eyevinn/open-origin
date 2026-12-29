@@ -379,11 +379,10 @@ func TestTheStateInForceIsTheContentStateWhenNoChangeIsInTheLookBack(t *testing.
 
 // TestTheEventsRouteRefusesWhatItCannotAnswer: 404 names the channel or the
 // missing timeline, and 400 names what is wrong with the span, the limit or the
-// kinds excluded, a span longer than the 12 h bound (lead decision, #1509)
-// among them, where exactly 12 h is answered. Any positive limit is answered:
-// above the list's 40 it is still smaller than asking for none (#1534 review).
-// A name that is not a kind is refused naming the kinds, as a long span is
-// (#1636).
+// kinds excluded, a span longer than the 12 h bound (#1509) among them, where
+// exactly 12 h is answered. Any positive limit is answered: above the list's 40
+// it is still smaller than asking for none (#1534). A name that is not a kind
+// is refused naming the kinds, as a long span is (#1636).
 func TestTheEventsRouteRefusesWhatItCannotAnswer(t *testing.T) {
 	handler, now := eventsHandler(t, "")
 	stamp := func(d time.Duration) string { return url.QueryEscape(now.Add(d).Format(time.RFC3339)) }
@@ -416,8 +415,8 @@ func TestTheEventsRouteRefusesWhatItCannotAnswer(t *testing.T) {
 			`exclude names no event kind: "segment.concealed"; the kinds are configuration, interval, filler, programme, state, missing, concealed, pdt`},
 		{"/api/channels/ch-a/events?exclude=concealed,", http.StatusBadRequest, `exclude names no event kind: ""`},
 		{"/api/channels/ch-a/events?exclude=concealed,missing", http.StatusOK, `"channel": "ch-a"`},
-		// A repeated parameter drops no value: limit is refused, exclude's
-		// values are read together (#1636 review).
+		// A repeated parameter drops no value: limit is refused, exclude's values
+		// are read together (#1636).
 		{"/api/channels/ch-a/events?limit=40&limit=41", http.StatusBadRequest, "limit is given more than once"},
 		{"/api/channels/ch-a/events?exclude=state&exclude=segment.concealed", http.StatusBadRequest,
 			`exclude names no event kind: "segment.concealed"`},

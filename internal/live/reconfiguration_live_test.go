@@ -373,10 +373,10 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 		lastDiscontinuitySequence = dseq
 		// The new Configuration is the MPD's newest Period, the one the settle
 		// condition read the new format off. Not the playlist's last path: the
-		// $Number$ MPD carries a Configuration's Period from the instant it
-		// opens, and HLS lists it only once its first segment is packaged, so
-		// at the settle instant the playlist still names the old one (#1173's
-		// review: 82 of 82 persisted cycles).
+		// $Number$ MPD carries a Configuration's Period from the instant it opens,
+		// and HLS lists it only once its first segment is packaged, so at the settle
+		// instant the playlist still names the old one (#1173: 82 of 82 persisted
+		// cycles).
 		periodIDs := periodIDPattern.FindAllSubmatch(settledMPD, -1)
 		latestConfig := strings.TrimPrefix(string(periodIDs[len(periodIDs)-1][1]), "cfg-")
 		seenConfigs[latestConfig] = true

@@ -31,10 +31,10 @@ import (
 )
 
 // A concern file: what a takeover leaves on the volume and in the log when the
-// running node's drain timeout and the taker's answer cross (#2516, D-2516-1).
-// Both processes are real spills and real logs on one segdir and one database;
-// only the running node's hand-off half is played by the test, so its timer
-// can fall where each case needs it.
+// running node's drain timeout and the taker's answer cross (#2516). Both
+// processes are real spills and real logs on one segdir and one database; only
+// the running node's hand-off half is played by the test, so its timer can
+// fall where each case needs it.
 
 // Their shortfalls tell the two processes' concealment rows apart in the log.
 const (
@@ -289,14 +289,13 @@ func (e expiring) Release() ([]store.Unwritten, error) {
 }
 
 // TestALateAnswerLeavesTheVolumeAndTheLogTheRunningNodesAlone is #2516 at the
-// node (D-2516-1, the user 2026-12-03). The running node's drain timeout falls
-// before the taker's answer reaches it, at either of the issue's two points:
-// with the taker's channel at 12, inside what base's Release wrote, or at 18,
-// after it. The running node takes its term back and writes what it held.
-// Afterwards the volume holds every position, each its own cut, the quota it
-// counts is the volume's, and the log holds its rows alone. The taker, which
-// writes only once its answer is acknowledged, wrote nothing and logged no
-// withdrawn line.
+// node (#2516). The running node's drain timeout falls before the taker's
+// answer reaches it, at either of the issue's two points: with the taker's
+// channel at 12, inside what base's Release wrote, or at 18, after it. The
+// running node takes its term back and writes what it held. Afterwards the
+// volume holds every position, each its own cut, the quota it counts is the
+// volume's, and the log holds its rows alone. The taker, which writes only
+// once its answer is acknowledged, wrote nothing and logged no withdrawn line.
 func TestALateAnswerLeavesTheVolumeAndTheLogTheRunningNodesAlone(t *testing.T) {
 	for _, row := range []struct {
 		name string
@@ -366,10 +365,10 @@ func TestALateAnswerLeavesTheVolumeAndTheLogTheRunningNodesAlone(t *testing.T) {
 }
 
 // TestATakerWritesNothingUntilTheRunningNodesEnd is #2505's property under
-// D-2516-1: the taker's rows, its withdrawn ones gone, and its packs are written
+// #2516: the taker's rows, its withdrawn ones gone, and its packs are written
 // only after the running node's 'E', and all of them before takeOverWrites
-// returns, so before delivery starts (serve.go). The running node here holds
-// its 'E' after the answer.
+// returns, so before delivery starts (serve.go). The running node here holds its
+// 'E' after the answer.
 func TestATakerWritesNothingUntilTheRunningNodesEnd(t *testing.T) {
 	answered, end := make(chan struct{}), make(chan struct{})
 	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
@@ -430,7 +429,7 @@ func TestATakerWritesNothingUntilTheRunningNodesEnd(t *testing.T) {
 }
 
 // The taker's lines for a running node that read its answer and has not ended
-// (D-2516-3, D-2516-6, D-2516-7).
+// (#2516).
 const (
 	unconfirmed = "the running node has not confirmed the takeover within the drain timeout of this node's answer"
 	stoppedLine = `level=ERROR msg="serve --takeover was stopped, and the running node did not confirm the ` +
@@ -518,12 +517,12 @@ func (p *pressed) handedOver(t *testing.T) {
 	}
 }
 
-// TestAStopWhileTheTakerWaitsForTheEndIsHonouredWithinTheDrainTimeout is
-// D-2516-7 at the node: the running node read the taker's answer and then
-// neither ended nor closed (frozen). The taker says once that the wait has
-// passed the drain timeout, waits out a SIGTERM after it for the drain timeout,
-// and exits having written nothing: no pack past the seal, no row, no withdrawn
-// line, and it never says it writes; its ERROR says what that costs.
+// TestAStopWhileTheTakerWaitsForTheEndIsHonouredWithinTheDrainTimeout is #2516
+// at the node: the running node read the taker's answer and then neither ended
+// nor closed (frozen). The taker says once that the wait has passed the drain
+// timeout, waits out a SIGTERM after it for the drain timeout, and exits having
+// written nothing: no pack past the seal, no row, no withdrawn line, and it
+// never says it writes; its ERROR says what that costs.
 func TestAStopWhileTheTakerWaitsForTheEndIsHonouredWithinTheDrainTimeout(t *testing.T) {
 	const drain = 50 * time.Millisecond
 	frozen := make(chan struct{})
@@ -569,10 +568,10 @@ func TestAStopWhileTheTakerWaitsForTheEndIsHonouredWithinTheDrainTimeout(t *test
 	}
 }
 
-// TestAnEndInsideTheDrainTimeoutOfAStopIsTheHandOver is D-2516-7's other side:
-// a SIGTERM while the taker waits for the running node's 'E', and the 'E'
-// arriving inside the drain timeout of it. The taker goes the as-built way:
-// it writes what it held, says so, and returns to serve, whose loop then drains
+// TestAnEndInsideTheDrainTimeoutOfAStopIsTheHandOver is #2516's other side: a
+// SIGTERM while the taker waits for the running node's 'E', and the 'E'
+// arriving inside the drain timeout of it. The taker goes the as-built way: it
+// writes what it held, says so, and returns to serve, whose loop then drains
 // for the signal (supervision.loop, interrupted).
 func TestAnEndInsideTheDrainTimeoutOfAStopIsTheHandOver(t *testing.T) {
 	answered, end := make(chan struct{}), make(chan struct{})
@@ -595,10 +594,10 @@ func TestAnEndInsideTheDrainTimeoutOfAStopIsTheHandOver(t *testing.T) {
 	p.handedOver(t)
 }
 
-// TestTheUnconfirmedLineIsLoggedWithNoSignal is D-2516-3's line with no signal:
-// a running node that holds its 'E' past the drain timeout of the answer has
-// the taker say so, naming the way out, and the 'E' then goes the as-built way. That the line is
-// said once is the stop case's count, over a further drain timeout.
+// TestTheUnconfirmedLineIsLoggedWithNoSignal is #2516's line with no signal: a running node that
+// holds its 'E' past the drain timeout of the answer has the taker say so, naming the way out,
+// and the 'E' then goes the as-built way. That the line is said once is the stop case's count,
+// over a further drain timeout.
 func TestTheUnconfirmedLineIsLoggedWithNoSignal(t *testing.T) {
 	line := notice(unconfirmed)
 	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
@@ -623,9 +622,9 @@ func TestTheUnconfirmedLineIsLoggedWithNoSignal(t *testing.T) {
 	p.handedOver(t)
 }
 
-// TestTheRunningNodesDrainIsCountedFromItsEnd is D-2516-6: an 'E' later than
-// the drain timeout of the answer, from a running node that then never exits,
-// is waited for a drain timeout counted from the end of the taker's Release,
+// TestTheRunningNodesDrainIsCountedFromItsEnd is #2516: an 'E' later than the
+// drain timeout of the answer, from a running node that then never exits, is
+// waited for a drain timeout counted from the end of the taker's Release,
 // which comes after the 'E', before the taker serves on and says the running
 // node did not exit.
 func TestTheRunningNodesDrainIsCountedFromItsEnd(t *testing.T) {
@@ -656,7 +655,7 @@ func TestTheRunningNodesDrainIsCountedFromItsEnd(t *testing.T) {
 	p.handedOver(t)
 }
 
-// TestALateEndTheTakerHasNotCaughtUpWithIsWaitedOn is D-2516-6's other wait: a
+// TestALateEndTheTakerHasNotCaughtUpWithIsWaitedOn is #2516's other wait: a
 // late 'E' naming a position the taker has not packaged, from a running node
 // that exits right after it, is waited on to be caught up with for the drain
 // timeout, counted from the end of the taker's Release, before the taker serves
@@ -687,12 +686,12 @@ func TestALateEndTheTakerHasNotCaughtUpWithIsWaitedOn(t *testing.T) {
 }
 
 // TestStoppingTheRunningNodeLetsTheTakerWriteAndServe is the way out the
-// unconfirmed line names (D-2516-7): the running node read the answer, dropped
+// unconfirmed line names (#2516): the running node read the answer, dropped
 // its writes and then closed its connection with no 'E' and no take-back, as a
 // running node whose process ended then does. The taker finds every term its
 // own, writes what it held and serves; the running node said nothing it had,
 // so the taker waits for no catching up and logs no line after its own
-// (D-2516-9). How soon it serves is the next case's.
+// (#2516). How soon it serves is the next case's.
 func TestStoppingTheRunningNodeLetsTheTakerWriteAndServe(t *testing.T) {
 	line := notice(unconfirmed)
 	p := press(t, 18, func(p *pressed, h *handoff.Handoff) {
@@ -713,7 +712,7 @@ func TestStoppingTheRunningNodeLetsTheTakerWriteAndServe(t *testing.T) {
 	p.handedOver(t)
 }
 
-// TestAConnectionEndedWithNoEndIsServedOnAtOnce is D-2516-9's bound: a running
+// TestAConnectionEndedWithNoEndIsServedOnAtOnce is #2516's bound: a running
 // node whose connection ends after the answer with no 'E' (its process ended
 // inside the drain timeout) never says what it had, and has gone, so the taker
 // serves once it has written what it held, not a drain timeout after. The
@@ -747,7 +746,7 @@ func TestAConnectionEndedWithNoEndIsServedOnAtOnce(t *testing.T) {
 }
 
 // TestAnEndThatArrivedWhenTheStopsDrainTimeoutFiresIsTheHandOver is the stop's
-// edge (D-2516-7, row (b)): the 'E' has arrived by the time the wait sees the
+// edge (#2516, row (b)): the 'E' has arrived by the time the wait sees the
 // drain timeout of the stop, both ready at once. It is the hand-over, whichever
 // the wait reads first. The taker's line holds it while the SIGTERM and the 'E'
 // arrive, so both, and the stop's timer of 1 ns, are ready when it goes on.

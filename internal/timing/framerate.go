@@ -74,13 +74,13 @@ type framerate struct {
 // in source ticks, more than one tick), and the steps not all equal, which is
 // the quantiser's signature (33 and 34 ms at 29.97). A constant step names its
 // own rate exactly, however coarse its clock, and an exact clock is not
-// quantised, so both keep the last step's rate (user, 2026-11-10 on #1467:
-// "Only quantised clocks"). The stage never runs on a 15360 or 12800 Hz clock:
-// the CMAF-Ingest door rescales every mdhd to 90 kHz, so SourceTimescale is
-// 90000 or 1000. Millisecond stamps that crossed such an mdhd before that
-// rescale have steps whose gcd (r.grain) is no multiple of the quantum, so they
-// are not read as quantised either (#1934, grid.go); the operator declares
-// frameRate there (#2059).
+// quantised, so both keep the last step's rate (#1467: "Only quantised
+// clocks"). The stage never runs on a 15360 or 12800 Hz clock: the CMAF-Ingest
+// door rescales every mdhd to 90 kHz, so SourceTimescale is 90000 or 1000.
+// Millisecond stamps that crossed such an mdhd before that rescale have steps
+// whose gcd (r.grain) is no multiple of the quantum, so they are not read as
+// quantised either (#1934, grid.go); the operator declares frameRate there
+// (#2059).
 func quantised(sourceTimescale int64, r *framerate) bool {
 	quantum := TicksIn(timestampQuantisation, sourceTimescale)
 	return quantum > 1 && r.grain%quantum == 0 && r.minStep != r.maxStep
@@ -199,10 +199,9 @@ func (s *stage) observeRate(unit api.MediaUnit) {
 		case fits:
 			rate = fitted
 		case quantised(s.options.SourceTimescale, r):
-			// Not the last step, whose rate is whatever two quantised stamps
-			// happen to be apart (40, 50, 45.45 fps for a 30 fps feed, #1467),
-			// but the broadcast rate nearest the run's mean (user, 2026-11-10:
-			// "Only quantised clocks").
+			// Not the last step, whose rate is whatever two quantised stamps happen to
+			// be apart (40, 50, 45.45 fps for a 30 fps feed, #1467), but the broadcast
+			// rate nearest the run's mean ("Only quantised clocks").
 			rate, fellBack = nearestBroadcastRate(s.options.SourceTimescale, span, r.steps), true
 		}
 		// And otherwise `exact` stands, as it always has: on an exact clock
@@ -240,11 +239,10 @@ func (s *stage) lockGrid(rate api.Rational, fellBack, giveUp bool) {
 	if err != nil {
 		return
 	}
-	// The map is the anchoring IDR's lattice slot, not its own stamp (user,
-	// 2026-11-10 on #1793): a jittered anchoring IDR otherwise puts every frame
-	// after it off its slot by the jitter, and the stage moved the map back
-	// with an Interval at the first IDR that opened a position, where jitter on
-	// an IDR alone never re-anchors.
+	// The map is the anchoring IDR's lattice slot, not its own stamp (#1793): a
+	// jittered anchoring IDR otherwise puts every frame after it off its slot by
+	// the jitter, and the stage moved the map back with an Interval at the first
+	// IDR that opened a position, where jitter on an IDR alone never re-anchors.
 	slot, named := onSlot(grid, s.held[s.anchorIndex:], s.anchorTrack, s.options.SourceTimescale)
 	if !named && !giveUp {
 		s.pending.rate, s.pending.fellBack = rate, fellBack
@@ -264,9 +262,9 @@ func (s *stage) lockGrid(rate api.Rational, fellBack, giveUp bool) {
 	s.tracks, s.grid, s.anchor, s.slotted, s.built = tracks, grid, anchor, anchor, true
 	s.recordDrift(grid, anchor, s.held[s.anchorIndex])
 	if continues {
-		// The map keeps the drift it opened with, which the next restart is
-		// judged against as a live gap is: this run's own reading would let each
-		// restart move the reference by up to the tolerance (review r2 on #2260).
+		// The map keeps the drift it opened with, which the next restart is judged
+		// against as a live gap is: this run's own reading would let each restart
+		// move the reference by up to the tolerance (#2260).
 		opened := *s.options.Adopt.Drift
 		s.anchorDrift.ticks, s.anchorDrift.kept = &opened, true
 	}
@@ -308,15 +306,13 @@ func (s *stage) lockGrid(rate api.Rational, fellBack, giveUp bool) {
 // restarted node keeps the anchor it left rather than deriving one again (OUT-8,
 // #2260; user, 2026-11-18: within the tolerance a live track is judged by).
 //
-// It keeps it exactly when a live gap of the same length would (user,
-// 2026-11-23 on #2260): the IDR's drift under the map, grid time less arrival,
-// within DriftTolerance of the drift in force when the node stopped, which the log
-// records (the last api.IntervalDriftMeasured, else api.IntervalOpened.Drift),
-// as anomalous judges a return against intervalDrift. Outside that the feed did not continue (an encoder that began
-// its timeline again, a feed back later than the tolerance), and the anchor is
-// derived as before. A log row with no drift, written before the field existed,
-// adopts nothing, nor does a map published on another grid, which is another
-// Configuration's.
+// It keeps it exactly when a live gap of the same length would (#2260): the IDR's drift under the
+// map, grid time less arrival, within DriftTolerance of the drift in force when the node stopped,
+// which the log records (the last api.IntervalDriftMeasured, else api.IntervalOpened.Drift), as
+// anomalous judges a return against intervalDrift. Outside that the feed did not continue (an
+// encoder that began its timeline again, a feed back later than the tolerance), and the anchor is
+// derived as before. A log row with no drift, written before the field existed, adopts nothing, nor
+// does a map published on another grid, which is another Configuration's.
 //
 // The published PTS is Published's floor undone. On a TS clock it moves by the
 // whole 2^33 wraps that put the IDR nearest the map, because a new stage counts
@@ -338,13 +334,13 @@ func (s *stage) adopt(grid Grid, idr api.MediaUnit) (Anchor, bool) {
 	adopted := s.keptMap(grid, idr)
 	drift := adopted.GridTime(grid, idr.PTS, timescale) - grid.TicksSince(idr.ArrivalTS, timescale)
 	opened := -Rescale(-*left.Drift, grid.cfg.Timescale, timescale)
-	// A takeover skips it while the running node still runs (user, 2026-11-24
-	// on #2333): drift is not read again on a gapless flow, so an encoder that
-	// caught up from a late start fails it with no gap. A feed that reconnects
-	// once that node stopped is judged as any restart is.
+	// A takeover skips it while the running node still runs (#2333): drift is
+	// not read again on a gapless flow, so an encoder that caught up from a late
+	// start fails it with no gap. A feed that reconnects once that node stopped
+	// is judged as any restart is.
 	s.takeover = left.Takeover != nil && left.Takeover()
-	// A catch-up skips it too (#2520, D-2520-10): its first IDR is media the
-	// origin listed while the node was down, fetched a downtime late.
+	// A catch-up skips it too (#2520): its first IDR is media the origin listed
+	// while the node was down, fetched a downtime late.
 	s.catchUp = left.CatchUp != nil && left.CatchUp(idr.ArrivalTS)
 	if !s.takeover && !s.catchUp && magnitude(drift-opened) > TicksIn(s.options.driftTolerance(), timescale) {
 		s.note("timing: derived the anchor afresh, since the feed's first IDR sits further from the map the "+
@@ -406,14 +402,13 @@ func opensOn(grid Grid, kept Anchor, idr api.MediaUnit) (cell, off int64, opens 
 }
 
 // awaitsKeptBoundary is a takeover of a feed whose GOP is shorter than d
-// (#2476; user, 2026-11-27): its first IDR can sit inside a position on the map
-// the running node keeps, which adopt would refuse and strays would break. So
-// the anchoring leg's anchor moves on to its first IDR held that opens a
-// position on that map, the reference's or not (#2479), and replay drops the
-// GOPs before it (StageEdge), as it drops a partial leading GOP, while the
-// running node serves them. It
-// reports true while no such IDR is held yet. The wait is bounded by d by
-// arrival, since a GOP divides d (decision 2), or by MaxHeld before that,
+// (#2476): its first IDR can sit inside a position on the map the running node
+// keeps, which adopt would refuse and strays would break. So the anchoring
+// leg's anchor moves on to its first IDR held that opens a position on that
+// map, the reference's or not (#2479), and replay drops the GOPs before it
+// (StageEdge), as it drops a partial leading GOP, while the running node serves
+// them. It reports true while no such IDR is held yet. The wait is bounded by d
+// by arrival, since a GOP divides d (decision 2), or by MaxHeld before that,
 // where lockGrid gives up: either way adopt derives the anchor afresh as
 // before.
 func (s *stage) awaitsKeptBoundary(grid Grid) bool {
@@ -455,8 +450,8 @@ func (s *stage) recordDrift(grid Grid, anchor Anchor, idr api.MediaUnit) {
 // remeasured records again the drift of the anchor in force when a same-map
 // release (#1421) has read its track's offset under it afresh: a live gap is
 // judged from that reading on, so the log records it for a restart to be
-// judged from the same one (user, 2026-11-23 on #2260). A fresh pointer, since
-// units already placed carry the old one.
+// judged from the same one (#2260). A fresh pointer, since units already
+// placed carry the old one.
 func (s *stage) remeasured(unit api.MediaUnit, anchor Anchor) {
 	if unit.TrackID != s.anchorDrift.track || anchor != s.anchorDrift.on || s.remeasure.anchor != anchor ||
 		s.anchorDrift.ticks == nil {
@@ -468,9 +463,9 @@ func (s *stage) remeasured(unit api.MediaUnit, anchor Anchor) {
 
 // judgedFrom is the offset a live gap on track is judged from: its
 // intervalDrift, except on a map a restart kept, where the anchoring track is
-// judged from the drift the map opened with, as the next restart is (user,
-// 2026-11-23 on #2260). Only once the track has a reading: until then it has
-// nothing to be late against, kept or not.
+// judged from the drift the map opened with, as the next restart is (#2260).
+// Only once the track has a reading: until then it has nothing to be late
+// against, kept or not.
 func (s *stage) judgedFrom(track api.TrackID) (int64, bool) {
 	settled, known := s.intervalDrift[track]
 	if !known || !s.anchorDrift.kept || track != s.anchorDrift.track || s.anchor != s.anchorDrift.on {
@@ -480,13 +475,13 @@ func (s *stage) judgedFrom(track api.TrackID) (int64, bool) {
 }
 
 // takenOver is whether unit is the first a takeover places on a video track,
-// any leg, on the map it kept (#2333; #2551, D-2551-1). It continues the
-// running node's track, which that node judged by its one-frame step and never
-// on its drift, so it is not judged on the drift adopt skipped either (user,
-// 2026-11-24 and 2026-12-05): a reference leg judged so while another leg
-// anchored broke the kept map one position off the running node's. Audio is
-// still judged (user, 2026-11-24 on #2341): it is what caught #2340's wrong
-// map. The units after it are judged as the running node's are.
+// any leg, on the map it kept (#2333; #2551). It continues the running node's
+// track, which that node judged by its one-frame step and never on its drift,
+// so it is not judged on the drift adopt skipped either (user, 2026-11-24 and
+// 2026-12-05): a reference leg judged so while another leg anchored broke the
+// kept map one position off the running node's. Audio is still judged (#2341):
+// it is what caught #2340's wrong map. The units after it are judged as the
+// running node's are.
 func (s *stage) takenOver(unit api.MediaUnit) bool {
 	_, placed := s.intervalDrift[unit.TrackID]
 	return s.takeover && s.anchorDrift.kept && !placed && s.options.Tracks[unit.TrackID].Video &&
@@ -494,12 +489,12 @@ func (s *stage) takenOver(unit api.MediaUnit) bool {
 }
 
 // catchingUp is whether unit is of a resumed arrival-time channel's catch-up,
-// on the map adopt kept (#2520, D-2520-10). Such units are the media the origin
-// listed while the node was down, fetched back to back, so they arrive a
-// downtime late and their arrival says nothing of the map: they are judged by
-// PTS continuity alone (anomalous). A unit that arrived once the catch-up was
-// over, or on a map that is no longer the one the log left (a re-anchor clears
-// kept, recordDrift), is judged as any unit is.
+// on the map adopt kept (#2520). Such units are the media the origin listed
+// while the node was down, fetched back to back, so they arrive a downtime late
+// and their arrival says nothing of the map: they are judged by PTS continuity
+// alone (anomalous). A unit that arrived once the catch-up was over, or on a
+// map that is no longer the one the log left (a re-anchor clears kept,
+// recordDrift), is judged as any unit is.
 func (s *stage) catchingUp(unit api.MediaUnit) bool {
 	return s.catchUp && s.anchorDrift.kept && s.options.Adopt.CatchUp(unit.ArrivalTS)
 }
@@ -515,34 +510,33 @@ func (s *stage) driftOn(anchor Anchor) *int64 {
 	return s.anchorDrift.ticks
 }
 
-// onSlot is how far, in source ticks, the anchoring IDR's lattice slot sits
-// from its stamp, and false while the frames held cannot tell yet. Each frame
-// held after the IDR on its track sits some residual off the IDR's decode time
-// plus that many frames. A frame is no whole number of ticks at 59.94 or
-// 23.976 fps on 90 kHz, so there k frames are counted exactly and rounded once,
-// and residuals are read to the tick that rounding leaves; elsewhere exactly,
-// since a map a tick off its slot judges every IDR after it a tick off too.
-// Where every frame to the end of the anchoring position agrees, or every frame
-// in the rate window (maxRateSteps) where that ends first, the IDR's own stamp
-// carries the jitter they share and the slot is their residual (the lowest,
-// where they differ by the tick). Fewer cannot tell: a jittered IDR and a run of
-// frames after it jittered alike leave the same steps between them, and taking
-// those steps moved the map of a feed whose IDR was on its slot (review-1819 r1
-// B1 and r2 N1 on #1793). The anchoring IDR always opens a position
-// (SnapToGrid), so the position bounds the wait at d less a frame, and the rate
-// window is the stage's own deadline for holding units with no grid (invariant
-// A1; user, 2026-11-10 on #1793: "Cap at rate window"). Held units count every
-// track, so on a wide ladder or behind a late reference leg MaxHeld can come
-// first, and there forward gives the wait up and keeps the stamp (lockGrid).
-// Only a start waits, and only on a feed whose frames all agree off the IDR's
-// stamp; a frame on the lattice or two that disagree decide at once.
-// Zero, which leaves the map on the stamp as it was, where every
-// residual is zero (the IDR on its slot); where one is more than half a frame
-// off (a frame lost between them, a stream off its declared rate), which names
-// no slot; where they disagree (a frame after the IDR jittered, whether the
-// IDR is or not); and where every stamp held sits on the millisecond and a
-// frame does not (a millisecond clock at 30, 29.97 or 59.94 fps), whose stamps
-// are the quantiser's and say nothing of the slot.
+// onSlot is how far, in source ticks, the anchoring IDR's lattice slot sits from
+// its stamp, and false while the frames held cannot tell yet. Each frame held
+// after the IDR on its track sits some residual off the IDR's decode time plus
+// that many frames. A frame is no whole number of ticks at 59.94 or 23.976 fps
+// on 90 kHz, so there k frames are counted exactly and rounded once, and
+// residuals are read to the tick that rounding leaves; elsewhere exactly, since
+// a map a tick off its slot judges every IDR after it a tick off too. Where
+// every frame to the end of the anchoring position agrees, or every frame in the
+// rate window (maxRateSteps) where that ends first, the IDR's own stamp carries
+// the jitter they share and the slot is their residual (the lowest, where they
+// differ by the tick). Fewer cannot tell: a jittered IDR and a run of frames
+// after it jittered alike leave the same steps between them, and taking those
+// steps moved the map of a feed whose IDR was on its slot (review-1819 r1 B1 and
+// r2 N1 on #1793). The anchoring IDR always opens a position (SnapToGrid), so
+// the position bounds the wait at d less a frame, and the rate window is the
+// stage's own deadline for holding units with no grid (invariant A1; #1793: "Cap
+// at rate window"). Held units count every track, so on a wide ladder or behind
+// a late reference leg MaxHeld can come first, and there forward gives the wait
+// up and keeps the stamp (lockGrid). Only a start waits, and only on a feed
+// whose frames all agree off the IDR's stamp; a frame on the lattice or two that
+// disagree decide at once. Zero, which leaves the map on the stamp as it was,
+// where every residual is zero (the IDR on its slot); where one is more than
+// half a frame off (a frame lost between them, a stream off its declared rate),
+// which names no slot; where they disagree (a frame after the IDR jittered,
+// whether the IDR is or not); and where every stamp held sits on the millisecond
+// and a frame does not (a millisecond clock at 30, 29.97 or 59.94 fps), whose
+// stamps are the quantiser's and say nothing of the slot.
 func onSlot(g Grid, held []api.MediaUnit, track api.TrackID, sourceTimescale int64) (int64, bool) {
 	frame, err := g.frameDuration()
 	if err != nil {

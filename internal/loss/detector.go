@@ -414,7 +414,7 @@ func (d *Detector[K]) Quiet(subject K) bool {
 // #59 measured which of them holds a live recovery and recorded it where such
 // an observer reads it (internal/live/filler_live_test.go, the hysteresis
 // assertion). A redundancy switch-back inherits exactly that, and does not get
-// a second knob (m3-contribution AD-5).
+// a second knob.
 func (d *Detector[K]) Settled(subject K) bool {
 	last := d.changed[subject]
 	if last.IsZero() || d.policy.Hysteresis <= 0 {
@@ -424,9 +424,9 @@ func (d *Detector[K]) Settled(subject K) bool {
 }
 
 // Shift moves every subject's last real arrival forward by by. Its caller
-// stamped them on a clock held back that has since been let go by by (#2520,
-// D-2520-16): they were that much later than they read, and read as they were
-// they would be silence that never happened.
+// stamped them on a clock held back that has since been let go by by (#2520):
+// they were that much later than they read, and read as they were they would
+// be silence that never happened.
 func (d *Detector[K]) Shift(by time.Duration) {
 	for subject, at := range d.lastReal {
 		d.lastReal[subject] = at.Add(by)

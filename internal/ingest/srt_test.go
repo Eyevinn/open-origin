@@ -743,9 +743,9 @@ func TestAPeerTheAllowlistDoesNotNameIsRefusedInAccept(t *testing.T) {
 }
 
 // TestTheDoorsThreeBoundsEachRefuseAndAreCounted wires #155's limiter at a door
-// for the first time and demonstrates every bound it has (ING-12,
-// m3-contribution AD-9). Each refusal lands under transport="srt" with the
-// limiter's own reason, which is the closed label set MON-12 asks for.
+// for the first time and demonstrates every bound it has (ING-12). Each refusal
+// lands under transport="srt" with the limiter's own reason, which is the
+// closed label set MON-12 asks for.
 func TestTheDoorsThreeBoundsEachRefuseAndAreCounted(t *testing.T) {
 	t.Run("connections per listener", func(t *testing.T) {
 		rig := newSRTRig(t, func(o *SRTDoorOptions) { o.Limits = Limits{Connections: 1} })
@@ -1518,10 +1518,10 @@ func TestTheDoorsDeclaredLatencyIsWhatAnAdmittedPeerNegotiates(t *testing.T) {
 // gosrt caller that never writes stays connected through the door's peer-idle
 // timeout on acknowledgements alone, so the clock that ends it is the door's
 // readHeaderTimeout, and the loss names it. gosrt v0.12.0 broke that: it
-// dropped every periodic ACK the peer had confirmed, both ends went silent,
-// and the peer ended at the idle timeout with a bare EOF (#1359 review r1, B1).
-// v0.13.0 (datarhei/gosrt fc7ea45c9a) repeats a confirmed ACK once a second,
-// which is why the idle timeout here is above a second.
+// dropped every periodic ACK the peer had confirmed, both ends went silent, and
+// the peer ended at the idle timeout with a bare EOF (#1359). v0.13.0
+// (datarhei/gosrt fc7ea45c9a) repeats a confirmed ACK once a second, which is
+// why the idle timeout here is above a second.
 //
 // Not parallel: InstallSRT swaps the package's one door, as in every test
 // that installs one.

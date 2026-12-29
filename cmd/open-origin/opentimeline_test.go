@@ -16,9 +16,9 @@ import (
 // start does with a file it cannot open or a newer binary wrote (#2259, HA-1).
 
 // TestTheNodesTimelineIsTheDatabaseUnderSegdir is #2259's wiring: with segdir
-// the log is the database at <segdir>/.state/timeline.db (user, 2026-11-21),
-// which a second open reads back; a file that will not open costs the history
-// with a warning, never the start; without segdir the log is in memory.
+// the log is the database at <segdir>/.state/timeline.db, which a second open
+// reads back; a file that will not open costs the history with a warning,
+// never the start; without segdir the log is in memory.
 func TestTheNodesTimelineIsTheDatabaseUnderSegdir(t *testing.T) {
 	cfg := configWithChannels("demo")
 	cfg.Node.SegDir = t.TempDir()

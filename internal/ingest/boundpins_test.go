@@ -27,7 +27,7 @@ func TestTheVisibleIngestBoundsAreTheirDerivedValues(t *testing.T) {
 		{8 * time.Second, 1500},  // a CMAF-Ingest door at the default sourceIdleTimeout
 		{12 * time.Second, 2250}, // one raised for 12 s fragments
 		{21 * time.Second, 3937}, // the last whole second under the cap
-		{22 * time.Second, 4096}, // capped from about 21.8 s (#2731 review r2 B4)
+		{22 * time.Second, 4096}, // capped from about 21.8 s (#2731)
 		{time.Hour, 4096},        // not 675000, past what a moof can declare
 		{0, 4096},                // hls-pull, and a door with sourceIdleTimeout "0s"
 	} {

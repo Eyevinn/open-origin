@@ -1,10 +1,10 @@
 package live
 
-// Concern file: the press lane's drain check (press_live_test.go; #2400, review
-// r2 B3). The lane reads its held fetch once an idle connection has ended, the
-// mark that the pressed node's delivery drain has begun. The helpers it uses for
-// that are here, and so is the test that proves the order and the check against
-// a bare http.Server, with no node.
+// Concern file: the press lane's drain check (press_live_test.go; #2400). The
+// lane reads its held fetch once an idle connection has ended, the mark that the
+// pressed node's delivery drain has begun. The helpers it uses for that are
+// here, and so is the test that proves the order and the check against a bare
+// http.Server, with no node.
 
 import (
 	"bufio"
@@ -24,13 +24,13 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// idleConnection is a kept-alive delivery connection left idle after one
-// whole answer. Its end marks a delivery drain beginning: http.Server.Shutdown
+// idleConnection is a kept-alive delivery connection left idle after one whole
+// answer. Its end marks a delivery drain beginning: http.Server.Shutdown
 // closes the idle connections first, before it waits on any under way, and a
 // node closes no idle connection otherwise before its idleTimeout (120 s at
 // the schema's default). The press lane opens one before the press and reads
 // its held fetch only once this one has ended, so the response the drain
-// finishes is one that was in flight when it began (#2400, review r2 B3).
+// finishes is one that was in flight when it began (#2400).
 type idleConnection struct {
 	conn   net.Conn
 	reader *bufio.Reader
@@ -87,9 +87,9 @@ func requireTheDrainReachedTheFetch(t *testing.T, whole, requests int) {
 func drainReachedTheFetch(whole, requests int) bool { return whole < requests }
 
 // TestAnIdleConnectionsEndMarksTheDrainTheHeldFetchIsReadIn is the press
-// lane's order without a node (#2400, review r2 B3): a held fetch and an idle
-// connection against a bare http.Server. Read before the server's Shutdown,
-// the idle connection is still open and the whole pipeline comes back, which
+// lane's order without a node (#2400): a held fetch and an idle connection
+// against a bare http.Server. Read before the server's Shutdown, the idle
+// connection is still open and the whole pipeline comes back, which
 // requireTheDrainReachedTheFetch refuses; read once the idle connection has
 // ended, Shutdown has begun, and the pipeline stops after the response it was
 // writing, which it passes.

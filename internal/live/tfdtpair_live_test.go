@@ -12,9 +12,9 @@ import (
 	"time"
 )
 
-// The identical-`tfdt` pair (ING-13, ING-14, PKG-15, m3-contribution AD-5 and
-// AD-6) — the second of the epic's two cross-task assertions, and the one #162
-// stated in code for this task to close.
+// The identical-`tfdt` pair (ING-13, ING-14, PKG-15) — the second of the
+// epic's two cross-task assertions, and the one #162 stated in code for this
+// task to close.
 //
 // **The claim.** A hot/standby pair whose two publishers hand the channel
 // fragments carrying the *same* `tfdt` switches with **zero** new

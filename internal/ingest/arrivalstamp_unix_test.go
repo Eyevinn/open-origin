@@ -243,9 +243,9 @@ func awaitArrivalStamps(ctx context.Context, t *testing.T, socket *datagramSocke
 // it, small enough for a default Linux receive buffer (#2266).
 //
 // A wall clock stepped forward by the same time while one datagram waits reads
-// that datagram's wait the step longer (#2290 review). Its arrival is still not
-// handed out before the one read ahead of it, in any case: no ArrivalTS steps
-// back. The step is the socket's wall clock moved for that one read.
+// that datagram's wait the step longer (#2290). Its arrival is still not handed
+// out before the one read ahead of it, in any case: no ArrivalTS steps back.
+// The step is the socket's wall clock moved for that one read.
 func TestAReaderStallIsNotReadAsAnInputGap(t *testing.T) {
 	const fed, stallAt, stall = 140, 100, 2 * time.Second
 	for _, tc := range []struct {

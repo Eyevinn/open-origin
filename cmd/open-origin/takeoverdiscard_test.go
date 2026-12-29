@@ -17,10 +17,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestTheUntakeableEndSizesWhatItDiscards is #2689's decision at the node (the
-// user, 2026-12-10): the ERROR a taker that answered but stopped reading after
-// the seal costs names the datagrams this node read and could not send, and
-// their bytes. The rig is TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits's.
+// TestTheUntakeableEndSizesWhatItDiscards is #2689's decision at the node: the ERROR a taker
+// that answered but stopped reading after the seal costs names the datagrams this node read
+// and could not send, and their bytes. The rig is
+// TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits's.
 func TestTheUntakeableEndSizesWhatItDiscards(t *testing.T) {
 	if !aloneInAProcess(t) { // End stops this process's reads for good
 		return

@@ -13,13 +13,12 @@ import (
 )
 
 // TestAnUnresolvedChannelsFirstReadRefusesAPlaylistOverItsWindowOverOneSecondPlusThree
-// holds, on the first-read path, the playlist bound a channel has while its d is
-// still unread: the channel's window over the loader's 1 s floor, plus the three
-// of the live-edge rule (the lead's decision 3 on #1248, stages.go's
-// playlistEntries). At the 60 s window that is 63. channel's stages_test.go
-// pins the function; nothing pinned that firstReads.run, which reads before any
-// d is known, hands the door that bound (#2673 item 5; KBP5's kill was at the
-// function, not here).
+// holds, on the first-read path, the playlist bound a channel has while its d is still
+// unread: the channel's window over the loader's 1 s floor, plus the three of the
+// live-edge rule (3 on #1248, stages.go's playlistEntries). At the 60 s window that is
+// 63. channel's stages_test.go pins the function; nothing pinned that firstReads.run,
+// which reads before any d is known, hands the door that bound (#2673 item 5; KBP5's
+// kill was at the function, not here).
 //
 // 63 and 64 are literals, not read from playlistEntries, so the test holds the
 // bound whatever the stand-in is computed from. The origin lists 2 s segments:

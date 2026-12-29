@@ -154,17 +154,17 @@ func (h *Harness) startPressRTPSender() *Process {
 }
 
 // TestAPressHandsTheNodeOverAndEveryChannelServesOn is the handed-over press
-// (#2400; the user, 2026-11-27) on two nodes, pressed at once, each over a
-// segdir, so what is judged and what is recorded do not share a same-cut gate:
-// the gate covers every track of every channel a node runs (#2482), and a udp
-// or rtp track that never cut alike would refuse an hls-pull press with it.
+// (#2400) on two nodes, pressed at once, each over a segdir, so what is judged
+// and what is recorded do not share a same-cut gate: the gate covers every
+// track of every channel a node runs (#2482), and a udp or rtp track that
+// never cut alike would refuse an hls-pull press with it.
 //
 // hls-pull (pressHandsTheNodeOverOnHLSPull): the goal for it is identical
-// bytes in steady state (the user, 2026-11-27).
+// bytes in steady state.
 //
 // udp-rtp (pressHandsTheNodeOverOnUDPAndRTP): recorded until the milestone #7
 // close-out, now judged as hls-pull is on gaps and discontinuities, and a
-// refused press fails it (the user, 2026-12-14, #2794).
+// refused press fails it (#2794).
 //
 // Each logs its gate's time to agreement, or to refusal, against its bound.
 func TestAPressHandsTheNodeOverAndEveryChannelServesOn(t *testing.T) {
@@ -325,7 +325,7 @@ func pressHandsTheNodeOverOnHLSPull(t *testing.T) {
 		if len(rows) != 0 {
 			t.Errorf("%s: segment.concealed rows %v logged from the press on, and the taker's withdrawn= line "+
 				"names none of them; it withdraws each row it appends for a position the running node cut "+
-				"(the user, 2026-12-01; #2389)", channel, rows)
+				"(#2389)", channel, rows)
 		}
 		after := concealedByProgramme(t, h, channel)
 		for from, count := range after {
@@ -349,11 +349,10 @@ var (
 	withdrawnRow = regexp.MustCompile(`level=INFO msg="[^"]*" withdrawn="?\[([^\]]*)\]`)
 )
 
-// concealedNotWithdrawn is each segment.concealed row channel's output text
-// appends, as channel/configID/track/position, that no INFO withdrawn= line in
-// text names, and each that one names. The taker logs that line once it serves the positions it
-// appended a row for as the running node cut them; the append line stays (the
-// user, 2026-12-01).
+// concealedNotWithdrawn is each segment.concealed row channel's output text appends, as
+// channel/configID/track/position, that no INFO withdrawn= line in text names, and each that
+// one names. The taker logs that line once it serves the positions it appended a row for as the
+// running node cut them; the append line stays.
 func concealedNotWithdrawn(t *testing.T, text, channel string) (rows, withdrawn []string) {
 	t.Helper()
 	named := map[string]bool{}
@@ -400,7 +399,7 @@ func concealedNotWithdrawn(t *testing.T, text, channel string) (rows, withdrawn 
 // serves three positions past it on every track with no position a gap, no
 // EXT-X-DISCONTINUITY in the playlist and no new Period in the MPD: the taker
 // read on from the running node's seal on the same Interval (OUT-8, #2264;
-// the user, 2026-12-14, #2794). The pressed node exits 0 (Close).
+// #2794). The pressed node exits 0 (Close).
 func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 	h := newHarnessFromBody(t, "press", pressUDPRTPDocument(), feedChoice{})
 	h.startPressRTPSender()
@@ -457,19 +456,18 @@ func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 
 // TestAPressOnAPerFragmentCMAFIngestInputJoinsColdAndCutsNoPosition is the press
 // on a CMAF-Ingest input (#2545), read for the per-press audio loss #2461
-// declared (the user, 2026-11-26). A sender on a connection is not carried over
-// a takeover: it stays with the pressed node until the successor answers and
-// then reconnects, which is a restart for that encoder (ADR-0017), so the lane
-// stops the encoder at the answer and starts it again once the pressed node has
-// exited. The successor was forwarded nothing of the door and no longer runs
-// beside its predecessor, so a per-fragment ffmpeg back at tfdt 0 lands a whole
-// run off the map the channel's log left, past the drift tolerance: the
-// successor derives its anchor afresh, a cold join (internal/timing's adopt).
-// Its packager never held the first run, so neither of #2461's holes can open,
-// and the press is held to what this path does (the user, 2026-12-04, #2545):
-// edge="packager" unmoved on both tracks, no hole WARN, and the successor's
-// "derived the anchor afresh" line. #2461's per-press loss stays unasserted on
-// CMAF-Ingest, since this path cannot produce it.
+// declared. A sender on a connection is not carried over a takeover: it stays
+// with the pressed node until the successor answers and then reconnects, which
+// is a restart for that encoder (ADR-0017), so the lane stops the encoder at the
+// answer and starts it again once the pressed node has exited. The successor was
+// forwarded nothing of the door and no longer runs beside its predecessor, so a
+// per-fragment ffmpeg back at tfdt 0 lands a whole run off the map the channel's
+// log left, past the drift tolerance: the successor derives its anchor afresh, a
+// cold join (internal/timing's adopt). Its packager never held the first run, so
+// neither of #2461's holes can open, and the press is held to what this path
+// does (#2545): edge="packager" unmoved on both tracks, no hole WARN, and the
+// successor's "derived the anchor afresh" line. #2461's per-press loss stays
+// unasserted on CMAF-Ingest, since this path cannot produce it.
 func TestAPressOnAPerFragmentCMAFIngestInputJoinsColdAndCutsNoPosition(t *testing.T) {
 	t.Parallel()
 	for _, arm := range matrixOutageArms() {
@@ -1046,7 +1044,7 @@ const restartProgrammeLength = 2 * matrixSegment
 // oldNodeReady is what the pressed node's /readyz may answer once its channels
 // have stopped, inside its delivery drain: 200, or 503 for its content, its
 // stopped channels off the grid (MON-14), and never "draining", the drain flag,
-// which a takeover never sets (OUT-8; takenOver; the user, 2026-12-14).
+// which a takeover never sets (OUT-8; takenOver).
 func oldNodeReady(status int, body string) bool {
 	return status == http.StatusOK || status == http.StatusServiceUnavailable && strings.HasPrefix(body, "not ready")
 }

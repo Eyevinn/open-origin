@@ -150,7 +150,7 @@ func TestStreamsCarriesTheFirstReadFailureAfterTheToken(t *testing.T) {
 	}
 }
 
-// TestStreamsShowsAPulledMasterAsItsHostInAReason is the user's D-2538-1 on
+// TestStreamsShowsAPulledMasterAsItsHostInAReason is the user's #2538 on
 // #2538: /api/streams' reason shows an hls-pull master as its host alone, as the
 // endpoint does, since an origin's token can ride in its path. The reasons are
 // the stages' own words: the start-deadline defect a failed channel carries

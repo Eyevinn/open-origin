@@ -9,15 +9,15 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the channel's side of the timing contract (epic #1254): the frames a
+// Concern: the channel's side of the timing contract (#1254): the frames a
 // channel judges, the reference video it picks, and the off-nominal rates it
 // keeps on air. The stage's own rules are proved in internal/timing.
 
-// TestTheChannelJudgesOneFrame is the DEMUX-10 note's and the user guide's
-// "the frames judged are 1" (epic #1254, decisions 13 and 25): the value every
-// arrival-time channel holds a suspect keyframe for, derived for the channel and
-// not a setting. The stage honours whatever the policy says, and every other
-// channel test builds its own policy, so only this row reads the derived one.
+// TestTheChannelJudgesOneFrame is the DEMUX-10 note's and the user guide's "the
+// frames judged are 1" (#1254): the value every arrival-time channel holds a
+// suspect keyframe for, derived for the channel and not a setting. The stage
+// honours whatever the policy says, and every other channel test builds its own
+// policy, so only this row reads the derived one.
 func TestTheChannelJudgesOneFrame(t *testing.T) {
 	t.Parallel()
 	for _, cfg := range []config.ChannelConfig{

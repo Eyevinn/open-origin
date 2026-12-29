@@ -480,15 +480,15 @@ func Stages(o Options) hub.Stages {
 			Arrivals:          arrivals,
 			Schedule:          plan,
 		})
-		// A resume over a volume catches up before it goes live (#2520,
-		// D-2520-2), from where the sink decides here, at the build, before any
-		// follower joins. The clock held for it is the Frontier on the PDT
-		// anchor and Arrivals on the arrival-time one (D-2520-10), where only an
-		// hls-pull follower joins a catch-up.
+		// A resume over a volume catches up before it goes live (#2520), from where
+		// the sink decides here, at the build, before any follower joins. The clock
+		// held for it is the Frontier on the PDT anchor and Arrivals on the
+		// arrival-time one (#2520), where only an hls-pull follower joins a
+		// catch-up.
 		if frontier != nil || stage.Config.AnchorSource == config.AnchorArrivalTime {
 			if from, ok := sink.catchUpFrom(); ok {
-				// It ends on the configured tracks, waiting at most the
-				// channel's lossTimeout for one that has not joined (D-2520-14).
+				// It ends on the configured tracks, waiting at most the channel's
+				// lossTimeout for one that has not joined (#2520).
 				resumeCatchUp(frontier, arrivals, from, trackNames(sink.options.Tracks),
 					sink.options.Filler.LossTimeout, sink.channelLog())
 			}
@@ -603,7 +603,7 @@ func fillerThresholds(cfg config.Filler) fillerPolicy {
 }
 
 // redundancyFor is the hot/standby group's policy as internal/ingest states it
-// (ING-13, m3-contribution AD-5).
+// (ING-13).
 //
 // The three thresholds are the channel's filler thresholds and not a second
 // set, which is the whole of m3-contribution AD-3: "has this input stopped
@@ -796,8 +796,8 @@ func pullSpec(input config.Input, cfg config.ChannelConfig) ingest.PullSpec {
 // list: the channel's window over its d, plus the three of the live-edge rule
 // (the user's bound on #1248). While the source's d is unread it is the
 // loader's floor, timing.MinSegmentDuration, the smallest d any channel can
-// have, so the bound never refuses what the read value would admit (the lead's
-// decision 3 on #1248).
+// have, so the bound never refuses what the read value would admit (3 on
+// #1248).
 func playlistEntries(cfg config.ChannelConfig) int {
 	d := cfg.SegmentDuration.Duration()
 	if d <= 0 {
@@ -854,8 +854,8 @@ func segmentGranular(specs []ingest.InputSpec) bool {
 // (SinkOptions.Pulled). Not segmentGranular's any-input rule, which sizes a
 // tolerance whose safe direction is the coarser input: this one chooses a retry
 // and a sentence naming the cause, and the held units carry no input, so a pushed
-// leg of a mixed pair keeps "the feed carries no video" and fails at once
-// (D-2528-2; review r1 of #2531, B1).
+// leg of a mixed pair keeps "the feed carries no video" and fails at once (#2528;
+// #2531).
 func pulled(specs []ingest.InputSpec) bool {
 	for _, spec := range specs {
 		if spec.Address.Transport != ingest.TransportHLSPull {
@@ -867,7 +867,7 @@ func pulled(specs []ingest.InputSpec) bool {
 
 // anyPulled is whether any input that will feed the stage is hls-pull
 // (SinkOptions.AnyPulled): pulled's every-input rule would leave a mixed
-// channel's resumed catch-up to the pushed bound (review r2 of #2778).
+// channel's resumed catch-up to the pushed bound (#2778).
 func anyPulled(specs []ingest.InputSpec) bool {
 	for _, spec := range specs {
 		if spec.Address.Transport == ingest.TransportHLSPull {
@@ -884,8 +884,8 @@ func anyPulled(specs []ingest.InputSpec) bool {
 // Any TS input makes the stage unwrap, by segmentGranular's any-input rule and
 // for DEMUX-4's sake: the TS leg of a pair whose other leg is CMAF-Ingest must
 // still cross 2^33, and a unit carries no framing to decide by, so the 64-bit
-// leg of such a channel keeps the timescale's domain (user, 2026-11-13). A
-// channel with no inputs keeps it too, as sourceTimescale's fallback does.
+// leg of such a channel keeps the timescale's domain. A channel with no inputs
+// keeps it too, as sourceTimescale's fallback does.
 func noTSFraming(specs []ingest.InputSpec) bool {
 	for _, spec := range specs {
 		if ingest.TSFramed(spec.Address.Transport) {
@@ -1073,9 +1073,9 @@ func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 		// parameter-set epoch is definitive at all, so it has to reach a
 		// follower with the Configuration (PKG-1, HA-4).
 		InbandParamSets: cfg.Carriage == config.CarriageInband,
-		// One frame after a keyframe whose offset moved decides jump or
-		// jitter: the least that can tell them apart, and a hold of one frame
-		// (epic #1254, decision 13). Written explicitly (decision 25).
+		// One frame after a keyframe whose offset moved decides jump or jitter: the
+		// least that can tell them apart, and a hold of one frame (#1254). Written
+		// explicitly (decision 25).
 		JudgeFrames: api.DerivedJudgeFrames,
 	}
 }

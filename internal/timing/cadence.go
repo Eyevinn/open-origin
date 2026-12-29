@@ -279,13 +279,13 @@ func (s *stage) gopOf(track api.TrackID) int64 {
 // that never came move no IDR, so a lost head IDR's position holds the
 // cadence's IDRs on the lattice, and any other IDR in it is a scene cut: re-
 // anchored on one, the cadence's IDRs then missed the new boundaries and
-// re-anchored again (review B4 on #1079). A step moves every timestamp after
-// it by the gap, so the cadence's IDR sits the gap past the lattice. That is
-// the test: the first IDR re-anchors only if moving it back by the gap puts
-// it on the lattice. A lost head IDR's position that holds neither leaves the
-// next position to decide, which a step later in it then opens off a sync
-// unit. A transport's loss flag changes none of this: the timestamps decide,
-// flagged or not (#1062).
+// re-anchored again (#1079). A step moves every timestamp after it by the
+// gap, so the cadence's IDR sits the gap past the lattice. That is the test:
+// the first IDR re-anchors only if moving it back by the gap puts it on the
+// lattice. A lost head IDR's position that holds neither leaves the next
+// position to decide, which a step later in it then opens off a sync unit. A
+// transport's loss flag changes none of this: the timestamps decide, flagged
+// or not (#1062).
 //
 // Neither tolerance applies to an IDR exactly one locked cadence after the
 // track's last, off the lattice: that one sat as far off it, so the run
@@ -295,14 +295,14 @@ func (s *stage) gopOf(track api.TrackID) int64 {
 // on it, and above half the step's own short interval, then the smallest in
 // the window noteOpening reads the frame from, read the opener as a lost head
 // IDR's gap until it left the window: every later position was lost, or six
-// were. The window's median does not see that interval, so the step's next
-// IDR is off the lattice whatever its jitter (#1384). Frames that never came
-// move no IDR. Jitter at tick resolution moves each IDR on its own, so the
-// step between two never equals the cadence. On
-// a millisecond clock (the RTMP doors) two IDRs in a row often share an
-// offset, and this re-anchors on them. The gate above lets that happen only on
-// a position the anchor has already lost, and measured, it loses fewer
-// positions than leaving the anchor in place did (review of #1101).
+// were. The window's median does not see that interval, so the step's next IDR
+// is off the lattice whatever its jitter (#1384). Frames that never came move
+// no IDR. Jitter at tick resolution moves each IDR on its own, so the step
+// between two never equals the cadence. On a millisecond clock (the RTMP
+// doors) two IDRs in a row often share an offset, and this re-anchors on them.
+// The gate above lets that happen only on a position the anchor has already
+// lost, and measured, it loses fewer positions than leaving the anchor in
+// place did (#1101).
 //
 // It judges the timeline, not who may act on it: only the reference leg's
 // misplaced IDR moves the map (realign, #1262), so no sibling is consulted.
@@ -366,11 +366,11 @@ func (s *stage) misplaced(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// sat past half a frame off the new anchor, and one more position was lost
 	// (#2028).
 	//
-	// Only where half a frame is no whole number of quanta can the cut carry
-	// an offset across it (at 25 or 50 fps on 90 kHz it cannot, and an exact
-	// clock there reads as cut), and only where the run sat off the lattice
-	// before the IDR's own step, so a step that starts at the IDR is judged as
-	// before (review of #2041).
+	// Only where half a frame is no whole number of quanta can the cut carry an
+	// offset across it (at 25 or 50 fps on 90 kHz it cannot, and an exact clock
+	// there reads as cut), and only where the run sat off the lattice before the
+	// IDR's own step, so a step that starts at the IDR is judged as before
+	// (#2041).
 	quantum := TicksIn(timestampQuantisation, s.options.SourceTimescale)
 	within := func(off int64) bool {
 		return s.grid.WithinHalfFrame(Rescale(off, s.options.SourceTimescale, s.options.Timescale), s.options.Timescale)

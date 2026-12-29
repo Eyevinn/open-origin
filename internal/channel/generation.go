@@ -456,20 +456,18 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	if s.options.Report != nil && s.options.AnchorSource != "" {
 		// ADR-0002's flag, reported once a generation exists rather than at sink
 		// start: before the grid is pinned there is no anchor to describe, and a
-		// series claiming a channel's numbering is reproducible before any
-		// numbering has happened would be a claim about nothing.
-		// The declared word and what this build is running on, which is the
-		// pair the series exists to compare (m3-contribution AD-6).
+		// series claiming a channel's numbering is reproducible before any numbering
+		// has happened would be a claim about nothing. The declared word and what
+		// this build is running on, which is the pair the series exists to compare.
 		// InheritedTimeline is the same boolean the anchoring stage's bypass is
-		// switched by, so the value is what the stage does and not a second
-		// reading of the document. In this build the pair cannot disagree.
-		// Both are translated from the one declared word (stages.go's
-		// inheritedTimeline), and a stage on the bypass has no arrival anchor
-		// to fall back to: it anchors on a fragment's own tfdt over d, or it
-		// holds, never snapping, until the channel fails. So a declared
-		// cmaf-ingest-tfdt channel always reads 0 here and A25 cannot fire
-		// (docs/runbook.md section 8). The test that pins this is
-		// TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero.
+		// switched by, so the value is what the stage does and not a second reading
+		// of the document. In this build the pair cannot disagree. Both are
+		// translated from the one declared word (stages.go's inheritedTimeline), and
+		// a stage on the bypass has no arrival anchor to fall back to: it anchors on
+		// a fragment's own tfdt over d, or it holds, never snapping, until the
+		// channel fails. So a declared cmaf-ingest-tfdt channel always reads 0 here
+		// and A25 cannot fire (docs/runbook.md section 8). The test that pins this
+		// is TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero.
 		s.options.Report.Anchored(s.options.AnchorSource, s.options.InheritedTimeline)
 	}
 
@@ -1665,15 +1663,15 @@ func (s *Sink) settledThrough(configID api.ConfigID) int64 {
 	return settled
 }
 
-// catchUpFrom is where a resumed channel catches up from (#2520, D-2520-2): one
-// position for the whole channel, the lowest track's newest position held plus
-// one, so no track opens the generation above another's watermark and leaves it
-// a span (unsettled). Asked at the stage build, ahead of the first unit
-// nextConfigID decides on, so it checks only what the declaration states of a
-// resumption: the grid's d, the reference video and the track set. None for a
-// taker, whose predecessor runs at the build (it joins at its live edge,
-// ADR-0017), for a channel the log and the volume know nothing of, and where a
-// track holds nothing.
+// catchUpFrom is where a resumed channel catches up from (#2520): one position
+// for the whole channel, the lowest track's newest position held plus one, so
+// no track opens the generation above another's watermark and leaves it a span
+// (unsettled). Asked at the stage build, ahead of the first unit nextConfigID
+// decides on, so it checks only what the declaration states of a resumption:
+// the grid's d, the reference video and the track set. None for a taker, whose
+// predecessor runs at the build (it joins at its live edge, ADR-0017), for a
+// channel the log and the volume know nothing of, and where a track holds
+// nothing.
 func (s *Sink) catchUpFrom() (int64, bool) {
 	if s.options.Timeline == nil || s.predecessorRuns() {
 		return 0, false
@@ -2055,7 +2053,7 @@ func sameParamSets(a, b api.ParamSets) bool {
 
 // describesTheSameInit is the one comparison both places that decide
 // Configuration identity use, and it compares **init-defining fields** rather
-// than raw bytes (m3-contribution AD-8, TIME-6, ADR-0004).
+// than raw bytes (TIME-6, ADR-0004).
 //
 // The two callers are reconfigureIfChanged, where an arriving epoch either
 // reconfigures the channel or does not, and Sink.matches, where a restarting
@@ -2648,9 +2646,9 @@ type programmeJournal interface {
 // journalledProgrammes reads back what the channel recorded before this process,
 // less what the log already holds, for the writer to replay: in the standalone
 // profile the log dies with the process, and the volume's journal is what is
-// left of a restart's Programmes (user, 2026-11-04). The floor is the channel's
-// window, so the journal also sheds what has left it. A journal that does not
-// read whole is logged and costs the lines that did not decode, never the open.
+// left of a restart's Programmes. The floor is the channel's window, so the
+// journal also sheds what has left it. A journal that does not read whole is
+// logged and costs the lines that did not decode, never the open.
 func (s *Sink) journalledProgrammes(logged []api.ProgrammeID) []api.ProgrammeEntry {
 	journal, ok := s.options.Store.(programmeJournal)
 	if !ok || s.options.Schedule == nil {

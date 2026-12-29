@@ -24,7 +24,7 @@ import "github.com/Eyevinn/open-origin/pkg/api"
 // Under inband carriage it does not, and the shortcut is gated on
 // policy.InbandParamSets rather than removed — the sets are not in the init
 // there, so an epoch is no longer definitive on its own and the run is judged
-// on its timing like any other (PKG-1, ADR-0004, m3-contribution AD-8).
+// on its timing like any other (PKG-1, ADR-0004).
 //
 // Otherwise the run needs policy.Debounce units before it is judged at all:
 // fewer than that and a lone anomaly cannot yet be told apart from the start
@@ -206,7 +206,7 @@ const (
 	// boundary opens and the run is released against the anchor in force,
 	// exactly as Concealed is — what the epoch costs is then the sink's to
 	// decide by comparing init-defining fields (ADR-0008's fourth response,
-	// PKG-1, m3-contribution AD-8).
+	// PKG-1).
 	//
 	// It is deliberately *not* what an inband epoch inside a corroborated shift
 	// produces. Such a run reaches Reanchored or Rerated on its timing, and the

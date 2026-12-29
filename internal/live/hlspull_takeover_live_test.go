@@ -23,11 +23,11 @@ var alikeLine = regexp.MustCompile(`msg="the same-cut gate passed on this track:
 var withdrewLeader = regexp.MustCompile(`missing_withdrawn="?\[[^\]]*ladder/\d+/v2000/\d+-\d+`)
 
 // requireGatePassedOnDigests fails t unless the takeover handed over on a
-// same-cut gate that compared every one of channel's tracks on digests (the
-// lead, 2026-11-27): the running node logged, for each track, a position whose
-// sha256 the taker's matched, all before its seal line, then handed over, and
-// the taker logged the seal and its answer. No gap and no discontinuity
-// alone is not a pass: a gate that judged no track seals at once.
+// same-cut gate that compared every one of channel's tracks on digests: the
+// running node logged, for each track, a position whose sha256 the taker's
+// matched, all before its seal line, then handed over, and the taker logged
+// the seal and its answer. No gap and no discontinuity alone is not a pass: a
+// gate that judged no track seals at once.
 func requireGatePassedOnDigests(t *testing.T, running, taker, channel string, tracks []string) {
 	t.Helper()
 	sealed := strings.Index(running, "sealed for the process taking this node over")
@@ -59,18 +59,17 @@ func requireGatePassedOnDigests(t *testing.T, running, taker, channel string, tr
 	}
 }
 
-// TestAnHLSPullChannelRidesThroughATakeover is #2402's lane (the user,
-// 2026-11-27, design A): a takeover of a node whose one channel pulls an
-// origin, on the PDT anchor and on arrival time. The taker pulls the origin
-// itself from its live edge, forwarded nothing; the same-cut gate judges the
-// pull's tracks, so the press seals only once both processes cut a position
-// alike. The lane passes only on the gate's own outcome: before its seal the
-// running node logged, for every one of the five tracks, a position whose
-// sha256 the taker's matched, then handed over (requireGatePassedOnDigests);
-// the playlist then lists no gap it did not list before the press, and no
-// EXT-X-DISCONTINUITY, across it.
-// Ungated, the running node sealed at once and the positions between its last
-// and the taker's first were a hole.
+// TestAnHLSPullChannelRidesThroughATakeover is #2402's lane (design A): a
+// takeover of a node whose one channel pulls an origin, on the PDT anchor and
+// on arrival time. The taker pulls the origin itself from its live edge,
+// forwarded nothing; the same-cut gate judges the pull's tracks, so the press
+// seals only once both processes cut a position alike. The lane passes only
+// on the gate's own outcome: before its seal the running node logged, for
+// every one of the five tracks, a position whose sha256 the taker's matched,
+// then handed over (requireGatePassedOnDigests); the playlist then lists no
+// gap it did not list before the press, and no EXT-X-DISCONTINUITY, across
+// it. Ungated, the running node sealed at once and the positions between its
+// last and the taker's first were a hole.
 //
 // On both anchors the origin lists v2000's next segment one segment before its
 // video siblings' (-lead-rendition, #2510). On arrival time the taker joins

@@ -117,21 +117,19 @@ func (s *Spill) Drop() {
 	s.hold.gate.Unlock()
 }
 
-// Release makes the removals and recoveries a held sweep booked (#2683), for
-// Reclaimed to say, then writes what the tier held, in order, makes the
-// evictions it held, and lets later writes through. The sweep's first, so a removal finds each file as the sweep did.
-// A held position at or below the newest one the volume has committed for its
-// track is not written: the process that sealed the volume wrote it already,
-// and the taker skips positions up to the seal (#2264). One of those the volume
-// does not hold, which that process's quota refused or it never wrote, is
-// recorded unwritten, for this tier's ring, which keeps its copy (Memory.Yield),
-// to mark missing as it lets it go (#2576, D-2523-2). Release after Drop
-// writes nothing and the tier stays dropped.
+// Release makes the removals and recoveries a held sweep booked (#2683), for Reclaimed to say, then
+// writes what the tier held, in order, makes the evictions it held, and lets later writes through.
+// The sweep's first, so a removal finds each file as the sweep did. A held position at or below the
+// newest one the volume has committed for its track is not written: the process that sealed the
+// volume wrote it already, and the taker skips positions up to the seal (#2264). One of those the
+// volume does not hold, which that process's quota refused or it never wrote, is recorded
+// unwritten, for this tier's ring, which keeps its copy (Memory.Yield), to mark missing as it lets
+// it go (#2576, #2523). Release after Drop writes nothing and the tier stays dropped.
 //
 // It answers the held positions it could not write, which Put answered nil for
 // when it held them: refused as put refuses (Decision 14), or failed with the
-// error it also returns. The ring marks each missing once it lets it go (#2523,
-// D-2523-2); the error is every other failure, a record's, or a read of the
+// error it also returns. The ring marks each missing once it lets it go
+// (#2523); the error is every other failure, a record's, or a read of the
 // volume's committed positions, which ErrUnreadVolume marks.
 func (s *Spill) Release() ([]Unwritten, error) {
 	s.hold.gate.Lock()
@@ -211,8 +209,8 @@ func (s *Spill) Release() ([]Unwritten, error) {
 
 // Unwritten hands over, once, every position still recorded unwritten, those
 // the ring still holds included. It is for a process's last commit, the
-// drain's seal or a takeover's (D-2576-1, #2576): no ring of this process
-// outlives it to let them go, so nothing else would mark them.
+// drain's seal or a takeover's (#2576): no ring of this process outlives it
+// to let them go, so nothing else would mark them.
 func (s *Spill) Unwritten() []Unwritten {
 	s.mu.Lock()
 	var runs []Unwritten

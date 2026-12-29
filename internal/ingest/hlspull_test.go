@@ -302,11 +302,11 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 
 // TestAnUnusableURIIsRefusedWithoutItsQueryOrCredentials is #2462's item 2: a
 // target whose String() does not parse again is refused playlist-malformed,
-// printed as every fetch detail prints a URI (the user's decisions on #2405),
-// never with its query. The loader admits such a master: url.Parse takes an
-// IPv6 zone that is not ASCII, and String() escapes it into a form that does
-// not parse, so every fetch on that host, the master's and each playlist's it
-// names, reaches the refusal, which once quoted the master's query token.
+// printed as every fetch detail prints a URI (#2405), never with its query.
+// The loader admits such a master: url.Parse takes an IPv6 zone that is not
+// ASCII, and String() escapes it into a form that does not parse, so every
+// fetch on that host, the master's and each playlist's it names, reaches the
+// refusal, which once quoted the master's query token.
 func TestAnUnusableURIIsRefusedWithoutItsQueryOrCredentials(t *testing.T) {
 	p, err := newPuller(Address{Transport: TransportHLSPull,
 		URL: "http://[fe80::1%25é]/live/master.m3u8?token=secret-token"}, 1)
@@ -821,9 +821,9 @@ func TestTheFirstReadTakesTheSourcesSegmentDurationAndRefusesWhatCannotBeTimed(t
 	} else if !strings.Contains(err.Error(), "hls-pull refused") || strings.Contains(err.Error(), "cmaf-ingest") {
 		t.Errorf("an hls-pull refusal reads %q; want it to name hls-pull and not the door (N3)", err)
 	}
-	// On arrival-time a written d is the channel's own, so unequal EXTINFs
-	// are not refused; with none written the channel takes the source's, and
-	// they are, asking for segmentDuration (the user's decision on #2362).
+	// On arrival-time a written d is the channel's own, so unequal EXTINFs are
+	// not refused; with none written the channel takes the source's, and they
+	// are, asking for segmentDuration (#2362).
 	if _, err := ReadFirst(t.Context(), []InputSpec{pulledInput(unequal.URL)}, time.Second,
 		timing.SystemClock{}); err != nil {
 		t.Errorf("EXTINFs of 1 and 2 on arrival-time with d written: %v, want no refusal", err)
@@ -1046,7 +1046,7 @@ func TestASegmentPastItsDeadlineIsRequestedOnceAndNeverBlamedOnTheOrigin(t *test
 		case "/served":
 			_, _ = io.WriteString(w, "served")
 		case "/late-headers":
-			// Past T/2 and inside T: only the headers bound cuts it (N3 of #1326's review).
+			// Past T/2 and inside T: only the headers bound cuts it (N3 of #1326).
 			time.Sleep(3 * target / 4)
 			_, _ = io.WriteString(w, "late")
 		default:
@@ -1129,12 +1129,12 @@ func TestOnThePDTAnchorASegmentListedPastItsDeadlineIsCountedLateOnTheEdge(t *te
 }
 
 // TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline is #1286's
-// revised order (review r1 of #1288, B1): one PDT-anchor load lists segment 1
-// past its deadline and segment 2 with about 250 ms left. Segment 2 is fetched
-// first and delivered; segment 1 after it, counted late on the hls-pull edge.
-// Fetched in listed order, a slow origin's answer to segment 1 spent segment 2's
-// slack and lost it as a timeout. The order is the origin's record of the
-// requests, not a race of its latency against the slack (#1826).
+// revised order (#1288): one PDT-anchor load lists segment 1 past its deadline
+// and segment 2 with about 250 ms left. Segment 2 is fetched first and
+// delivered; segment 1 after it, counted late on the hls-pull edge. Fetched in
+// listed order, a slow origin's answer to segment 1 spent segment 2's slack and
+// lost it as a timeout. The order is the origin's record of the requests, not a
+// race of its latency against the slack (#1826).
 func TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline(t *testing.T) {
 	const grid = 900 // 10 ms in delivered ticks, so a deadline sits within 10 ms of where it is put
 	origin := newPullOrigin(t)
@@ -2178,14 +2178,14 @@ func TestAnHLSPullBranchShowsItsMasterWithNoQueryOrUserPart(t *testing.T) {
 	t.Logf("bound: %s", bound[strings.Index(bound, "level="):])
 	t.Logf("SourceConnected Detail: %s", connected.Detail)
 
-	// /api/streams' endpoint is the master's host alone (the user's D-2538-1).
+	// /api/streams' endpoint is the master's host alone (the user's #2538).
 	info, err := Describe(CompositeOptions{}, input)
 	if want := "hls-pull://" + strings.TrimPrefix(server.URL, "http://"); err != nil || info.Endpoint != want {
 		t.Errorf("the input describes its endpoint as %q (%v), want %q", info.Endpoint, err, want)
 	}
 }
 
-// TestAReasonShowsEachPulledMasterAsItsHost is the user's D-2538-1 on #2538 for
+// TestAReasonShowsEachPulledMasterAsItsHost is the user's #2538 on #2538 for
 // /api/streams' reason: each master, as an address or as a URI, is its host
 // alone, one whose path extends another's included, and the rest of the text is
 // kept.

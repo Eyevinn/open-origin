@@ -161,10 +161,10 @@ func TestPastTheSchedulesLastEntryTheBlockHasNoNowAndNoNext(t *testing.T) {
 
 // TestAScheduleReadOlderThanTwiceItsRefreshIsStale is criterion 4: a file the
 // node last read good more than 2 × refresh ago is served stale, and
-// open_origin_schedule_age_seconds says how old it is (decision, user,
-// 2026-10-22). One missed rewrite is not stale; the bound is exclusive, as
-// goneStale's is. The hourly default is 0 and never stale, and an XMLTV file
-// never read good has neither a block nor a series.
+// open_origin_schedule_age_seconds says how old it is. One missed rewrite is
+// not stale; the bound is exclusive, as goneStale's is. The hourly default is
+// 0 and never stale, and an XMLTV file never read good has neither a block
+// nor a series.
 func TestAScheduleReadOlderThanTwiceItsRefreshIsStale(t *testing.T) {
 	schedules := schedule.NewSchedules(nil)
 	channels := scripted{running("svt1"), running("hourly"), running("unread")}

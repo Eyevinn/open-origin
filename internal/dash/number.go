@@ -53,7 +53,7 @@ const announcedUpdateDivisor = 4
 // handover before it lands and the two that carry it afterwards — enough for a
 // client that missed one reload to have had another, and short enough that the
 // shortened cadence is a few refreshes of a channel's life rather than a
-// standing cost (m3-contribution AD-8).
+// standing cost.
 const adoptionRefreshes = int64(2)
 
 // Registration happens at init because api.RenderManifest is a dispatcher in a
@@ -173,28 +173,25 @@ func availabilityStart(in api.ManifestInput, spans []periodSpan) time.Time {
 // @mediaPresentationDuration is the programme's listed run, from the start of
 // From's position to To, or to a retired span's bound where that comes first
 // (programmeEnd). It is To − From on an on-grid From; an off-grid From keeps
-// the position holding it (decision, user, 2026-11-02, #1577). The update,
-// buffer-depth, delay and clock fields a client only reads on a dynamic
-// document go. availabilityStartTime stays: it is the start-over document's,
-// which the static one replaces at the same URL.
+// the position holding it (#1577). The update, buffer-depth, delay and clock
+// fields a client only reads on a dynamic document go. availabilityStartTime
+// stays: it is the start-over document's, which the static one replaces at the
+// same URL.
 //
 // Until To + 2·d the document stays dynamic (#1525). 2·d is the longest
 // @minimumUpdatePeriod either document states, d (newDocument;
 // refreshTwiceASegment halves timeline.mpd's), for a player to refresh once
 // onto the end, plus d to ask for the last position before the refresh that
-// returns static (lead decision 2026-11-02, #1525). It counts from To, the
-// first instant the last position can be packaged: a packaging lag past To
-// shortens it by as much.
+// returns static (#1525). It counts from To, the first instant the last
+// position can be packaged: a packaging lag past To shortens it by as much.
 //
-// In that span only timeline.mpd (signalEnd) states the end (DASH-IF IOP 4.3
-// §4.6.4). manifest.mpd states none until it is static (decision, user,
-// 2026-11-03, #1587): a closed programme's last positions are listed once
-// reached, not complete (timing.PackagedThrough), so a player may still be
-// fetching them when the first document stating the end arrives. dash.js
-// 5.2.1 then counts a $Number$ track complete with its last position not yet
-// appended (BufferController._checkIfBufferingCompleted, maximumIndex − 1) and
-// may then never fire `ended`: a race, 3 of 21 behind-the-edge start-overs. On a dynamic SegmentTimeline dash.js does not act on the end,
-// so timeline.mpd keeps it.
+// In that span only timeline.mpd (signalEnd) states the end (DASH-IF IOP 4.3 §4.6.4). manifest.mpd
+// states none until it is static (#1587): a closed programme's last positions are listed once
+// reached, not complete (timing.PackagedThrough), so a player may still be fetching them when the
+// first document stating the end arrives. dash.js 5.2.1 then counts a $Number$ track complete with
+// its last position not yet appended (BufferController._checkIfBufferingCompleted, maximumIndex −
+// 1) and may then never fire `ended`: a race, 3 of 21 behind-the-edge start-overs. On a dynamic
+// SegmentTimeline dash.js does not act on the end, so timeline.mpd keeps it.
 func static(document *mpd.MPD, in api.ManifestInput, spans []periodSpan, now time.Time, signalEnd bool) {
 	dynamic := now.Before(in.Window.To.Add(2 * timing.SegmentDuration(in.Grid)))
 	if dynamic && !signalEnd {
@@ -220,13 +217,13 @@ func static(document *mpd.MPD, in api.ManifestInput, spans []periodSpan, now tim
 // is about to have to switch to inside the segment the boundary lands in rather
 // than a segment later.
 //
-// "Around" is a count of refreshes and not a duration (m3-contribution AD-8):
-// the bound is adoptionRefreshes grid positions either side of a takeover, which
-// at the nominal cadence is that many refreshes and needs no second constant to
-// follow d. Both sides are reachable — ADR-0002 snaps an anchor down, so a feed
-// arriving at the wall clock hands over at or below the view position, while a
-// feed running ahead of it hands over above one and the announcement is genuinely
-// in advance.
+// "Around" is a count of refreshes and not a duration: the bound is
+// adoptionRefreshes grid positions either side of a takeover, which at the
+// nominal cadence is that many refreshes and needs no second constant to follow
+// d. Both sides are reachable — ADR-0002 snaps an anchor down, so a feed arriving
+// at the wall clock hands over at or below the view position, while a feed
+// running ahead of it hands over above one and the announcement is genuinely in
+// advance.
 //
 // It is a pure function of the projected Periods and the view instant, which is
 // what makes two nodes serving one channel announce one number (HA-4). Only
@@ -365,7 +362,7 @@ func renderPeriods(
 //     ends after the window's bottom, so it is inside. A programme's is the
 //     exception: its bottom is a fixed From, its document lists From's position
 //     from its start, and the depth runs from that start, so the first listed
-//     position is inside a client's now − depth too (D-2549-1, #2549).
+//     position is inside a client's now − depth too (#2549).
 //   - **A grid boundary binds** — the oldest Period's handover, or its
 //     retention floor — and the depth runs from the start of that first listed
 //     position (timelineWindow's First, raised here to the floor, which
@@ -409,16 +406,16 @@ func timeShiftBufferDepth(in api.ManifestInput, spans []periodSpan, now time.Tim
 		return quantum
 	}
 	// The view instant and not To is the top of it: a programme still airing is
-	// seekable back to From (decision, user 2026-10-30, #1502), and a closed
-	// one is static and states no depth at all.
+	// seekable back to From (#1502), and a closed one is static and states no
+	// depth at all.
 	first := timelineWindow(in, oldest, now).First
 	if floor, claimed := worstRetainedFrom(in, oldest); claimed && floor > first {
 		first = floor
 	}
 	if from := timing.SegmentAt(oldest.Grid, in.Window.From); first <= from {
-		// A programme's document lists From's whole position, from its start
-		// (the first S@t, the PTO), and a client's window begins at now − depth,
-		// so the depth counts from that start, not from From (D-2549-1, #2549).
+		// A programme's document lists From's whole position, from its start (the
+		// first S@t, the PTO), and a client's window begins at now − depth, so the
+		// depth counts from that start, not from From (#2549).
 		if !in.Window.To.IsZero() {
 			return max(now.Sub(timing.InstantOfSegment(oldest.Grid, from)), quantum)
 		}

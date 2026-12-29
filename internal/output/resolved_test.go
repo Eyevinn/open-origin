@@ -209,7 +209,7 @@ func gapMarks(t *testing.T, origin *Origin, path string) map[int64]bool {
 // TestAPDTChannelsDASHManifestIsASegmentTimeline: $Number$ addresses positions
 // off the client's wall clock, which nothing closed can bound, so on this anchor
 // the canonical MPD is the SegmentTimeline document, which lists only what is
-// closed (the user, 2026-10-25). Every other anchor keeps $Number$ (fixture's).
+// closed. Every other anchor keeps $Number$ (fixture's).
 func TestAPDTChannelsDASHManifestIsASegmentTimeline(t *testing.T) {
 	c := pdtFixture(t)
 	c.produce(t, "a-main", c.base, c.base+6)

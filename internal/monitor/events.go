@@ -159,8 +159,8 @@ func describe(event api.TimelineEvent, join bool) string {
 }
 
 // describeUnkept is the one sentence for the spans a roll's tracks left that
-// the volume did not keep (#2523, D-2523-3): it names the volume, since the
-// tracks did produce them.
+// the volume did not keep (#2523): it names the volume, since the tracks did
+// produce them.
 func describeUnkept(spans []api.SegmentsMissing) string {
 	runs := make([]string, len(spans))
 	for i, e := range spans {
@@ -171,8 +171,8 @@ func describeUnkept(spans []api.SegmentsMissing) string {
 }
 
 // unkeptGroups gathers each run of spans the volume did not keep into one event
-// per roll (D-2523-4): a span joins the one kept before it when no other event
-// is between (joinsRoll). rows are the kept indexes; the answer maps a group's
+// per roll (#2523): a span joins the one kept before it when no other event is
+// between (joinsRoll). rows are the kept indexes; the answer maps a group's
 // first index to its spans, and marks the others joined.
 func unkeptGroups(events []api.TimelineEvent, rows []int) (groups map[int][]api.SegmentsMissing, joined map[int]bool) {
 	groups, joined = map[int][]api.SegmentsMissing{}, map[int]bool{}
@@ -262,7 +262,7 @@ type inForce struct {
 
 // eventRecord is one event as pkg/api's codec writes it, its type and payload,
 // plus its instant, its kind and the sentence the console prints for it
-// (user decision, #1509: one encoding of an event in the repository, not two).
+// (#1509: one encoding of an event in the repository, not two).
 type eventRecord struct {
 	At    string          `json:"at"`
 	Kind  string          `json:"kind"`
@@ -290,18 +290,18 @@ func recordOf(event api.TimelineEvent, join bool) (eventRecord, error) {
 // channel's timeline events in [from, to), as JSON (operator console FR-3).
 //
 // Both bounds are RFC 3339 and both may be left out: to defaults to now, and
-// from to the channel's window before to, capped at historyWindow (user
-// decision, #1509), so the console's bar asks for the window by naming nothing.
-// A span longer than historyWindow is a 400 naming the bound rather than a
-// clamp (lead decision, #1509): a clamped answer is a 200 for a span the caller
-// did not get, which reads as a quiet channel. The bound bounds the span, not
-// the answer: segment.concealed is one row per position per track, so a channel
-// concealing every 2 s position of one track writes 21,600 rows in 12 h (#1636).
-// exclude, kind names joined by commas, leaves those kinds' events out (the
-// console's timeline excludes concealed), and limit keeps the newest that many
-// of the rest and says so with truncated (the console's list asks for 40). With
-// neither, the whole span is answered (user decision, #1636). in_force is not
-// filtered: it is what was in force, whatever the caller lists.
+// from to the channel's window before to, capped at historyWindow (#1509), so
+// the console's bar asks for the window by naming nothing. A span longer than
+// historyWindow is a 400 naming the bound rather than a clamp (#1509): a clamped
+// answer is a 200 for a span the caller did not get, which reads as a quiet
+// channel. The bound bounds the span, not the answer: segment.concealed is one
+// row per position per track, so a channel concealing every 2 s position of one
+// track writes 21,600 rows in 12 h (#1636). exclude, kind names joined by
+// commas, leaves those kinds' events out (the console's timeline excludes
+// concealed), and limit keeps the newest that many of the rest and says so with
+// truncated (the console's list asks for 40). With neither, the whole span is
+// answered (#1636). in_force is not filtered: it is what was in force, whatever
+// the caller lists.
 //
 // A FillerOpened reads as a join or an opening by what precedes it in the span,
 // and a closed missing span's second copy is dropped (restatesSpan), both over

@@ -877,7 +877,7 @@ func TestAScheduledFaultRefusesAScheduleItCannotFire(t *testing.T) {
 // The fault log names only the edges at or after the origin's own start: an
 // origin started inside a span logs its end and not its start, and one started
 // after a span logs neither, so a fault no answer showed is never logged as
-// fired (#2580 review r1, B1).
+// fired (#2580).
 func TestTheFaultLogLeavesOutEveryEdgeBeforeTheOriginStarted(t *testing.T) {
 	began := time.Unix(1_760_000_100, 0)
 	o, _ := testOrigin(t, faults{

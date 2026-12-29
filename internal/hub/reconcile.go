@@ -543,7 +543,7 @@ func (h *Hub) channelEnded(c *Channel) {
 // buys nothing; it would cost the drain its own seal, because the removed-
 // channel sweeper seals a marked channel's open packs on its next tick, ahead
 // of the drain's CommitOpenPacks and inside a channels-phase overrun that is
-// meant to leave them footerless (#785 review, B1).
+// meant to leave them footerless (#785).
 func (h *Hub) releaseLocked(id api.ChannelID) {
 	if h.release == nil || h.closed {
 		return

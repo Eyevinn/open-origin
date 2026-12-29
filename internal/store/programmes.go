@@ -18,16 +18,15 @@ import (
 // internal/timeline's log lives in the process, which resumption.go explains
 // costs a restart its Configuration; it costs the Programmes too. The writer
 // appends a programme.entry row for each Programme, stamped with its start,
-// when the channel first has it on air, with what the schedule said of it,
-// and a node restarted over a volume full of that media
-// listed none of the Programmes it aired as: the guide and the recordings
-// started over (user, 2026-11-04). So this file keeps those rows beside the
-// channel's namespaces, at segdir/{channel}/.programmes.jsonl, appended as each
-// is recorded and read back when the channel opens, so the log is told them
-// again. A line each, in the resumption record's framing ({"type","event"}):
-// an append is one write of one line, a crash inside one costs that line, and
-// an operator reads the file with jq a line at a time (user, 2026-11-04: JSON
-// lines for now).
+// when the channel first has it on air, with what the schedule said of it, and
+// a node restarted over a volume full of that media listed none of the
+// Programmes it aired as: the guide and the recordings started over. So this
+// file keeps those rows beside the channel's namespaces, at
+// segdir/{channel}/.programmes.jsonl, appended as each is recorded and read
+// back when the channel opens, so the log is told them again. A line each, in
+// the resumption record's framing ({"type","event"}): an append is one write of
+// one line, a crash inside one costs that line, and an operator reads the file
+// with jq a line at a time (JSON lines for now).
 //
 // It is not the log and does not try to be. With the timeline's database under
 // segdir (HA-1, #2259) the log answers for itself: the journal is still read at

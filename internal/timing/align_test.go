@@ -366,12 +366,12 @@ func TestAMillisecondClockLocksNoCadenceBeforeTheGrid(t *testing.T) {
 }
 
 // TestAMillisecondClockCadenceIsCountedFromTheFirstFrame is the other side of
-// the row above (review r2 of #1395): the steps taken before the grid are not
-// thrown away but counted in its frames once it exists, so a short GOP on a
-// millisecond clock carries its cadence from the first placed unit, as it did
-// before #1392 wherever the quantised steps happened to be exact (GOP 30 is
-// 1001 ms). Thrown away, a GOP of 30 frames had none for its first 90 units,
-// and misplaced, blind while there is no cadence, missed a step there.
+// the row above (#1395): the steps taken before the grid are not thrown away
+// but counted in its frames once it exists, so a short GOP on a millisecond
+// clock carries its cadence from the first placed unit, as it did before
+// #1392 wherever the quantised steps happened to be exact (GOP 30 is 1001
+// ms). Thrown away, a GOP of 30 frames had none for its first 90 units, and
+// misplaced, blind while there is no cadence, missed a step there.
 func TestAMillisecondClockCadenceIsCountedFromTheFirstFrame(t *testing.T) {
 	t.Parallel()
 	for _, gop := range []int{25, 30} {

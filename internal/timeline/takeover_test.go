@@ -130,7 +130,7 @@ func queriedConcealed(t *testing.T, log *InProcess) []api.SegmentConcealed {
 // 3, which describes the bytes now served, stays. Its row for 5, a position at
 // or below the seal it cut as the running node did, whose pack the running
 // node's seal committed while that node's log was held and whose row that
-// node's drop discards (#2490's review B2), and its row for 7, past the seal,
+// node's drop discards (#2490), and its row for 7, past the seal,
 // are written and kept.
 func TestATakersReleaseDropsOnlyItsOwnConcealedRowsForTheYieldedPositions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
@@ -376,8 +376,8 @@ func unkeptSpan(t *testing.T, log *InProcess, from, to int64) {
 	mustAppend(t, appender, span, span)
 }
 
-// TestATakerAdoptsTheUnkeptSpansTheRunningNodeWroteAfterItLoaded is D-2576-2:
-// a taker reads the file once, at its start, and its release wrote after the
+// TestATakerAdoptsTheUnkeptSpansTheRunningNodeWroteAfterItLoaded is #2576: a
+// taker reads the file once, at its start, and its release wrote after the
 // newest row without reading the running node's later ones, so a position the
 // running node marked unkept after the taker's start was listed by the taker
 // with no gap mark. The release adopts each such span into the taker's view,
@@ -414,7 +414,7 @@ func TestATakerAdoptsTheUnkeptSpansTheRunningNodeWroteAfterItLoaded(t *testing.T
 	}
 }
 
-// TestARunningNodeWritesItsHeldUnkeptSpansThroughBeforeItDrops is D-2576-3: the
+// TestARunningNodeWritesItsHeldUnkeptSpansThroughBeforeItDrops is #2576: the
 // running node holds its log from its seal and drops every held row once the
 // taker answered, so a mark it makes then, or one its ring made while held,
 // reached no file. WriteUnkept writes the held unkept spans to the file and
@@ -557,10 +557,10 @@ func TestTheSurvivorOfATakeoverWarnsOnceThatTheOtherProcessMarkedTheFile(t *test
 }
 
 // TestATakerStillAdoptsTheUnkeptSpansOfAFileTheRunningNodeMarked is #2686 with
-// D-2576-2: the marker says the next start sets the file aside, not that its
-// rows no longer read. The running node's unkept span, written before its
-// write failed, is adopted into the taker's view as from an unmarked file, so
-// the taker lists those positions with their gap mark for the rest of its run.
+// #2576: the marker says the next start sets the file aside, not that its rows
+// no longer read. The running node's unkept span, written before its write
+// failed, is adopted into the taker's view as from an unmarked file, so the
+// taker lists those positions with their gap mark for the rest of its run.
 func TestATakerStillAdoptsTheUnkeptSpansOfAFileTheRunningNodeMarked(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
 	running := openFile(t, path)

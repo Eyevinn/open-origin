@@ -137,12 +137,12 @@ func TestARestartIsJudgedAgainstTheDriftItsMapOpenedWith(t *testing.T) {
 }
 
 // TestARestartAfterASameMapReleaseIsJudgedAgainstTheDriftItReadAgain is review
-// r2's blocking 3 on #2260 (user, 2026-11-23). A return 1.3 s late on the same
-// map (#1421) keeps the anchor and reads the video's drift again, -1.727 s
-// against the -0.6 s the Interval opened with, and live gaps are judged from
-// the new reading. A restart whose feed sits 1.7 s behind its old arrivals is
-// within the tolerance of that and outside it of the opening drift: it keeps
-// the map only if the run's units carry the new reading for the log to record.
+// r2's blocking 3 on #2260. A return 1.3 s late on the same map (#1421) keeps
+// the anchor and reads the video's drift again, -1.727 s against the -0.6 s
+// the Interval opened with, and live gaps are judged from the new reading. A
+// restart whose feed sits 1.7 s behind its old arrivals is within the
+// tolerance of that and outside it of the opening drift: it keeps the map only
+// if the run's units carry the new reading for the log to record.
 func TestARestartAfterASameMapReleaseIsJudgedAgainstTheDriftItReadAgain(t *testing.T) {
 	t.Parallel()
 	options := twoTracks()
@@ -178,11 +178,11 @@ func TestARestartAfterASameMapReleaseIsJudgedAgainstTheDriftItReadAgain(t *testi
 }
 
 // TestAGapInAnAdoptedRunIsJudgedAgainstTheDriftItsMapOpenedWith is the other
-// half (user, 2026-11-23 on #2260): a run that kept the map its log left judges
-// a live gap against the drift the next restart is judged against, the one
-// the map opened with, and not its own reading. The run came back 0.9 s late
-// and a gap returns its feed 1.5 s earlier, 0.6 s ahead of the opening drift:
-// a restart there keeps the map, so the live gap places it there too.
+// half (#2260): a run that kept the map its log left judges a live gap against
+// the drift the next restart is judged against, the one the map opened with,
+// and not its own reading. The run came back 0.9 s late and a gap returns its
+// feed 1.5 s earlier, 0.6 s ahead of the opening drift: a restart there keeps
+// the map, so the live gap places it there too.
 func TestAGapInAnAdoptedRunIsJudgedAgainstTheDriftItsMapOpenedWith(t *testing.T) {
 	t.Parallel()
 	origin := runStage(t, resumedFeed(0, 0, 0), adoptOptions(Adoptable{}))
@@ -267,11 +267,11 @@ func TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap(t *testing.T) {
 	}
 }
 
-// TestATakeoverKeepsTheMapThoughItsFeedCaughtUpFromALateStart is #2333's fix
-// (user, 2026-11-24): a takeover skips the drift test and keeps only the
-// half-frame rule. The feed is the live red's, an encoder 2.3 s behind its
-// timestamps when the map opened and caught up by the hand-off, which a cold
-// start still derives afresh for (#2260).
+// TestATakeoverKeepsTheMapThoughItsFeedCaughtUpFromALateStart is #2333's
+// fix: a takeover skips the drift test and keeps only the half-frame rule.
+// The feed is the live red's, an encoder 2.3 s behind its timestamps when
+// the map opened and caught up by the hand-off, which a cold start still
+// derives afresh for (#2260).
 func TestATakeoverKeepsTheMapThoughItsFeedCaughtUpFromALateStart(t *testing.T) {
 	t.Parallel()
 	run := runStage(t, resumedFeed(0, 0, 2300*time.Millisecond), adoptOptions(Adoptable{}))
@@ -588,13 +588,13 @@ func TestATakeoverCountsTheGOPsItPassesOverOnEveryTrack(t *testing.T) {
 }
 
 // TestATakeoverSparesEveryVideoLegsFirstUnitOnTheKeptMapTheDriftJudgment is #2551
-// (D-2551-1, user 2026-12-05): the running node's map sits further ahead of
-// arrival than the tolerance, and the taker anchors on lo because hi, the
-// reference, is late. hi's first unit was judged on its drift, forward of the
-// tolerance, and broke the kept map one position off the running node's. Every
-// video leg's first unit is spared, as the anchoring leg's is (#2333), and the
-// units after it are judged as the running node's are. Audio stays judged
-// (#2341): internal/channel's TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused.
+// (#2551): the running node's map sits further ahead of arrival than the tolerance, and
+// the taker anchors on lo because hi, the reference, is late. hi's first unit was judged
+// on its drift, forward of the tolerance, and broke the kept map one position off the
+// running node's. Every video leg's first unit is spared, as the anchoring leg's is
+// (#2333), and the units after it are judged as the running node's are. Audio stays
+// judged (#2341): internal/channel's
+// TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused.
 func TestATakeoverSparesEveryVideoLegsFirstUnitOnTheKeptMapTheDriftJudgment(t *testing.T) {
 	t.Parallel()
 	ladder := func(left Adoptable) StageOptions {

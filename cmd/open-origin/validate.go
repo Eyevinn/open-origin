@@ -8,10 +8,10 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// runValidate runs the configuration loader on one file and exits (#2586,
-// D-2586-2): exitOK when serve's loader would accept it, exitFailure with the
-// loader's refusal when not. It is the loader only: it resolves no secret, reads
-// no schedule, binds no listener and touches no segdir, so it says what a start
+// runValidate runs the configuration loader on one file and exits (#2586):
+// exitOK when serve's loader would accept it, exitFailure with the loader's
+// refusal when not. It is the loader only: it resolves no secret, reads no
+// schedule, binds no listener and touches no segdir, so it says what a start
 // would refuse on the document and nothing about the machine.
 func runValidate(stdout, stderr io.Writer, args []string) int {
 	set := flag.NewFlagSet("validate", flag.ContinueOnError)

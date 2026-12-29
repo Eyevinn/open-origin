@@ -379,7 +379,7 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 // placed a position off. It used to be placed, and below the clamp that held
 // its track in the pacer behind it; repairing it from its neighbours instead
 // would be re-stamping it, which this build never does (the build's choice,
-// epic #1254 decision 10).
+// #1254).
 func TestALoneAnomalyIsConcealedAndNeverBoundaryed(t *testing.T) {
 	t.Parallel()
 	report := &recordingReporter{}
@@ -517,7 +517,7 @@ func TestASignalledStepInsideTheToleranceReanchors(t *testing.T) {
 // steps alternate by a tick. A step of 1.4 frames, within half of the previous
 // step of one frame (#1062's "one frame"), is concealed where it lands, but it
 // leaves the next IDR 0.4 frames late and the frame after it as late, a shift
-// that persists: that IDR opens the Interval (epic #1254 decision 14, the jump
+// that persists: that IDR opens the Interval (#1254 decision 14, the jump
 // wins). And the 100 ms step that re-anchors on its flag
 // when signalled does not re-anchor on its flag when only the demuxer's loss
 // detection raised it (the case TestATransportFlagWithIntactTimingIsConcealed
@@ -611,19 +611,18 @@ func spliceLadder(frames, at int, jump int64, flagged map[api.TrackID]int) []api
 }
 
 // TestASignalledSpliceOnALadderOpensOneInterval is #1062 on one transport
-// stream carrying a ladder, where every leg steps 100 ms at one splice.
-// Flagged on every video leg, it opens one Interval: also when one leg's flag
-// lands later than Debounce frames after the others' but before their IDR,
-// since a signalled run is concealed only once it holds an IDR (lead's
-// decision, 2026-10-15).
-// Flagged on one leg alone, the PCR PID's, as ISO/IEC 13818-1 gives the
-// indicator its time-base meaning, or on two legs and not the third, it opens
-// one Interval too: the unflagged legs' step moves their IDRs off their
-// boundaries, which re-anchors since #1073, and a flagged leg that cannot break
-// the anchor waits for the leg that can rather than being concealed under it.
-// Before #1073 those two were concealed, and the splice cost every later video
-// position at the output. Refused instead, the flagged leg lost its whole
-// evidence buffer, 256 units of one rendition (#1072's review).
+// stream carrying a ladder, where every leg steps 100 ms at one splice. Flagged
+// on every video leg, it opens one Interval: also when one leg's flag lands
+// later than Debounce frames after the others' but before their IDR, since a
+// signalled run is concealed only once it holds an IDR. Flagged on one leg
+// alone, the PCR PID's, as ISO/IEC 13818-1 gives the indicator its time-base
+// meaning, or on two legs and not the third, it opens one Interval too: the
+// unflagged legs' step moves their IDRs off their boundaries, which re-anchors
+// since #1073, and a flagged leg that cannot break the anchor waits for the leg
+// that can rather than being concealed under it. Before #1073 those two were
+// concealed, and the splice cost every later video position at the output.
+// Refused instead, the flagged leg lost its whole evidence buffer, 256 units of
+// one rendition (#1072).
 func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
 	t.Parallel()
 	const (
@@ -674,16 +673,15 @@ func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
 }
 
 // TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored is #1062's concealment of a
-// splice one ladder leg cannot break the anchor for: that leg alone steps
-// 100 ms and signals it, while the other legs and the audio stay on the
-// anchor's timeline. The flagged leg is not the reference, so it may not move
-// the map (ADR-0012; #1262), and once its run holds an IDR it is concealed as
-// before #1062: no Interval opens, and its run is not refused as a whole
-// evidence buffer, 256 units (probe A5 of epic #1060's coverage audit, #1113).
-// 100 ms is more than a frame late, so its keyframes open no position on the
-// map: from the first that persists a segment, the leg is outside the band, and
-// its media is refused and counted on its own series, where it was placed into
-// positions the packager dropped whole. Nothing is lost silently, and no other
+// splice one ladder leg cannot break the anchor for: that leg alone steps 100 ms and
+// signals it, while the other legs and the audio stay on the anchor's timeline. The
+// flagged leg is not the reference, so it may not move the map (ADR-0012; #1262), and
+// once its run holds an IDR it is concealed as before #1062: no Interval opens, and
+// its run is not refused as a whole evidence buffer, 256 units (probe A5 of #1060
+// coverage audit, #1113). 100 ms is more than a frame late, so its keyframes open no
+// position on the map: from the first that persists a segment, the leg is outside the
+// band, and its media is refused and counted on its own series, where it was placed
+// into positions the packager dropped whole. Nothing is lost silently, and no other
 // track loses a unit.
 func TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored(t *testing.T) {
 	t.Parallel()
@@ -1780,12 +1778,12 @@ func arrivalOrders(ids []api.TrackID) [][]api.TrackID {
 }
 
 // TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder is #1262's criterion 1
-// (epic #1254 decision 3; #1262's decisions O1 to O3 of 2026-10-28): only
-// ReferenceVideo, read from the declaration, moves the channel's map, and a
-// leg outside the band, its keyframes opening no position the map gives them,
-// is refused and counted on its own series, never arbitrated by its siblings.
-// Every row gives the same verdict under every order of the legs' units of
-// one instant (law 6), where the sibling veto read that order:
+// (#1254; #1262's decisions O1 to O3 of 2026-10-28): only ReferenceVideo, read
+// from the declaration, moves the channel's map, and a leg outside the band,
+// its keyframes opening no position the map gives them, is refused and counted
+// on its own series, never arbitrated by its siblings. Every row gives the
+// same verdict under every order of the legs' units of one instant (law 6),
+// where the sibling veto read that order:
 //
 //   - #1100: one leg other than the reference stepping alone moves nothing,
 //     judged first or last; 100 ms off, it is refused, and the rest lose no
@@ -1962,7 +1960,7 @@ func TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder(t *testing.T) 
 // video re-anchors, the audio keeps a map of its own and never steps back over
 // audio already placed: a step just past d/2 on an exact clock, read with two
 // quanta of slack, concealed the audio while its video waited for its IDR, and
-// the packager cut the eleven units that went back (review B1 on #1928).
+// the packager cut the eleven units that went back (#1928).
 func TestAStepAtTheToleranceOnACutClockKeepsTheAudioWithItsVideo(t *testing.T) {
 	for _, row := range []struct {
 		clock      int64
@@ -2024,7 +2022,7 @@ func TestAStepAtTheToleranceOnACutClockKeepsTheAudioWithItsVideo(t *testing.T) {
 // Concealed with its video, the audio is placed where its video is, and none
 // of it that arrived before the map moved is lost: held for the move instead,
 // audio a second behind its video was dropped below the new boundary, seconds
-// of it (review r1 on #1897).
+// of it (#1897).
 func TestVideoAndAudioSteppedBackTogetherStayOnOneMap(t *testing.T) {
 	for _, row := range []struct {
 		fps, gop int
@@ -2317,19 +2315,19 @@ func pulledFeed(segments, perSeg int, frame int64, lost, audioLost map[int]time.
 // segment as a step. Either way video and audio stayed apart, by the lateness
 // or by a segment, for as long as the feed ran.
 //
-// When the audio loses the same segment and comes back late with its video,
-// the whole feed returned late, and the channel still re-anchors (#253). The
-// check reads the audio unit at the IDR's decode time, not the newest audio
-// unit. A pulled segment stamps one arrival on all its units, so the newest
-// audio unit can sit up to a segment past the IDR with the same arrival, and
-// read against the IDR it looked a segment early, as on time (review of #2407).
+// When the audio loses the same segment and comes back late with its video, the
+// whole feed returned late, and the channel still re-anchors (#253). The check
+// reads the audio unit at the IDR's decode time, not the newest audio unit. A
+// pulled segment stamps one arrival on all its units, so the newest audio unit
+// can sit up to a segment past the IDR with the same arrival, and read against
+// the IDR it looked a segment early, as on time (#2407).
 //
 // A video whose timeline steps forward on its own, with nothing lost, is still
 // followed by its audio (PKG-6), across a step between the tolerance and a
 // segment too: there its audio, fetched a segment at a time, is also placed
 // past the step's end, and only the video's arrival tells the two apart. A lost
 // segment's return keeps pace with the video before it; a step's arrives early
-// by the step (review of #2407).
+// by the step (#2407).
 func TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -2359,9 +2357,9 @@ func TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo(t *testing.T
 		{"nhk, the video steps 4.004 s", 3003, 180, nil, nil, false, 120 * 3003},
 		{"nhk, the video steps 5.005 s", 3003, 180, nil, nil, false, 150 * 3003},
 		{"nhk, the video steps 8.008 s", 3003, 180, nil, nil, false, 240 * 3003},
-		// Two segments given up in one window: the second return comes while
-		// the first one's catch-up is still in the window, and those units
-		// arrived late against their decode time (review of #2407).
+		// Two segments given up in one window: the second return comes while the
+		// first one's catch-up is still in the window, and those units arrived late
+		// against their decode time (#2407).
 		{"nhk, two segments given up, back 11.567 s then 2 s late", 3003, 180,
 			map[int]time.Duration{18: 11567 * time.Millisecond, 22: 2 * time.Second}, nil, false, 0},
 		{"nhk, two segments given up, back 11.567 s then 5.6 s late", 3003, 180,
@@ -2418,15 +2416,15 @@ func TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo(t *testing.T
 }
 
 // TestAStepWhoseReturnIsLateByMoreThanTheStepLessHalfASegmentReadsAsLoss pins
-// ADR-0015's known limit (#2355, review of #2407): a genuine forward video
-// step of X, shorter than a segment, whose return arrives late by L arrives
-// early against the video before it by X − L. Early by more than the drift
-// tolerance (d/2) it is a step and the audio follows it (keptPace tells it
-// from a lost stretch); early by less it reads as loss, as base reads it, and
-// the audio, already placed past the step's end, stays the step off its video.
-// That side is decided first by the evidence buffer's misplaced read
-// (evidence.go), with keptPace behind it. The limit is X − d/2, so a frame
-// either side of it decides it.
+// ADR-0015's known limit (#2355, #2407): a genuine forward video step of X,
+// shorter than a segment, whose return arrives late by L arrives early against
+// the video before it by X − L. Early by more than the drift tolerance (d/2)
+// it is a step and the audio follows it (keptPace tells it from a lost
+// stretch); early by less it reads as loss, as base reads it, and the audio,
+// already placed past the step's end, stays the step off its video. That side
+// is decided first by the evidence buffer's misplaced read (evidence.go), with
+// keptPace behind it. The limit is X − d/2, so a frame either side of it
+// decides it.
 func TestAStepWhoseReturnIsLateByMoreThanTheStepLessHalfASegmentReadsAsLoss(t *testing.T) {
 	t.Parallel()
 	const (

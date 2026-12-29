@@ -277,8 +277,8 @@ func TestChannelIDsThatDoNotFoldTogetherLoad(t *testing.T) {
 }
 
 // TestTrackNamesThatFoldToOnePathElementAreRefused is the same hazard one level
-// down (#2192, the user's 2026-11-18 decision): "v 1" and "v_1" on one channel
-// are one track directory, on one input or on two.
+// down (#2192, decision): "v 1" and "v_1" on one channel are one track
+// directory, on one input or on two.
 func TestTrackNamesThatFoldToOnePathElementAreRefused(t *testing.T) {
 	const input = `channels: news: inputs: {
 	hi: {

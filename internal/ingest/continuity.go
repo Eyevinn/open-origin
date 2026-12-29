@@ -87,16 +87,16 @@ import (
 // # When the key is not a key, it is counted
 //
 // DTS equality is a key only while each DTS occurs once per track inside the
-// window. Two readings say it did not, and each is counted on the leg's input
-// and track (open_origin_ingest_dts_recurrences_total, #1096) and changes nothing
-// the merge does: a unit the trunk forwards at a DTS it already carried inside
-// the window (forwarded), and a leg taking over that holds two copies of the
-// trunk's last unit (takeOver). Neither is a loss. A takeover that changes the
+// window. Two readings say it did not, and each is counted on the leg's input and
+// track (open_origin_ingest_dts_recurrences_total, #1096) and changes nothing the
+// merge does: a unit the trunk forwards at a DTS it already carried inside the
+// window (forwarded), and a leg taking over that holds two copies of the trunk's
+// last unit (takeOver). Neither is a loss. A takeover that changes the
 // Configuration opens it on a video track's random-access unit whatever its DTS,
 // and what continues it from there may repeat what the Configuration being left
-// carried, so the first reading does not look past the track's latest opening
-// for a DTS at or after the opening's own. A DTS below it, an encoder restarted
-// to its base, is judged against the whole window (#1096's review).
+// carried, so the first reading does not look past the track's latest opening for
+// a DTS at or after the opening's own. A DTS below it, an encoder restarted to
+// its base, is judged against the whole window (#1096).
 type continuity struct {
 	// mu is held by legForwarder.claim over the arbiter's verdict on a unit and
 	// everything below, so the methods here take no lock of their own. It is

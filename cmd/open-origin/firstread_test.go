@@ -324,7 +324,7 @@ func TestADryRunDuringATransactionVoidsNotItsCommit(t *testing.T) {
 // arrival-time channel with d written as 2 s, on an origin of 3.2 s segments
 // (SVT's shape), is resolved and re-applied, since a written d is its own
 // there. With none written it takes the source's 3.2 s at the read, as the PDT
-// anchor does (the user's decision on #2362).
+// anchor does (#2362).
 func TestAnArrivalTimeChannelOnAnOffGridOriginStarts(t *testing.T) {
 	for written, want := range map[string]time.Duration{`segmentDuration: "2s"`: 2 * time.Second,
 		"": 3200 * time.Millisecond} {

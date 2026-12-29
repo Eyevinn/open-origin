@@ -33,14 +33,14 @@ import (
 // # It is a third datagram reader and not a third branch kind
 //
 // SRT carries MPEG-2 transport stream, so it goes behind the same producer seam
-// UDP and RTP are behind (seam.go, m3-contribution AD-2): srtReader is a
-// datagramReader, b.tsSession wraps it in the demux session every datagram
-// transport shares, and the branch above it does not learn that a connection
-// exists. That is what makes "the same capture over SRT is byte-identical to the
-// same capture over UDP" true **by construction**: there is one demuxer, one
-// grid and one set of parsers, and the only thing that can differ between two
-// datagram transports is which bytes arrive. The lane measures it; the structure
-// is what makes the measurement worth taking.
+// UDP and RTP are behind (seam.go): srtReader is a datagramReader, b.tsSession
+// wraps it in the demux session every datagram transport shares, and the branch
+// above it does not learn that a connection exists. That is what makes "the same
+// capture over SRT is byte-identical to the same capture over UDP" true **by
+// construction**: there is one demuxer, one grid and one set of parsers, and the
+// only thing that can differ between two datagram transports is which bytes
+// arrive. The lane measures it; the structure is what makes the measurement
+// worth taking.
 //
 // It holds no reorder window, and FR-6 makes that a property rather than an
 // omission — the same statement udpReader makes for the opposite reason. UDP has
@@ -72,12 +72,11 @@ import (
 //
 // # It is not an internal/output door
 //
-// internal/output binds the listeners a node terminates TLS on, and SRT
-// terminates none: its encryption is AES with a pre-shared key negotiated in the
-// handshake, on a UDP socket (m3-contribution AD-4). There is no net.Listener
-// for that package to hand over, so this file binds the socket and cmd/open-origin
-// starts it — which is stated in ingestDoors' own doc comment rather than left
-// to be noticed.
+// internal/output binds the listeners a node terminates TLS on, and SRT terminates
+// none: its encryption is AES with a pre-shared key negotiated in the handshake,
+// on a UDP socket. There is no net.Listener for that package to hand over, so this
+// file binds the socket and cmd/open-origin starts it — which is stated in
+// ingestDoors' own doc comment rather than left to be noticed.
 
 // TransportSRT is the transport as the schema spells it.
 const TransportSRT = "srt"
@@ -157,7 +156,7 @@ const maxStreamID = srt.MAX_STREAMID_SIZE
 // srtReceiveBuffer is the SO_RCVBUF a door asks for on its UDP socket: libsrt's
 // SRTO_UDP_RCVBUF default, 8192 packets of 1500 bytes, and not gosrt's
 // ReceiverBufferSize, which is SRTO_RCVBUF, the protocol's own buffer. The OS
-// clamps it to its cap and the door logs both at bind (#1359, user 2026-10-26).
+// clamps it to its cap and the door logs both at bind (#1359).
 const srtReceiveBuffer = 8192 * 1500
 
 // srtStreamIDPrefix is SRT's own Access Control convention: a streamid beginning
@@ -380,7 +379,7 @@ type srtReader struct {
 	// PktRecvLost counts it from the handshake's initial sequence number. The
 	// initial sequence number the handshake agreed would close it, and gosrt
 	// v0.15.0 still keeps it private: counting it is owed until a gosrt tag
-	// exposes it (#1359, user 2026-11-09).
+	// exposes it (#1359).
 	next circular.Number
 	seen bool
 
@@ -978,8 +977,7 @@ type SRTDoorOptions struct {
 	Host string
 	Port int
 
-	// Limits are this door's bounds (ING-12, m3-contribution AD-9). Zero on any
-	// of them is no limit.
+	// Limits are this door's bounds (ING-12). Zero on any of them is no limit.
 	Limits Limits
 
 	// Passphrase is the door's own pre-shared key, resolved from

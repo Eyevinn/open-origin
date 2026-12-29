@@ -313,10 +313,10 @@ type ClassificationPolicy struct {
 
 	// JudgeFrames is how many frames after a video keyframe whose offset from
 	// its track's lattice moved decide whether the move is a jump, which opens
-	// an Interval on that keyframe, or jitter on it alone (epic #1254,
-	// decisions 11 and 13). Derived as 1, not operator-facing; 1 to the frames
-	// left in the GOP, and 0 is refused. A Configuration logged before the
-	// field existed carries 0, which TimingLockAt adopts as 1 (decision 25).
+	// an Interval on that keyframe, or jitter on it alone (#1254). Derived as 1,
+	// not operator-facing; 1 to the frames left in the GOP, and 0 is refused. A
+	// Configuration logged before the field existed carries 0, which
+	// TimingLockAt adopts as 1 (decision 25).
 	JudgeFrames int `json:"judgeFrames"`
 }
 

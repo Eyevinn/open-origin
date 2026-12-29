@@ -173,12 +173,12 @@ channels: c: {template: "t", thumbnails: false}`, time.Minute, "60s"},
 	}
 }
 
-// On a node running with a disk tier, an unset window is 4h (#1523, the user's
-// 2026-11-02 decisions): on a channel, through a template, and on the template
-// itself, above the thumbnail minimum, and /api/config shows it. The tier that
-// decides is the running one when the chain carries it, else the document's
-// node.segdir, so a reload that adds a segdir to a RAM-only node keeps "60s",
-// and one that drops it from a spilling node keeps 4h. A written window is kept.
+// On a node running with a disk tier, an unset window is 4h (#1523, decisions):
+// on a channel, through a template, and on the template itself, above the
+// thumbnail minimum, and /api/config shows it. The tier that decides is the
+// running one when the chain carries it, else the document's node.segdir, so a
+// reload that adds a segdir to a RAM-only node keeps "60s", and one that drops
+// it from a spilling node keeps 4h. A written window is kept.
 func TestASpillingNodesUnsetWindowIsFourHours(t *testing.T) {
 	const segdir = `node: {segdir: "/var/lib/open-origin/segments", segdirQuota: "64GiB"}` + "\n"
 	ram, spills := false, true
@@ -274,11 +274,11 @@ channels: c: {template: "t", hlsWindow: "30s"}`, "must not be longer than window
 	}
 }
 
-// presentationDelay, when written, is the DASH documents' delay (the user,
-// 2026-10-31): refused below 2·d, where a $Number$ client asks for positions not
-// yet closed, and above window less one segment, past the $Number$ document's
-// timeShiftBufferDepth, which is the window cut down to whole segments. Either
-// bound itself loads, and an unset one is never refused: it is derived.
+// presentationDelay, when written, is the DASH documents' delay: refused below
+// 2·d, where a $Number$ client asks for positions not yet closed, and above
+// window less one segment, past the $Number$ document's timeShiftBufferDepth,
+// which is the window cut down to whole segments. Either bound itself loads, and
+// an unset one is never refused: it is derived.
 func TestAPresentationDelayOutsideItsBoundsIsRefused(t *testing.T) {
 	for _, each := range []struct {
 		name     string
@@ -864,9 +864,9 @@ inputs: {
 // were what the manifests stated and its codec, resolution and channels what a
 // cold start's slate was coded as. Each attribute is refused by name, naming
 // both inputs and both values. An omitted language or codec differs from a
-// declared one, and so does a language in another case (user 2026-12-11). A
-// resolution declared on one side only is the cold-start rule's refusal alone,
-// not a second one on the same path.
+// declared one, and so does a language in another case. A resolution declared
+// on one side only is the cold-start rule's refusal alone, not a second one on
+// the same path.
 func TestAStandbyRedeclaresATrackWithItsAttributes(t *testing.T) {
 	const (
 		lo  = `name: "lo", kind: "video", pid: 257, codec: "avc", resolution: "1280x720"`

@@ -377,16 +377,15 @@ func trackRun(in api.ManifestInput, span periodSpan, track api.TrackID, window t
 }
 
 // closed reports whether a programme's documents end (static says when they
-// turn static): To is at or
-// before the view instant, and every track of the last Period runs to the last
-// position below To, packaged or ruled missing. Until then both documents stay
-// the start-over dynamic one, because a static MPD is never re-fetched: one
-// served in the packaging lag after To is a SegmentTimeline short of the
-// programme, or a $Number$ template naming positions not yet written, for the
-// player that got it (lead decision 2026-11-02, #1502). Only the Period in
-// force is trimmed by the watermark; a retired last Period, which a
-// Configuration taking over at or after To's position leaves, is finished
-// once handedOver says so. A track that is not a Representation (an I-frame or
+// turn static): To is at or before the view instant, and every track of the
+// last Period runs to the last position below To, packaged or ruled missing.
+// Until then both documents stay the start-over dynamic one, because a static
+// MPD is never re-fetched: one served in the packaging lag after To is a
+// SegmentTimeline short of the programme, or a $Number$ template naming
+// positions not yet written, for the player that got it (#1502). Only the
+// Period in force is trimmed by the watermark; a retired last Period, which a
+// Configuration taking over at or after To's position leaves, is finished once
+// handedOver says so. A track that is not a Representation (an I-frame or
 // thumbnail track) is not judged.
 func closed(in api.ManifestInput, spans []periodSpan, now time.Time) bool {
 	if in.Window.To.IsZero() || in.Window.To.After(now) {
@@ -421,14 +420,14 @@ func programmeEnd(in api.ManifestInput, span periodSpan) int64 {
 }
 
 // handedOver reports whether packaging has moved past a retired span: every
-// Representation track of the Configuration in force has a watermark at or
-// past the position the span hands over at, on the grid in force. A retired
-// span's run is the log's prediction, and in.PackagedThrough is about the
+// Representation track of the Configuration in force has a watermark at or past
+// the position the span hands over at, on the grid in force. A retired span's
+// run is the log's prediction, and in.PackagedThrough is about the
 // Configuration in force alone, on its own grid. The writer before is closed
 // before the one in force opens (internal/channel's commitReconfigure), so the
 // new Configuration packaging its first position is the first fact that the old
-// run is finished (lead decision 2026-11-02, #1502). A track with no entry
-// claims nothing, as everywhere else.
+// run is finished (#1502). A track with no entry claims nothing, as everywhere
+// else.
 func handedOver(in api.ManifestInput, span periodSpan) bool {
 	at := timing.SegmentAt(in.Grid, timing.InstantOfSegment(span.Grid, span.Bound))
 	for track, through := range in.PackagedThrough {

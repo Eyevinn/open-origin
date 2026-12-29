@@ -785,7 +785,7 @@ func TestAParameterSetRecordIsBoundByWhatAnAvcCCanCarry(t *testing.T) {
 //
 // Both halves, because an OBS-class encoder re-sends its SPS on every key frame
 // and a producer that opened a Configuration for each one would cost a player a
-// discontinuity every two seconds (ADR-0004, m3-contribution AD-8).
+// discontinuity every two seconds (ADR-0004).
 func TestAnInBandSequenceHeaderOpensAnEpochOnlyWhenItChanges(t *testing.T) {
 	rig := newERTMPRig(t, "live", "the-key", "refuse", []demux.TrackBinding{
 		{ID: videoTrack, Kind: demux.KindVideo},

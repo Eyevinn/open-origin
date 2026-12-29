@@ -277,28 +277,26 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 		}
 	})
 
-	// Started apart (#1459, user 2026-11-10): lo, in phase 10 ms late, starts
-	// with its units arriving 3.5 s behind the instant they map to, past
-	// anomalous's margin (d + DriftTolerance, 3 s) and inside the packager's
-	// grace (two segments, 4 s, past which a position closes after its
-	// deadline). With nothing placed when its first unit arrives, it goes on
-	// hi's map from there: the strict start opens the channel, nothing of lo is
-	// refused, no WARN names it, and the teardown sweep holds the packager's
-	// edge at nothing dropped.
+	// Started apart (#1459): lo, in phase 10 ms late, starts with its units
+	// arriving 3.5 s behind the instant they map to, past anomalous's margin (d
+	// + DriftTolerance, 3 s) and inside the packager's grace (two segments, 4 s,
+	// past which a position closes after its deadline). With nothing placed when
+	// its first unit arrives, it goes on hi's map from there: the strict start
+	// opens the channel, nothing of lo is refused, no WARN names it, and the
+	// teardown sweep holds the packager's edge at nothing dropped.
 	//
-	// Ahead the same (#1794, user 2026-11-10): lo started 2.5 s ahead, past
-	// DriftTolerance and inside the grace, is placed the same way. It waits in
-	// the pacer for its instants, and what waits there when hi re-anchors is
-	// re-placed on the new anchor, so the teardown sweep holds B4 at zero.
+	// Ahead the same (#1794): lo started 2.5 s ahead, past DriftTolerance and
+	// inside the grace, is placed the same way. It waits in the pacer for its
+	// instants, and what waits there when hi re-anchors is re-placed on the new
+	// anchor, so the teardown sweep holds B4 at zero.
 	//
-	// Past the grace ahead (#1809, user 2026-11-10), lo started more than an
-	// eighth of a segment past it is refused: held from its first unit and
-	// judged on the anchor in force, and, when hi re-anchors while lo holds a
-	// run, judged again on the new one (releaseFrom), as hold judges it. One
-	// WARN names lo and its media is counted on A26, hi loses nothing and stays
-	// on air, and the teardown sweep holds the invariants at zero. On a degraded
-	// start, since whether a strict one opens turns on hi re-anchoring before its
-	// ten seconds are out.
+	// Past the grace ahead (#1809), lo started more than an eighth of a segment
+	// past it is refused: held from its first unit and judged on the anchor in
+	// force, and, when hi re-anchors while lo holds a run, judged again on the
+	// new one (releaseFrom), as hold judges it. One WARN names lo and its media
+	// is counted on A26, hi loses nothing and stays on air, and the teardown
+	// sweep holds the invariants at zero. On a degraded start, since whether a
+	// strict one opens turns on hi re-anchoring before its ten seconds are out.
 	//
 	// hi's anchor snaps down onto the epoch's grid (ADR-0002), so hi's units
 	// arrive the snap after their instants; lo shares hi's timestamp origin, so
@@ -337,7 +335,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 				"jitter 1, each re-anchor held to hi's keyframes below")
 			if arm.refused {
 				h.expectsWarning(outOfBandWarning, "lo starts ahead of its map past the packager's grace "+
-					"and is refused, across hi's re-anchors too (#1809, user 2026-11-10)")
+					"and is refused, across hi's re-anchors too (#1809)")
 				h.expectsCounterToMove("open_origin_units_unanchorable_total",
 					"lo's media is refused on A26 ahead of its map past the packager's grace (#1809)")
 			}

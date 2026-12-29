@@ -12,7 +12,7 @@ import (
 // Concern: a sibling leg skewed early at an anchor (#1938): its IDR, presented
 // up to half a frame before the reference's, opens the position the anchor
 // opens, at stream start and at a re-anchor, as the cut rule opens one
-// mid-anchor (user, 2026-11-12: "the stage owns it", at the same tolerance).
+// mid-anchor ("the stage owns it", at the same tolerance).
 
 // TestASiblingIDRSkewedEarlyOpensThePositionAnAnchorOpens: the two shapes
 // #1938 was found on (ORACLE_SEED=7), each with its sibling's skew under half

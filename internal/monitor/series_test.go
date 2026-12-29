@@ -217,10 +217,10 @@ func noControl5xx(t *testing.T, handler http.Handler) {
 }
 
 func TestTheSeriesRouteSendsEachNameItsTemplate(t *testing.T) {
-	// Fleet-wide and never added across nodes (lead decision, #1510): the
-	// gauges and every rate are the highest node's; dropped sums a node's
-	// tracks per edge first, and a pull input's counters its objects and
-	// inputs. At 1 h the step is the scrape, so a gauge is read as it is.
+	// Fleet-wide and never added across nodes (#1510): the gauges and every rate
+	// are the highest node's; dropped sums a node's tracks per edge first, and a
+	// pull input's counters its objects and inputs. At 1 h the step is the
+	// scrape, so a gauge is read as it is.
 	want := []string{
 		`max by (track) (open_origin_segment_freshness_seconds{channel="ch-a"})`,
 		`max by (track) (rate(open_origin_segments_produced_total{channel="ch-a"}[60s]))`,
@@ -419,8 +419,8 @@ func TestEveryChannelSeriesIsTheHighestNodes(t *testing.T) {
 // TestTheSeriesStepAndRangeFollowTheSpanAndTheScrape: the step is the span over
 // 240 points, at least the scrape interval the samples show; a rate's range is
 // the larger of the step and four scrapes; and a gauge at a step longer than
-// the scrape is the highest sample in the step (lead decisions, #1510). With no
-// from and to the span is the hour before the node's now.
+// the scrape is the highest sample in the step (#1510). With no from and to the
+// span is the hour before the node's now.
 func TestTheSeriesStepAndRangeFollowTheSpanAndTheScrape(t *testing.T) {
 	for _, c := range []struct {
 		span, scrape time.Duration
@@ -480,8 +480,8 @@ func TestTheSeriesRouteSendsNothingForAnUnlistedName(t *testing.T) {
 	}
 	for query, sentence := range map[string]string{
 		"": "name a series",
-		// One query per series a request names, so a repeat cannot fan one
-		// request out into any number of them (#1540 review B3).
+		// One query per series a request names, so a repeat cannot fan one request
+		// out into any number of them (#1540).
 		"name=freshness&name=bitrate&name=freshness": `"freshness" is named more than once`,
 		"name=freshness&from=yesterday":              "from is not an RFC 3339 instant: yesterday",
 		"name=freshness&" + span(nodeNow, nodeNow):   "from must be before to",
@@ -545,7 +545,7 @@ func TestTheSeriesRouteReadsPrometheusURLPerRequest(t *testing.T) {
 
 // TestTheSeriesAnswerOutlivesAShortWriteTimeout: the control listener's
 // writeTimeout runs from when the request was read, so one shorter than
-// Prometheus's answer would cut the route's (#1540 review N8).
+// Prometheus's answer would cut the route's (#1540).
 func TestTheSeriesAnswerOutlivesAShortWriteTimeout(t *testing.T) {
 	const write = 200 * time.Millisecond
 	fake := newFakePrometheus(t)
@@ -573,7 +573,7 @@ func TestTheSeriesAnswerOutlivesAShortWriteTimeout(t *testing.T) {
 // answer is a sentence the console prints where the charts would be, and every
 // call is bounded at 5 s whatever the client. An unreachable, slow or young
 // Prometheus is a 200 carrying the sentence, so the control listener counts no
-// 5xx for it and an open console does not raise A21 (user decision D1, #1602).
+// 5xx for it and an open console does not raise A21 (D1, #1602).
 func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 	get := func(t *testing.T, handler http.Handler, ctx context.Context) *httptest.ResponseRecorder {
 		t.Helper()

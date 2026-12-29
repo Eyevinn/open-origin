@@ -389,8 +389,8 @@ func TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField(t *testing.T) {
 		// today ("invalid IP-literal"); checkPull's Is6 test is the floor
 		// under it should that ever loosen.
 		"channels.news.inputs.svt.address.allowHosts[7]",
-		// A bare wildcard stays refused, and a leading dot names a domain
-		// only when one follows it (user, 2026-11-25, #2357).
+		// A bare wildcard stays refused, and a leading dot names a domain only when
+		// one follows it (#2357).
 		"channels.news.inputs.svt.address.allowHosts[10]",
 		"channels.news.inputs.svt.address.allowHosts[11]",
 		"channels.news.inputs.svt.address.allowHosts[12]",
@@ -400,9 +400,9 @@ func TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField(t *testing.T) {
 			t.Errorf("%s was not refused: got %v", path, got)
 		}
 	}
-	// A host name, an IPv6 literal in brackets (#1247, lead, auto-accepted):
-	// the bracketed form is matched against the URL's host without them, and a
-	// domain with one leading dot, its subdomains (user, 2026-11-25, #2357).
+	// A host name, an IPv6 literal in brackets (#1247, lead, auto-accepted): the
+	// bracketed form is matched against the URL's host without them, and a
+	// domain with one leading dot, its subdomains (#2357).
 	for _, admitted := range []string{"allowHosts[8]", "allowHosts[9]", "allowHosts[13]"} {
 		if msg, ok := got["channels.news.inputs.svt.address."+admitted]; ok {
 			t.Errorf("%s was refused: %s", admitted, msg)
@@ -424,9 +424,9 @@ func TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField(t *testing.T) {
 // does not carry it either.
 //
 // A URL that is malformed besides is refused by the scheme, host or parse rule
-// instead, and that refusal must not repeat them either (review round 2, B2).
-// Neither repeats a query or a fragment, where an origin's token would ride
-// (the user's D-2538-1 on #2538).
+// instead, and that refusal must not repeat them either. Neither repeats a
+// query or a fragment, where an origin's token would ride (the user's #2538 on
+// #2538).
 func TestAPulledURLWithCredentialsIsRefusedWithoutRepeatingThem(t *testing.T) {
 	for _, raw := range []string{
 		"https://operator:s3cret@origin.example/live/master.m3u8",

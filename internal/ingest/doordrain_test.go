@@ -132,7 +132,7 @@ func TestADrainingCMAFIngestDoorRefusesANewSource(t *testing.T) {
 }
 
 // A CMAF POST in flight when the drain begins keeps delivering: it is ended by
-// its channel stopping, not by the drain (user, 2026-11-12).
+// its channel stopping, not by the drain.
 func TestADrainingCMAFIngestDoorKeepsThePostInFlight(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")

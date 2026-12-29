@@ -352,7 +352,7 @@ type faultEdge struct {
 // faultEdges is every scheduled fault's start and end at or after began, the
 // origin's own start, in order. An edge before it is left out: no answer of
 // this origin showed it, so a span the origin started inside logs an end with
-// no start, and one already over logs nothing (#2580 review r1, B1).
+// no start, and one already over logs nothing (#2580).
 func (o *origin) faultEdges(began time.Time) []faultEdge {
 	var edges []faultEdge
 	for _, kind := range []struct {

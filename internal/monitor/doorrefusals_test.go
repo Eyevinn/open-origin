@@ -8,11 +8,10 @@ import (
 )
 
 // open_origin_ingest_refusals_total is the one refusal counter the three
-// contribution doors share (ING-12, m3-contribution AD-9), and these are the
-// three facts about it that a later transport must not quietly change: it is
-// absent until something is refused, it is node-level rather than per-channel,
-// and its two labels are the closed vocabularies and not anything the peer
-// chose (MON-12).
+// contribution doors share (ING-12), and these are the three facts about it
+// that a later transport must not quietly change: it is absent until something
+// is refused, it is node-level rather than per-channel, and its two labels are
+// the closed vocabularies and not anything the peer chose (MON-12).
 //
 // These tests go straight to Health's method rather than through Channel(id),
 // for janitor_test.go's reason: *Health satisfies ingest.DoorReporter directly,

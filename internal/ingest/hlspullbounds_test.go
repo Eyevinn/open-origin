@@ -18,7 +18,7 @@ import (
 // TestAResumedPDTCatchUpPastTheWindowIsNotRefusedAsNotWallclock is #2731's
 // review B1. A resumed hls-program-date-time channel (d = 3.2 s, window 60 s,
 // so a backstop of 19) whose origin lists 40 segments one segment behind the
-// wall clock starts its catch-up the window behind the listed edge (D-2520-6),
+// wall clock starts its catch-up the window behind the listed edge (#2520),
 // which puts that first segment more than 19 positions behind the wall. The
 // wall-clock bound is measured on the clock the channel judges positions on,
 // held by the catch-up, so every segment the catch-up fetches is offered. On

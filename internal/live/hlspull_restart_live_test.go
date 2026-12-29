@@ -110,10 +110,10 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 			sealedOnDrain, log)
 	}
 	// Down for downtime·d before the start, so the origin moves past what the
-	// volume holds: a restart within one d rejoins inside the newest position
-	// it holds, and a run with no catch-up then lists no gap either (the
-	// lead's probe on #2526). The origin lists 10 segments, and the catch-up
-	// reaches back to its oldest + 2·d (D-2520-5), so 4·d stays inside it.
+	// volume holds: a restart within one d rejoins inside the newest position it
+	// holds, and a run with no catch-up then lists no gap either (the lead's
+	// probe on #2526). The origin lists 10 segments, and the catch-up reaches
+	// back to its oldest + 2·d (#2520), so 4·d stays inside it.
 	const downtime = 4
 	time.Sleep(downtime * claim.Duration)
 	// The wall clock's position as the node comes back: the downtime lies

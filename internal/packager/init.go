@@ -170,7 +170,7 @@ func InitSegment(spec TrackSpec) ([]byte, error) {
 // move together, and why nothing here writes avc3 with the sets still inside —
 // that combination is legal and means "look in both places", which is the one
 // thing this build has no policy for. The samples' half of the inband promise is
-// fragment.go's prepend, on every sync sample (m3-contribution AD-8, ADR-0004).
+// fragment.go's prepend, on every sync sample (ADR-0004).
 //
 // mp4ff enforces one diagonal of that pairing and not the other, measured at
 // the v0.56.0 floor by running it: SetHEVCDescriptor refuses "hvc1" with
@@ -384,10 +384,9 @@ const (
 // Configuration's records are frozen for its life — a change that altered an
 // init-defining field opened a new Configuration, and one that altered nothing
 // init-defining was absorbed and left these records alone — so what the samples
-// carry is always what the Configuration was described from (m3-contribution
-// AD-8). A prefix rebuilt per sample would be the same bytes computed a
-// thousand times a minute and, worse, a place for a later change to make the
-// wire disagree with the init.
+// carry is always what the Configuration was described from. A prefix rebuilt
+// per sample would be the same bytes computed a thousand times a minute and,
+// worse, a place for a later change to make the wire disagree with the init.
 //
 // The framing is a byte concatenation and never a re-parse. internal/demux/es
 // length-prefixes every NAL with the four-byte length an avcC or hvcC with

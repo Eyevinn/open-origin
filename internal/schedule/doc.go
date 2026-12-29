@@ -1,12 +1,10 @@
-// Package schedule owns a channel's planned schedule: reading it from the
-// source the channel's ChannelConfig names, and answering which Programme is on
-// now and which is next, and which entries it plans (Entries). A source is an XMLTV file, re-read when
-// its modification time changes (polled every PollInterval) and kept at its last
-// good read when a read fails or does not parse, which logs one WARN line per
-// file stamp (decision, user, 2026-10-26); a channel that names none has a
-// generated hourly schedule, one Programme per UTC hour titled "<channel> HH:00",
-// holding the current hour and the next. It also owns the ProgrammeID
-// derivation, "<channel>/<From as RFC 3339 UTC>".
+// Package schedule owns a channel's planned schedule: reading it from the source the channel's
+// ChannelConfig names, and answering which Programme is on now and which is next, and which entries
+// it plans (Entries). A source is an XMLTV file, re-read when its modification time changes (polled
+// every PollInterval) and kept at its last good read when a read fails or does not parse, which
+// logs one WARN line per file stamp; a channel that names none has a generated hourly schedule, one
+// Programme per UTC hour titled "<channel> HH:00", holding the current hour and the next. It also
+// owns the ProgrammeID derivation, "<channel>/<From as RFC 3339 UTC>".
 //
 // It does not own the clock or the timeline. Every question takes the instant it
 // is asked at and answers from the last good read, touching no file; the file is

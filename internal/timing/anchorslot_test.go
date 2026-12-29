@@ -17,10 +17,10 @@ import (
 // at MaxHeld and keeps the stamp.
 
 // TestAJitteredAnchoringIDRMapsTheChannelOnItsLatticeSlot: the map is frame 0's
-// grid slot (user, 2026-11-10 on #1793). An anchoring IDR jittered alone by a
-// quarter frame either way, every other frame on the lattice, opens no Interval,
-// keeps its first position, and puts the published anchor on its slot rather
-// than on its own stamp.
+// grid slot (#1793). An anchoring IDR jittered alone by a quarter frame either
+// way, every other frame on the lattice, opens no Interval, keeps its first
+// position, and puts the published anchor on its slot rather than on its own
+// stamp.
 func TestAJitteredAnchoringIDRMapsTheChannelOnItsLatticeSlot(t *testing.T) {
 	ran := 0
 	for _, f := range timingshapes.Named() {

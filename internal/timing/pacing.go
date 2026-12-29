@@ -25,9 +25,9 @@ func (s *stage) pacing(unit api.MediaUnit) bool {
 // reached, and a restart's anchor — snapped from the resumed IDR's arrival
 // (ADR-0002) — then lands behind them, so the resuming Interval collides with
 // cells the closed one owns. The unit's position is not wrong (the PTS that
-// produced it is never rewritten, the build's choice, epic #1254 decision 10);
-// it is only early, so it waits on its own track's queue and goes out
-// unchanged, with no SLI.
+// produced it is never rewritten, the build's choice, #1254); it is only
+// early, so it waits on its own track's queue and goes out unchanged, with no
+// SLI.
 //
 // # What the drain may and may not assume
 //

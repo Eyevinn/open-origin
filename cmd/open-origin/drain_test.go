@@ -275,7 +275,7 @@ func (s *unwrittenSealer) Unwritten() []store.Unwritten {
 }
 
 // TestADrainMarksWhatItsLastCommitLeavesUnwritten is #2576 at the drain
-// (D-2576-1): a refused position the ring still holds when the process ends is
+// (#2576): a refused position the ring still holds when the process ends is
 // never let go, so it would reach no mark, and the next process would list it
 // and answer it 404. Once the drain's seal has run, its last commit, every
 // position the tier holds unwritten, a refusal at that commit included, is
@@ -366,10 +366,9 @@ func drainOnly(t *testing.T, deadline time.Duration) *config.Config {
 }
 
 // TestADeclaredContributionDoorBindsAndSaysNobodyIsServingIt is the whole of
-// what this epic ships for the doors (m3-contribution AD-4), read from the
-// composition root: a document that declares listeners.rtmp gets the port held,
-// nothing answering on it, one log line saying why, and the port back when the
-// node drains.
+// what this epic ships for the doors, read from the composition root: a
+// document that declares listeners.rtmp gets the port held, nothing answering
+// on it, one log line saying why, and the port back when the node drains.
 //
 // The log line is the observable that matters most, because from outside the
 // process a bound port nothing serves and a node that is broken look the same.

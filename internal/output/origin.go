@@ -881,9 +881,9 @@ func (o *Origin) projectedInput(
 		resolved = map[api.ConfigID]map[api.TrackID]int64{lock.ConfigID: ruled}
 		from = closedFrom(lock.Grid, packaged, ruled, now).Add(-o.listedFor(channel, protocol, track, window))
 		if protocol == api.ProtocolDASH {
-			// $Number$ addresses positions off the client's wall clock,
-			// which no document can bound by what is closed; a SegmentTimeline
-			// lists only that (#1343, the user's 2026-10-25).
+			// $Number$ addresses positions off the client's wall clock, which no
+			// document can bound by what is closed; a SegmentTimeline lists only that
+			// (#1343).
 			protocol = protocolDASHTimeline
 		}
 	}
@@ -1191,7 +1191,7 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A programme's paths serve no sheet starting at or past its stated end
-	// (decision, user, 2026-11-03, #1577), as stream serves no position there.
+	// (#1577), as stream serves no position there.
 	if end, _, _, programme := o.programmeEnd(r, ref, events); programme && sheet*span >= end {
 		writeText(w, http.StatusNotFound, "no such sheet in this programme\n")
 		return
@@ -1207,10 +1207,10 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 }
 
 // endRefusedFrom is the earliest instant a programme path refuses a position at
-// or past its end, To + 2·d + MUP (decision, user, 2026-11-11, #1899), and the
-// zero time where a refusal is answered at once: a view time the request pins
-// (#338), or an instant before To, when the programme has not ended and nothing
-// is about to change. Past the bound holdEndRefusal waits for nothing.
+// or past its end, To + 2·d + MUP (#1899), and the zero time where a refusal is
+// answered at once: a view time the request pins (#338), or an instant before
+// To, when the programme has not ended and nothing is about to change. Past the
+// bound holdEndRefusal waits for nothing.
 //
 // manifest.mpd stays dynamic until To + 2·d (internal/dash's static, #1587
 // option B), and a client following it refetches within its
@@ -1235,9 +1235,9 @@ func endRefusedFrom(r *http.Request, grid api.GridConfig, to, now time.Time) tim
 // holdEndRefusal holds a refusal past a programme's end until until
 // (endRefusedFrom), on the node's clock, until the client goes away, or until
 // its listener's drain begins (drainingOf), which answers it at once rather
-// than spend the drain's deadline on it (decision, user, 2026-11-12, #1932). A
-// held refusal costs the goroutine net/http already runs for the connection, at
-// most 3·d of it, and shows in the delivery histogram as a slow 404.
+// than spend the drain's deadline on it (#1932). A held refusal costs the
+// goroutine net/http already runs for the connection, at most 3·d of it, and
+// shows in the delivery histogram as a slow 404.
 func (o *Origin) holdEndRefusal(ctx context.Context, until time.Time) {
 	if until.IsZero() {
 		return

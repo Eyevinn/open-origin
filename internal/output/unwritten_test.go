@@ -74,7 +74,7 @@ func TestASpanTheTimelineRefusesIsLogged(t *testing.T) {
 // it lets them go, this process's floor stops listing them, but the next one,
 // a restart or a takeover's taker reading this log, has no floor over the
 // hole: it would list them and answer each 404. The writer logs each as a
-// closed missing span as the ring lets it go (D-2523-2), so that process lists
+// closed missing span as the ring lets it go (#2523), so that process lists
 // them under EXT-X-GAP, and every other position as media.
 func TestARefusedPositionTheRingLetGoIsAGapToTheNextProcess(t *testing.T) {
 	const written = 40
@@ -160,12 +160,12 @@ func TestARefusedPositionTheRingLetGoIsAGapToTheNextProcess(t *testing.T) {
 }
 
 // TestARefusedPositionTheRingStillHeldAtTheEndIsAGapToTheNextProcess is #2576's
-// first case at a drain (D-2576-1): the process ends with the ring's hot tail
-// in RAM, so a refused position there is never let go, and the next process
-// would list it with no gap mark and answer it 404. The writer closes, the
-// last commit runs, and what the tier still holds unwritten is logged then as
-// closed spans the volume did not keep: the next process lists every refused
-// position under EXT-X-GAP, and every other one as media.
+// first case at a drain (#2576): the process ends with the ring's hot tail in
+// RAM, so a refused position there is never let go, and the next process would
+// list it with no gap mark and answer it 404. The writer closes, the last
+// commit runs, and what the tier still holds unwritten is logged then as closed
+// spans the volume did not keep: the next process lists every refused position
+// under EXT-X-GAP, and every other one as media.
 func TestARefusedPositionTheRingStillHeldAtTheEndIsAGapToTheNextProcess(t *testing.T) {
 	const written = 40
 	_, spill, writer, events, reporter := spilledRun(t, written)

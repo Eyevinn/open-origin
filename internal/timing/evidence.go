@@ -61,12 +61,12 @@ func (s *stage) heldImplausible(unit api.MediaUnit) bool {
 // from the last unit placed is outside DriftTolerance is off the timeline the
 // units either side of it agree on: that is a corrupt timestamp, and dropping
 // it is the only answer left, since repairing it from its neighbours would be
-// re-stamping it, which this build never does (the build's choice, epic #1254
-// decision 10). It is dropped where it stands in decode order, so parameter
-// sets it carried go to the next unit emitted after it (drop, carry) and never
-// to one before it. A continuing unit that itself steps from the last unit
-// placed by more than the tolerance (the end of a long concealed run) vouches
-// for nothing, and the run is released whole.
+// re-stamping it, which this build never does (the build's choice, #1254). It
+// is dropped where it stands in decode order, so parameter sets it carried go
+// to the next unit emitted after it (drop, carry) and never to one before it. A
+// continuing unit that itself steps from the last unit placed by more than the
+// tolerance (the end of a long concealed run) vouches for nothing, and the run
+// is released whole.
 //
 // A unit held for any other reason has its own step inside the tolerance and
 // is released as before: a late arrival with its timeline intact (a receiver
@@ -401,29 +401,29 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	if !judgeable || s.takenOver(unit) {
 		return false
 	}
-	// A catch-up's units arrive a downtime late on the map the log left (#2520,
-	// D-2520-10), so neither a track's first unit nor a step is judged on its
-	// arrival: only a timeline that broke, by a step past the tolerance, a
-	// replay or the encoder's own signal, is a break.
+	// A catch-up's units arrive a downtime late on the map the log left (#2520),
+	// so neither a track's first unit nor a step is judged on its arrival: only
+	// a timeline that broke, by a step past the tolerance, a replay or the
+	// encoder's own signal, is a break.
 	if s.catchingUp(unit) {
 		return comparable && (replayed || signalled || step > s.stepTolerance())
 	}
-	// A ladder leg other than the reference with nothing placed goes on the
-	// map in force behind the margin below, and band judges it there by its
-	// keyframes as any leg (#1459, user 2026-11-10; #1262). Held, its run was
-	// one only the reference may act on (canBreakAnchor), so it was refused,
-	// and with nothing placed every later run was judged on the same margin
-	// and refused again: a leg whose units arrived more than d + DriftTolerance
-	// behind its map never started. The map does not move (O1).
+	// A ladder leg other than the reference with nothing placed goes on the map
+	// in force behind the margin below, and band judges it there by its
+	// keyframes as any leg (#1459; #1262). Held, its run was one only the
+	// reference may act on (canBreakAnchor), so it was refused, and with nothing
+	// placed every later run was judged on the same margin and refused again: a
+	// leg whose units arrived more than d + DriftTolerance behind its map never
+	// started. The map does not move (O1).
 	//
 	// Only while the unit sits less than the packager's grace behind its map
-	// (DeadlineGraceSegments·d, user 2026-11-10): later than that its position
-	// closes past the deadline and the packager drops what it placed with no
-	// line naming the leg, and further off it is no ladder's latency. Ahead,
-	// the same grace (user 2026-11-10 on #1459 and #1794): what such a leg has
-	// waiting in the pacer at the reference's re-anchor is re-placed on the new
-	// anchor (replaceCarried). Outside these the margin judges it as before,
-	// and the leg is refused on A26 with the WARN.
+	// (DeadlineGraceSegments·d): later than that its position closes past the
+	// deadline and the packager drops what it placed with no line naming the
+	// leg, and further off it is no ladder's latency. Ahead, the same grace
+	// (#1459 and #1794): what such a leg has waiting in the pacer at the
+	// reference's re-anchor is re-placed on the new anchor (replaceCarried).
+	// Outside these the margin judges it as before, and the leg is refused on
+	// A26 with the WARN.
 	//
 	// Except a leg still on the timeline the reference left (offItsReference):
 	// a sibling the reference left behind (#1262, #2042), which the band cannot
@@ -480,19 +480,19 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // offItsReference reports whether a ladder leg with nothing placed on the new
 // map is still on the timeline the reference left: the reference's timeline
 // began again behind the last unit it placed (#269's reading, holdingReplay's,
-// applied to the reference to judge its siblings: user decision on #2113), and
-// the abandoned anchor places the unit nearer the reference's last placed unit
-// than the anchor in force does. Its timeline did not follow the reference's,
-// so the map, which only the reference moves (#1262), left it.
+// applied to the reference to judge its siblings: #2113), and the abandoned
+// anchor places the unit nearer the reference's last placed unit than the
+// anchor in force does. Its timeline did not follow the reference's, so the
+// map, which only the reference moves (#1262), left it.
 //
-// A reference that stepped forward is judged here only when it stepped ahead
-// of its own clock (aheadOfItsClock: user decision on #2124). Its timestamps
-// stepped while its siblings' did not, and a step of whole positions keeps their
-// keyframes aligned, so the band placed them one position or more behind it,
-// uncounted. An outage whose timestamps step with the clock and whose return is
-// late moves the map by the lateness too, but the siblings sharing that clock
-// arrive ahead of the new map, not behind it, and the comparison below would
-// refuse them (#2121 review): they stay placed.
+// A reference that stepped forward is judged here only when it stepped ahead of
+// its own clock (aheadOfItsClock: #2124). Its timestamps stepped while its
+// siblings' did not, and a step of whole positions keeps their keyframes
+// aligned, so the band placed them one position or more behind it, uncounted. An
+// outage whose timestamps step with the clock and whose return is late moves the
+// map by the lateness too, but the siblings sharing that clock arrive ahead of
+// the new map, not behind it, and the comparison below would refuse them
+// (#2121): they stay placed.
 //
 // Read off the timestamps and the two maps, never the unit's arrival. The
 // #1459 exemption measures from arrival, where the snap's residue on the new
@@ -501,7 +501,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // 2·d, and the band, judging keyframes, saw them open the positions two
 // segments on and placed them there, uncounted (#2113). And a ladder that
 // restarts together, whose legs' arrivals then move apart, is the reference's
-// timeline on every leg whatever the arrival says (#2121 review). So the two
+// timeline on every leg whatever the arrival says (#2121). So the two
 // maps are the two hypotheses, and the unit is judged by which one puts it
 // with its reference. That reading is the order the units reached the stage
 // in, so it holds while the legs arrive less than half the map's move apart.
@@ -525,14 +525,14 @@ func (s *stage) offItsReference(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	return magnitude(abandoned) < magnitude(inForce)
 }
 
-// aheadOfItsClock reports whether the reference's timeline stepped forward of
-// its own arrival at the break, judged from a sibling: how far behind its
-// arrival the new map puts the unit, against the reference's own offset on that
-// map, less the lead the closed Interval measured of the leg over the reference
+// aheadOfItsClock reports whether the reference's timeline stepped forward of its
+// own arrival at the break, judged from a sibling: how far behind its arrival the
+// new map puts the unit, against the reference's own offset on that map, less the
+// lead the closed Interval measured of the leg over the reference
 // (abandonedLead). The differences cancel both snaps' residues and the mux's
 // steady skew, leaving the move the reference made against its own clock: one
 // whose timestamps stepped ahead moves its siblings behind (#2124), one that came
-// back late after an outage moves them ahead (R9/R10, #2121 review).
+// back late after an outage moves them ahead (R9/R10, #2121).
 func (s *stage) aheadOfItsClock(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	lead, measured := s.abandonedLead[unit.TrackID]
 	own, reading := s.intervalDrift[s.reference]
@@ -666,9 +666,9 @@ func (s *stage) holdingSplice(track api.TrackID) bool {
 //
 // Decided once the run holds an IDR and not at its verdict: breakAnchor cannot
 // act on a run without one, and a sibling's flag that lands later than Debounce
-// frames but before that IDR can still break the anchor for every leg (lead,
-// 2026-10-15). Concealed, the splice costs every later position at the output
-// until something re-anchors (#1073), so it is the last answer, not the first.
+// frames but before that IDR can still break the anchor for every leg.
+// Concealed, the splice costs every later position at the output until
+// something re-anchors (#1073), so it is the last answer, not the first.
 func (s *stage) spliceConcealed(track api.TrackID) bool {
 	run, holding := s.suspect[track]
 	if !s.holdingSplice(track) || !holding ||

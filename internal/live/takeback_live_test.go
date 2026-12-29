@@ -130,13 +130,12 @@ func awaitLine(p *Process, line string, timeout time.Duration) bool {
 // TestATakeoverOfAChannelItForwardsNothingOfEndsWithALine is #2313's lane: a
 // takeover of a node forwarding the taker nothing of a channel's tracks ends,
 // sealed or refused, with a line, where the same-cut gate used to wait on a cut
-// that never came, with none (the user, 2026-11-24). In the first arm the udp
-// active has failed over to an srt standby carrying the same tracks: the gate
-// judges only the leg carrying the channel, which is not forwarded, so the
-// node seals and hands over. In the second the one udp input is silent and the
-// channel is on filler: the taker cuts nothing of a silent input, so the gate
-// never agrees and the drain timeout refuses the takeover; the running node
-// serves on.
+// that never came, with none. In the first arm the udp active has failed over
+// to an srt standby carrying the same tracks: the gate judges only the leg
+// carrying the channel, which is not forwarded, so the node seals and hands
+// over. In the second the one udp input is silent and the channel is on filler:
+// the taker cuts nothing of a silent input, so the gate never agrees and the
+// drain timeout refuses the takeover; the running node serves on.
 func TestATakeoverOfAChannelItForwardsNothingOfEndsWithALine(t *testing.T) {
 	t.Parallel()
 	t.Run("udp-active-failed-over-to-srt", func(t *testing.T) {

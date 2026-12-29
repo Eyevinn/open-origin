@@ -93,14 +93,14 @@ func (o *posterOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// pullPoster joins an arrival-time session of one video and two audio tracks
-// to a posterOrigin phase past its base, steps the followers on the scripted
-// clock in 1 ms steps for span, and returns the units in the order offered.
-// The audio's first load is sent 5 ms before the video's (a 573 KB segment
-// against a 33 KB one), or, videoFirst, 1 ms after it while the video's first
-// segment is still being fetched (review r2 of #2531, B3): dialHLSPull starts the
-// followers in the input's track order, and a channel declares its video first.
-// resumed, when set, is the channel's catch-up (#2520).
+// pullPoster joins an arrival-time session of one video and two audio tracks to a
+// posterOrigin phase past its base, steps the followers on the scripted clock in
+// 1 ms steps for span, and returns the units in the order offered. The audio's
+// first load is sent 5 ms before the video's (a 573 KB segment against a 33 KB
+// one), or, videoFirst, 1 ms after it while the video's first segment is still
+// being fetched (#2531): dialHLSPull starts the followers in the input's track
+// order, and a channel declares its video first. resumed, when set, is the
+// channel's catch-up (#2520).
 func pullPoster(t *testing.T, phase, span time.Duration, resumed *inputclock.Arrivals, videoFirst bool) []api.MediaUnit {
 	t.Helper()
 	// On the poster's 8 s grid, its scripted instants ahead of the wall clock
@@ -224,15 +224,15 @@ func positionAt(placed []timing.GridUnit, at int64) int64 {
 	return -1
 }
 
-// TestArrivalTimeAudioWaitsForItsSessionsFirstVideo is #2528's B (user,
-// 2026-12-03): on the arrival-time anchor an audio follower joins its playlist
-// only once its session has offered a video unit, as #2354 has it wait on the
-// PDT anchor. The join is the one the debug record's lane faulted at: 40.104 s
-// past the poster's base, the video's first segment answered 5 ms after the
-// audio's. Joined at once, each audio track fetched its newest and, 3 ms later,
-// the next one listed, 752 units of two tracks before any video, and the
-// anchoring stage, holding at most DefaultMaxHeld units a channel, stopped the
-// channel for good.
+// TestArrivalTimeAudioWaitsForItsSessionsFirstVideo is #2528's B: on the
+// arrival-time anchor an audio follower joins its playlist only once its
+// session has offered a video unit, as #2354 has it wait on the PDT anchor. The
+// join is the one the debug record's lane faulted at: 40.104 s past the
+// poster's base, the video's first segment answered 5 ms after the audio's.
+// Joined at once, each audio track fetched its newest and, 3 ms later, the next
+// one listed, 752 units of two tracks before any video, and the anchoring
+// stage, holding at most DefaultMaxHeld units a channel, stopped the channel
+// for good.
 func TestArrivalTimeAudioWaitsForItsSessionsFirstVideo(t *testing.T) {
 	units := pullPoster(t, 40104*time.Millisecond, 3*time.Second, nil, false)
 	audio := 0
@@ -251,7 +251,7 @@ func TestArrivalTimeAudioWaitsForItsSessionsFirstVideo(t *testing.T) {
 	}
 }
 
-// TestArrivalTimeAudioStartsAtItsVideosPosition is D-2528-4 (user, 2026-12-03:
+// TestArrivalTimeAudioStartsAtItsVideosPosition is #2528 (user, 2026-12-03:
 // "both start together as the base"): the audio that waited for its video is
 // woken by the video's first unit and joins its newest then, so on every join
 // phase and in either load order a media instant is placed at one grid position
@@ -283,10 +283,10 @@ func TestArrivalTimeAudioStartsAtItsVideosPosition(t *testing.T) {
 	}
 }
 
-// TestAResumedArrivalTimeChannelsAudioKeepsItsCatchUpStart is D-2528-4's
-// bound: on a resumed channel the audio's first join, woken by its video, is the
-// catch-up's (#2520, D-2520-5, D-2520-8), not its newest, so it fetches what the
-// volume lacks as its video does.
+// TestAResumedArrivalTimeChannelsAudioKeepsItsCatchUpStart is #2528's bound: on
+// a resumed channel the audio's first join, woken by its video, is the
+// catch-up's (#2520), not its newest, so it fetches what the volume lacks as its
+// video does.
 func TestAResumedArrivalTimeChannelsAudioKeepsItsCatchUpStart(t *testing.T) {
 	const phase = 42500 * time.Millisecond
 	base := time.Unix(time.Now().Unix()/8*8+16-40, 0)
@@ -310,7 +310,7 @@ func TestAResumedArrivalTimeChannelsAudioKeepsItsCatchUpStart(t *testing.T) {
 }
 
 // TestAWaitingAudioWakesWhenItsSessionOffersAVideoUnit is the follower's sleep
-// of D-2528-4: an arrival-time audio track waiting for its video sleeps its T/2
+// of #2528: an arrival-time audio track waiting for its video sleeps its T/2
 // unless the session offers a video unit first, which ends the sleep at once,
 // with no time passing.
 func TestAWaitingAudioWakesWhenItsSessionOffersAVideoUnit(t *testing.T) {

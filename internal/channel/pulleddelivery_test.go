@@ -183,11 +183,11 @@ channels: news: {
 }
 
 // TestAFillAfterMissingSegmentsEndsAtSeveralSegmentsPerDelivery is #1248's
-// missing-segment finding at k = 3 (review r2 of #1290, N5; #1299): a filled
-// track is always starved, so its recovering run was broken by the 4 s loss
-// timeout, every healthy 6 s gap broke it and the fill never ended. The run now
-// breaks at Silence (13 s), the threshold the fill was entered at. Two deliveries
-// are dropped, because one (a 12 s gap) is inside that threshold and fills nothing.
+// missing-segment finding at k = 3 (#1290; #1299): a filled track is always
+// starved, so its recovering run was broken by the 4 s loss timeout, every healthy
+// 6 s gap broke it and the fill never ended. The run now breaks at Silence (13 s),
+// the threshold the fill was entered at. Two deliveries are dropped, because one (a
+// 12 s gap) is inside that threshold and fills nothing.
 func TestAFillAfterMissingSegmentsEndsAtSeveralSegmentsPerDelivery(t *testing.T) {
 	t.Parallel()
 	const k, deliveries = 3, 9

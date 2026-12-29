@@ -535,10 +535,10 @@ func leftOpen(t *testing.T, segdir string, retention func(api.ChannelID) store.R
 	}
 }
 
-// TestAHandOverThatOverranItsDrainSaysSoAsTheDrainDoes is #2665 (1) (the user,
-// 2026-12-10): a taken-over node whose channel does not stop within the drain
-// timeout names the drain's error and its phase in its hand-over line, as drain's
-// overrun line does, and exits as that overrun does, with no error.
+// TestAHandOverThatOverranItsDrainSaysSoAsTheDrainDoes is #2665 (1): a taken-over
+// node whose channel does not stop within the drain timeout names the drain's
+// error and its phase in its hand-over line, as drain's overrun line does, and
+// exits as that overrun does, with no error.
 func TestAHandOverThatOverranItsDrainSaysSoAsTheDrainDoes(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	cfg.Node.Role, cfg.Node.MaxChannels, cfg.Node.MaxUnits = "all-in-one", 1, 1000

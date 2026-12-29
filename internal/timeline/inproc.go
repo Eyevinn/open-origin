@@ -118,10 +118,10 @@ type InProcess struct {
 	// straight to it. It keeps each held row's index in records, not a copy, so
 	// Release names the very row it withdraws.
 	held held.Kept[int]
-	// heldFrom is the index in records of the first row the hold kept: every
-	// row appended while it is On is held, in order. through is the indices
-	// of held rows WriteUnkept has already written to the file, which Release
-	// does not write again (D-2576-3).
+	// heldFrom is the index in records of the first row the hold kept: every row
+	// appended while it is On is held, in order. through is the indices of held
+	// rows WriteUnkept has already written to the file, which Release does not
+	// write again (#2576).
 	heldFrom int
 	through  map[int]bool
 

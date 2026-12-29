@@ -40,15 +40,15 @@ func getCatchUp(t *testing.T, handler http.Handler, target string) catchUpRespon
 // and Sportnytt's 32 s. Sportnytt holds the re-anchor at -30 s and a concealed
 // position at -25 s.
 //
-// Missing counts the positions inside each programme (decision, lead,
-// 2026-11-03, #1596 review), on configuration 1's grid of 1 s positions from
-// -200 s: Rapport holds [110, 160) and Sportnytt [160, 200), position 200
-// being now. a-en's seeded hole [100, 106), two identical rows at -8 s, lies
-// before both and counts in neither. v1080's stall [155, 165), an opening row
-// at -45 s and a closing row at -35 s, straddles them: 5 and 5. v720's stall
-// [170, 174), written as the packager writes one, is Sportnytt's 4. v540's
-// stall from 190 is still open, one row at -8 s, so it runs to the backstop's
-// frontier, 198: Sportnytt's 8, for 17. Asked 10 s later it has reached 208.
+// Missing counts the positions inside each programme (decision, #1596), on
+// configuration 1's grid of 1 s positions from -200 s: Rapport holds [110,
+// 160) and Sportnytt [160, 200), position 200 being now. a-en's seeded hole
+// [100, 106), two identical rows at -8 s, lies before both and counts in
+// neither. v1080's stall [155, 165), an opening row at -45 s and a closing
+// row at -35 s, straddles them: 5 and 5. v720's stall [170, 174), written as
+// the packager writes one, is Sportnytt's 4. v540's stall from 190 is still
+// open, one row at -8 s, so it runs to the backstop's frontier, 198:
+// Sportnytt's 8, for 17. Asked 10 s later it has reached 208.
 func TestTheCatchUpRouteCountsEachProgrammesSpan(t *testing.T) {
 	handler, deps, events := eventsFixture(t, "")
 	now := deps.Clock.Now()

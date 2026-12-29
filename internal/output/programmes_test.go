@@ -140,8 +140,7 @@ func TestTheProgrammeListNamesRecordedAiringAndNext(t *testing.T) {
 
 // TestTheProgrammeListKeepsTheLastRowPerProgrammeID: a programme with two rows
 // is listed once, from the row appended last, which its documents render over
-// too, and a last row the floor excludes drops the programme (decision, user,
-// 2026-11-02, #1563).
+// too, and a last row the floor excludes drops the programme (#1563).
 func TestTheProgrammeListKeepsTheLastRowPerProgrammeID(t *testing.T) {
 	revised := recorded
 	revised.To, revised.Title = originEpoch.Add(6*time.Second), "Recorded again"

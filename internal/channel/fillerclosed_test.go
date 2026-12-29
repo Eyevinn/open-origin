@@ -114,11 +114,11 @@ func TestAFillLostAgainAfterItEndsReadsAsFillFromTheLog(t *testing.T) {
 // slate. Whole: every track returns, so the span's close is owed. Per track:
 // the video returns while audio stays lost, so each video leg's leaving row is
 // owed (#664). Ingest ahead: the loss is told at 21.8 s, still inside the cell,
-// but the ingest has already written the next position (its stamps run ahead
-// of the clock), so the row is not yet due and resuming would still cover it.
+// but the ingest has already written the next position (its stamps run ahead of
+// the clock), so the row is not yet due and resuming would still cover it.
 // Stalled loop: the loop stalls from 22.2 s, so the 22.5 s tick is stale and a
-// loss told at 24.3 s is taken first (review r2 B2). That evaluation's fill
-// writes above the owed boundary before anything asks whether the row is due.
+// loss told at 24.3 s is taken first. That evaluation's fill writes above the
+// owed boundary before anything asks whether the row is due.
 func TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions(t *testing.T) {
 	t.Parallel()
 	const outage = 20 * time.Second

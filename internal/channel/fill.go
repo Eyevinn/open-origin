@@ -384,11 +384,11 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 		return nil
 	}
 
-	// The rows the clock has reached are written before this pass can fill
-	// above them (review r2 B2): the pass moves generated, and with it the
-	// boundary leaveFillerSpan's check reads. An evaluation a cell or more
-	// past the owed row, a loss taken before a stale tick, otherwise resumed
-	// the track over the ingest's position at that boundary.
+	// The rows the clock has reached are written before this pass can fill above
+	// them: the pass moves generated, and with it the boundary leaveFillerSpan's
+	// check reads. An evaluation a cell or more past the owed row, a loss taken
+	// before a stale tick, otherwise resumed the track over the ingest's
+	// position at that boundary.
 	if err := s.leaveFillerSpan(nil, now); err != nil {
 		return err
 	}

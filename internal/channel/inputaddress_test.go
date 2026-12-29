@@ -119,8 +119,8 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 		}},
 		"d-cmaf": {Address: config.Address{Transport: "cmaf-ingest", Path: "/live/ch-a"}},
 		// An origin's token rides in the query or the path, so the master is
-		// rendered as its host alone (#1248, the user's D-2538-1 on #2538), its
-		// port kept.
+		// rendered as its host alone (#1248, the user's #2538 on #2538), its port
+		// kept.
 		"e-pull": {Address: config.Address{
 			Transport: "hls-pull", URL: "https://origin.example/live/" + pathToken + "/master.m3u8?token=" + streamKey,
 		}},

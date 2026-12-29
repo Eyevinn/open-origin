@@ -1343,7 +1343,7 @@ func nodeRestartRepublishesTheSameGrid(t *testing.T, arm matrixArm, sender, how 
 		r.expectsWarning("reason=fragment-malformed",
 			"the node's graceful stop closes the encoder's in-flight POST inside a fragment, "+
 				"or the encoder cuts it between Drain and CloseIngest, and the door refuses "+
-				"that fragment-malformed (#1958, #1790; user, 2026-11-12, #1960)")
+				"that fragment-malformed (#1958, #1790; #1960)")
 	}
 	r.declareOutageNoise()
 	r.expectsTruncationDiscards(anyAmount, "the encoder is taken away with the node wherever the stream is, "+

@@ -7,19 +7,19 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A resumed arrival-time channel catches up before it goes live (#2520,
-// D-2520-10): it fetches what its origin listed while the node was down, so
-// that media arrives a downtime late. The map the log left is kept (adopt skips
-// its drift test) and the catch-up's units land on it (the classifier judges
-// them by PTS continuity alone), while a real PTS step is still a break.
+// A resumed arrival-time channel catches up before it goes live (#2520): it
+// fetches what its origin listed while the node was down, so that media arrives
+// a downtime late. The map the log left is kept (adopt skips its drift test)
+// and the catch-up's units land on it (the classifier judges them by PTS
+// continuity alone), while a real PTS step is still a break.
 
 // TestACatchUpKeepsTheMapItsLogLeftThoughItsMediaArrivesADowntimeLate is step 4
 // of #2520's build: d = 2 s, and every unit of the resumed run arrives late,
 // the media of a downtime fetched back to back. A cold restart onto the same
 // feed re-anchors; a catch-up places every unit on the kept map, at the
 // positions the feed's PTS gives it there. Past the plausibility clamp's 60 s
-// as well (D-2520-15): while it catches up, a unit's arrival says nothing of
-// its timestamp, so the clamp does not judge it.
+// as well (#2520): while it catches up, a unit's arrival says nothing of its
+// timestamp, so the clamp does not judge it.
 func TestACatchUpKeepsTheMapItsLogLeftThoughItsMediaArrivesADowntimeLate(t *testing.T) {
 	t.Parallel()
 	first := runStage(t, resumedFeed(0, 0, 0), adoptOptions(Adoptable{}))
@@ -65,7 +65,7 @@ func TestACatchUpKeepsTheMapItsLogLeftThoughItsMediaArrivesADowntimeLate(t *test
 	}
 }
 
-// TestACorruptTimestampMidCatchUpIsStillRefused is what D-2520-15 leaves the
+// TestACorruptTimestampMidCatchUpIsStillRefused is what #2520 leaves the
 // plausibility clamp's work to: during a catch-up whose media arrives 70 s
 // late, past the clamp it no longer applies, a unit with bit 32 flipped is
 // still refused and counted implausible once, the rest placed on the kept map
@@ -113,7 +113,7 @@ func TestACorruptTimestampMidCatchUpIsStillRefused(t *testing.T) {
 	}
 }
 
-// TestARealStepMidCatchUpIsStillABreak is the other half of D-2520-10: the
+// TestARealStepMidCatchUpIsStillABreak is the other half of #2520: the
 // catch-up judges its units by PTS continuity alone, so a timeline that steps
 // 10 s forward 70 s into a catch-up whose media arrives 10·d late still opens
 // an Interval, with cause timeline, and what follows it leaves the kept map;

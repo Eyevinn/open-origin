@@ -68,8 +68,7 @@ type Config struct {
 }
 
 // ListenersConfig is SEC-1 in the type system: two listeners, never one — plus
-// the three contribution doors, each of which is a third, fourth and fifth
-// (m3-contribution AD-4).
+// the three contribution doors, each of which is a third, fourth and fifth.
 //
 // The doors are pointers and nil when the document declared none, which is what
 // makes them additive: a node configured before they existed binds exactly the

@@ -23,7 +23,7 @@ import (
 	"github.com/datarhei/gosrt"
 )
 
-// The three hostile-connect lanes (ING-12, NFR-6, m3-contribution AD-9).
+// The three hostile-connect lanes (ING-12, NFR-6).
 //
 // Ten thousand connects at a contribution door, one lane per door, against a
 // node whose channel is being fed legitimately through that same door

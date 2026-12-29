@@ -86,9 +86,9 @@ func (l TimingLock) HasInterval() bool { return l.IntervalID != 0 }
 
 // DerivedJudgeFrames is ClassificationPolicy.JudgeFrames as the project derives
 // it: one frame after a keyframe whose offset moved, the least that tells a jump
-// from jitter (epic #1254, decision 13). internal/channel opens every
-// Configuration with it, and TimingLockAt adopts it for a Configuration logged
-// before the field existed (decision 25 on #1257).
+// from jitter (#1254). internal/channel opens every Configuration with it, and
+// TimingLockAt adopts it for a Configuration logged before the field existed
+// (decision 25 on #1257).
 const DerivedJudgeFrames = 1
 
 // TimingLockAt projects the lock from a timeline at an instant. It is pure: same

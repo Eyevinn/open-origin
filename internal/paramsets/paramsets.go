@@ -1056,9 +1056,9 @@ func DolbyOf(sets api.ParamSets) (DolbyRecord, error) {
 const maxHRDCpbCount = 31
 
 // refuseUnboundedHRD is the wrap's bound on the one unbounded loop mp4ff
-// v0.56.0 still has on this package's read path (#171, m3-contribution AD-9).
-// Since v0.58.0 mp4ff refuses a count above 31 itself (avc/sps.go:413-417 at
-// v0.59.0), so this walk is now the second refusal rather than the only one.
+// v0.56.0 still has on this package's read path (#171). Since v0.58.0 mp4ff
+// refuses a count above 31 itself (avc/sps.go:413-417 at v0.59.0), so this
+// walk is now the second refusal rather than the only one.
 //
 // The defect: avc.parseHrdParameters loops `for schedSelIdx <= CpbCountMinus1`,
 // appending a struct each turn, and CpbCountMinus1 is an Exp-Golomb value read

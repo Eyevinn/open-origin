@@ -114,9 +114,9 @@ func TestTheTimeoutIsNotReachedEarly(t *testing.T) {
 	}
 }
 
-// TestAShiftedStampIsThatMuchLater is D-2520-16's half in this package: a
-// caller whose arrival stamps were taken on a clock held back, since let go,
-// moves them forward, and the timeout is then measured from where they moved.
+// TestAShiftedStampIsThatMuchLater is #2520's half in this package: a caller
+// whose arrival stamps were taken on a clock held back, since let go, moves
+// them forward, and the timeout is then measured from where they moved.
 func TestAShiftedStampIsThatMuchLater(t *testing.T) {
 	d := open(t, policy())
 	d.Shift(time.Second)

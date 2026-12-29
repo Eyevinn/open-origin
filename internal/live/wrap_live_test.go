@@ -191,18 +191,18 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 
 	// What each jittered arm saw, compared once both are done. Before #1257 a
 	// misread wrap shows under jitter in what it costs rather than in an
-	// Interval, since no IDR after it opens one there: with the unwrap
-	// disabled, 194 to 202 v1080 units refused as implausible over two runs;
-	// misread by one frame, 103 more v1080 units dropped on the packager edge
-	// than the steady arm's; stalled silently past the wrap, 92 fewer (#1385's
-	// review). Since #1257 jitter loses no position on either arm. A wrap
-	// misread by a frame is a one-frame late step, re-anchored within a GOP
-	// (decision 32), mostly at the cost of a position: measured at unit level
-	// over 40 draws, it opens an Interval the steady arm does not in 18 mid-GOP
-	// (23 on the IDR), and loses a position in 34 (19), so one half or the other
-	// catches it in 34 (28). A wrap costs no position, so the
-	// packager drops may differ by less than one position's video units, a
-	// segment's frames on this grid; measured, healthy arms differed by 0 to 2.
+	// Interval, since no IDR after it opens one there: with the unwrap disabled,
+	// 194 to 202 v1080 units refused as implausible over two runs; misread by
+	// one frame, 103 more v1080 units dropped on the packager edge than the
+	// steady arm's; stalled silently past the wrap, 92 fewer (#1385). Since
+	// #1257 jitter loses no position on either arm. A wrap misread by a frame is
+	// a one-frame late step, re-anchored within a GOP (decision 32), mostly at
+	// the cost of a position: measured at unit level over 40 draws, it opens an
+	// Interval the steady arm does not in 18 mid-GOP (23 on the IDR), and loses
+	// a position in 34 (19), so one half or the other catches it in 34 (28). A
+	// wrap costs no position, so the packager drops may differ by less than one
+	// position's video units, a segment's frames on this grid; measured, healthy
+	// arms differed by 0 to 2.
 	var jittered struct {
 		sync.Mutex
 		runs map[string]jitteredRun
@@ -273,10 +273,10 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 			}
 			h.feed = startProcess(t, "tsfeed "+arm.channel, "python3", args...)
 			spawned := time.Now()
-			// The wrap is timed from tsfeed's first datagram, which it announces
-			// with its plan's first phase, and not from the spawn: before it
-			// sends, Python starts and rebases the whole file, and that would
-			// come off the margin after the wrap (#1069's review).
+			// The wrap is timed from tsfeed's first datagram, which it announces with
+			// its plan's first phase, and not from the spawn: before it sends, Python
+			// starts and rebases the whole file, and that would come off the margin
+			// after the wrap (#1069).
 			h.WaitFor(15*time.Second, "tsfeed sending", func() (bool, string, error) {
 				log := processText(h.feed)
 				return strings.Contains(log, "-> clean"), log, nil

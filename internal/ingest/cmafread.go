@@ -93,9 +93,9 @@ import (
 //
 // A channel whose anchorSource is cmaf-ingest-tfdt takes its grid position from
 // the fragment's own tfdt — the position is tfdt / d exactly, in the delivered
-// timescale — and the encoder therefore owns the numbering (ING-14,
-// m3-contribution AD-6). That buys two obligations on this door, both of them
-// checks nothing downstream can make:
+// timescale — and the encoder therefore owns the numbering (ING-14). That buys
+// two obligations on this door, both of them checks nothing downstream can
+// make:
 //
 //  1. **A video fragment whose boundary is not a multiple of d is refused**
 //     (RefusedOffGrid). No anchor can place it: timing.InheritedSegment is the
@@ -272,7 +272,7 @@ var errIngestTruncated = errors.New("ingest: a cmaf-ingest POST ended inside a b
 // garbage when this receiver's own clock had run out.
 var errIngestIdle = errors.New("ingest: a cmaf-ingest POST delivered nothing before a read deadline")
 
-// The per-fragment byte budget and the per-box bound (m3-contribution AD-9).
+// The per-fragment byte budget and the per-box bound.
 //
 // The budget is 16 MiB, which is about 21 Mbps over the six-second fragment
 // §6.3 item 3 gives as the upper end — generous for a contribution feed and
@@ -449,20 +449,20 @@ func scanIngestBoxes(body []byte, depth int) error {
 	return nil
 }
 
-// fragmentSamples bounds what a fragment may cost in *units*, which is the
-// cost the byte budget cannot see, on a reader that waits at most ceiling for a
-// fragment (#2677; recommended, awaiting the user's decision).
+// fragmentSamples bounds what a fragment may cost in *units*, which is the cost
+// the byte budget cannot see, on a reader that waits at most ceiling for a
+// fragment (#2677; recommended, awaiting).
 //
-// It is that ceiling times the fastest unit rate a reader takes: E-AC-3 at
-// 48 kHz with one block per syncframe, 256 samples a unit (the shortest audio
+// It is that ceiling times the fastest unit rate a reader takes: E-AC-3 at 48
+// kHz with one block per syncframe, 256 samples a unit (the shortest audio
 // frame a door carries; timing's suspectBound states the same 256), 187.5
 // units a second, above 60 fps video's 60. On the CMAF-Ingest door the ceiling
 // is listeners.cmafIngest.sourceIdleTimeout, the bound past which the door
 // takes a track to be gone, so a fragment it waits for is one it can take:
 // 1500 at the default 8 s, and more for an operator who raised it for longer
-// fragments, up to uncappedSamplesPerFragment from about 21.8 s (#2731 review
-// r2 B4; recommended, awaiting the user's decision), so no sourceIdleTimeout
-// reopens the amplification below.
+// fragments, up to uncappedSamplesPerFragment from about 21.8 s (#2731;
+// recommended, awaiting), so no sourceIdleTimeout reopens the amplification
+// below.
 //
 // A reader nothing caps keeps uncappedSamplesPerFragment, the bound every
 // reader had before: hls-pull, whose segment is one moof as long as the
@@ -894,11 +894,10 @@ func readBoxes(
 				"the body ended after %d bytes of a box header, with a moof pending: %t",
 				reader.read-boxStart, moof != nil)
 		case reader.complete && errors.Is(err, io.EOF) && (at != 0 || begun):
-			// The framing was met right after a styp, or after a styp and then
-			// prft or emsg boxes: a fragment begun that never started its media,
-			// the peer's as the cases above are (#1790 O-b; the styp-led prft and
-			// emsg by the user's decision on #1951). Other boxes after a styp
-			// end the item as before.
+			// The framing was met right after a styp, or after a styp and then prft or
+			// emsg boxes: a fragment begun that never started its media, the peer's as
+			// the cases above are (#1790 O-b; the styp-led prft and emsg #1951). Other
+			// boxes after a styp end the item as before.
 			return refuse(RefusedFragmentMalformed, "the body ended after a styp, with no moof or mdat")
 		case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
 			return errIngestTruncated
@@ -1054,17 +1053,17 @@ func rescaleTicks(value, from, to int64) (int64, bool) {
 // (branch.judged) the first fragment of an inherited timeline may sit, counted
 // in grid positions, on a channel whose packager's deadline backstop is
 // backstop positions (CompositeOptions.DeadlineBackstop): the backstop itself,
-// the window's positions as the channel was started (#2677; awaiting the
-// user's decision), 30 at the defaults, 60 s. It was 10000 from the wall
-// clock, 5.6 hours at d = 2 s, an order of magnitude inside a backstop of
-// 100000. Zero, a session no channel built, bounds nothing.
+// the window's positions as the channel was started (#2677; awaiting), 30 at
+// the defaults, 60 s. It was 10000 from the wall clock, 5.6 hours at d = 2 s,
+// an order of magnitude inside a backstop of 100000. Zero, a session no
+// channel built, bounds nothing.
 //
 // It is measured on the channel's clock and not the wall's because that is the
 // clock the restart loop below runs on, and because a resumed
 // hls-program-date-time channel's catch-up starts the window behind the
-// origin's listed edge (D-2520-6), which is itself behind the wall: on the
-// wall clock that first segment is past the window by the origin's latency,
-// and on the held clock it is not.
+// origin's listed edge (#2520), which is itself behind the wall: on the wall
+// clock that first segment is past the window by the origin's latency, and on
+// the held clock it is not.
 //
 // The failure it catches is a timeline that was never wall-clock: an encoder
 // counting from zero is ~1.79e9 seconds away today, hundreds of millions of
@@ -1109,12 +1108,12 @@ func (t *cmafTrack) judgedAt(arrival time.Time) time.Time {
 // the one the packager's deadline backstop runs on, read through this input's
 // views of the channel's clocks: t less the arrival clock's catch-up hold (an
 // arrival-time catch-up; a view reads no socket queue's) and the frontier's
-// lag (an hls-program-date-time channel's listings, and its catch-up,
-// D-2520-6). The sink reads frontier.At(Arrivals.At(wall)) through a
-// FrontierView, which also holds back for its pushed tracks, so this clock can
-// run ahead of the sink's by that hold: the check is stricter than the sink's
-// clock, never laxer. A CMAF-Ingest channel has no frontier and no
-// catch-up, so there it is the wall clock.
+// lag (an hls-program-date-time channel's listings, and its catch-up, #2520).
+// The sink reads frontier.At(Arrivals.At(wall)) through a FrontierView, which
+// also holds back for its pushed tracks, so this clock can run ahead of the
+// sink's by that hold: the check is stricter than the sink's clock, never
+// laxer. A CMAF-Ingest channel has no frontier and no catch-up, so there it is
+// the wall clock.
 func (b *branch) judged(t time.Time) time.Time {
 	at := b.options.Arrivals.At(t)
 	return at.Add(-b.options.Frontier.Lag(at))

@@ -46,18 +46,18 @@ channels: jitter: {
 // jitterReanchors is why a jittered feed's re-anchors are declared with any
 // amount (#1674): the count is the draws', not an event's.
 const jitterReanchors = "a millisecond of jitter that lasts into the frame after a keyframe is read as a jump and " +
-	"opens an Interval (decision 11 of epic #1254; decision 15's band measures, it does not gate)"
+	"opens an Interval (#1254; decision 15's band measures, it does not gate)"
 
 // TestAJitteredFeedLosesNoPosition is criterion 8 of #1257: tsfeed's --jitter 1
 // moves every PES's timestamps by up to a millisecond either way, so about
 // every other boundary IDR lands before its boundary. Placed by the floor of
-// its timestamp such an IDR opened the position before, and its own was
-// dropped whole on the packager edge (#1103). Under the cut rule each IDR takes
-// the position whose boundary it is nearest (epic #1254 decision 10): over five
-// minutes the packager drops nothing and every position is listed, no gap
-// among them. Jitter that lasts into the frame after an IDR is read as a jump
-// and opens an Interval (decision 11; decision 15's noise band measures, it
-// does not gate), so the Intervals are counted and logged, not bounded.
+// its timestamp such an IDR opened the position before, and its own was dropped
+// whole on the packager edge (#1103). Under the cut rule each IDR takes the
+// position whose boundary it is nearest (#1254): over five minutes the packager
+// drops nothing and every position is listed, no gap among them. Jitter that
+// lasts into the frame after an IDR is read as a jump and opens an Interval
+// (decision 11; decision 15's noise band measures, it does not gate), so the
+// Intervals are counted and logged, not bounded.
 func TestAJitteredFeedLosesNoPosition(t *testing.T) {
 	t.Parallel()
 	const (

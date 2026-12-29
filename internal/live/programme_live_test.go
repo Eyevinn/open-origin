@@ -103,10 +103,10 @@ func TestTheSameProgrammesOnEveryTransport(t *testing.T) {
 	}
 	// hls-pull has no sender: the node pulls the poster's HLS origin on the
 	// hls-program-date-time anchor, as the 24 h trial's svt1 does, so the arm
-	// runs once (decision, user, 2026-10-26, #1295). Its d is not the matrix's:
-	// pullDocument leaves it to the source, the poster's 2 s EXTINF
-	// (test/cmafposter), which equals matrixSegment, so the fixture and the
-	// bounds below read matrixSegment on this arm too.
+	// runs once (#1295). Its d is not the matrix's: pullDocument leaves it to
+	// the source, the poster's 2 s EXTINF (test/cmafposter), which equals
+	// matrixSegment, so the fixture and the bounds below read matrixSegment on
+	// this arm too.
 	t.Run("hls-pull", func(t *testing.T) {
 		t.Parallel()
 		master := startHLSOrigin(t)

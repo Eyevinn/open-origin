@@ -1,13 +1,13 @@
 package output
 
-// Where a programme's media stops (decision, user, 2026-11-02, #1532): under
-// /programmes/{from}/ no track's media runs past the programme's stated end.
-// endAt's trim of a segment's samples presented past an end, and the origin's
-// programme paths: a 404 past the programme's last position, that position
-// trimmed at To on audio and, when To is off the grid, on video (#1577), on the
-// stored path and the regenerated one, with the live paths unchanged. Derived
-// tracks too (2026-11-03): the I-frame position's one sample shortened at To,
-// and no thumbnail sheet starting at or past To.
+// Where a programme's media stops (#1532): under /programmes/{from}/ no track's
+// media runs past the programme's stated end. endAt's trim of a segment's
+// samples presented past an end, and the origin's programme paths: a 404 past
+// the programme's last position, that position trimmed at To on audio and, when
+// To is off the grid, on video (#1577), on the stored path and the regenerated
+// one, with the live paths unchanged. Derived tracks too (2026-11-03): the
+// I-frame position's one sample shortened at To, and no thumbnail sheet
+// starting at or past To.
 
 import (
 	"bytes"
@@ -304,15 +304,15 @@ func TestEndAtKeepsTheBytesBeforeWhatItTrims(t *testing.T) {
 	}
 }
 
-// TestAProgrammesPathsServeNoMediaPastItsEnd is #1532 (decision, user,
-// 2026-11-02): under /programmes/{from}/ no track's media runs past the
-// programme's stated end. A position at or past To's is a 404, by number and
-// by time, and the last audio position drops the frame that runs over To; on
-// the grid, video's last position is served as stored. The live paths answer
-// as they did. The path alone decides the cut (#1626): it holds once the
-// programme's From, and then its To, has fallen below the window's floor,
-// where its document is a 404 (OUT-12) but a player that loaded it earlier
-// still requests its segments.
+// TestAProgrammesPathsServeNoMediaPastItsEnd is #1532: under
+// /programmes/{from}/ no track's media runs past the programme's stated end.
+// A position at or past To's is a 404, by number and by time, and the last
+// audio position drops the frame that runs over To; on the grid, video's
+// last position is served as stored. The live paths answer as they did. The
+// path alone decides the cut (#1626): it holds once the programme's From,
+// and then its To, has fallen below the window's floor, where its document
+// is a 404 (OUT-12) but a player that loaded it earlier still requests its
+// segments.
 func TestAProgrammesPathsServeNoMediaPastItsEnd(t *testing.T) {
 	_, written := fixture(t)
 	whole := programmeAt(0, 8*time.Second, "Whole")
@@ -418,12 +418,12 @@ func servesNoMediaPastItsEnd(t *testing.T, origin *Origin, whole api.ProgrammeEn
 	}
 }
 
-// TestAProgrammeOffTheGridServesNoMediaPastTo is #1577 (decision, user,
-// 2026-11-02, option A): with To off the grid the position holding it is the
-// programme's last, served trimmed at To on video as well as audio, and the
-// position after it is a 404. The live path's position is the stored segment.
-// The path alone decides the cut (#1626): it holds with the programme's From,
-// and then its To, below the window's floor.
+// TestAProgrammeOffTheGridServesNoMediaPastTo is #1577 (option A): with To
+// off the grid the position holding it is the programme's last, served
+// trimmed at To on video as well as audio, and the position after it is a
+// 404. The live path's position is the stored segment. The path alone decides
+// the cut (#1626): it holds with the programme's From, and then its To, below
+// the window's floor.
 func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 	_, written := fixture(t)
 	offGrid := programmeAt(2*time.Second, 9*time.Second, "Off the grid")
@@ -501,12 +501,11 @@ func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 	}
 }
 
-// TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo (decision, user,
-// 2026-11-03, #1577): #1532's rule holds for derived tracks too. On a
-// programme path the I-frame position holding an off-grid To has its one
-// sample shortened at To, so the body matches the EXTINF its playlist lists,
-// and a thumbnail sheet starting at or past To is a 404, GET and HEAD. The
-// live path answers as it did.
+// TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo (#1577): #1532's
+// rule holds for derived tracks too. On a programme path the I-frame
+// position holding an off-grid To has its one sample shortened at To, so the
+// body matches the EXTINF its playlist lists, and a thumbnail sheet starting
+// at or past To is a 404, GET and HEAD. The live path answers as it did.
 func TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo(t *testing.T) {
 	const iframes, thumbs = api.TrackID("v720-iframe"), api.TrackID("v720-thumbs")
 	grid := api.GridConfig{
@@ -697,11 +696,11 @@ func (l *countedLog) QueryChannel(channel api.ChannelID, from, to time.Time) ([]
 	return l.ChannelTimeline.QueryChannel(channel, from, to)
 }
 
-// TestAProgrammePathReadsTheLogOncePerRequest is #1627 (decision, user,
-// 2026-11-11): a programme path's segment or sheet GET reads the channel's log
-// once, addressed by $Number$ or $Time$, before the programme's last position,
-// at it and past it. The row's To and the path's grid come from that one read,
-// whose cost grows with the log.
+// TestAProgrammePathReadsTheLogOncePerRequest is #1627: a programme path's
+// segment or sheet GET reads the channel's log once, addressed by $Number$ or
+// $Time$, before the programme's last position, at it and past it. The row's
+// To and the path's grid come from that one read, whose cost grows with the
+// log.
 func TestAProgrammePathReadsTheLogOncePerRequest(t *testing.T) {
 	const d = 2 * time.Second
 	channel := sheetFixture(t, d, 2, 0)
