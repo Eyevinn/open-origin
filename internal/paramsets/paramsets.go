@@ -361,8 +361,8 @@ func AudioCodecString(sets api.ParamSets) (codec string, samplingRate, channels 
 		}
 		// The leading fields are bounded before the whole config is decoded:
 		// mp4ff decodes a channel_configuration 0's program config element and
-		// an HE-AAC extension, and a refusal from there would not name why M1
-		// cannot package the track.
+		// an HE-AAC extension, and a refusal from there would not name why this
+		// node cannot package the track.
 		head, err := aac.DecodeAudioSpecificConfigHeader(bytes.NewReader(sets.Records[0]))
 		if err != nil {
 			return "", 0, 0, fmt.Errorf("paramsets: decoding the AudioSpecificConfig: %w", err)
@@ -568,14 +568,13 @@ type Sampling struct {
 // VideoSampling reads the sample grid out of a video track's parameter sets.
 //
 // The AVC arm passes parseVUIBeyondAspectRatio **true**, and that is not
-// cosmetic even though every field it returns sits before the VUI. It is the
-// trap m3-codecs-hdr paid for: avc.ParseSPSNALUnit with false stops reading the
+// cosmetic even though every field it returns sits before the VUI. It is a trap
+// this code once fell into: avc.ParseSPSNALUnit with false stops reading the
 // VUI after the aspect ratio and reports every field it never read as absent
-// rather than as an error (#104).
-// A reader in this file that passes false is a reader whose next field will be
-// silently wrong, and there is no signal when it happens — so the two readers
-// that still pass false are the two that predate the finding, and nothing new
-// joins them.
+// rather than as an error (#104). A reader in this file that passes false is a
+// reader whose next field will be silently wrong, and there is no signal when
+// it happens — so the two readers that still pass false are the two that
+// predate the finding, and nothing new joins them.
 func VideoSampling(sets api.ParamSets) (Sampling, error) {
 	switch sets.Codec {
 	case api.CodecHEVC:
@@ -770,7 +769,7 @@ func HDRMetadata(sets api.ParamSets) (*HDR, error) {
 // (DEMUX-13).
 //
 // Re-wrapped rather than kept verbatim, for two reasons that are both about the
-// records being what a Configuration is compared on (AD-5). A real encoder puts
+// records being what a Configuration is compared on. A real encoder puts
 // several messages in one SEI NAL — x265 writes 137, 144 and a 2472-byte
 // unregistered build string together — so the NAL as it stands is neither small
 // nor a function of the values alone. And re-encoding from the decoded message
@@ -809,7 +808,7 @@ func HDRSEIIn(codec api.CodecID, nalu []byte) (mastering, light []byte) {
 // rather than copied off the source NAL so that a record is a pure function of
 // the message's values: two nodes fed the same bitstream produce the same
 // records, and a temporal-id an encoder happened to stamp cannot open a
-// Configuration (HA-4, AD-5).
+// Configuration (HA-4).
 //
 // 0x06 is AVC's: forbidden_zero_bit 0, nal_ref_idc 0 — which ISO/IEC 14496-10
 // 7.4.1 requires for nal_unit_type 6 — and the type itself. 0x4E 0x01 is
@@ -1270,10 +1269,10 @@ func skipScalingList(r *bits.EBSPReader, size int) {
 }
 
 // The three bounds an AudioSpecificConfig has to pass to become an mp4a sample
-// entry. `internal/demux/es`'s validateADTSForM1 holds an ADTS header to these
+// entry. `internal/demux/es`'s validateADTS holds an ADTS header to these
 // same constants, imported from here.
 //
-// Why they are applied twice: validateADTSForM1 guards the *transport-stream*
+// Why they are applied twice: validateADTS guards the *transport-stream*
 // path, where an ADTS header becomes an epoch. Every other door builds the
 // epoch without ever crossing the demux — an eRTMP sequence header is a parsed
 // AudioSpecificConfig gortmplib hands over (internal/ingest's ertmpAACEpoch),
@@ -1283,20 +1282,21 @@ func skipScalingList(r *bits.EBSPReader, size int) {
 // internal/packager's describeAudio asks it for the entry name and the two
 // numbers before it builds the box (#177, ING-12).
 const (
-	// AACLCObjectType is AAC-LC, the only AAC object type M1 packages. mp4ff's
-	// aac.AAClc, spelt as this package's own integer for NFR-10's reason: an
-	// mp4ff type never leaves here, and a constant is not worth an exception.
-	// internal/packager, internal/slate and internal/demux/es recognise AAC-LC
-	// by it.
+	// AACLCObjectType is AAC-LC, the only AAC object type this node packages.
+	// mp4ff's aac.AAClc, spelt as this package's own integer for NFR-10's
+	// reason: an mp4ff type never leaves here, and a constant is not worth an
+	// exception. internal/packager, internal/slate and internal/demux/es
+	// recognise AAC-LC by it.
 	AACLCObjectType = 2
 
-	// MaxAACSampleEntryRate is the largest sample rate M1's mp4a sample entry
+	// MaxAACSampleEntryRate is the largest sample rate the mp4a sample entry
 	// can state, because internal/packager writes it as a uint16 and refuses
 	// a rate past it by this constant.
 	MaxAACSampleEntryRate = 1<<16 - 1
 
 	// MinAACChannelConfiguration and MaxAACChannelConfiguration are mono and
-	// stereo, the only two M1 packages and the only two internal/slate can fill.
+	// stereo, the only two this node packages and the only two internal/slate
+	// can fill.
 	MinAACChannelConfiguration = 1
 	MaxAACChannelConfiguration = 2
 )
@@ -1323,7 +1323,7 @@ const (
 //     it were AAC-LC produces an init a player trusts and a decoder rejects.
 //     An AudioSpecificConfig states 5 or 29 explicitly, so it is refused here;
 //     ADTS cannot state either, so HE-AAC over SRT, UDP or RTP reaches
-//     validateADTSForM1 as LC and is packaged as LC at its core rate.
+//     validateADTS as LC and is packaged as LC at its core rate.
 //
 //   - a sampling frequency stated through the escape index — samplingFrequency-
 //     Index 15 plus an explicit 24-bit value — reached 1 000 000 Hz, and
@@ -1337,16 +1337,16 @@ func boundedAACConfig(objectType, samplingFrequency, channels int) error {
 	switch {
 	case objectType != AACLCObjectType:
 		return fmt.Errorf(
-			"paramsets: AAC object type %d is not AAC-LC, which is the only one M1 packages",
+			"paramsets: AAC object type %d is not AAC-LC, which is the only one this build packages",
 			objectType)
 	case samplingFrequency <= 0 || samplingFrequency > MaxAACSampleEntryRate:
 		return fmt.Errorf(
-			"paramsets: an AAC sampling frequency of %d Hz does not fit M1's mp4a sample entry",
+			"paramsets: an AAC sampling frequency of %d Hz does not fit the mp4a sample entry",
 			samplingFrequency)
 	case channels < MinAACChannelConfiguration || channels > MaxAACChannelConfiguration:
 		return fmt.Errorf(
 			"paramsets: an AAC channel_configuration of %d is neither mono nor stereo, which are "+
-				"the only two M1 packages and the only two its slate can fill", channels)
+				"the only two this build packages and the only two its slate can fill", channels)
 	}
 	return nil
 }

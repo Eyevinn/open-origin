@@ -336,7 +336,7 @@ func TestASampleRateChangeWithinOnePESProducesNoPartialUnitsOrEpoch(t *testing.T
 	}
 }
 
-func TestTheSyncframesM1DoesNotPackageAreRefusedByName(t *testing.T) {
+func TestTheSyncframesThisBuildDoesNotPackageAreRefusedByName(t *testing.T) {
 	dependent := eac3Frame(0x11)
 	dependent[2] |= 0x40 // strmtyp 1: a dependent substream
 

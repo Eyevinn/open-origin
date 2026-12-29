@@ -190,12 +190,12 @@ func TestANALOverItsBoundIsRefused(t *testing.T) {
 	}
 }
 
-// TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry is #2677's group
-// D: a parameter set in an AVC or HEVC access unit is held to
-// paramsets.MaxRecord, the bound eRTMP holds one to, far under the NAL bound a
-// slice gets. At the bound the epoch opens; one byte past it the access unit is
-// refused and no unit is produced. Each set is one the readers take, padded with
-// 0xFF so the annex-B splitter keeps every byte, so only the bound decides.
+// TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry (#2677): a
+// parameter set in an AVC or HEVC access unit is held to paramsets.MaxRecord,
+// the bound eRTMP holds one to, far under the NAL bound a slice gets. At the
+// bound the epoch opens; one byte past it the access unit is refused and no unit
+// is produced. Each set is one the readers take, padded with 0xFF so the annex-B
+// splitter keeps every byte, so only the bound decides.
 func TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry(t *testing.T) {
 	padded := func(record []byte, size int) []byte {
 		return append(bytes.Clone(record), bytes.Repeat([]byte{0xFF}, size-len(record))...)
@@ -280,7 +280,7 @@ func TestAnAudioPESPayloadFramesEveryFrameItCarries(t *testing.T) {
 	}
 }
 
-func TestAnAACRateThatCannotFitTheM1SampleEntryIsRefusedBeforeOpeningAnEpoch(t *testing.T) {
+func TestAnAACRateThatCannotFitTheSampleEntryIsRefusedBeforeOpeningAnEpoch(t *testing.T) {
 	parser := NewADTS(1 << 20)
 	frame := adtsFrame(bytes.Repeat([]byte{0x11}, 20))
 	frame[2] = frame[2]&^0x3C | 1<<2 // sampling_frequency_index 1: 88.2 kHz
@@ -288,7 +288,7 @@ func TestAnAACRateThatCannotFitTheM1SampleEntryIsRefusedBeforeOpeningAnEpoch(t *
 	var units []api.MediaUnit
 	sets, err := parser.Parse(pes.Frame{PTS: 900000, DTS: 900000, HasPTS: true, Payload: frame}, &units)
 	if err == nil {
-		t.Fatal("an 88.2 kHz AAC frame reached packaging even though M1 cannot describe its mp4a sample entry")
+		t.Fatal("an 88.2 kHz AAC frame reached packaging even though this build cannot describe its mp4a sample entry")
 	}
 	if sets != nil || len(units) != 0 {
 		t.Fatalf("the refused frame opened epoch %v and emitted %d units", sets, len(units))
@@ -330,7 +330,7 @@ func adtsFrameChannels(payload []byte, channels int) []byte {
 	return frame
 }
 
-// TestAnADTSChannelConfigurationM1CannotFillIsRefusedBeforeOpeningAnEpoch is
+// TestAnADTSChannelConfigurationTheSlateCannotFillIsRefusedBeforeOpeningAnEpoch is
 // #148's regression. A corrupted header read as six channels passed validation,
 // was copied into the AudioSpecificConfig verbatim, and — differing from the
 // announced one — opened an epoch describing a 5.1 track the slate has no
@@ -341,7 +341,7 @@ func adtsFrameChannels(payload []byte, channels int) []byte {
 // constants they bound, so they are a measurement and not a restatement:
 // widening the ceiling to 7 turns every refusal arm red, and tightening it to 1
 // turns the stereo arm red.
-func TestAnADTSChannelConfigurationM1CannotFillIsRefusedBeforeOpeningAnEpoch(t *testing.T) {
+func TestAnADTSChannelConfigurationTheSlateCannotFillIsRefusedBeforeOpeningAnEpoch(t *testing.T) {
 	// 0 is not a count — it defers the layout to a program_config_element inside
 	// the raw data block — and 3 through 7 are the multichannel layouts the slate
 	// has committed no silence frame for. 6 is the value the committed corruption
@@ -716,11 +716,11 @@ func assertTransfer(t *testing.T, sets api.ParamSets, want uint16) {
 	}
 }
 
-// TestANewAVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords is #557's AVC half, the
-// user's decision of 2026-10-01: an HDR10 epoch, then a new SPS and no SEI. The
-// carried mdcv and clli are dropped when the new SPS names neither PQ nor HLG,
-// and kept when it names either. Before the fix every row carried them, so an
-// HDR10-to-SDR switch wrote the old mastering display into the SDR init.
+// TestANewAVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords is #557's AVC half: an
+// HDR10 epoch, then a new SPS and no SEI. The carried mdcv and clli are dropped
+// when the new SPS names neither PQ nor HLG, and kept when it names either.
+// Before the fix every row carried them, so an HDR10-to-SDR switch wrote the
+// old mastering display into the SDR init.
 func TestANewAVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords(t *testing.T) {
 	pq := colourAVCSPS(9, 16, 9)
 	carried := [][]byte{seiNALU(avcSEIHeader, mastering137), seiNALU(avcSEIHeader, light144)}
@@ -825,11 +825,11 @@ func adtsFrameObjectType(payload []byte, objectType int) []byte {
 
 // TestAnADTSObjectTypeThatIsNotAACLCIsRefusedByNameBeforeOpeningAnEpoch is
 // TIME-4's refusal at the demux, which no test asserted (#2175): disabling
-// validateADTSForM1's object-type guard failed nothing, because Parse still
+// validateADTS's object-type guard failed nothing, because Parse still
 // refused the frame one step later, when mp4ff's AudioSpecificConfig encoder
 // declined the type as "audioObjectType N not supported". That is a refusal,
 // but not one an operator can act on: it never says AAC-LC. The assertion is
-// on the name, so it holds only while validateADTSForM1 speaks first.
+// on the name, so it holds only while validateADTS speaks first.
 func TestAnADTSObjectTypeThatIsNotAACLCIsRefusedByNameBeforeOpeningAnEpoch(t *testing.T) {
 	for _, objectType := range []int{1, 3, 4} {
 		parser := NewADTS(1 << 20)

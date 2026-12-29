@@ -537,7 +537,7 @@ func bt709Sets() api.ParamSets {
 }
 
 // TestTheColourReaderConsultsTheFlagAndNotTheValues is the regression for the
-// trap #103 measured on the way to this task.
+// trap #103 measured.
 //
 // capture-hevc.ts is an x265 encode with no colour flags, so its VUI sets
 // video_signal_type_present_flag and leaves colour_description_present_flag
@@ -1319,9 +1319,9 @@ func errString(err error) string {
 	return err.Error()
 }
 
-// TestAnAudioSpecificConfigOutsideM1sAudioIsRefusedByName is #177's regression,
+// TestAnAudioSpecificConfigThisBuildDoesNotPackageIsRefusedByName is #177's regression,
 // and it is three rows because the one reader every init path crosses was
-// missing all three of `internal/demux/es`'s validateADTSForM1 bounds — not
+// missing all three of `internal/demux/es`'s validateADTS bounds — not
 // only the channel count the fuzz target found.
 //
 // The seed is the two-byte record: AAC-LC, 48 kHz, channelConfiguration 0.
@@ -1330,7 +1330,7 @@ func errString(err error) string {
 // nothing refused it and internal/packager wrote uint16(0) into the mp4a
 // entry. #148 bounded the same field for ADTS in the demux; every other door
 // builds its epoch without crossing the demux.
-func TestAnAudioSpecificConfigOutsideM1sAudioIsRefusedByName(t *testing.T) {
+func TestAnAudioSpecificConfigThisBuildDoesNotPackageIsRefusedByName(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		asc      []byte
@@ -1385,10 +1385,10 @@ func TestAnAudioSpecificConfigOutsideM1sAudioIsRefusedByName(t *testing.T) {
 	}
 }
 
-// TestTheAudioBoundRefusesNothingM1CarriesIsTheOtherHalf: mono and stereo
+// TestTheAudioBoundRefusesNothingThisBuildCarriesIsTheOtherHalf: mono and stereo
 // AAC-LC at the rates this tree uses stay accepted, so the bound is about the
 // record and not about the reader.
-func TestTheAudioBoundRefusesNothingM1CarriesIsTheOtherHalf(t *testing.T) {
+func TestTheAudioBoundRefusesNothingThisBuildCarriesIsTheOtherHalf(t *testing.T) {
 	for name, asc := range map[string][]byte{
 		"48 kHz stereo":          {0x11, 0x90},
 		"48 kHz mono":            {0x11, 0x88},

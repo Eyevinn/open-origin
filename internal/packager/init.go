@@ -42,12 +42,12 @@ import (
 // below re-decodes a record paramsets has already vouched for rather than being
 // handed the box paramsets decoded.
 //
-// M1 carries parameter sets out-of-band only: avc1 and hvc1, never avc3 or
-// hev1 (PKG-1). Unified output means DASH and HLS share one set of bytes, so
-// the carriage answer has to satisfy the pickiest consumer, and that is Safari
-// and mediastreamvalidator. The consequence is recorded in ADR-0008's terms: a
-// paramset change is always definitive, so the inband-absorbed class never
-// fires in M1.
+// Parameter sets are carried out-of-band by default, as avc1 and hvc1; avc3
+// and hev1 are for a track with InbandParamSets (PKG-1). Unified output means
+// DASH and HLS share one set of bytes, so the carriage answer has to satisfy
+// the pickiest consumer, and that is Safari and mediastreamvalidator. The
+// consequence is recorded in ADR-0008's terms: under the default a paramset
+// change is always definitive, so the inband-absorbed class never fires.
 
 // TrackSpec is everything the packager needs about one track: what it carries,
 // what timescale its samples are counted in, and the parameter sets its init
@@ -84,12 +84,12 @@ type TrackSpec struct {
 	// or is empty for a track the stream actually delivers.
 	//
 	// It is what makes PKG-12's second mechanism a *track* rather than a byte
-	// range (AD-3). A derived track is packaged from the same units as its
-	// parent, one per grid position — the IDR every position opens on (PKG-6) —
-	// so its segment at position n is an I-frame and its playlist is an ordinary
-	// media playlist plus EXT-X-I-FRAMES-ONLY. Nothing about the bytes is
-	// special; what is special is which samples reach it, and that is Push's
-	// answer rather than this file's.
+	// range. A derived track is packaged from the same units as its parent, one
+	// per grid position — the IDR every position opens on (PKG-6) — so its
+	// segment at position n is an I-frame and its playlist is an ordinary media
+	// playlist plus EXT-X-I-FRAMES-ONLY. Nothing about the bytes is special;
+	// what is special is which samples reach it, and that is Push's answer
+	// rather than this file's.
 	//
 	// It is also what keeps the derived track out of MON-11. A sibling that
 	// stalls must not decide readiness for a channel whose real tracks are fine,
@@ -215,7 +215,7 @@ func describeVideo(trak *mp4.TrakBox, sets api.ParamSets, inband bool) error {
 		}
 		return describeColour(trak.Mdia.Minf.Stbl.Stsd.HvcX, sets)
 	default:
-		return fmt.Errorf("codec %q is detected but not packaged in M1 (DEMUX-2)", sets.Codec)
+		return fmt.Errorf("codec %q is detected, and this build does not package it (DEMUX-2)", sets.Codec)
 	}
 }
 
@@ -295,7 +295,7 @@ func describeAudio(trak *mp4.TrakBox, sets api.ParamSets) error {
 	case api.CodecAC3, api.CodecEAC3:
 		return describeDolby(trak, sets)
 	default:
-		return fmt.Errorf("codec %q is detected but not packaged in M1 (DEMUX-2)", sets.Codec)
+		return fmt.Errorf("codec %q is detected, and this build does not package it (DEMUX-2)", sets.Codec)
 	}
 }
 

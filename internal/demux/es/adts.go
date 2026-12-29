@@ -77,7 +77,7 @@ func (p *ADTS) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 		if err != nil {
 			return nil, fmt.Errorf("es: framing ADTS at byte %d of %d: %w", off, len(frame.Payload), err)
 		}
-		if err := validateADTSForM1(header); err != nil {
+		if err := validateADTS(header); err != nil {
 			return nil, err
 		}
 		if sampleRate != 0 && header.sampleRate != sampleRate {
@@ -115,10 +115,10 @@ func (p *ADTS) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 	return sets, nil
 }
 
-// validateADTSForM1 holds an ADTS header to the AAC bounds internal/paramsets
+// validateADTS holds an ADTS header to the AAC bounds internal/paramsets
 // holds every other door's AudioSpecificConfig to (boundedAACConfig).
 //
-// The rate bound is the largest integer sample rate M1's ISO audio sample entry
+// The rate bound is the largest integer sample rate an mp4a sample entry
 // can carry. ADTS can signal 88.2 and 96 kHz, but accepting either would defer
 // the refusal until a reconfiguration reaches the packager, turning hostile
 // input into a channel restart (ING-12).
@@ -136,17 +136,17 @@ func (p *ADTS) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, err
 // program_config_element inside the raw data block, so the header declares
 // nothing about it, encodeAudioSpecificConfig copies the nothing, and the sample
 // entry and the playlist's CHANNELS both describe a zero-channel track.
-func validateADTSForM1(header adtsHeader) error {
+func validateADTS(header adtsHeader) error {
 	if header.objectType != paramsets.AACLCObjectType {
 		// An ADTS header states object types 1 to 4 only, so this refuses 1, 3
 		// and 4 (Main, SSR, LTP). HE-AAC is never seen here: ADTS cannot state
 		// SBR or PS, so its header says LC and it is packaged as LC (mp4a.40.2)
 		// at its core rate, half the output rate (docs/user-guide.md).
-		return fmt.Errorf("es: AAC object type %d is not AAC-LC, which is the only one M1 packages",
+		return fmt.Errorf("es: AAC object type %d is not AAC-LC, which is the only one this build packages",
 			header.objectType)
 	}
 	if header.sampleRate > paramsets.MaxAACSampleEntryRate {
-		return fmt.Errorf("es: an AAC sampling frequency of %d Hz does not fit M1's mp4a sample entry",
+		return fmt.Errorf("es: an AAC sampling frequency of %d Hz does not fit the mp4a sample entry",
 			header.sampleRate)
 	}
 	if header.channels < paramsets.MinAACChannelConfiguration ||
@@ -156,7 +156,7 @@ func validateADTSForM1(header adtsHeader) error {
 		// announced one, and opened an epoch — a Configuration for a 5.1 track
 		// nobody fed and the slate cannot fill. The consequence arrived later and
 		// somewhere else, as a WARN about a missing silence frame (#148, ING-12).
-		return fmt.Errorf("es: an AAC channel_configuration of %d is neither mono nor stereo, which are the only two M1 packages and the only two its slate can fill",
+		return fmt.Errorf("es: an AAC channel_configuration of %d is neither mono nor stereo, which are the only two this build packages and the only two its slate can fill",
 			header.channels)
 	}
 	return nil

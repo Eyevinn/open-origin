@@ -281,19 +281,19 @@ func parseEAC3(payload []byte, maxFrame int) (syncframe, error) {
 		return syncframe{}, fmt.Errorf("%w: %w", errMalformedAC3, err)
 	}
 
-	// M1 packages one independent substream per track. A dependent substream
+	// This build packages one independent substream per track. A dependent substream
 	// (strmtyp 1) extends the channel layout of the frame before it, and an
 	// additional program (substreamid > 0) is a second mix — both are real
 	// E-AC-3 and neither is approximable by dropping frames, so both are
 	// refused by name rather than half-carried.
 	switch strmtyp {
 	case 1:
-		return syncframe{}, errors.New("E-AC-3 dependent substreams are not packaged in M1")
+		return syncframe{}, errors.New("this build does not package E-AC-3 dependent substreams")
 	case 3:
 		return syncframe{}, errors.New("stream type 3 is reserved")
 	}
 	if substreamid != 0 {
-		return syncframe{}, fmt.Errorf("E-AC-3 substream %d is a second program, which M1 does not package",
+		return syncframe{}, fmt.Errorf("E-AC-3 substream %d is a second program, which this build does not package",
 			substreamid)
 	}
 	if fscod == 3 {
@@ -303,7 +303,7 @@ func parseEAC3(payload []byte, maxFrame int) (syncframe, error) {
 		// The halved rates (24/22.05/16 kHz) exist and a dec3 box cannot state
 		// them — its 2-bit rate code has no room — so they are refused by name
 		// rather than described as something else.
-		return syncframe{}, fmt.Errorf("the reduced sample rate %d Hz is not packaged in M1",
+		return syncframe{}, fmt.Errorf("this build does not package the reduced sample rate %d Hz",
 			mp4.AC3SampleRates[fscod2]/2)
 	}
 
