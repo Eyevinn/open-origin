@@ -1,5 +1,5 @@
 // The harness's probe: what the players' own counters cannot see. One module
-// for hack/player's page and hack/viewer's (#2420), which load it as
+// for test/player's page and viewer's (#2420), which load it as
 // /probe.mjs. Moved from the player pass's injected probe v2 (#275, #348) with
 // its calibration unchanged. Measurements only: nothing in assertions.mjs
 // judges these fields (AD-2).

@@ -36,7 +36,7 @@ const (
 	//
 	// What was measured: `make scale-load` at the epic tip 99ecc1d, on an
 	// arm64 Mac, h264_videotoolbox, one 640x360/25 encoder fanned out by
-	// hack/tsfeed/legrelay.py. Twenty channels settled at 275.2 MB RSS
+	// test/tsfeed/legrelay.py. Twenty channels settled at 275.2 MB RSS
 	// (0.0048 cores each, 32 fds, 214 goroutines); fifty reached 730.6 MB and
 	// were *still climbing* at the eight-minute budget (0.0039 cores each, 62
 	// fds, 513 goroutines) — "still climbing" by the settle rule of the day,
@@ -81,7 +81,7 @@ const (
 	// linear in the channel count on this machine — the fifty-channel point
 	// sits above the line through the twenty-channel point and a positive
 	// intercept — so maxUnits sized from a twenty-channel measurement will be
-	// optimistic at fifty. See docs/internal/archive/m3-node-at-scale-verification.md.
+	// optimistic at fifty.
 
 	// weightChannelBase is what a channel costs before any track or input: the
 	// supervisor and its restart bookkeeping, the timeline and store
@@ -201,8 +201,7 @@ const (
 	// eRTMP rests on the sittings below (#1347), and SRT's 2 on the re-sit at
 	// the sized door, as the user decided on 2026-11-10 (#1352, #1359);
 	// CMAF-Ingest and hls-pull rest on #1320's (weightInputCMAFIngest). The
-	// earlier sittings and their method are in #1320, #1347 and
-	// docs/internal/archive/m3-contribution-verification.md.
+	// earlier sittings and their method are in #1320 and #1347.
 	// Each arm is run at one channel and at twenty, and the weight is the
 	// *slope* between them, because `measurePerChannelCost` divides the whole
 	// process by its channel count and so carries the node's own fixed cost.

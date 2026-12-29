@@ -1,17 +1,17 @@
 #!/usr/bin/env node
-// hack/player/console.mjs — drive real Chrome through the operator console a
+// test/player/console.mjs — drive real Chrome through the operator console a
 // node serves on its control port (internal/monitor/ui, epic #1506) and check
 // what each view shows (#1513, redesigned in #1550). internal/live's
 // TestPlayersDriveTheOperatorConsole starts the node, its Prometheus and the
 // cut, then runs this once.
 //
-// It is beside drive.mjs and not a mode of it: drive.mjs drives hack/player's
+// It is beside drive.mjs and not a mode of it: drive.mjs drives test/player's
 // own page through window.openOriginHarness, and the console has no such
 // surface, so all the two share is the Chrome launch and node_modules.
 //
 // Usage:
 //
-//   node hack/player/console.mjs --base-url http://127.0.0.1:18080 \
+//   node test/player/console.mjs --base-url http://127.0.0.1:18080 \
 //     --live-channel ladder --cut-channel cut --hls-window 30 --segment 2 [--out DIR]
 //
 // --live-channel is a channel that stays LIVE: its page is checked, its player

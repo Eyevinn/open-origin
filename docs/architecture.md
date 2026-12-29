@@ -640,7 +640,7 @@ stream), `Eyevinn/mp4ff`, `hi264`, `hi265` (fMP4 and slate encoding), `Eyevinn/d
 `caddyserver/certmagic` (ACME, `go.mod:47`), `datarhei/gosrt` (SRT), `modernc.org/sqlite` (the
 timeline's database, `go.mod:54`; pure Go, so the build keeps `CGO_ENABLED=0`,
 `internal/timeline/database.go:15-17`). The tools the gates run, and the PromQL parser one of them
-reads the console's queries with, are pinned in a module of their own, `hack/tools/go.mod`.
+reads the console's queries with, are pinned in a module of their own, `tools/go.mod`.
 
 Build and verification: `make build` produces one static binary with `CGO_ENABLED=0` (`Makefile`);
 `make check` is the per-commit gate — `Makefile` `check:` is the list, and
@@ -800,7 +800,7 @@ One static binary, `open-origin serve -config <file>.cue`, one process per node
 and `validate` runs `serve`'s loader on a file and exits, `cmd/open-origin/validate.go`). No
 container image, unit file, or orchestration manifest for the serving node is in the repo. The one
 Dockerfile is the DASH-IF conformance validator the nightly lane runs
-(`hack/conformance/dashif.Dockerfile`), and the one unit file is a macOS LaunchAgent for the weekly
+(`test/conformance/dashif.Dockerfile`), and the one unit file is a macOS LaunchAgent for the weekly
 verification soak, not for serving (`hack/macos/com.eyevinn.open-origin-verification.plist`).
 
 > Rendered view: [**where the ports are, and what sits outside the process**](diagrams/deployment.html)
@@ -1079,7 +1079,7 @@ lanes need Docker (`.github/workflows/nightly.yml`).
   edge, though not every import either (most it leaves out go to `pkg/api` or `paramsets`). The
   deployment view gained the console's Restart on the operator's edge, and its first card says what
   starts the node again after the exit 75: no deployment supervisor is shipped, and only the laptop
-  rig (`hack/viewer/rig.py`) does. Each passed the same nine checks with no errors or warnings and
+  rig (`viewer/rig.py`) does. Each passed the same nine checks with no errors or warnings and
   is contained at the four desktop sizes. The business-areas view did not move, and only its title
   was re-rendered to name `acc31ff`: the programme journal is the Generation → Archive call already
   drawn, and the Restart reaches the signal loop in the composition root, so Node self-report still

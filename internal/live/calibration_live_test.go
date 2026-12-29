@@ -287,7 +287,7 @@ func (r *calibrationRun) calibrationOutputs() []string {
 }
 
 // startFeeders starts the arm's feed: one ffmpeg for the three
-// transport-stream arms, and one hack/cmafposter per channel for the
+// transport-stream arms, and one test/cmafposter per channel for the
 // CMAF-Ingest arm.
 //
 // **One encode, `-c copy` to every channel.** Twenty encoders would put twenty
@@ -311,7 +311,7 @@ func (r *calibrationRun) calibrationOutputs() []string {
 // transport stream, so its feeder is this repository's own poster, reading a
 // fixture cut at run time from the same encode (calibrationFixture), and the
 // hls-pull arm's origin serves that fixture too. Until #1320 both read
-// hack/cmafposter/testdata, 1.21 Mbit/s against the encode's 3.13, and the
+// test/cmafposter/testdata, 1.21 Mbit/s against the encode's 3.13, and the
 // ratio measured the bit rate rather than the transport. `-wallclock` because a
 // poster replaying a fixture at its own pace would deliver a measurement's
 // worth of media in seconds.
@@ -614,10 +614,10 @@ func (r *calibrationRun) calibrationContext() map[string]any {
 	encoder := "one libx264 encode for every channel, outside the measured pid"
 	switch r.spec.Transport {
 	case "cmaf-ingest":
-		feed = "one hack/cmafposter -wallclock per channel over one window of that encode, cut into CMAF fragments of d before the arm"
+		feed = "one test/cmafposter -wallclock per channel over one window of that encode, cut into CMAF fragments of d before the arm"
 		encoder = "none during the arm: the fixture is encoded before the node starts"
 	case "hls-pull":
-		feed = "one hack/cmafposter -serve hls origin over one window of that encode, cut into CMAF fragments of d, pulled by every channel"
+		feed = "one test/cmafposter -serve hls origin over one window of that encode, cut into CMAF fragments of d, pulled by every channel"
 		encoder = "none during the arm: the fixture is encoded before the node starts"
 	}
 	return map[string]any{

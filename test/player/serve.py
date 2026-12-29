@@ -8,7 +8,7 @@ dash.js fetch it, and read the Date of a UTCTiming HEAD, from this page on anoth
 origin. This server therefore does nothing with a channel: it serves the page and
 /vendor/, and the page's origin= names the delivery listener it reads, straight.
 
-  ./hack/player/serve.py --port 8000
+  ./test/player/serve.py --port 8000
   open 'http://127.0.0.1:8000/?channel=ladder&origin=http://127.0.0.1:8081'
 
 origin= defaults to the node's default public listener, http://127.0.0.1:8081.
@@ -16,14 +16,13 @@ Safari's native HLS engine loads a media resource with no CORS check, so native.
 points at the origin the same way.
 
 hls.js and dash.js themselves come from /vendor/..., served straight out of
-`npm ci --prefix hack/player`'s node_modules rather than a CDN — see
+`npm ci --prefix test/player`'s node_modules rather than a CDN — see
 README.md for why a pinned local copy replaced jsDelivr.
 
 Static files go through http.server.SimpleHTTPRequestHandler — path
 traversal guarding, MIME types and Content-Length are its job, not this
-file's. Handler.proxy is not this server's: hack/fieldtrial/serve.py and
-hack/viewer/serve.py subclass Handler and forward /channels with it, since a page
-of theirs cannot reach a delivery listener bound to loopback, or wants one origin.
+file's. Handler.proxy is not this server's: viewer/serve.py subclasses Handler
+and forwards /channels with it, since its page wants one origin.
 
 Python 3 only — no packages, no virtualenv.
 """
@@ -39,8 +38,8 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 VENDOR_ROOT = os.path.join(HERE, "node_modules")
 VENDOR_INSTALL_HINT = (
-    "hack/player/node_modules is missing. hls.js and dash.js are pinned "
-    "there, not on a CDN. Run: npm ci --prefix hack/player"
+    "test/player/node_modules is missing. hls.js and dash.js are pinned "
+    "there, not on a CDN. Run: npm ci --prefix test/player"
 )
 CHUNK = 64 * 1024
 

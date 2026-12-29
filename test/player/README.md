@@ -6,7 +6,7 @@ by side against the delivery origin its `origin=` names, and `native.html` runs 
 engine against the same. `package.json` and
 `package-lock.json` pin the two JS libraries (and Playwright, for driving Chrome — see below).
 
-They are here rather than in a shell history for the same reason `hack/tsfeed` and
+They are here rather than in a shell history for the same reason `test/tsfeed` and
 `docs/internal/ffmpeg-references.md` are: a verification run nobody else can repeat is a verification run
 that proves nothing.
 
@@ -15,7 +15,7 @@ Python 3 only for the server — no packages, no virtualenv.
 ## Pinned dependencies, served locally
 
 ```bash
-npm ci --prefix hack/player
+npm ci --prefix test/player
 ```
 
 installs exactly `hls.js@1.5.20`, `dashjs@5.2.1`, and `playwright@1.61.0` from
@@ -31,11 +31,11 @@ failure.
 
 **Playwright is pinned but its bundled browsers are never installed.** The only browser this
 harness drives is `{channel: 'chrome'}` — the system-installed Google Chrome — never Playwright's
-bundled Chromium, so downloading it would be pure weight. `hack/player/.npmrc` sets
+bundled Chromium, so downloading it would be pure weight. `test/player/.npmrc` sets
 `playwright_skip_browser_download=true`, which `npm` forwards to Playwright's own installer as
 `npm_config_playwright_skip_browser_download` (Playwright also honors
 `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` in the environment directly, if the `.npmrc` setting is ever
-overridden). Either way, `npm ci --prefix hack/player` installs in well under the time a ~200 MB
+overridden). Either way, `npm ci --prefix test/player` installs in well under the time a ~200 MB
 Chromium download would take, and `node_modules` holds only `playwright`/`playwright-core` and
 their own small dependencies.
 
@@ -52,14 +52,14 @@ saw one origin; the bytes under test are the origin's own either way.
 
 With no proxy there is no request log. A lane that needs what the page asked for runs
 `drive.mjs --log-requests`, which puts every request the page made, `METHOD path status`, in the
-report's `requests`. `Handler.proxy` stays in `serve.py` for `hack/viewer/serve.py` and the
+report's `requests`. `Handler.proxy` stays in `serve.py` for `viewer/serve.py` and the
 field-trial portal, which subclass `Handler` and proxy for reasons of their own; this server routes
 nothing to it.
 
 ## Running it
 
 ```bash
-./hack/player/serve.py --port 8000
+./test/player/serve.py --port 8000
 open 'http://127.0.0.1:8000/?channel=ladder&origin=http://127.0.0.1:8081'          # hls.js + dash.js
 open 'http://127.0.0.1:8000/native.html?channel=ladder&origin=http://127.0.0.1:8081'   # Safari's own engine
 ```
@@ -108,10 +108,10 @@ answer it the same way:
 
 Each prints one named line — `the channel is not loadable: …` / `the player page is not loadable: …`,
 carrying the URL and the actual reason (unreachable, an HTTP status, a timeout, or a page that does
-not define the harness surface it needs) — then `hack/origin-down.txt`, then exits non-zero. Nothing
+not define the harness surface it needs) — then `test/origin-down.txt`, then exits non-zero. Nothing
 is launched.
 
-**The hint is one committed file, not three copies.** `hack/origin-down.txt` is read at run time by
+**The hint is one committed file, not three copies.** `test/origin-down.txt` is read at run time by
 `drive-safari.py` (`origin_down_hint`) and `drive.mjs` (`originDownHint`), and `cat`'d by the
 Makefile's `conformance` guard. Three copies of an operator instruction in three languages is the
 shape that drifts until they disagree about which port `serve.py` listens on; `test_drive_safari.py`
@@ -134,7 +134,7 @@ Safari WebDriver session failed: WebDriver error (status 500): {"value":{"error"
 
 # make player-check   (after launching Chrome for nothing)
 page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:8000/?channel=demo
-    at runOneAttempt (.../hack/player/drive.mjs:936:14)
+    at runOneAttempt (.../test/player/drive.mjs:936:14)
 ```
 
 Both name this repository's own source for a condition that has nothing to do with it.
@@ -245,7 +245,7 @@ Two things that decide whether such a run measures anything:
   **The figure is config-specific, not a universal constant.** An earlier revision of this
   document recorded "~2.2 Mbit/s" as *the* cap, tuned to `examples/abr-ladder.cue`'s declared
   bitrates (`540p@1412k 720p@3274k 1080p@6310k`), where it happens to sit between the bottom two
-  rungs. Measured directly: against `hack/live/ladder.cue.tmpl`'s declared bandwidths
+  rungs. Measured directly: against `test/live/ladder.cue.tmpl`'s declared bandwidths
   (`v1080=3000000 v720=1800000 v540=900000`), that same 2.2 Mbit/s sits between *mid* and *hi*
   instead, so `auto` settles on the *mid* leg and cutting *lo* under that cap measures the control
   case, not the scenario — exactly the class of vacuous gate this driver exists to avoid. `2200000`
@@ -257,17 +257,17 @@ Two things that decide whether such a run measures anything:
 ## `drive.mjs` — a pinned Chrome driver with twelve committed scenarios
 
 ```bash
-node hack/player/drive.mjs --base-url http://127.0.0.1:8000 [--origin http://127.0.0.1:8081] --channel ladder \
+node test/player/drive.mjs --base-url http://127.0.0.1:8000 [--origin http://127.0.0.1:8081] --channel ladder \
   --scenario abr-settle [--repeat 3] [--player hls|dash|both] \
   [--dash-mpd timeline|manifest] [--control http://127.0.0.1:9100] \
   [--expect-verdict measured-not-passed] [--soak-seconds 7200] [--page player|viewer]
 
 # kill-rendition: resolves the lo leg's encoded height from the control
 # endpoint's GET /leg-map, then derives the cap that puts it in play.
-node hack/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
+node test/player/drive.mjs --base-url http://127.0.0.1:8000 --channel ladder \
   --scenario kill-rendition --control http://127.0.0.1:9100
 
-node hack/player/drive.mjs --help
+node test/player/drive.mjs --help
 ```
 
 Launches `{channel: 'chrome'}` — the system-installed Google Chrome, never Playwright's bundled
@@ -281,16 +281,16 @@ than a stack trace.
 dash.js loads `dash/timeline.mpd` unless `--dash-mpd manifest` (the page's `mpd=manifest`) hands it
 `dash/manifest.mpd`, which an `hls-program-date-time` channel serves as its SegmentTimeline (#1343).
 
-`--page viewer` (#2395) drives `hack/viewer`'s page instead, with `--base-url` at its `serve.py`:
+`--page viewer` (#2395) drives `viewer`'s page instead, with `--base-url` at its `serve.py`:
 the scenarios that only read `snapshot()` (`abr-settle`, the viewer's "live" scenario; `start-over`;
 `play-programme`; `node-restart`) run there with the same verdicts, so "no viewer stall" is measured on the page a
 viewer uses (epic #2391). That page plays one engine at a time, the one its `<select>` names, so
 `--player both` is one load per player, each picking its own programme: an attempt reports each
 load under `loads.hls` and `loads.dash`, and the combined `outcome` as here. The driver opens
 `/?harness`, which starts the page's probes, chooses the engine in the `<select>`, then sets the
-page's address, `#{channel}` or `#{channel}/{from}` (`hack/viewer/README.md`, "The harness").
+page's address, `#{channel}` or `#{channel}/{from}` (`viewer/README.md`, "The harness").
 There `abr-settle` takes no `DEFAULT_CAP_BPS`: the one engine would have the page's whole cap, above
-the test channel's top rung, where hack/player splits it between two. Once the baseline has read the
+the test channel's top rung, where test/player splits it between two. Once the baseline has read the
 ladder, the driver caps the page with `deriveCapBps` aimed at the bottom rung, between the bottom two
 rungs (user, 2026-11-25), and reports it as the load's `capBps`.
 Any other scenario with `--page viewer` is refused by name, exit 2, before a browser starts.
@@ -354,7 +354,7 @@ a pass and never counted, and the run is graded on the loads that ran (`loadNotS
 a `--page viewer` `--observe` run does not watch dash across a press it saw on hls: dash's load
 starts once hls's has finished, after the window when no press fell or once hls has played
 through a hand-over. A run that must watch both players across one press drives them in one load,
-`--page player` (the default, `--base-url` at hack/player's `serve.py`), with `--soak-seconds`
+`--page player` (the default, `--base-url` at test/player's `serve.py`), with `--soak-seconds`
 covering the press. A load that started inside the window but whose start-up straddles the
 deadline reads its first sample after it, and is still `blocked-not-failed`, fewer than two
 samples. `--cap-bps N` caps the page's throughput at N bit/s before it loads, by the same
@@ -368,7 +368,7 @@ on a slow link may start nothing. The flags
 are `node-restart`'s alone, and every other combination is refused before a browser starts:
 
 ```bash
-node hack/player/drive.mjs --base-url http://127.0.0.1:18592 --page viewer --channel svt1 \
+node test/player/drive.mjs --base-url http://127.0.0.1:18592 --page viewer --channel svt1 \
   --scenario node-restart --node-control http://127.0.0.1:18591 [--programme start-over] \
   [--observe --soak-seconds 86400] [--cap-bps 4628000]
 ```
@@ -496,7 +496,7 @@ argument order.
 
 **`GET /leg-map` exists because a leg name is nominal and the encoded height is not, and that
 mapping is config-specific.** `examples/abr-ladder.cue` names `hi`/`mid`/`lo` `v1080`/`v720`/`v540`
-and genuinely encodes them at those sizes. `hack/live/ladder.cue.tmpl` names the same three legs the
+and genuinely encodes them at those sizes. `test/live/ladder.cue.tmpl` names the same three legs the
 same way but feeds them through `internal/live/harness_live_test.go`'s
 `startFeedWithSizes("640x360", "480x270", "320x180")` — so under that template `lo` is actually
 **180p**, not 540p, and its declared bandwidth is `900000`, not `1412000`. `kill-rendition` needs to
@@ -585,11 +585,11 @@ string.
 ## `drive-safari.py` — Safari's native engine, via Apple's own WebDriver
 
 ```bash
-./hack/player/drive-safari.py --base-url http://127.0.0.1:8000 [--origin http://127.0.0.1:8081] --channel ladder
+./test/player/drive-safari.py --base-url http://127.0.0.1:8000 [--origin http://127.0.0.1:8081] --channel ladder
 ```
 
 Python stdlib only — no Selenium, no third-party HTTP client, no virtualenv, matching
-`hack/conformance/msvverdict.py`'s convention. It resolves `safaridriver` (checking `PATH` first,
+`test/conformance/msvverdict.py`'s convention. It resolves `safaridriver` (checking `PATH` first,
 then the two locations verified on this machine — `/System/Cryptexes/App/usr/bin/safaridriver`, of
 which `/usr/bin/safaridriver` is a symlink — since a minimal PATH, such as a launchd job's, will not
 reliably carry either), starts it on an allocated loopback port, creates a Safari session over the
@@ -632,7 +632,7 @@ make live-player RUN='^TestPlayersDriveTheOperatorConsole$$'
 ```
 
 `internal/live`'s `TestPlayersDriveTheOperatorConsole` starts a node of two channels
-(`hack/live/console.cue.tmpl`), Prometheus in Docker scraping its control port every 5 s, and cuts one channel to filler; then
+(`test/live/console.cue.tmpl`), Prometheus in Docker scraping its control port every 5 s, and cuts one channel to filler; then
 `console.mjs` drives Chrome through the console on the control port and prints one JSON object of
 checks: the overview's fleet line, node panel and two cards with the cut one apart; the channel
 page's layout, its folded sections and their summaries, and an open section kept over a reload; the
@@ -655,14 +655,14 @@ removed at teardown. `--out` keeps a screenshot of each view, which the lane cop
 ## Testing the drivers without a browser
 
 ```bash
-node --test 'hack/player/*.test.mjs'
-python3 -m unittest discover -s hack/player -p 'test_*.py'
+node --test 'test/player/*.test.mjs'
+python3 -m unittest discover -s test/player -p 'test_*.py'
 ```
 
 `assertions.mjs` holds every pass/fail decision `drive.mjs` makes, as pure functions over
 `window.openOriginHarness.snapshot()` shapes — no import from `playwright`, so
 `assertions.test.mjs` proves the state machine with `node --test` and no browser launched at all.
-`probe.mjs` is the probe, which this page and `hack/viewer`'s both import (#2420);
+`probe.mjs` is the probe, which this page and `viewer`'s both import (#2420);
 `probe.test.mjs` checks its slate signature against the calibration measured in #331, its frame
 hash, its band and its first-playing rule, and `index.test.mjs` the page's wiring of it.
 `make viewer-check`, in `make check`, runs these Node files, which need no npm;
@@ -677,6 +677,6 @@ rather than a Safari run later. Against fabricated responses via `unittest.mock`
 `safaridriver`, no network beyond one loopback server the proxy-bypass regression starts for itself.
 
 `hack/` has no `__init__.py` anywhere, so a dotted `python3 -m unittest hack.player.test_drive_safari`
-does not import; `python3 -m unittest discover -s hack/player -p 'test_*.py'` is the form that
+does not import; `python3 -m unittest discover -s test/player -p 'test_*.py'` is the form that
 actually works, matching `conformance-verdict-check`'s own convention
-(`hack/conformance`'s target in the `Makefile`) rather than a second one.
+(`test/conformance`'s target in the `Makefile`) rather than a second one.

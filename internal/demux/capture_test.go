@@ -280,7 +280,7 @@ func readCaptureAt(t *testing.T, path string) [][]byte {
 
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("reading %s: %v (it is committed; see docs/internal/ffmpeg-references.md)", path, err)
+		t.Fatalf("reading %s: %v (it is committed; see test/fixtures.md)", path, err)
 	}
 	if len(raw)%PacketSize != 0 {
 		t.Fatalf("%s is %d bytes, not a whole number of %d-byte packets", path, len(raw), PacketSize)

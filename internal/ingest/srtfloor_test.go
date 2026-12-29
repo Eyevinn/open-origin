@@ -28,8 +28,7 @@ import (
 // **It is datarhei/gosrt and not Eyevinn/gosrt.** The fork named in
 // REQUIREMENTS.md's dependency table is v0.4.1 and stale; the upstream this
 // pins is v0.15.0 and is where the protocol work happens. ING-4's departure
-// paragraph in REQUIREMENTS.md records the choice, and docs/internal/reuse-risks.md
-// R-4 says why the fork's name cannot be imported.
+// paragraph in REQUIREMENTS.md records the choice.
 //
 // The compile-time half is the signatures. The measured half is the answers,
 // because a bump that keeps a signature and changes what it returns is the

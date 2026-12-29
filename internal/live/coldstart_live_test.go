@@ -236,21 +236,15 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 // copies is AVC — `examples/cold-start.cue`, the user guide's scenario 14 — and
 // it runs in the transport matrix (matrix_live_test.go's
 // TestAColdStartedChannelServesSlateAndAdoptsItsEncoder), on every transport,
-// with the declarations and helpers below. Before that lane it had been
-// verified exactly once, by a person driving a node by hand in M2
-// (`docs/internal/archive/m2-verification.md`, "Phase 1 — the cold start on a
-// real node"), plus unit tests over the decision
-// (`internal/channel/coldstart_test.go`).
+// with the declarations and helpers below. The unit tests over the
+// decision are `internal/channel/coldstart_test.go`.
 //
 // The doors are where cold start earns its documented claim.
 // `startPolicy: "strict"` is the default, and a strict channel whose publisher
 // misses the ten-second start deadline fails, closes its branch and **withdraws
 // its route from the door**: every later publish on that key is refused for as
 // long as the node runs (#168, `docs/runbook.md`). §6.5 of the user guide
-// offers cold start as the answer to that, and
-// `docs/internal/archive/scenario-walkthrough-record.md`'s SRT section warns a
-// person running the seven scenarios to delete or feed the unfed channels for
-// the same reason. So the lane holds the channel through the deadline with
+// offers cold start as the answer to that. So the lane holds the channel through the deadline with
 // nothing connected, proves the route is still there, and only then dials.
 
 // coldStartAVCSize is the coded size the matrix's declared channel states,

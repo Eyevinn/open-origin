@@ -1,8 +1,8 @@
-"""hack/player/serve.py serves the page and /vendor/ and nothing of a channel (#2750).
+"""test/player/serve.py serves the page and /vendor/ and nothing of a channel (#2750).
 
 Since #2690 the delivery listener's answers carry Access-Control-Allow-Origin: * and expose Date, so the
 page's players fetch the origin straight (index.html's origin=) and this server proxies nothing. The proxy
-helper, Handler.proxy, stays for hack/fieldtrial/serve.py and hack/viewer/serve.py, whose tests hold its
+helper, Handler.proxy, stays for viewer/serve.py, whose tests hold its
 HEAD and one-Date behaviour (#2626).
 """
 import functools

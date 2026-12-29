@@ -20,7 +20,7 @@ import (
 // untagged half: the generator, and the three things about it that have to be
 // true before `make scale-soak` or `make scale-load` starts a process.
 //
-// Generated rather than a new hack/live/*.cue.tmpl, and the reason is a red
+// Generated rather than a new test/live/*.cue.tmpl, and the reason is a red
 // `make check` rather than a preference. TestEveryLiveTemplateRendersToAValid
 // Configuration (config_test.go) globs that directory, has no build tag, and
 // fails on any @TOKEN@ missing from a hard-coded replacement map before handing

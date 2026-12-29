@@ -51,7 +51,7 @@ import (
 //     Every second of the drain, in good faith, for the wrong reason. A
 //     scenario that accepted any 503 would have called that a pass.
 
-// drainDeadline must match hack/live/drain.cue.tmpl's listeners.drainTimeout.
+// drainDeadline must match test/live/drain.cue.tmpl's listeners.drainTimeout.
 // It is deliberately not the schema's own 30s default; requireConfiguredDrainDeadline
 // reads the running node's effective configuration back and fails if either
 // half of that claim stops being true.
@@ -66,8 +66,8 @@ const schemaDrainDefault = 30 * time.Second
 // hundred bytes would mean this scenario is measuring an error page rather than
 // media. It no longer guarantees the hold. holdFetch caps the pipeline at 43 to
 // 45 requests (originReadBuffer), so a segment at the floor asks for about
-// 2.9 MB, no more than the 2.8 MB Mac loopback buffers absorbed in
-// docs/internal/archive/m2-operability-verification.md. The smallest segment the
+// 2.9 MB, no more than the 2.8 MB a Mac's loopback buffers were measured to
+// absorb. The smallest segment the
 // matrix serves today (cmafposter, about 275 KB) asks for some 12 MB, clear of it.
 const heldFetchFloor = 64 << 10
 
@@ -540,12 +540,12 @@ func requireConfiguredDrainDeadline(t *testing.T, h *Harness) {
 	configured := effectiveDrainTimeout(t, h)
 	if configured == schemaDrainDefault {
 		t.Fatalf("the node is running the schema default of %s, so this scenario would prove the "+
-			"default rather than that the drain reads a configured deadline; hack/live/drain.cue.tmpl "+
+			"default rather than that the drain reads a configured deadline; test/live/drain.cue.tmpl "+
 			"has lost its drainTimeout", schemaDrainDefault)
 	}
 	if configured != drainDeadline {
 		t.Fatalf("the node is running drainTimeout %s but this scenario asserts against %s; "+
-			"hack/live/drain.cue.tmpl and drainDeadline have drifted apart", configured, drainDeadline)
+			"test/live/drain.cue.tmpl and drainDeadline have drifted apart", configured, drainDeadline)
 	}
 }
 

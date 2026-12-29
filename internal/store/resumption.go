@@ -183,7 +183,7 @@ func (s *Spill) ConfigurationRecord(channel api.ChannelID) (api.ConfigurationOpe
 
 // ReadConfigurationRecord is ConfigurationRecord over a segdir named by path,
 // for a reader that holds no Spill: it reads the one file and opens nothing
-// else, where NewSpill would create the directory (hack/packextract, #1538).
+// else, where NewSpill would create the directory.
 func ReadConfigurationRecord(segdir string, channel api.ChannelID) (api.ConfigurationOpened, bool, error) {
 	path := filepath.Join(segdir, pathComponent(string(channel)), configurationRecordName)
 	body, err := os.ReadFile(path) //nolint:gosec // the path is the segdir plus a sanitised channel id, not request input

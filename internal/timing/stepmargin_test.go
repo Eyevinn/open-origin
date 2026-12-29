@@ -16,7 +16,7 @@ import (
 // one frame duration, and the arrival stamps are the wall-clock instants a
 // feeder pacing at that skew would deliver them at.
 //
-// This is the shape hack/tsfeed.py --ppm produces and the only shape that
+// This is the shape test/tsfeed.py --ppm produces and the only shape that
 // reproduces a clock skew at all: drift is measured against arrival (stage.go's
 // drift), so a fast source clock is the same timestamps delivered sooner in
 // wall time and never a rewritten PTS (the build's choice, epic #1254 decision

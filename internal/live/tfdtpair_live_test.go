@@ -41,7 +41,7 @@ import (
 //
 // # Two publishers, and why not one fanned out to both
 //
-// hack/cmafposter takes `-url` repeatedly and posts the same bytes to every
+// test/cmafposter takes `-url` repeatedly and posts the same bytes to every
 // destination from one process, which is what the two-node byte-identity lane
 // uses and is the strongest possible guarantee that two destinations receive
 // identical `tfdt`s. It cannot be used here, for a reason that is about the
@@ -67,7 +67,7 @@ const (
 	tfdtPairStandbyPath = "/live/spare"
 )
 
-// buildThePoster builds hack/cmafposter into this harness's temporary
+// buildThePoster builds test/cmafposter into this harness's temporary
 // directory and returns the binary's path.
 //
 // **A built binary and not `go run`, and the reason is a harness defect this
@@ -90,13 +90,13 @@ func buildThePoster(h *Harness) string {
 	h.t.Helper()
 	binary := filepath.Join(h.tmp, "cmafposter")
 	build := startProcess(h.t, "go build cmafposter", "go", "build", "-o", binary,
-		filepath.Join("..", "..", "hack", "cmafposter"))
-	h.WaitFor(120*time.Second, "hack/cmafposter to build", func() (bool, string, error) {
+		filepath.Join("..", "..", "test", "cmafposter"))
+	h.WaitFor(120*time.Second, "test/cmafposter to build", func() (bool, string, error) {
 		if !build.hasExited() {
 			return false, processText(build), nil
 		}
 		if _, err := os.Stat(binary); err != nil {
-			return false, "", fmt.Errorf("building hack/cmafposter: %v\n%s", err, processText(build))
+			return false, "", fmt.Errorf("building test/cmafposter: %v\n%s", err, processText(build))
 		}
 		return true, "built", nil
 	})
@@ -114,7 +114,7 @@ func tfdtPairPoster(h *Harness, binary, name, path, fixedBase string) (*Process,
 	h.t.Helper()
 	args := []string{
 		"-url", fmt.Sprintf("http://127.0.0.1:%d%s", h.ports.CMAFIngest, path),
-		"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"),
+		"-fixture", filepath.Join("..", "..", "test", "cmafposter", "testdata"),
 		"-wallclock"}
 	if fixedBase != "" {
 		args = append(args, "-base", fixedBase)
@@ -169,7 +169,7 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 	if activeBase != standbyBase {
 		t.Fatalf("the two publishers count from different instants (%s and %s), so their tfdts are "+
 			"not identical and this lane's premise does not hold. The standby was started with "+
-			"-base set to the active poster's base, so hack/cmafposter did not honour the flag. A pair whose legs disagree about time is redundancy_live_test.go's scenario.",
+			"-base set to the active poster's base, so test/cmafposter did not honour the flag. A pair whose legs disagree about time is redundancy_live_test.go's scenario.",
 			activeBase, standbyBase)
 	}
 	t.Logf("both publishers count decode times from %s seconds since the epoch", activeBase)

@@ -95,7 +95,7 @@ func TestTheResidualHistogramReadsTheInput(t *testing.T) {
 			t.Parallel()
 			h := newHarnessFromBody(t, "residual-"+arm.channel,
 				[]byte(fmt.Sprintf(residualDocument, arm.channel)), feedChoice{coldStart: true})
-			args := []string{filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+			args := []string{filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 				"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
 				"--plan", fmt.Sprintf("clean:%d", int((feedFor+segment)/time.Second))}
 			if arm.jitter {

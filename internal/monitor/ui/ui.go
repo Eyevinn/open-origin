@@ -16,7 +16,7 @@ import (
 //
 // app/vendor/ is the player's two libraries (player.js, #1511, #1550): hls.js
 // 1.5.20's hls.min.js and its Apache-2.0 licence (LICENSE.txt), copied from
-// the release hack/player/package-lock.json pins, and dash.js 5.2.1's
+// the release test/player/package-lock.json pins, and dash.js 5.2.1's
 // dist/modern/umd/dash.all.min.js with its BSD-3-Clause licence
 // (dash.LICENSE.txt, the package's LICENSE.md) and the bundled notices it names
 // (dash.all.min.js.LICENSE.txt). It stays flat: a Go module zip drops files in

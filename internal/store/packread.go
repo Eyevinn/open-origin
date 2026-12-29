@@ -8,7 +8,7 @@ import (
 // The offline half of the pack format: reading a pack by path, with no Spill, no
 // Retention lookup and no grid. Spill.Get answers "this position" for a live
 // node and needs all three to find the file; a tool looking at a segdir a node
-// left behind has the file and wants everything in it (hack/packextract, #1538).
+// left behind has the file and wants everything in it.
 //
 // It adds no format knowledge. OpenPack is readPackIndex over a read-only handle,
 // or for a pack with no footer the start-up sweep's recoverPackIndex, and

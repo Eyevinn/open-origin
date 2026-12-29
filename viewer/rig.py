@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
-"""A laptop rig for the viewer page and the console (#1601): one node, a test channel and SVT1.
+"""A laptop rig for the viewer page and the console: one node and a test channel.
 
-  ./hack/viewer/rig.py [--out DIR] [--no-svt1] [--svt1-all]
+  ./viewer/rig.py [--out DIR] [--window HOURS]
 
-Run it from a tree with ./open-origin built (`make build`) and hack/player's modules installed
-(`npm ci --prefix hack/player`). It stays in the foreground; Ctrl-C, SIGTERM or SIGHUP stops
+Run it from a tree with ./open-origin built (`make build`) and test/player's modules installed
+(`npm ci --prefix test/player`). It stays in the foreground; Ctrl-C, SIGTERM or SIGHUP stops
 everything it started. Its own pid is in `<out>/rig.pid` while it runs, so a rig started under
 setsid is stopped with `kill $(cat <out>/rig.pid)`.
 
 - `test`: a local ffmpeg feed (three renditions) with the UTC wall clock to the millisecond and the
   airing programme's title drawn in the middle of the picture, on an XMLTV schedule of 5 min
   programmes on the wall clock's 5 min grid.
-- `svt1`: SVT1 pulled by the node (hls-pull, two renditions and Swedish audio), its schedule from
-  hack/fieldtrial/svt-eit.py. `--no-svt1` leaves it out.
-  `--svt1-all` gives it all of svt1-pull.cue's renditions instead (a live demo from a box, #1599).
-- Both keep a 2 h window in `<out>/segdir`, sized by segdirQuota (the declared bandwidths times the
-  window, about 8 GB, or 18 GB with --svt1-all). The viewer page (hack/viewer/serve.py) and the
+- It keeps a 2 h window in `<out>/segdir`, sized by segdirQuota (the declared bandwidths times the
+  window, about 3 GB). The viewer page (viewer/serve.py) and the
   console (the control port) on 127.0.0.1, and a Prometheus in Docker for the console's trends when Docker has the pinned image.
 
 A port already held is refused before anything starts. The console's Restart hands the node over to
@@ -36,7 +33,7 @@ import time
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-TREE = os.path.dirname(os.path.dirname(HERE))
+TREE = os.path.dirname(HERE)
 
 PORTS = {"public": 18590, "control": 18591, "viewer": 18592, "prometheus": 18593,
          "hi": 18571, "mid": 18572, "lo": 18573}
@@ -60,34 +57,19 @@ ABOUT = {
 # The console lane's Prometheus and scrape interval (user decisions on #1513).
 PROMETHEUS_IMAGE = "prom/prometheus@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2"
 PROMETHEUS_NAME = "open-origin-laptop-rig-prometheus"
-SVT1_MASTER = "https://svt-live-channel.akamaized.net/l4/se/svt1/master-fmp4.m3u8?format=hls-cmaf-live"
 
 TEST_TRACKS = {
     "hi": [("v720", "video", 1_800_000), ("a-main", "audio", 128_000)],
     "mid": [("v540", "video", 900_000)],
     "lo": [("v360", "video", 500_000)],
 }
-# svt1-pull.cue's renditions and bandwidths, all of them for --svt1-all (user, #1599).
-# The anchor needs the whole media format declared: each video track's resolution, the audio's channels.
-SVT1_ALL_TRACKS = [
-    ("v252", "video", 1_285_000, "448x252p50", 'resolution: "448x252"'),
-    ("v360", "video", 2_045_000, "640x360p50", 'resolution: "640x360"'),
-    ("v540", "video", 3_212_000, "960x540p50", 'resolution: "960x540"'),
-    ("v720", "video", 4_374_000, "1280x720p50", 'resolution: "1280x720"'),
-    ("v1080", "video", 6_493_000, "1920x1080p50", 'resolution: "1920x1080"'),
-    ("a-swe", "audio", 135_000, "aac-sv-2ch", "channels: 2"),
-    ("a-tal", "audio", 135_000, "aac-sv-tts-2ch", "channels: 2"),
-]
-# On a laptop, two of its five video renditions and Swedish audio.
-SVT1_TRACKS = [t for t in SVT1_ALL_TRACKS if t[0] in ("v360", "v720", "a-swe")]
 
 
 def probe_addresses(platform=sys.platform):
     """The addresses a port is tried on. macOS lets the wildcard bind beside a loopback listener and
-    the loopback beside a wildcard one, so both are tried there (hack/fieldtrial/rig.py's held()).
+    the loopback beside a wildcard one, so both are tried there.
     Linux refuses the loopback bind beside a wildcard listener, so loopback alone finds both, and a
-    listener on another address is no conflict for a rig that binds loopback: tailscale serve
-    fronting these ports on the tailnet held the wildcard probe (the trial box, 2026-11-04)."""
+    listener on another address, such as a VPN's, is no conflict for a rig that binds loopback."""
     return ("127.0.0.1", "0.0.0.0") if platform == "darwin" else ("127.0.0.1",)
 
 
@@ -157,12 +139,11 @@ class Successor:
 
 
 def follow(procs, api, out, wait=5.0):
-    """Raise SystemExit naming the first of the rig's processes that exited, but for svt-eit.py, which
-    exits when its first fetch fails (offline; SVT1 then has no guide, and the test channel runs on).
+    """Raise SystemExit naming the first of the rig's processes that exited.
     A node that exited while /api/streams names another pid was taken over by a press (#2397): that
     successor takes its place in procs, and the rig runs on beside it."""
     for i, (name, p) in enumerate(procs):
-        if p.poll() is None or name == "svt-eit":
+        if p.poll() is None:
             continue
         pid, deadline = None, time.time() + wait  # read again for `wait` s, should the successor be slow to answer
         while name == "node" and pid in (None, p.pid) and time.time() < deadline:
@@ -197,11 +178,11 @@ def xmltv(progs, channel):
 
 
 def quota_mib(bandwidths, hours=WINDOW_HOURS):
-    """svt1-pull.cue's rule: the declared sum times the window, rounded up to MiB."""
+    """The declared sum times the window, rounded up to MiB."""
     return -(-sum(bandwidths) * hours * 3600 // (8 * 1024 * 1024))
 
 
-def cue(out, ports=PORTS, prometheus=False, svt1=True, svt1_all=False, hours=WINDOW_HOURS):
+def cue(out, ports=PORTS, prometheus=False, hours=WINDOW_HOURS):
     def tracks(ts):
         return ", ".join(f'{{name: "{n}", kind: "{k}", bandwidth: {b}'
                          + (', language: "en"' if k == "audio" else "") + "}" for n, k, b in ts)
@@ -220,24 +201,8 @@ def cue(out, ports=PORTS, prometheus=False, svt1=True, svt1_all=False, hours=WIN
 		schedule: xmltv: {{file: "{out}/test.xml", channel: "test.open-origin.test", refresh: "1h"}}
 	}}
 """
-    if svt1:
-        svt1_tracks = SVT1_ALL_TRACKS if svt1_all else SVT1_TRACKS
-        bandwidths += [t[2] for t in svt1_tracks]
-        svt = ", ".join(f'{{name: "{n}", kind: "{k}", bandwidth: {b}, {fmt}, rendition: "{r}"}}'
-                        for n, k, b, r, fmt in svt1_tracks)
-        # As svt1-pull.cue: the source's own segment duration, and an 800 ms chunk that divides it.
-        channels += f"""	svt1: {{
-		anchorSource: "hls-program-date-time"
-		frameRate:    "50"
-		inputs: main: {{address: {{transport: "hls-pull", url: "{SVT1_MASTER}"}}, tracks: [{svt}]}}
-		chunkDuration: "800ms"
-		window:        "{hours}h"
-		thumbnails:    true
-		schedule: xmltv: {{file: "{out}/svt1.xml", channel: "ch-svt1", refresh: "900s"}}
-	}}
-"""
     prom = f'prometheus: url: "http://127.0.0.1:{ports["prometheus"]}"\n' if prometheus else ""
-    return f"""// Written by hack/viewer/rig.py.
+    return f"""// Written by viewer/rig.py.
 listeners: {{
 	control: {{host: "127.0.0.1", port: {ports["control"]}}}
 	public: {{host: "127.0.0.1", port: {ports["public"]}}}
@@ -251,7 +216,7 @@ node: {{role: "all-in-one", segdir: "{out}/segdir", segdirQuota: "{quota_mib(ban
 
 def feed(title_path, ports=PORTS, legs=UDP):
     """ffmpeg drawing the wall clock and the title file, then one UDP leg per rendition in `legs`:
-    all three here, `hi` alone for hack/fieldtrial/rig.py's `local` start (#2562).
+    all three unless told otherwise.
 
     The clock is the wall clock when the frame is drawn: settb to microseconds and setpts=RTCTIME
     before drawtext, then the frame's number at 1/25 for the encoders. RTCSTART plus the pts ran
@@ -283,7 +248,7 @@ def feed(title_path, ports=PORTS, legs=UDP):
 
 
 def viewer(ports=PORTS):
-    """hack/viewer/serve.py on the node's public listener alone: the page reads no control route (#2394)."""
+    """viewer/serve.py on the node's public listener alone: the page reads no control route (#2394)."""
     return [sys.executable, os.path.join(HERE, "serve.py"), "--port", str(ports["viewer"]),
             "--delivery", f"http://127.0.0.1:{ports['public']}"]
 
@@ -331,8 +296,6 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "open-origin-laptop-rig"),
                     help="run directory: the cue, the logs and the segdir (default under $TMPDIR)")
-    ap.add_argument("--no-svt1", action="store_true", help="the test channel alone")
-    ap.add_argument("--svt1-all", action="store_true", help="all of svt1-pull.cue's renditions for svt1")
     ap.add_argument("--window", type=int, default=WINDOW_HOURS,
                     help=f"hours each channel keeps, and the quota is sized for (default {WINDOW_HOURS})")
     args = ap.parse_args()
@@ -350,8 +313,7 @@ def main():
     title = os.path.join(out, "title.txt")
     write(title, airing(progs, time.time()))
     prometheus = docker_ok()
-    write(os.path.join(out, "rig.cue"), cue(out, prometheus=prometheus, svt1=not args.no_svt1,
-                                            svt1_all=args.svt1_all, hours=args.window))
+    write(os.path.join(out, "rig.cue"), cue(out, prometheus=prometheus, hours=args.window))
 
     procs = []
 
@@ -372,18 +334,6 @@ def main():
             start_prometheus(out)
         else:
             print(f"no Prometheus, so the console shows no trends: docker pull {PROMETHEUS_IMAGE}")
-        if not args.no_svt1:
-            xml = os.path.join(out, "svt1.xml")
-            spawn("svt-eit", [sys.executable, os.path.join(TREE, "hack/fieldtrial/svt-eit.py"),
-                              "--channel", "ch-svt1", "--json", os.path.join(out, "svt1.json"),
-                              "--xmltv", xml, "--refresh", "900"])
-            # The node reads a schedule file again only at its refresh, 15 min on.
-            for _ in range(60):
-                if os.path.exists(xml):
-                    break
-                time.sleep(0.5)
-            else:
-                print(f"no SVT1 schedule yet; see {out}/svt-eit.log")
         spawn("node", [node, "serve", "-config", os.path.join(out, "rig.cue")])
         for _ in range(60):
             try:

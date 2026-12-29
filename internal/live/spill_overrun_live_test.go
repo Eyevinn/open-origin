@@ -63,7 +63,7 @@ import (
 // a channel that receives nothing rolls nothing, so the pack open at the
 // signal is the pack the deadline leaves behind.
 
-// overrunDrainDeadline must match hack/live/spill-overrun.cue.tmpl's
+// overrunDrainDeadline must match test/live/spill-overrun.cue.tmpl's
 // listeners.drainTimeout; the lane reads the running node's effective value
 // back before it signals and fails if the two have drifted apart.
 const overrunDrainDeadline = time.Second
@@ -107,7 +107,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	waitForLive(t, h, "v1080", "a-main")
 	if configured := effectiveDrainTimeout(t, h); configured != overrunDrainDeadline {
 		t.Fatalf("the node is running drainTimeout %s but this scenario asserts against %s; "+
-			"hack/live/spill-overrun.cue.tmpl and overrunDrainDeadline have drifted apart",
+			"test/live/spill-overrun.cue.tmpl and overrunDrainDeadline have drifted apart",
 			configured, overrunDrainDeadline)
 	}
 

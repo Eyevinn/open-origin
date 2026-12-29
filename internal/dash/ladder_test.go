@@ -538,7 +538,7 @@ var (
 // internal/demux/testdata's capture-avc-bt601-matrix.ts and
 // capture-hevc-full-range.ts, the two captures #366 added so that some stream
 // in this tree has primaries that are not its matrix (commands in
-// docs/internal/ffmpeg-references.md, "The two colour captures"):
+// test/fixtures.md, "The two colour captures"):
 //
 //	bt601MatrixParamSets  640x360  x264  1 / 1 / 6, limited
 //	fullRangeParamSets    640x360  x265  1 / 13 / 6, full range

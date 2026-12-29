@@ -101,7 +101,7 @@ type cellShape struct {
 	hevc bool
 }
 
-// tsfeedSender is hack/tsfeed, this suite's own paced feeder. It is not on the
+// tsfeedSender is test/tsfeed, this suite's own paced feeder. It is not on the
 // axis, because it encodes nothing and so has no cell of its own in the
 // transport matrix; a replay cell runs it as well as every sender that is, on
 // cmafposter's precedent (forEachSender).
@@ -144,7 +144,7 @@ func senderCannot(sender string, cell cellShape) string {
 	case tsfeedSender:
 		// Not on the axis, so the grid never asks; a replay cell does.
 		if cell.transport != "udp" {
-			return "hack/tsfeed sends transport stream datagrams over UDP, raw or behind RTP, and nothing else"
+			return "test/tsfeed sends transport stream datagrams over UDP, raw or behind RTP, and nothing else"
 		}
 	case "gstreamer":
 		switch {

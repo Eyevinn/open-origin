@@ -22,7 +22,7 @@ import (
 // exercise with a hand-built stream — but through the real product over real
 // sockets.
 
-// ladderSegmentDuration must match hack/live/ladder.cue.tmpl's d. The outage
+// ladderSegmentDuration must match test/live/ladder.cue.tmpl's d. The outage
 // SLI is useful to operators only if it changes before one more segment can be
 // expected after the last media the channel accepted (#1081), so this duration
 // is the core of the test's deadline rather than loose margin: see

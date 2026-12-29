@@ -339,7 +339,7 @@ func TestEverySeriesTemplateNamesAMetricTheRegistryExports(t *testing.T) {
 var identifierPattern = regexp.MustCompile(`[a-zA-Z_:][a-zA-Z0-9_:]*`)
 
 // TestEverySeriesQueryIsInThePromQLChecksGolden writes out what
-// hack/tools/promqlcheck reads with Prometheus's own parser (make promql-check),
+// tools/promqlcheck reads with Prometheus's own parser (make promql-check),
 // which is a module of its own: every channel and node template's query, as a
 // counter's rate and as a gauge both plain and at a step past the scrape, and
 // for each metric a query names the labels the registry exports on it, the

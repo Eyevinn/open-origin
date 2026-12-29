@@ -43,7 +43,7 @@ import (
 //     sets).
 //   - Which property is live-only? None here: codec identity, paramset records,
 //     frame cadence and sample bytes are all offline facts. The live lanes own
-//     player behavior over these codecs (docs/internal/archive/m1-verification.md).
+//     player behavior over these codecs.
 //   - Which external observer could disagree with our parser? ffmpeg and ffprobe:
 //     the captures are ffmpeg's own encodes, and the literal expectations below
 //     (unit counts, IRAP cadence, dimensions, profile/level, channel layouts,
@@ -55,10 +55,10 @@ import (
 //     init as it reads off the source: bt2020 / smpte2084 / bt2020nc at tv
 //     range, with the mastering display and content light level as stream-level
 //     side data rather than per-frame SEI, which is the whole point of carrying
-//     them in the init (docs/internal/archive/m3-codecs-hdr-verification.md, #104).
+//     them in the init (#104).
 //   - What named regression will land with a live-found defect? The same rule as
 //     everywhere: a capture or mutator expressing the enabling property, in the
-//     same commit as the fix, registered in internal/fixture-claims.txt.
+//     same commit as the fix, with a row in test/fixtures.md.
 //
 // The captures are committed under this package's own testdata rather than
 // internal/channel's generator-owned layout, and that is the README's rule
@@ -67,9 +67,9 @@ import (
 // this file reads these three — they are test-owned, like a testgolden
 // directory. (Joining the generator lane means a gen.go entry and an
 // AVC/AAC-only derivation growing two codecs; that is internal/channel's file,
-// which this change does not own.) The commands, in docs/internal/ffmpeg-references.md's
-// discipline — a fixture derived from a command nobody else has is not
-// reproducible (ffmpeg 9.0.1, libx265, same flags baseline as capture.ts):
+// which this change does not own.) The commands, since a fixture derived from a
+// command nobody else has is not reproducible (ffmpeg 9.0.1, libx265, same flags
+// baseline as capture.ts in test/fixtures.md):
 //
 //	ffmpeg -y -f lavfi -i "testsrc2=size=1280x720:rate=25:duration=6" \
 //	  -c:v libx265 -preset veryfast -pix_fmt yuv420p \
@@ -424,9 +424,8 @@ func TestTheHDR10CaptureCarriesTenBitColourAndTheHDRSEIOnEveryIRAP(t *testing.T)
 	// init this capture packages carries them as boxes, where a player finds
 	// them without decoding a frame. The values are x265's command line
 	// verbatim, and ffprobe reads the same nine numbers off the packaged init
-	// as it reads off the source transport stream — recorded in
-	// docs/internal/archive/m3-codecs-hdr-verification.md under #104, because it is an
-	// external tool and this suite is hermetic.
+	// as it reads off the source transport stream (#104), checked by hand because
+	// it is an external tool and this suite is hermetic.
 	colr, mdcv, clli := initColourBoxes(t, *sets)
 	if colr == nil || colr.ColorType != "nclx" ||
 		colr.ColorPrimaries != 9 || colr.TransferCharacteristics != 16 ||

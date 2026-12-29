@@ -21,7 +21,7 @@ import (
 // This file's one scenario feeds a transport stream whose PTS crosses the
 // 33-bit wrap a few seconds after the channel goes live (#1061, TIME-8).
 
-// wrapPTSStart is where hack/tsfeed's --pts-start puts the feed's first PTS, in
+// wrapPTSStart is where test/tsfeed's --pts-start puts the feed's first PTS, in
 // seconds on the 90 kHz clock. 2^33 ticks is 95443.7 s, so the feed wraps
 // wrapAfter into the run: late enough for the channel to be live and its
 // re-anchor baseline taken first, early enough that the 20 s window still holds
@@ -252,7 +252,7 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 			t.Parallel()
 			document := fmt.Sprintf(wrapDocument, arm.channel, timelineSegmentDuration, timelineWindow)
 			h := newHarnessFromBody(t, "wrap-"+arm.channel, []byte(document), feedChoice{coldStart: true})
-			args := []string{filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+			args := []string{filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 				"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
 				"--pts-start", strconv.Itoa(arm.ptsStart), "--plan", fmt.Sprintf("clean:%d", wrapSeconds)}
 			if arm.jitter {

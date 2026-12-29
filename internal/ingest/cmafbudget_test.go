@@ -576,12 +576,12 @@ func TestAWellFormedHeaderPassesTheScanAndAHiddenSgpdDoesNot(t *testing.T) {
 // is right for mp4ff's output and wrong for ffmpeg's would pass this whole file
 // and fail the lane, which is the worst place to find it.
 //
-// The bytes are hack/cmafposter's committed fixture: ffmpeg 9.0.1's dash muxer
+// The bytes are test/cmafposter's committed fixture: ffmpeg 9.0.1's dash muxer
 // over internal/channel/testdata/capture.ts, derived by that package's gen.go
 // and therefore re-derivable rather than opaque. Read by relative path because
 // a second copy inside this package would be a second thing to keep equal.
 func TestARealMuxersHeadersAndFragmentsWalkTheScanClean(t *testing.T) {
-	fixture := filepath.Join("..", "..", "hack", "cmafposter", "testdata")
+	fixture := filepath.Join("..", "..", "test", "cmafposter", "testdata")
 	for _, name := range []string{
 		filepath.Join("stream0", "init.cmf"), filepath.Join("stream0", "0001.cmf"),
 		filepath.Join("stream1", "init.cmf"), filepath.Join("stream1", "0001.cmf"),

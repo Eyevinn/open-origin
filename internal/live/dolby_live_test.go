@@ -127,7 +127,7 @@ func TestAnEAC3ChannelFillsItsAudioWithSilence(t *testing.T) {
 			t.Fatalf("cycle %d: reading the video production baseline: %v", cycle, err)
 		}
 
-		// The audio leg alone. On hack/live/filler.cue.tmpl the audio track rides
+		// The audio leg alone. On test/live/filler.cue.tmpl the audio track rides
 		// its own input, which is the structural reason that template exists and
 		// the only way "audio filled while the picture stays live" can be
 		// produced at all.

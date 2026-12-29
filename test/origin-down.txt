@@ -11,7 +11,7 @@ Bring the pieces up in this order. The feed goes first because a channel has a
 10 s start deadline, and a node started before any media arrives can fail that
 deadline before the encoder has produced a single frame:
 
-    # 1. the feed -- docs/internal/ffmpeg-references.md carries every shape
+    # 1. the feed
     ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" \
       -f lavfi -i "sine=frequency=1000:sample_rate=48000" \
       -c:v libx264 -g 50 -keyint_min 50 -sc_threshold 0 -c:a aac -b:a 128k \
@@ -22,11 +22,10 @@ deadline before the encoder has produced a single frame:
 
     # 3. the player page, :8000 -- browser lanes only. The page's players read the
     #    origin (:8081, PLAYER_ORIGIN) straight; `make conformance` does not need it.
-    ./hack/player/serve.py --port 8000
+    ./test/player/serve.py --port 8000
 
 The channel name comes from the config, and the lane has to be told the same
 one: examples/single-track.cue declares `demo`, examples/abr-ladder.cue
 declares `ladder`. Pass a matching CHANNEL= if you started the other.
 
-hack/player/README.md's "Running it" and docs/internal/archive/m1-verification.md are the
-longer form.
+test/player/README.md's "Running it" is the longer form.

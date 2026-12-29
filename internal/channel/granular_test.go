@@ -13,7 +13,7 @@ import (
 // shape those rules had never been shown.
 //
 // It was found on a running node, not here: `make hostile-cmaf-ingest` measured
-// a CMAF-Ingest channel on hack/live/cmaf-ingest.cue.tmpl reporting 263
+// a CMAF-Ingest channel on test/live/cmaf-ingest.cue.tmpl reporting 263
 // state.change rows over four minutes — LIVE ↔ DEGRADED about once a second —
 // while its encoder never disconnected, never missed a fragment and produced
 // every position of the window. Both rules fire once per fragment and each

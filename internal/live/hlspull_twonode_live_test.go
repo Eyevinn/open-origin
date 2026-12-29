@@ -10,7 +10,7 @@ import (
 )
 
 // Two hls-pull nodes on one origin (#1338; ING-14, ING-15, ADR-0015). The
-// sender is hack/cmafposter -serve hls and no other: hls-pull has no feeder,
+// sender is test/cmafposter -serve hls and no other: hls-pull has no feeder,
 // so the origin is this lane's one sender, and one origin process because two
 // would serve different audio bytes for one position (hlsbridge_live_test.go's
 // header says why).

@@ -563,7 +563,7 @@ func TestThumbnailTilesOverAFillerSpanAreTheSlate(t *testing.T) {
 	// And the pictures are the slate's, not the last live picture held over:
 	// the default slate's SMPTE bars put a saturated colour in the tile's top
 	// band that the feed's testsrc2 does not, which the player pages' probe
-	// (hack/player/probe.mjs) reads the same way (SLATE_BARS). Checked on the
+	// (test/player/probe.mjs) reads the same way (SLATE_BARS). Checked on the
 	// decoded tile and not assumed from the segment being filled.
 	if !looksLikeBars(tiles[0].tile) {
 		t.Errorf("the first tile of the filled sheet %d does not carry the slate's bars", sheet.Number)
@@ -573,7 +573,7 @@ func TestThumbnailTilesOverAFillerSpanAreTheSlate(t *testing.T) {
 }
 
 // looksLikeBars says whether a tile's top band is SMPTE 75% bars: seven
-// columns, each within tolerance of its bar's colour, as hack/player/probe.mjs
+// columns, each within tolerance of its bar's colour, as test/player/probe.mjs
 // reads a presented frame (SLATE_BARS, SLATE).
 func looksLikeBars(tile *image.NRGBA) bool {
 	if tile == nil {
@@ -707,7 +707,7 @@ const damagedFirstIDR = 15
 // criterion 4's media half.
 //
 // The feed is an encode whose GOP is d, so each IDR heads one grid position,
-// and hack/tsfeed's --damage-idr rots k consecutive ones: k consecutive
+// and test/tsfeed's --damage-idr rots k consecutive ones: k consecutive
 // positions, exactly one of which is a tile position, whatever the anchor. The
 // claim is that this costs that one tile and nothing else: the sheet holding it
 // is the sheet of its other tiles with that one blank, the failures counter moves
@@ -721,7 +721,7 @@ func TestACorruptedIDRCostsOneBlankTileAndNoMedia(t *testing.T) {
 	seconds := 180
 	encode := damagedIDREncode(t, seconds)
 	h := newHarnessWith(t, "thumbnails-damaged", feedChoice{coldStart: true})
-	h.feed = startProcess(t, "tsfeed damaged-idr", "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+	h.feed = startProcess(t, "tsfeed damaged-idr", "python3", filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 		"--file", encode, "--damage-idr", fmt.Sprintf("%d:%d", damagedFirstIDR, k),
 		"--host", "127.0.0.1", "--port", strconv.Itoa(h.ports.RelayHi), "--plan", fmt.Sprintf("clean:%d", seconds))
 	waitForLive(t, h, thumbnailTileTrack, "a-main")

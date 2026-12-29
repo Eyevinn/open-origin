@@ -20,7 +20,7 @@ import (
 // #233 asked for, and it came back negative — which is the claim.
 //
 // A CMAF-Ingest encoder that is stopped and started again, restarting its own
-// timeline from zero (hack/cmafposter on a fresh start, and any encoder that
+// timeline from zero (test/cmafposter on a fresh start, and any encoder that
 // carries no wall-clock base), costs the channel one re-anchor and no media.
 // The length of the outage changes nothing: the video half breaks the anchor
 // and every other track is released against the new one.
@@ -281,7 +281,7 @@ func channelStates(body string) string {
 // rebind window (#232) and reconnected while the video half kept running, which
 // is how 4352 units came to be measured — and a lane that can only be produced
 // by luck is a lane that measures nothing on the runs where the luck does not
-// happen. hack/cmafposter's -restart-track ends one feeder's session where it
+// happen. test/cmafposter's -restart-track ends one feeder's session where it
 // has got to, and run reconnects it from the fragment after: exactly what a
 // receiver closing one POST does to a real source (§6.2 item 5), and exactly
 // the one-fragment forward step the repair is about.
@@ -307,9 +307,9 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 	const restartAfter = 30 * time.Second
 	r.waitForDoor()
 	r.feed = startProcess(t, "cmafposter", "go",
-		"run", filepath.Join("..", "..", "hack", "cmafposter"),
+		"run", filepath.Join("..", "..", "test", "cmafposter"),
 		"-url", fmt.Sprintf("http://127.0.0.1:%d%s", r.ports.CMAFIngest, matrixIngestPath),
-		"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"),
+		"-fixture", filepath.Join("..", "..", "test", "cmafposter", "testdata"),
 		"-restart-track", "stream1", "-restart-after", restartAfter.String())
 	r.WaitFor(60*time.Second, "the poster to read its fixture and start posting",
 		func() (bool, string, error) {

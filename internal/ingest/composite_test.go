@@ -37,8 +37,8 @@ var epoch = time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
 const (
 	capturePath = "../channel/testdata/capture.ts"
 
-	// datagramPackets is 7 × 188, the standard payload size docs/ffmpeg-references
-	// pins with pkt_size=1316.
+	// datagramPackets is 7 × 188, the standard payload size ffmpeg is
+	// given as pkt_size=1316.
 	datagramPackets = 7
 
 	// sentDatagrams is how much of the capture each test sends: enough for several
@@ -462,7 +462,7 @@ func captureDatagrams(t *testing.T) [][]byte {
 
 	raw, err := os.ReadFile(capturePath)
 	if err != nil {
-		t.Fatalf("reading %s: %v (it is committed; see docs/internal/ffmpeg-references.md)", capturePath, err)
+		t.Fatalf("reading %s: %v (it is committed; see test/fixtures.md)", capturePath, err)
 	}
 
 	size := datagramPackets * demux.PacketSize

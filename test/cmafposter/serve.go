@@ -58,8 +58,7 @@
 //
 // # Scheduled faults
 //
-// Five more are timed on a run's clock, for a trial's fault schedule
-// (hack/fieldtrial/trialorigin.py, #2561): each -X-at is a duration from
+// Five more are timed on a run's clock, for a long run's fault schedule: each -X-at is a duration from
 // -run-start and pairs with the -X-for given in the same place, both repeatable,
 // so one fault fires as often as the schedule names it. The origin logs each
 // span's start and end as the clock reaches it, and none that fell before it started:

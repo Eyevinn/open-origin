@@ -25,12 +25,9 @@ import (
 // different scope — a test whose subject is a document and the source that must
 // agree with it.
 //
-// docs/internal/ffmpeg-references.md claimed a "fixture-claim Go AST/Python
-// unittest gate" from the day the committed .txt registry was deleted, and
-// there was none: the markers were review-enforced, and three of them
-// (hevc-video, ac3-audio, eac3-multichannel-audio) had already lost their
-// matrix rows without anything noticing. That is precisely the drift the
-// sentence promised to prevent.
+// The document is test/fixtures.md. While its table was held by review alone,
+// three claims (hevc-video, ac3-audio, eac3-multichannel-audio) lost their rows
+// and nothing noticed.
 //
 // The check is two-directional and one existence claim, because each catches a
 // different way of drifting: a marker with no row is a claim nobody can read, a
@@ -85,7 +82,7 @@ func TestEveryFixtureClaimHasAMatrixRowAndAProvingTest(t *testing.T) {
 // it, and the test above then holds that row to a marker and a proving test.
 //
 // One capture is exempt, by path: internal/channel/testdata/capture.ts, the
-// baseline ffmpeg-references.md's "The committed test capture" documents. It is
+// baseline test/fixtures.md documents first. It is
 // the ordinary stream every claimed capture departs from (-bf 0, stereo, no
 // damage), so it has no shape of its own to claim. When this gate was written it
 // was the only capture no row named (#428).
@@ -215,7 +212,7 @@ func claimsInTree(t *testing.T, root string) (map[string]string, []string) {
 func claimMatrix(t *testing.T, root string) (map[string]string, map[string]string) {
 	t.Helper()
 
-	document := filepath.Join(root, "docs", "internal", "ffmpeg-references.md")
+	document := filepath.Join(root, "test", "fixtures.md")
 	source, err := os.ReadFile(document)
 	if err != nil {
 		t.Fatalf("reading the fixture diversity matrix: %v", err)

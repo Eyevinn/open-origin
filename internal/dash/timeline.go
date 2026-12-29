@@ -191,7 +191,7 @@ func listedPeriods(in api.ManifestInput, lock api.TimingLock, spans []periodSpan
 // the Period would hand dash.js 4.7.4 that empty S run in a Period it is
 // playing, and it throws on the same S.length read and wedges, with no error
 // event and no recovery once the S come back. It did so 3 of 3 times against
-// hack/player: after the throw it fetched neither a segment nor the document
+// test/player: after the throw it fetched neither a segment nor the document
 // again.
 //
 // When no Period is left there is no document to give: an MPD needs a Period,

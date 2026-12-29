@@ -3,7 +3,7 @@ package ingest
 // Concern file: an arrival-time hls-pull channel's audio held for its video
 // (#2528): it waits for its session's first video unit, starts at that video's
 // position, keeps a resumed channel's catch-up start, and wakes when the
-// session offers a video unit, against hack/cmafposter's origin on a scripted
+// session offers a video unit, against test/cmafposter's origin on a scripted
 // clock.
 
 import (
@@ -26,7 +26,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// posterOrigin is hack/cmafposter's -serve hls -segment-fragments 2 on a
+// posterOrigin is test/cmafposter's -serve hls -segment-fragments 2 on a
 // scripted clock: video segments of two 2 s fragments at 25 fps, one GOP a
 // segment; audio segments of two fragments of 94 AAC frames, 4.010667 s a
 // segment. Each track lists segment n once its last sample has ended, its PDT

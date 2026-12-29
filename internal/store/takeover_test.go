@@ -448,8 +448,7 @@ func TestYieldWithNoVolumeKeepsTheRing(t *testing.T) {
 }
 
 // packSpan is how many partitions channelA's v0 packs on the volume span, from
-// the lowest partition to the highest, read by name with the tier's own parse:
-// the reading check 7 of the field trial takes of a live segdir (#2506).
+// the lowest partition to the highest, read by name with the tier's own parse.
 func packSpan(t *testing.T, dir string) int64 {
 	t.Helper()
 	entries, err := os.ReadDir(filepath.Join(dir, string(channelA), "1", string(trackV0)))
@@ -534,7 +533,7 @@ func takeoverChain(t *testing.T, window time.Duration, crossed int64) (worst int
 }
 
 // TestThePackSpanAcrossTakeoversIsResidentPlusTheRollsBeforeTheReclaim is the
-// bound check 7 of the field trial grades a segdir against (#2506, D-2506-C7).
+// bound on what a segdir holds across takeovers (#2506).
 // Read after every position, rolls included, a track's packs span resident
 // partitions, since a roll unlinks before the new partition's first pack is
 // written, and across a takeover one more for each partition boundary the

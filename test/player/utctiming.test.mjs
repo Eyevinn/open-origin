@@ -11,7 +11,7 @@
 // instant, 60 s old, and the offset steps back 60 s until the next full sync.
 // An http-head source is asked again and nothing moves.
 //
-// Runs under make player-driver-check (it needs hack/player/node_modules).
+// Runs under make player-driver-check (it needs test/player/node_modules).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";

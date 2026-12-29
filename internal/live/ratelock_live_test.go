@@ -94,10 +94,10 @@ var (
 // made timing.NewGrid refuse a grid whose segment is not a whole number of
 // frames, on the argument #179 measured: such a d admits no IDR cadence at all,
 // so the programme could never have been packaged on it either. This lane
-// publishes 30000/1001, and on hack/live/rtmp.cue.tmpl's 2 s grid that is
+// publishes 30000/1001, and on test/live/rtmp.cue.tmpl's 2 s grid that is
 // exactly the refused pair — the rate still locked, the regrid that follows it
 // was refused, and the channel opened no Configuration to publish a frameRate
-// from. So the lane moved to hack/live/rtmp-ratelock.cue.tmpl, which is that
+// from. So the lane moved to test/live/rtmp-ratelock.cue.tmpl, which is that
 // document with `segmentDuration: "2.002s"`: 480480 ticks, exactly 60 frames at
 // this rate. The shared one could not simply move — every other lane over this
 // door publishes 25 fps, for which 2.002 s is 50.05 frames and the mirror-image

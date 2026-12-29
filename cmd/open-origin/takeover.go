@@ -65,8 +65,8 @@ func takeOver(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*ha
 // under missing_withdrawn each missing span as channel/configID/track/from-to,
 // named once though both its rows go (#2501). The journal logged each at
 // append, and no route or file holds it any longer (the user, on #2491). The
-// two keys are apart so the trial's count of withdrawn concealment rows reads
-// withdrawn alone (hack/fieldtrial/trial.py). A release that withdrew none
+// two keys are apart so a count of withdrawn concealment rows reads
+// withdrawn alone. A release that withdrew none
 // logs nothing, as the running node's never do.
 func logWithdrawn(logger *slog.Logger, rows []timeline.Record) {
 	var concealed, missing []string

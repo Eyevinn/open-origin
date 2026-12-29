@@ -17,7 +17,7 @@ import (
 // timeline 100 ms forward, signalled on a PES start, signalled on a PCR packet
 // that opens none, and not signalled (#1062, #1124).
 
-// signalAfter is how far into the file, by its own PTS, hack/tsfeed's
+// signalAfter is how far into the file, by its own PTS, test/tsfeed's
 // --signal-at makes the splice: late enough for the channel to be live and its
 // re-anchor baseline taken first, early enough that the 20 s window still holds
 // the positions either side of it when it is read. signalStep is the step, 100
@@ -137,7 +137,7 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 				h.expectsDiscards("packager", "the stepped audio carried by the replaced anchor lands a step "+
 					"late in the closed position, after a hole, and the packager drops it there (decision 33)")
 			}
-			args := []string{filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+			args := []string{filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 				"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
 				"--signal-at", fmt.Sprintf("%g:%d", signalAfter.Seconds(), signalStep),
 				"--plan", fmt.Sprintf("clean:%d", signalSeconds)}

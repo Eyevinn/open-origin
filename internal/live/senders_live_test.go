@@ -120,7 +120,7 @@ func probeSender(name string) *senderStatus {
 // names what is missing. repeats > 1 runs the cell that many times, as
 // run-01…, for the occasional findings senderRepeatsVar is there for.
 //
-// A chunked CMAF-Ingest arm is fed by hack/cmafposter, which is this suite's
+// A chunked CMAF-Ingest arm is fed by test/cmafposter, which is this suite's
 // own poster and not an encoder on the axis, so it runs once under that name.
 func forEachSender(t *testing.T, cell cellShape, chunked bool, repeats int, body func(t *testing.T, sender string)) {
 	t.Helper()

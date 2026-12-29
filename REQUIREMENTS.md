@@ -755,9 +755,9 @@ three-hour run is clean on every gate but the window. Decided in the Makefile's
 **NFR-5.** The m3-node-at-scale PRD holds the soak sampler to this
 requirement: certificate expiry, the graceful-stop bound "and the soak sampler
 read injected clocks where they live in-process". The sampler does not live in
-the process. It is `hack/tsfeed/sample.py`, a Python script that scrapes the
+the process. It is `test/tsfeed/sample.py`, a Python script that scrapes the
 node's `/metrics` from outside, and it times its run and every row with the OS
-monotonic clock (`time.monotonic()`, `hack/tsfeed/sample.py:71,85`). Nothing
+monotonic clock (`time.monotonic()`, `test/tsfeed/sample.py:71,85`). Nothing
 injects that clock, so a soak's `t` column is the host's time and a test cannot
 script it. Decided in `sample.py`. This note is gap 7 of the M3 re-grade's
 triage (`docs/internal/archive/audit/requirements-m3-regrade-2026-09-28.md` section 8,

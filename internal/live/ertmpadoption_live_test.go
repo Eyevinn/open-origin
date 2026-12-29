@@ -33,7 +33,7 @@ import (
 //
 // Measured while closing #167 and filed as #187: **ffmpeg's RTMP output writes
 // the sequence header at connect and never re-announces it mid-stream.** A
-// `ServerConn` probe fed by hack/tsfeed's own splice and relayed by `ffmpeg -c
+// `ServerConn` probe fed by test/tsfeed's own splice and relayed by `ffmpeg -c
 // copy -f flv` carried 148 frames across the splice and exactly one sequence
 // header on each path — one `VideoExSequenceStart` for HEVC, one legacy
 // `VideoTypeConfig` for AVC. So an ffmpeg-driven lane here cannot exist: the

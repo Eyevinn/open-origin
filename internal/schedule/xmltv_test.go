@@ -3,12 +3,10 @@ package schedule
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/Eyevinn/open-origin/internal/config"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
@@ -82,11 +80,9 @@ func TestAnXMLTVDocumentThatDoesNotParseIsAnError(t *testing.T) {
 	}
 }
 
-// The rig's converter (hack/fieldtrial/svt-eit.py, #1296) writes a file this
-// reads to the titles and spans of the schedule.json it writes beside it, the
-// reference trial.py grades check 5 against. Both files are one captured run
-// of `svt-eit.py --json svt-eit.json --xmltv svt-eit.xml` (2026-10-26).
-func TestXMLTVFromRigReadsAsItsScheduleJSON(t *testing.T) {
+// A broadcaster's day, written once as XMLTV and once as JSON by the same
+// converter, is read to the JSON's titles and spans.
+func TestABroadcastersXMLTVReadsAsItsScheduleJSON(t *testing.T) {
 	data, err := os.ReadFile("testdata/svt-eit.xml")
 	if err != nil {
 		t.Fatal(err)
@@ -117,40 +113,6 @@ func TestXMLTVFromRigReadsAsItsScheduleJSON(t *testing.T) {
 	}
 	if len(want) == 0 || !slices.EqualFunc(got, want, sameEntry) {
 		t.Errorf("entries:\n got %v\nwant %v", got, want)
-	}
-}
-
-// The field trial's documents load with a schedule that names the file the
-// rig's converter writes, under the channel id it writes and at the rate
-// relay.sh rewrites it (#1296 criterion 2; the node has no check-only mode).
-func TestTheFieldTrialDocumentsLoadWithTheRigsXMLTV(t *testing.T) {
-	want := config.XMLTVSchedule{File: "/home/flux/fluxrun/trial/schedule.xml", Channel: "ch-svt1", Refresh: config.Duration(900 * time.Second)}
-	for _, name := range []string{"svt1.cue", "svt1-pull.cue"} {
-		cfg, err := config.Load(config.FromFile(filepath.Join("..", "..", "hack", "fieldtrial", name)))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		got := cfg.Channels["svt1"].Schedule
-		if got == nil {
-			t.Errorf("%s: no xmltv schedule, want %+v", name, want)
-		} else if got.XMLTV != want {
-			t.Errorf("%s: xmltv %+v, want %+v", name, got.XMLTV, want)
-		}
-	}
-}
-
-// The field trial's other two documents load too, with their channel counts:
-// a schema change that rejects one is found here rather than on the trial box
-// at start (#1619).
-func TestTheOtherFieldTrialDocumentsLoad(t *testing.T) {
-	for name, channels := range map[string]int{"svt1-trial.cue": 2, "svt1-bridge.cue": 1} {
-		cfg, err := config.Load(config.FromFile(filepath.Join("..", "..", "hack", "fieldtrial", name)))
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if len(cfg.Channels) != channels {
-			t.Errorf("%s: %d channels, want %d", name, len(cfg.Channels), channels)
-		}
 	}
 }
 

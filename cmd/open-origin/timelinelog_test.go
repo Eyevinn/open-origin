@@ -145,8 +145,7 @@ func TestABurstPastTheWatcherBufferLeavesTheTimelineLogComplete(t *testing.T) {
 
 // TestRepeatedBurstsLeaveNoGoroutineOfTheTimelineLogBehind: every burst closes
 // the logger's watch and the logger watches again, so a goroutine kept per
-// watch would grow by one a burst for the node's life, and the field trial's
-// flat-goroutines check would read it as the leak it is (#1686).
+// watch would grow by one a burst for the node's life (#1686).
 func TestRepeatedBurstsLeaveNoGoroutineOfTheTimelineLogBehind(t *testing.T) {
 	const bursts = 10
 	held := &heldLog{}

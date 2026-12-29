@@ -40,8 +40,7 @@ import (
 // comparison built on those two alone declares these two SPSs identical and
 // every other test in this tree still passes.
 
-// The AVC fixtures, all from ffmpeg 9.0.1 / libx264 in
-// docs/internal/ffmpeg-references.md's discipline. The base command is
+// The AVC fixtures, all from ffmpeg 9.0.1 / libx264. The base command is
 //
 //	ffmpeg -y -f lavfi -i "testsrc2=size=320x240:rate=25:duration=0.2" \
 //	  -c:v libx264 -preset ultrafast -pix_fmt <PIX> [extra] -f h264 out.264

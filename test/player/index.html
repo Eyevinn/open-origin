@@ -271,7 +271,7 @@ let dashState = null;
 })();
 
 /* ---------- probe: what the players' own counters cannot see ----------
- * probe.mjs, the module hack/viewer's page loads too (#2420).
+ * probe.mjs, the module viewer's page loads too (#2420).
  */
 const probes = { hls: startProbe(document.getElementById('v-hls')), dash: startProbe(document.getElementById('v-dash')) };
 function probeFields(name) { return probes[name](); }

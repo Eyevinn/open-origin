@@ -1,4 +1,4 @@
-// hack/player/assertions.mjs — pure snapshot logic for the Chrome driver.
+// test/player/assertions.mjs — pure snapshot logic for the Chrome driver.
 //
 // Everything here is a pure function over `window.openOriginHarness.snapshot()`
 // shapes (see index.html) and imports nothing from Playwright, so
@@ -78,7 +78,7 @@ export function needsControl(scenario) {
   return CONTROL_SCENARIOS.includes(scenario);
 }
 
-// hack/live's committed templates pin segmentDuration to 2s (ladder.cue.tmpl,
+// test/live's committed templates pin segmentDuration to 2s (ladder.cue.tmpl,
 // watermark.cue.tmpl). A forced switch becomes visible only after the buffer
 // that existed at the moment of the call drains — "two to three segments at
 // the default" per README.md — so the wait budget for a forced switch has to
@@ -162,7 +162,7 @@ export function advancedSeconds(fromSnapshot, toSnapshot) {
 // Playwright `pageerror` event) to the player library whose own bundle the
 // stack trace names, or "other" when it names neither -- one page carries
 // both hls.js and dash.js, and only one of them may have actually thrown.
-// Traced directly (see hack/player/README.md, "Known library defect: dash.js
+// Traced directly (see test/player/README.md, "Known library defect: dash.js
 // startup null-dereference"): dash.js 4.7.4 can throw `Cannot read
 // properties of null (reading 'range')` out of its own minified
 // `dash.all.min.js`, from `getCurrentDVRInfo().range` being called before
@@ -472,7 +472,7 @@ export function evaluateAbrSettle({
 // declared bitrates (examples/abr-ladder.cue: 540p@1412k 720p@3274k
 // 1080p@6310k) and sits between the bottom two rungs there. Against a
 // different config's declared bitrates it can sit between different rungs
-// entirely -- measured directly: hack/live/ladder.cue.tmpl's ladder is
+// entirely -- measured directly: test/live/ladder.cue.tmpl's ladder is
 // 900k/1800k/3000k, where 2.2 Mbit/s sits between *mid* and *hi*, so `auto`
 // settles on the mid leg and capping at that fixed figure while trying to
 // test the lo leg measures nothing. deriveCapBps reads the ladder actually

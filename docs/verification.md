@@ -44,7 +44,7 @@ is a dated record that says so in its name. Three habits follow:
 | Checker *(timing-invariants epic)* | the stage's state consistent after every unit, in tests and on live feeds | the doors and the hub | nothing extra |
 | Live (`internal/live`) | the wall clock, real doors, the packager, two-node identity | real encoders; durations past ten minutes | the better part of an hour |
 | Goldens (`make golden`) | an exact-clock fixture's bytes did not move | correctness | seconds |
-| Trials and rigs (`hack/fieldtrial`, `hack/viewer`) | a real encoder over a day | any law; what a viewer hears | a day |
+| Trials and rigs (`hack/fieldtrial`, `viewer`) | a real encoder over a day | any law; what a viewer hears | a day |
 | Audits (`internal/archive/audit/`) | the grade of every clause at one commit | anything after that commit | a day of reading |
 
 `make check` does not run `make live`, and a green `check` has hidden a red `live` twice

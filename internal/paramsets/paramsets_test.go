@@ -445,7 +445,7 @@ func TestADegenerateSPSIsRefusedRatherThanRendered(t *testing.T) {
 // its writer and its reader agree.
 //
 // testHEVCHDRSPS and its VPS and PPS are internal/demux/testdata/capture-hevc-
-// hdr10.ts's, from libx265 4.3 under the command docs/internal/ffmpeg-references.md
+// hdr10.ts's, from libx265 4.3 under the command test/fixtures.md
 // records — Main 10 with colorprim=bt2020, transfer=smpte2084 and
 // colormatrix=bt2020nc.
 var (
@@ -466,8 +466,7 @@ var (
 // capture in this tree describes its colour: every one of them is an ffmpeg
 // encode with no colour flags, so all of them read as "the stream said nothing"
 // and none of them can tell a reader that consulted the flag from one that did
-// not. Produced by ffmpeg 9.0.1 / libx264, in docs/internal/ffmpeg-references.md's
-// discipline:
+// not. Produced by ffmpeg 9.0.1 / libx264:
 //
 //	ffmpeg -y -f lavfi -i "testsrc2=size=320x240:rate=25:duration=0.2" \
 //	  -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
@@ -497,7 +496,7 @@ var (
 // These two are the committed captures #366 added to break both accidents,
 // copied out of the demuxed epochs of internal/demux/testdata's
 // capture-avc-bt601-matrix.ts and capture-hevc-full-range.ts (the commands are
-// in docs/internal/ffmpeg-references.md, "The two colour captures"):
+// in test/fixtures.md, "The two colour captures"):
 //
 //	testAVCBT601MatrixSPS  x264  1 / 1 / 6   limited
 //	testHEVCFullRangeSPS   x265  1 / 13 / 6  full

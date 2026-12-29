@@ -134,7 +134,7 @@ func calibrationThumbnailsWindow() string {
 
 // calibrationTrackNames is the pair of track names one arm declares.
 //
-// The CMAF-Ingest arm's are the fixture's own — hack/cmafposter posts
+// The CMAF-Ingest arm's are the fixture's own — test/cmafposter posts
 // `stream0` and `stream1`, and Interface 1 routes on the track name in the
 // path, so a declared name that did not match the posted one would receive
 // nothing. The other four carry the scale lanes' names, so that a UDP arm
@@ -193,7 +193,7 @@ func calibrationDocument(n calibrationNode) []byte {
 	case "ertmp":
 		fmt.Fprintf(&b, "\trtmp: {host: \"127.0.0.1\", port: %d}\n", n.Door)
 	case "cmaf-ingest":
-		// readTimeout 0s and no auth, exactly as hack/live/cmaf-ingest.cue.tmpl
+		// readTimeout 0s and no auth, exactly as test/live/cmaf-ingest.cue.tmpl
 		// declares them: a chunked POST that runs for the length of the
 		// measurement is the protocol's normal shape, and an idle-read deadline
 		// would end it.
@@ -462,8 +462,8 @@ func calibrationFanout(pipe string, outputs []string) []string {
 
 // calibrationFixtureCommands are the two ffmpeg runs that write, under dir, a
 // CMAF fixture of one window of calibrationEncode in the layout
-// hack/cmafposter reads (stream0 video, stream1 audio, init.cmf and numbered
-// fragments of d): the encode to a transport stream, then hack/cmafposter's
+// test/cmafposter reads (stream0 video, stream1 audio, init.cmf and numbered
+// fragments of d): the encode to a transport stream, then test/cmafposter's
 // gen.go command over it, cut at the same length so that the audio does not
 // outlast the video and walk the poster's loop off the grid (the capture.ts
 // trap startFeeders tells). A window, so the node's window holds distinct
@@ -484,9 +484,9 @@ func calibrationFixtureCommands(dir string, segment, window time.Duration) [][]s
 
 // calibrationPosterArgs is the `go` command line of the CMAF-Ingest arm's
 // poster for channel index, reading fixture: the directory calibrationFixture
-// cut, never the committed hack/cmafposter/testdata (#1347).
+// cut, never the committed test/cmafposter/testdata (#1347).
 func calibrationPosterArgs(door, index int, fixture string) []string {
-	return []string{"run", filepath.Join("..", "..", "hack", "cmafposter"),
+	return []string{"run", filepath.Join("..", "..", "test", "cmafposter"),
 		"-url", fmt.Sprintf("http://127.0.0.1:%d%s", door, calibrationIngestPath(index)),
 		"-fixture", fixture, "-wallclock"}
 }

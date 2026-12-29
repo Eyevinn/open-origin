@@ -419,7 +419,7 @@ func countSwitches(t *testing.T, h *Harness) (away, back int) {
 // a failover's position is listed bare and answers 404.
 func TestALockedPairWhoseSetsDifferPublishesEachLegUnderItsOwnSets(t *testing.T) {
 	t.Parallel()
-	template, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", "redundancy.cue.tmpl"))
+	template, err := os.ReadFile(filepath.Join("..", "..", "test", "live", "redundancy.cue.tmpl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +836,7 @@ func TestAOneEncoderPairOnTwoPathsSwitchesWithoutCuttingAPosition(t *testing.T) 
 }
 
 func runOneEncoderPair(t *testing.T, lead time.Duration) {
-	template, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", "redundancy.cue.tmpl"))
+	template, err := os.ReadFile(filepath.Join("..", "..", "test", "live", "redundancy.cue.tmpl"))
 	if err != nil {
 		t.Fatal(err)
 	}

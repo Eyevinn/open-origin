@@ -24,7 +24,7 @@ import (
 
 // The operator console's live lane (#1513, epic #1506): a node of two channels,
 // a Prometheus in Docker scraping it and real Chrome driven through the console
-// by hack/player/console.mjs, with the rig's own gates (Docker, the pinned
+// by test/player/console.mjs, with the rig's own gates (Docker, the pinned
 // image) and its Prometheus readers beside the one test.
 
 // consolePrometheusImage is the Prometheus the console lane scrapes the node
@@ -128,7 +128,7 @@ func prometheusSamples(h *Harness, query string) (int, string, error) {
 // TestPlayersDriveTheOperatorConsole is the operator console driven in real
 // Chrome against a node of two channels, one cut to filler, and a real
 // Prometheus (#1513, epic #1506, PRD SC-1 to SC-6; redesigned in #1550):
-// hack/player/console.mjs checks the overview and its fleet line, the channel
+// test/player/console.mjs checks the overview and its fleet line, the channel
 // page's layout and its folded sections, the trends, the player over HLS and
 // then DASH, each bar spanning its own window, the programme table's catch-up
 // programmes with their health, a recorded programme caught up on from its
@@ -196,7 +196,7 @@ func TestPlayersDriveTheOperatorConsole(t *testing.T) {
 // and the next airs. The driver picks the newest recorded one for each
 // protocol, which began at most two lengths and the table's 5 s refresh
 // before it is clicked, 37 s; it plays for under 15 s (a startup and
-// hack/player/console.mjs's plays), so 8·d leaves the pick inside the
+// test/player/console.mjs's plays), so 8·d leaves the pick inside the
 // ladder's 120 s window, where its documents are served, while they are read,
 // and long enough to play on for those seconds from its start.
 const consoleProgrammeLength = 8 * matrixSegment
@@ -206,7 +206,7 @@ const consoleProgrammeLength = 8 * matrixSegment
 // member: the editor reads a member from the one field that declares it (#1544).
 func newConsoleHarness(t *testing.T) *Harness {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", "console.cue.tmpl"))
+	body, err := os.ReadFile(filepath.Join("..", "..", "test", "live", "console.cue.tmpl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +219,7 @@ func newConsoleHarness(t *testing.T) *Harness {
 	return newHarnessFromBody(t, "console", body, feedChoice{})
 }
 
-// runConsoleDriver is runDriver for hack/player/console.mjs.
+// runConsoleDriver is runDriver for test/player/console.mjs.
 func runConsoleDriver(t *testing.T, timeout time.Duration, args ...string) driverRun {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)

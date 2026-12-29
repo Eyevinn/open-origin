@@ -1,10 +1,10 @@
-// The tools the gates run and the PromQL parser hack/tools/promqlcheck reads
+// The tools the gates run and the PromQL parser tools/promqlcheck reads
 // with, in a module of their own so that none of it is in the node's go.mod.
-// `make lint`, `make vulncheck` and the field trial's specs run the tools from
-// the repository's root with `go tool -modfile=hack/tools/go.mod`, so each still
+// `make lint` and `make vulncheck` run the tools from
+// the repository's root with `go tool -modfile=tools/go.mod`, so each still
 // reads the root module; `make promql-check` runs in this directory. Its cue is
 // the version the root's go.mod requires, which `make conventions` holds.
-module github.com/Eyevinn/open-origin/hack/tools
+module github.com/Eyevinn/open-origin/tools
 
 go 1.26.10
 

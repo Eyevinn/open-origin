@@ -899,11 +899,11 @@ video.addEventListener('volumechange', () => { if (!video.muted) pageMuted = fal
 // A change of player on a watch page plays what it plays again, in the new one.
 engineSelect.onchange = () => { if (route(location.hash)) { playingAt = ''; render(); } };
 
-// The harness (#2395): hack/player's harness object over this page's one
+// The harness (#2395): test/player's harness object over this page's one
 // player, which drive.mjs --page viewer drives. Always defined; its probes, a
 // 64x36 canvas readback and an audio tap each second, start only on ?harness,
 // which drive.mjs sets (user, 2026-11-25), so a viewer's device pays for neither.
-// The probe is hack/player's probe.mjs, which serve.py serves from there (#2420).
+// The probe is test/player's probe.mjs, which serve.py serves from there (#2420).
 const probe = new URLSearchParams(location.search).has('harness') ? startProbe(video) : () => ({});
 window.openOriginHarness = {
   snapshot: () => ({ ...harnessSnapshot(engineSelect.value, engineLib, video, count, probe()), at: performance.now(),

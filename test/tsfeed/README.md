@@ -28,7 +28,7 @@ ffmpeg -y \
   -f mpegts -muxrate 1500k -pcr_period 20 -pat_period 0.1 \
   -mpegts_flags +resend_headers \
   -streamid 0:0x100 -streamid 1:0x101 \
-  -t 90 hack/tsfeed/feed90.ts
+  -t 90 test/tsfeed/feed90.ts
 ```
 
 90 s is long enough for a burst with clean feed on both sides of it, which is what separates
@@ -37,7 +37,7 @@ ffmpeg -y \
 ## Feeding it
 
 ```bash
-./hack/tsfeed/tsfeed.py --file hack/tsfeed/feed90.ts --port 5000 \
+./test/tsfeed/tsfeed.py --file test/tsfeed/feed90.ts --port 5000 \
     --plan clean:20,bitflip:25,clean:25
 ```
 
@@ -59,10 +59,10 @@ make live-corruption-soak LIVE_CORRUPTION_SOAK_SECONDS=90 # short mechanism chec
 
 `--transport rtp` wraps each TS datagram in the RFC 3551 PT=33 fixed header. The deterministic
 `--rtp-loss-every N` and `--rtp-reorder-every N` switches exercise sequence-gap accounting and the
-bounded reorder window; `hack/live/rtp.cue.tmpl` is the committed live topology for that path.
+bounded reorder window; `test/live/rtp.cue.tmpl` is the committed live topology for that path.
 
 ```bash
-./hack/tsfeed/tsfeed.py --file internal/channel/testdata/capture.ts --loop \
+./test/tsfeed/tsfeed.py --file internal/channel/testdata/capture.ts --loop \
   --transport rtp --port 5000 --plan clean:30 \
   --rtp-loss-every 503 --rtp-reorder-every 11
 ```
@@ -123,7 +123,7 @@ The stdlib-only parser/framing/state tests run with `make tsfeed-check` and as p
 
 ```bash
 ./open-origin serve -config examples/single-track.cue > server.log 2>&1 & echo $! > server.pid
-./hack/tsfeed/sample.py --pid "$(cat server.pid)" --duration 95 --tracks v720,a-main
+./test/tsfeed/sample.py --pid "$(cat server.pid)" --duration 95 --tracks v720,a-main
 ```
 
 One line a second: `channel_state`, `channel_restarts_total`, per-track
@@ -159,7 +159,7 @@ makes constant offset and independent jitter, never independent drift.
 stopping the relay stops exactly one input while every encoder and every IDR phase stays as it was:
 
 ```bash
-./hack/tsfeed/legrelay.py 6002 5002 &            # then feed :6002 instead of :5002
+./test/tsfeed/legrelay.py 6002 5002 &            # then feed :6002 instead of :5002
 kill "$(pgrep -f 'legrelay.py 6002')"            # that rendition's input is now dead
 ```
 
@@ -182,7 +182,7 @@ ffmpeg -hide_banner -loglevel error -re \
   -g 50 -keyint_min 50 -sc_threshold 0 -bf 0 -c:a aac -b:a 96k \
   -f mpegts "udp://127.0.0.1:6000?pkt_size=1316" &
 
-./hack/tsfeed/legrelay.py 6000 \
+./test/tsfeed/legrelay.py 6000 \
   5000 5001 5002 5003 5004 5005 5006 5007 5008 5009 \
   5010 5011 5012 5013 5014 5015 5016 5017 5018 5019 &
 ```
@@ -195,8 +195,8 @@ One further relay per channel is how a scale soak cuts a single channel's input 
 other nineteen — the same trick as the ladder leg above, one level down:
 
 ```bash
-./hack/tsfeed/legrelay.py 6000 5000 5001 6019 &   # channel 19 is fed through its own relay
-./hack/tsfeed/legrelay.py 6019 5019 &
+./test/tsfeed/legrelay.py 6000 5000 5001 6019 &   # channel 19 is fed through its own relay
+./test/tsfeed/legrelay.py 6019 5019 &
 kill "$(pgrep -f 'legrelay.py 6019')"             # channel 19, and only channel 19, loses its input
 ```
 
@@ -230,7 +230,7 @@ for br in 800 1100; do
     -f mpegts -muxrate 1500000 -y "adoption-${br}.ts"
 done
 
-./hack/tsfeed/tsfeed.py --file adoption-800.ts --splice adoption-1100.ts \
+./test/tsfeed/tsfeed.py --file adoption-800.ts --splice adoption-1100.ts \
   --splice-after 30 --plan clean:90 --host 127.0.0.1 --port 5000
 ```
 
@@ -307,7 +307,7 @@ appear. The packager carries the unit as it carries any other; a decoder of its 
 decoder reporting CABAC errors in each damaged picture).
 
 ```bash
-./hack/tsfeed/tsfeed.py --file feed.ts --damage-idr 15:5 --plan clean:120 --port 5000
+./test/tsfeed/tsfeed.py --file feed.ts --damage-idr 15:5 --plan clean:120 --port 5000
 ```
 
 The damaged units are named on stderr with their PTS. On a feed whose GOP is the segment duration,

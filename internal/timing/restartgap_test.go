@@ -45,7 +45,7 @@ func issue233Policy() api.ClassificationPolicy {
 }
 
 // restartFixture is one scripted run: a first session, an outage, and a second
-// session whose timestamps begin again at zero — hack/cmafposter on a fresh
+// session whose timestamps begin again at zero — test/cmafposter on a fresh
 // start, and any encoder that does not carry a wall-clock base.
 type restartFixture struct {
 	before, gap, after time.Duration
@@ -565,7 +565,7 @@ func TestAReturningTrackNeverReachesThePlausibilityClamp(t *testing.T) {
 // jumpFixture is the other half of #233's seam, and the one the live lane
 // caught on its second run: both tracks keep running, and the audio track
 // alone steps its own timeline — a reconnecting feeder that skipped the
-// fragment its last request died in (hack/cmafposter's feeder.run does exactly
+// fragment its last request died in (test/cmafposter's feeder.run does exactly
 // that, and so does §6.2 item 5's source that does not resend).
 type jumpFixture struct {
 	before, after time.Duration

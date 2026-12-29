@@ -39,14 +39,14 @@ import (
 // correctly by accident, and it is limited range, so a lost range flag (C2) is
 // invisible too. capture-hevc-full-range.ts is 1/13/6 at full range, three
 // different code points, and it is the channel on which each of those three
-// mutations turns this lane red (hack/live/colour.cue.tmpl; measured through the
+// mutations turns this lane red (test/live/colour.cue.tmpl; measured through the
 // live gate for #366, one throwaway commit per probe).
 //
 // # Senders
 //
 // Every sender that can send a transport stream file runs the lane, on the
 // sender axis's rule (senders_test.go, replaySenders): ffmpeg, GStreamer,
-// tsduck and hack/tsfeed. None of them decodes, so a 10-bit HEVC stream is no
+// tsduck and test/tsfeed. None of them decodes, so a 10-bit HEVC stream is no
 // harder for one than another: ffmpeg copies with -re, GStreamer's tsparse and
 // tsduck's regulate pace by the file's PCR, and tsfeed paces at its fixed mux
 // rate. ffmpeg-bframes is the one sender named impossible, and the reason is in
@@ -119,7 +119,7 @@ import (
 // of its file inside a cell, which would be an input loss nothing here declares.
 const colourReplaySeconds = 90
 
-// colourReplayMuxRate is hack/tsfeed/tsfeed.py's MUXRATE_BPS: tsfeed sends at
+// colourReplayMuxRate is test/tsfeed/tsfeed.py's MUXRATE_BPS: tsfeed sends at
 // this rate whatever the file says, so the file is muxed at exactly it.
 const colourReplayMuxRate = 1_500_000
 
@@ -131,7 +131,7 @@ const colourSwitchAfter = 36
 // colourSwitch is the files key of the switching replay.
 const colourSwitch = "hdr10-then-sdr"
 
-// colourChannel is one of hack/live/colour.cue.tmpl's channels: the capture it
+// colourChannel is one of test/live/colour.cue.tmpl's channels: the capture it
 // is fed, and what the node must serve for it.
 type colourChannel struct {
 	name, track string
@@ -497,7 +497,7 @@ func replaySenderStatus(sender string) (version, missing string) {
 		}
 		return first("tsp", "--version"), ""
 	case tsfeedSender:
-		return "hack/tsfeed/tsfeed.py (" + first("python3", "--version") + ")", ""
+		return "test/tsfeed/tsfeed.py (" + first("python3", "--version") + ")", ""
 	}
 	return "", "no replay recipe for " + sender
 }
@@ -546,7 +546,7 @@ func launchReplay(t *testing.T, h *Harness, sender, transport string, channel co
 		return startProcess(t, name, "tsp", "-I", "file", file, "-P", "regulate",
 			"-P", "pcrextract", "--pcr", "--log", "-O", "ip", target), "pcrextract:"
 	default: // tsfeed
-		return startProcess(t, name, "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+		return startProcess(t, name, "python3", filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 			"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(port),
 			"--plan", fmt.Sprintf("clean:%d", colourReplaySeconds)), "-> clean"
 	}

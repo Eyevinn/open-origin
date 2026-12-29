@@ -424,7 +424,7 @@ test('a LIVE channel with no airing row for the programme on now is asked about 
   assert.equal(lags(live, undefined), false, 'a list not loaded');
 });
 
-test('dash.js catches up to the live edge on live only, as hack/player does', () => {
+test('dash.js catches up to the live edge on live only, as test/player does', () => {
   const rate = { min: -0.05, max: 0.05 };
   assert.deepEqual(dashSettings('live'), { streaming: { liveCatchup: { enabled: true, playbackRate: rate } } });
   assert.deepEqual(dashSettings('startover'), { streaming: { liveCatchup: { enabled: false, playbackRate: rate } } });
@@ -535,7 +535,7 @@ test('a recorded programme shows its position and when it aired', () => {
 
 // #1579: scrub previews from the channel's image track, read from the node's own
 // bytes: internal/hls's image playlist goldens.
-const golden = (name) => readFileSync(new URL(`../../internal/hls/testdata/TestTheImagePlaylistsAreAGolden/${name}`, import.meta.url), 'utf8');
+const golden = (name) => readFileSync(new URL(`../internal/hls/testdata/TestTheImagePlaylistsAreAGolden/${name}`, import.meta.url), 'utf8');
 const thumbsURL = '/channels/svt1/hls/v1080-thumbs.m3u8';
 const sheet0 = at('2026-08-14T11:01:00Z');
 
@@ -780,7 +780,7 @@ test('a level filter hides lines, never the newest ones behind old ones', () => 
   assert.equal(stale.children.length, 0, 'a pane the toggle has not rebuilt yet may be empty: no throw');
 });
 
-// #2395: the harness drive.mjs --page viewer polls, in hack/player's snapshot shape.
+// #2395: the harness drive.mjs --page viewer polls, in test/player's snapshot shape.
 test('attach counts a load\'s fatal errors, fragment requests and whether its first document was live', () => {
   let s = stubs(), count = counters();
   attach('hlsjs', live, 'live', { ...s.lib, count });
@@ -803,7 +803,7 @@ test('attach counts a load\'s fatal errors, fragment requests and whether its fi
   assert.deepEqual([count.fragmentRequests, count.fatalErrors, count.startedLive], [1, 1, true]);
 });
 
-test('the harness snapshot is the chosen engine\'s under hack/player\'s name, the other unsupported', () => {
+test('the harness snapshot is the chosen engine\'s under test/player\'s name, the other unsupported', () => {
   const ranges = (a, b) => ({ length: 1, start: () => a, end: () => b });
   const video = { videoWidth: 1280, videoHeight: 720, currentTime: 10, playbackRate: 1, buffered: ranges(0, 14), readyState: 4,
     networkState: 2, seekable: ranges(2, 14), ended: false, duration: Infinity };
@@ -834,7 +834,7 @@ test('the harness snapshot is the chosen engine\'s under hack/player\'s name, th
 test('the page always defines the harness, starts its probes only on ?harness and counts each load afresh', () => {
   const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   assert.match(page, /\nconst probe = new URLSearchParams\(location\.search\)\.has\('harness'\) \? startProbe\(video\) : \(\) => \(\{\}\);\nwindow\.openOriginHarness = \{\n\s*snapshot: \(\) => \(\{ \.\.\.harnessSnapshot\(engineSelect\.value, engineLib, video, count, probe\(\)\)/);
-  // The probe and the first-playing rule are hack/player's probe.mjs (#2420), tested there.
+  // The probe and the first-playing rule are test/player's probe.mjs (#2420), tested there.
   assert.match(page, /\nimport \{ notePlaying, startProbe \} from '\.\/probe\.mjs';\n/);
   assert.equal((page.match(/startProbe\(/g) || []).length, 1, 'one call, no copy');
   assert.match(page, /\n {4}if \(name === 'playing'\) notePlaying\(count, video\);\n/);

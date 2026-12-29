@@ -11,8 +11,7 @@
 // going to slate first would be the more visible event of the two"). What it
 // also does is put the fill decision *after* the deadline backstop's own 2·d of
 // grace, so the positions between the two get marked missing and then filled —
-// advertised EXT-X-GAP and then advertised without it. See
-// docs/internal/archive/m2-verification.md, "A gap that is taken back".
+// advertised EXT-X-GAP and then advertised without it.
 listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
 	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}

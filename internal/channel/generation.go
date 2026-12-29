@@ -2083,8 +2083,7 @@ func sameParamSets(a, b api.ParamSets) bool {
 // What is **not** in the struct, and where it is compared instead:
 //
 //   - The frame rate, which is init-defining and is read from the **grid**
-//     rather than from the SPS. "The frame rate the patch was trying to state
-//     was never read from there" (docs/internal/archive/m3-codecs-hdr-verification.md):
+//     rather than from the SPS:
 //     an SPS's num_units_in_tick/time_scale pair is optional, frequently wrong,
 //     and behind a VUI flag nothing in this tree consults. Both callers already
 //     compare the grid ahead of this function — Sink.matches on its first line,

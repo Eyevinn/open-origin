@@ -55,17 +55,11 @@
 // change regenerates that file in the same commit (`make golden PKG=./pkg/api
 // RUN=TestTheFrozenSignaturesArePinned`). That pin is also the gate a rename
 // meets: renaming a frozen type fails TestTheFrozenSignaturesArePinned, and the
-// golden is regenerated deliberately with it. interface-freeze.md is not that
-// gate, because it is regenerated from these very comments and a renamed type
-// moves both sides of that comparison together.
+// golden is regenerated deliberately with it.
 //
-// While this repository is private and nothing outside it compiles against
-// pkg/api, a rename costs a compile error the build reports in the run that
-// introduced it, that regenerated golden, and a reviewer's attention, and
-// nothing else. That changes the day pkg/api has a consumer outside this
-// repository — which is what the stdlib-only promise above exists to invite.
-// From then on a rename breaks a build this repository cannot see or fix, and
-// the freeze becomes a compatibility promise rather than a design discipline.
+// The stdlib-only promise above invites consumers outside this repository, and a
+// rename breaks a build this repository cannot see or fix. So a change to a
+// frozen type is a breaking change, whatever else it is.
 //
 // A provisional type carries:
 //
@@ -76,9 +70,8 @@
 // under the same "Designed against:" rule as a frozen one. It is the posture
 // NFR-11 allows for a type a later milestone may still reshape, and it sits
 // outside the pin by construction: signatures.golden holds frozen types only,
-// so a provisional type changes, or is renamed, without regenerating it, and
-// interface-freeze.md lists it in a section of its own, outside the frozen
-// total. Freezing it changes the marker and regenerates the pin in the same
+// so a provisional type changes, or is renamed, without regenerating it.
+// Freezing it changes the marker and regenerates the pin in the same
 // commit. freeze_test.go refuses any value but these two.
 //
 // Governed by: NFR-11, NFR-10, MEDIA-1, ING-8, OUT-4, ARC-1, ARC-3; ADR-0001,
@@ -93,11 +86,3 @@
 // throughout, except the normative cea- manifest scheme tokens, which must not
 // be modernized (DEMUX-9, SUB-9).
 package api
-
-// The published half of the freeze convention: gen.go renders
-// docs/internal/interface-freeze.md from the doc comments above every exported type, and
-// `make check` fails when the committed page no longer matches them. The
-// generator is behind a build tag so that nothing it needs can become an import
-// of this package.
-//
-//go:generate go run gen.go

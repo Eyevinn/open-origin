@@ -30,7 +30,7 @@ import (
 // ffmpeg's own H.264 decoder, from the init a player loads and the samples it
 // appends — which is the one reading that failed.
 
-// declaredRestartSize is the coded size hack/live/declared-restart.cue.tmpl
+// declaredRestartSize is the coded size test/live/declared-restart.cue.tmpl
 // declares, restated because the feed has to match it for the join to be
 // absorbed rather than adopted (#77).
 const declaredRestartSize = "640x360"

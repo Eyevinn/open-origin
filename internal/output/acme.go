@@ -60,8 +60,7 @@ const acmeObtainTimeout = 2 * time.Minute
 // logs the outcome it cares about through its own logger below. A zap-to-slog
 // bridge was the alternative and it is worse twice over: it puts zap into this
 // package's imports to re-encode fields nobody reads programmatically, and the
-// thing an alarm reads is open_origin_tls_renewal_failures_total either way. See
-// docs/internal/archive/m3-node-at-scale-verification.md.
+// thing an alarm reads is open_origin_tls_renewal_failures_total either way.
 // ctx is the caller's deadline for the whole exchange, capped by
 // acmeObtainTimeout. It is a parameter rather than a constant because certmagic
 // retries a failed obtain on a backoff measured in minutes and then hours, so

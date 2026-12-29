@@ -304,7 +304,7 @@ func (g *Generator) prepare(target api.SlateTarget) (backend, error) {
 	default:
 		// Two codecs reach here, and both are detected, named and refused rather
 		// than approximated. AV1 waits on hiav1, which still has no tagged
-		// release (GEN-9, docs/internal/reuse-risks.md); AC-4 is detect-and-alarm
+		// release (GEN-9); AC-4 is detect-and-alarm
 		// this milestone by decision rather than by omission, with no encoder on
 		// any build host and no capture obtainable to hold a backend to. Either
 		// one is a new arm above and no change anywhere else. Nothing stands in

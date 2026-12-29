@@ -89,7 +89,7 @@ func TestAJitteredFeedLosesNoPosition(t *testing.T) {
 	h.expectsReanchorDiscards(boundedByEvents, "a judged jump's new boundary can split an audio frame the "+
 		"replaced anchor carries, and it fits neither Interval (decision 33): at most one a-main unit a jump, "+
 		"asserted below (decision 36)")
-	h.feed = startProcess(t, "tsfeed jitter", "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+	h.feed = startProcess(t, "tsfeed jitter", "python3", filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 		"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
 		"--plan", fmt.Sprintf("clean:%d", int((feedFor+segment)/time.Second)), "--jitter", "1")
 	h.WaitFor(15*time.Second, "tsfeed sending", func() (bool, string, error) {

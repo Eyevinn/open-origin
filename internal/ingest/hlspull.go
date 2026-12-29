@@ -46,7 +46,7 @@ import (
 //     session is at its video's first position, withVideo), and reloads follow the bridge's
 //     pacing: the newest segment's PDT plus twice its EXTINF after a load that
 //     found one, half the target duration after one that did not, clamped to
-//     [0, T] (ADR-0015, "Pulling"; hack/cmafposter/bridge.go).
+//     [0, T] (ADR-0015, "Pulling"; test/cmafposter/bridge.go).
 //   - A request for a segment still in time is bounded by its position's
 //     deadline alone (the user's decision on #1325), and a failed attempt is
 //     retried every T/2 until that deadline (decision 4); one already past its
@@ -2113,7 +2113,7 @@ func (f *follower) place(tfdt, scale int64, video bool, seg pulled) (int64, erro
 	b := f.s.branch
 	// The PDT's fraction of a second in ticks, in units of 10⁻⁹ of a tick,
 	// and the text's resolution in the same units, as the bridge judges it
-	// (hack/cmafposter/bridge.go, shiftToPDT), plus a derived PDT's slack
+	// (test/cmafposter/bridge.go, shiftToPDT), plus a derived PDT's slack
 	// (derivePDTs), which every use of R below takes.
 	const nano = int64(time.Second)
 	product := int64(seg.pdt.Nanosecond()) * scale

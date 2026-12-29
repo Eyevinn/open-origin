@@ -66,7 +66,7 @@ func TestTheGridBecomesTheTemplatesArithmetic(t *testing.T) {
 // by its own relative name, which a player asks afresh on every sync; then
 // urn:mpeg:dash:utc:direct:2014, the view instant the document was rendered
 // for, to the second as publishTime is. A direct value alone goes stale in a
-// player that re-reads it after a segment 404 (hack/player/utctiming.test.mjs).
+// player that re-reads it after a segment 404 (test/player/utctiming.test.mjs).
 func TestTheClockAPlayerSyncsToIsTheNodesOwn(t *testing.T) {
 	for _, at := range []time.Time{
 		renderEpoch.Add(6*time.Second + 250*time.Millisecond),

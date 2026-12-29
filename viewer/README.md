@@ -1,12 +1,12 @@
-# hack/viewer — fluxplayr, the end-user page
+# viewer — fluxplayr, the end-user page
 
 A page that lists a node's channels and each channel's programmes, and plays the channel live, the
 airing programme from its start, or a recorded programme from its start to its end, in hls.js,
 Safari's own HLS engine or dash.js (#1504, epic #1500). A `hack/` tool: the node does not serve it.
 
 ```sh
-npm ci --prefix hack/player          # once: the pinned hls.js and dash.js
-./hack/viewer/serve.py --delivery http://127.0.0.1:8081
+npm ci --prefix test/player          # once: the pinned hls.js and dash.js
+./viewer/serve.py --delivery http://127.0.0.1:8081
 open http://127.0.0.1:8001/
 ```
 
@@ -76,12 +76,12 @@ picks the engine; on a watch page a change plays what it plays again in the new 
 dash.js for another engine can log `Cannot set properties of null (setting 'playbackRate')` from
 `dash.all.min.js`: rate listeners dash.js 5.2.1's `reset()` leaves on the element, dash.js's own and
 harmless (seen on #1557; not reported upstream). dash.js
-runs with `hack/player`'s settings: live catch-up on at ±0.05 for live, off for a start-over and a
+runs with `test/player`'s settings: live catch-up on at ±0.05 for live, off for a start-over and a
 recorded programme (user, 2026-11-02). hls.js plays a programme from its start with no live sync:
 hls.js 1.5.20 starts an open EVENT playlist's alternate audio at its live-sync position whatever
 `startPosition` says, so a start-over of a long airing programme (svt1) buffered video from 0, audio
 from the live edge, and never played (2026-11-04). `?mpd=manifest` hands dash.js `dash/manifest.mpd` in place
-of `dash/timeline.mpd`, as `hack/player`'s page does.
+of `dash/timeline.mpd`, as `test/player`'s page does.
 
 The guide and the tabs reload when the earliest airing programme of any channel ends, or with none
 airing when the next starts, by the viewer's clock: the schedule sets the pace, not a timer. If the
@@ -95,10 +95,10 @@ reload that fails asks again a second later.
 ## The laptop rig
 
 `rig.py` brings up what the page and the console need on one laptop, from a tree with `./open-origin`
-built (`make build`) and `hack/player`'s modules installed (#1601):
+built (`make build`) and `test/player`'s modules installed (#1601):
 
 ```sh
-./hack/viewer/rig.py             # Ctrl-C stops every process and the container it started
+./viewer/rig.py             # Ctrl-C stops every process and the container it started
 open http://127.0.0.1:18592/     # the viewer page; the console is http://127.0.0.1:18591/
 ```
 
@@ -164,26 +164,26 @@ would add the client's clock error).
 
 ## The harness
 
-The page defines `window.openOriginHarness`, `hack/player`'s surface (`hack/player/README.md`) over
-its one player, so `hack/player/drive.mjs --page viewer` judges this page as it judges that one
+The page defines `window.openOriginHarness`, `test/player`'s surface (`test/player/README.md`) over
+its one player, so `test/player/drive.mjs --page viewer` judges this page as it judges that one
 (#2395): `snapshot()` answers the chosen engine's fields under `hls` (hls.js) or `dash` (dash.js),
 the other `{unsupported: true}`, and both for Safari's own engine. The counters are each load's.
 Its probes, a 64x36 canvas readback and an audio tap each second (`framesPresented`, `frameHash`,
 `hashUnchangedFor`, `slate`, `audioLevel`), start only when the address carries `?harness`, which
 the driver sets: a viewer's device pays for neither (user, 2026-11-25). The switch and seek calls
-of `hack/player`'s harness are not here: no scenario run on this page uses them.
+of `test/player`'s harness are not here: no scenario run on this page uses them.
 
 ## The proxy
 
 `serve.py` serves the page and proxies the delivery listener from one origin: the listener serves
 no page, and one port puts the page and every request it makes in one place. It reuses
-`hack/player/serve.py`'s proxy, as the field-trial portal does. It holds no credential and forwards
+`test/player/serve.py`'s proxy, as the field-trial portal does. It holds no credential and forwards
 none: only `range`, `accept`, `accept-encoding` and `user-agent` reach the listener. It knows no
 control listener: the page reads the public listener only (MON-10, #2394), so a node with a control
 bearer token lists its channels to it as one without does.
 
-It serves the page, `viewer.mjs`, the two player bundles from `hack/player/node_modules`,
-`hack/player`'s `/probe.mjs` (#2420), `/channels` and `/channels/*`. Every other path, `/api/streams` among them, is 404 and reaches no
+It serves the page, `viewer.mjs`, the two player bundles from `test/player/node_modules`,
+`test/player`'s `/probe.mjs` (#2420), `/channels` and `/channels/*`. Every other path, `/api/streams` among them, is 404 and reaches no
 listener.
 
 ## Tests
@@ -197,5 +197,5 @@ listener.
   playlist goldens, and the harness's snapshot and counters.
 - No lane plays this page in a browser: `viewer.test.mjs` calls stubs of hls.js, dash.js and the
   video element, so it is the page logic's only coverage (#1630). The live-player lane (#1505)
-  plays `hack/player`'s page, not this one. `drive.mjs --page viewer` ("The harness") plays it in
+  plays `test/player`'s page, not this one. `drive.mjs --page viewer` ("The harness") plays it in
   Chrome by hand, against a node you started; Safari's engine here is a human sitting's.

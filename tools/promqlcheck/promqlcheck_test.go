@@ -18,7 +18,7 @@ import (
 	"github.com/prometheus/prometheus/promql/parser"
 )
 
-const goldenPath = "../../../internal/monitor/testdata/TestEverySeriesQueryIsInThePromQLChecksGolden/queries.golden"
+const goldenPath = "../../internal/monitor/testdata/TestEverySeriesQueryIsInThePromQLChecksGolden/queries.golden"
 
 // TestEverySeriesTemplateParsesAndGroupsByLabelsItsMetricCarries: Prometheus
 // refuses a template it cannot parse and the series answers only its error, and

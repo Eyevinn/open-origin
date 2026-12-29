@@ -1,6 +1,6 @@
 // The damaged-IDR thumbnail lane's channel (#485): one input, one 320x180 video
 // track and one audio track, `thumbnails: true`. The lane feeds it itself, with
-// hack/tsfeed's --damage-idr over an encode it generates, so the input carries
+// test/tsfeed's --damage-idr over an encode it generates, so the input carries
 // a picture no decoder can read inside a stream every other stage reads
 // normally. One input and not the ladder's three, because the damage is in one
 // encode and a ladder fed from three would be three encodes to keep in step.

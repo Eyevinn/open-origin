@@ -10,7 +10,7 @@ import (
 
 // The service-information fixtures are built in Go for the reason craft_test.go
 // builds its own: ffmpeg emits an SDT and emits no EIT at all
-// (docs/internal/ffmpeg-references.md), so half of what this file asserts has no
+// (test/fixtures.md), so half of what this file asserts has no
 // producer to capture it from and the other half would be a blob nobody could
 // regenerate.
 

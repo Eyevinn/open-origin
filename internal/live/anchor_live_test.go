@@ -51,7 +51,7 @@ import (
 // "byte 4096 differs".
 
 // identityTracks are the two tracks the template declares, named for the
-// muxer's $RepresentationID$ (see hack/live/cmaf-ingest-anchored.cue.tmpl).
+// muxer's $RepresentationID$ (see test/live/cmaf-ingest-anchored.cue.tmpl).
 var identityTracks = []string{"stream0", "stream1"}
 
 // identityVideoTrack is the one the tfdt = d·N assertion applies to. An audio

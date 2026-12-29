@@ -1165,7 +1165,7 @@ func probeSegment(t *testing.T, h *Harness, ffprobe string, position Position) s
 }
 
 // TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive is the
-// partial-loss criterion. It is the scenario hack/live/filler.cue.tmpl exists
+// partial-loss criterion. It is the scenario test/live/filler.cue.tmpl exists
 // for: on the ladder template a-main rides the hi leg beside the video, so
 // cutting audio there cuts the picture with it.
 //
@@ -1518,7 +1518,7 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 //
 // What is measured is what the criterion names, and it is measured from the
 // node's own process rather than from inside it: RSS and goroutine count, once a
-// second, through hack/tsfeed/sample.py — the same sampler the composed macOS
+// second, through test/tsfeed/sample.py — the same sampler the composed macOS
 // lane reads. A Go test cannot ask a separate process for runtime.NumGoroutine,
 // and the control listener publishes it, which is why the sampler exists.
 func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {

@@ -32,8 +32,7 @@ import (
 // scenario, the live harness, Apple's mediastreamvalidator, hlsreport, the
 // Chrome and Safari player drivers, and an RSS/goroutine sample -- into one
 // dated report under ~/Library/Logs/open-origin-verification/<timestamp>/.
-// hack/macos/run-verification.sh is a prerequisite checker and
-// report-directory wrapper only; TestMacOSVerification and
+// TestMacOSVerification and
 // TestTheMacOSSoakRunsTheComposedVerificationForTheRequestedWindow
 // below own the one long-lived harness and invoke every child (make
 // conformance, hlsreport, drive.mjs, drive-safari.py, sample.py) against
@@ -43,8 +42,8 @@ import (
 // to another (the plan is explicit about this).
 //
 // NEVER invoke `make live`, `make live-player`, `make live-player-diagnose`,
-// `make check`, or `make build` from inside this file or from
-// hack/macos/run-verification.sh while the harness is up: those targets (or
+// `make check`, or `make build` from inside this file while the harness is up:
+// those targets (or
 // their own prerequisites) rebuild ./open-origin, and a rebuild underneath a
 // running node corrupts the run -- a soak holds that node for hours.
 // `conformance`, `dashif-check`, `safari-check`, `player-check`,
@@ -60,7 +59,7 @@ import (
 // (abr-settle, forced-switch) -- both quick, and both exercise the full
 // pinned hls.js/dash.js pipeline under the same contention (three PTS-tap
 // relay goroutines plus a --control server plus headless Chrome) that
-// hack/player/README.md's "Known library defect" section documents as what
+// test/player/README.md's "Known library defect" section documents as what
 // actually triggers dash.js's startup null-dereference. The four
 // control-dependent scenarios already have dedicated evidence via `make
 // live-player`/`make live-player-diagnose` (Phase 5), so macos-check does not
@@ -84,21 +83,17 @@ func requireMacOSSoak(t *testing.T) {
 	}
 }
 
-// requireMacOSToolchain fails loudly (not a skip) if a tool
-// hack/macos/run-verification.sh should already have checked is somehow
-// still missing -- the wrapper is a prerequisite checker specifically so
-// this never has to run, but a Go test invoked directly (bypassing the
-// Make target) still owes the same protection every other live scenario in
-// this package gives Node/python3 (see startPlayerPage, runDriver).
+// requireMacOSToolchain fails, and does not skip, when a tool the report needs
+// is missing: an hour into a soak is too late to find that out.
 func requireMacOSToolchain(t *testing.T) {
 	t.Helper()
-	for _, tool := range []string{"ffmpeg", "python3", "node", "npm", "mediastreamvalidator", "hlsreport", "safaridriver"} {
+	for _, tool := range []string{"ffmpeg", "python3", "node", "npm", "docker", "mediastreamvalidator", "hlsreport", "safaridriver"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			t.Fatalf("%s is not on PATH; hack/macos/run-verification.sh should have caught this before the harness started: %v", tool, err)
+			t.Fatalf("%s is not on PATH, and the composed macOS report needs it: %v", tool, err)
 		}
 	}
 	if info, err := os.Stat(playerNodeModules(t)); err != nil || !info.IsDir() {
-		t.Fatalf("hack/player/node_modules is missing; run: npm ci --prefix hack/player")
+		t.Fatalf("test/player/node_modules is missing; run: npm ci --prefix test/player")
 	}
 }
 
@@ -247,7 +242,7 @@ func probeDarwinMulticastEgress(t *testing.T, timeout time.Duration) macosStep {
 // selected timeout. Its own verdict comes from make conformance's exit
 // status, which is trustworthy here (unlike mediastreamvalidator's own):
 // Makefile:conformance already pipes the validator's JSON through
-// hack/conformance/msvverdict.py and fails the recipe on msvverdict.py's
+// test/conformance/msvverdict.py and fails the recipe on msvverdict.py's
 // own exit code, not mediastreamvalidator's. Reading that propagated exit
 // status is "reading the verdict", not the trap the task warns against --
 // the trap is trusting mediastreamvalidator's *own* raw exit status
@@ -380,7 +375,7 @@ var videoRangeMention = regexp.MustCompile(`(?i)VIDEO[-_ ]?RANGE`)
 // validatorMessages collects every message mediastreamvalidator's report
 // carries, wherever it carries it.
 //
-// The walk is recursive for the reason hack/conformance/msvverdict.py's is: the
+// The walk is recursive for the reason test/conformance/msvverdict.py's is: the
 // multivariant's own findings sit at .messages, and a per-segment finding sits
 // at .variants[].discontinuities[].segments[].messages[], and a top-level scan
 // misses most of a real report.
@@ -697,7 +692,7 @@ func runHDRConformance(t *testing.T, reportDir string, timeoutSeconds int) macos
 	var msvOut bytes.Buffer
 	msv.Stdout, msv.Stderr = &msvOut, &msvOut
 	// The exit status is deliberately ignored: 1.24.5 exits 0 over a report full
-	// of must-fix issues, which is why hack/conformance/msvverdict.py exists at
+	// of must-fix issues, which is why test/conformance/msvverdict.py exists at
 	// all. The report is the evidence.
 	_ = msv.Run()
 	report, err := os.ReadFile(jsonPath)
@@ -847,7 +842,7 @@ func serveDirectory(dir string) (string, func(), error) {
 func runChromeScenario(t *testing.T, page *playerPage, scenario string) macosStep {
 	t.Helper()
 	args := driveArgs(page, scenario)
-	command := "node hack/player/drive.mjs " + strings.Join(args, " ")
+	command := "node test/player/drive.mjs " + strings.Join(args, " ")
 	run := runDriver(t, 6*time.Minute, args)
 	verdict, detail := renderPlayerStepVerdict(run.Report, run.Overall)
 	return macosStep{
@@ -878,7 +873,7 @@ func startChromeSoak(t *testing.T, page *playerPage, controlBase string, soakSec
 		"--player", "hls",
 		"--control", controlBase,
 		"--soak-seconds", strconv.Itoa(soakSeconds+30))
-	command := "node hack/player/drive.mjs " + strings.Join(args, " ")
+	command := "node test/player/drive.mjs " + strings.Join(args, " ")
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(soakSeconds)*time.Second+15*time.Minute)
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -947,7 +942,7 @@ func finishChromeSoak(run *runningChromeSoak) macosStep {
 func runSafari(t *testing.T, page *playerPage) macosStep {
 	t.Helper()
 	repo := repoRoot(t)
-	script := filepath.Join(repo, "hack", "player", "drive-safari.py")
+	script := filepath.Join(repo, "test", "player", "drive-safari.py")
 	args := []string{script, "--base-url", page.base, "--origin", page.origin, "--channel", "ladder"}
 	command := "python3 " + strings.Join(args, " ")
 	cmd := exec.Command("python3", args...)
@@ -978,7 +973,7 @@ func runSafari(t *testing.T, page *playerPage) macosStep {
 
 // --- step 6: RSS and goroutine sampling -----------------------------------
 
-// startSampler runs hack/tsfeed/sample.py for the whole span of steps 3-5,
+// startSampler runs test/tsfeed/sample.py for the whole span of steps 3-5,
 // stopped explicitly by stopSampler once the last of them completes --
 // sample.py's own --duration is a fixed loop, not a "run until told", so a
 // generous upper bound is passed and the sampler is terminated early
@@ -1132,7 +1127,6 @@ func renderMacOSReportMarkdown(kind, sha, tree string, at time.Time, msvTimeoutS
 	}
 
 	b.WriteString("Raw JSON/HTML/log evidence for every step above is alongside this file (report.json plus per-step logs).\n")
-	b.WriteString("A scheduled run never edits docs/internal/archive/m1-verification.md; reviewed evidence updates that canonical record separately.\n")
 	return b.String()
 }
 
@@ -1263,10 +1257,10 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 
 	stopProcess(page.proc)
 	if !page.proc.hasExited() {
-		t.Errorf("hack/player/serve.py did not exit after stopProcess")
+		t.Errorf("test/player/serve.py did not exit after stopProcess")
 	}
 	if !sampler.hasExited() {
-		t.Errorf("hack/tsfeed/sample.py did not exit after stopProcess")
+		t.Errorf("test/tsfeed/sample.py did not exit after stopProcess")
 	}
 
 	writeMacOSReport(t, h, reportDir, kind, msvTimeoutSeconds, steps)

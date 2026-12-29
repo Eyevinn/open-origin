@@ -1,5 +1,5 @@
 // One paced UDP input fed a transport-layer splice of two libx264 encodes, for
-// the format-adoption lanes. The feed is hack/tsfeed/tsfeed.py --splice: two
+// the format-adoption lanes. The feed is test/tsfeed/tsfeed.py --splice: two
 // encodes of one source identical in rate, GOP structure, profile and level,
 // with the second taking over mid-stream at a PAT boundary and nothing
 // rewritten. One field differs per pair — the bitrate, which reaches only the
@@ -11,7 +11,7 @@
 // and is what that lane did until #172: a restart breaks the anchor, and a
 // Configuration opened on a fresh anchor is the one shape that never carried
 // the defect.
-// See hack/tsfeed/README.md for the recorded encode commands and for what the
+// See test/tsfeed/README.md for the recorded encode commands and for what the
 // two parameter sets measurably differ in.
 //
 // `carriage` is deliberately absent, which is the point of this template: it is

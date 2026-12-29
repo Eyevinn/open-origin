@@ -623,7 +623,7 @@ func TestAChangedSPSIsBoundedBeforeTheHDRCheckReadsIt(t *testing.T) {
 // against them — a test that wrote its expectation with the writer under test
 // would only prove the writer agrees with itself.
 //
-// The values are x265's own command line, verbatim (docs/internal/ffmpeg-references.md):
+// The values are x265's own command line, verbatim (test/fixtures.md):
 // master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1)
 // and max-cll=1000,400. Index 0 is green (ISO/IEC 23008-2 D.3.28).
 var (

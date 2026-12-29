@@ -50,9 +50,9 @@
 // CMAF-Ingest, as chunked POSTs of CMAF fragments — the one door whose feeder
 // this repository ships, presenting the door's bearer token:
 //
-//	go run ./hack/cmafposter -url http://127.0.0.1:5012/live/cmaf-in \
+//	go run ./test/cmafposter -url http://127.0.0.1:5012/live/cmaf-in \
 //	  -auth "Bearer $(cat /tmp/open-origin-cmaf-ingest-token)" \
-//	  -fixture ./hack/cmafposter/testdata -wallclock
+//	  -fixture ./test/cmafposter/testdata -wallclock
 //
 // **A 29.97 fps publisher over Enhanced RTMP is worth knowing about before you
 // deploy one.** The transport counts in milliseconds, so a 30000/1001 source
@@ -186,7 +186,7 @@ channels: {
 			// The track names are the *encoder's*, not this operator's: the
 			// path a fragment is POSTed to carries the track, and a declared
 			// name that does not match the posted one receives nothing.
-			// hack/cmafposter posts stream0 and stream1.
+			// test/cmafposter posts stream0 and stream1.
 			tracks: [
 				{name: "stream0", kind: "video", bandwidth: 3_000_000, resolution: "1280x720"},
 				{name: "stream1", kind: "audio", bandwidth: 128_000, language: "en", channels: 2},
@@ -198,7 +198,7 @@ channels: {
 		// `tfdt` over `d`, so a fragment boundary that is not a multiple of `d`
 		// is not on the grid at all and the door refuses it, `off-grid`, 400,
 		// with the arithmetic in the line: "a fragment at tfdt N is 180000 ticks
-		// past position P of a 360000-tick grid". hack/cmafposter's fixture
+		// past position P of a 360000-tick grid". test/cmafposter's fixture
 		// fragments are two seconds, so a four-second grid refuses every second
 		// one — measured, on this file, before this comment existed.
 		//

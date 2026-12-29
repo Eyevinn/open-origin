@@ -36,7 +36,7 @@ import (
 
 // hls-pull's unit tests (#1248): the host rule, the bounds, the selection, the
 // first read, the fetch policy and a session against an origin this file
-// serves. The fixture origin of the live lanes is hack/cmafposter -serve hls;
+// serves. The fixture origin of the live lanes is test/cmafposter -serve hls;
 // this one is the smallest shape that exercises the same code: one-second
 // video segments on a 90 kHz track, listed once ended, PDT on each.
 

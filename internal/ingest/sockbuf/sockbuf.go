@@ -4,9 +4,8 @@ import "runtime"
 
 // UDP is the kernel receive buffer asked for on each datagram input's socket. It
 // is large deliberately: a 6 Mbps feed overruns the default within a scheduling
-// hiccup, and the loss that produces looks exactly like encoder artifacts —
-// which is the failure docs/internal/ffmpeg-references.md warns about on the
-// receive side. The hand-off asks for as much per socket it forwards from
+// hiccup, and the loss that produces looks exactly like encoder artifacts.
+// The hand-off asks for as much per socket it forwards from
 // (internal/ingest/handoff), so its connection holds as long a wait.
 const UDP = 4 << 20
 

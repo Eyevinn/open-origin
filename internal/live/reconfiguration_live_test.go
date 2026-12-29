@@ -34,7 +34,7 @@ import (
 
 // reconfigureFirstSegmentBound is how long after its Period appears a new
 // Configuration's first v1080 segment may take to be listed, at
-// hack/live/reconfigure.cue.tmpl's d = 2 s: the position it opens in completing
+// test/live/reconfigure.cue.tmpl's d = 2 s: the position it opens in completing
 // (one d), a handover pushed one position past its predecessor's (one d), and
 // a playlist refresh (one d), with two d of slack, because a deadline that is
 // too short only reads as a red and is not the claim under test.

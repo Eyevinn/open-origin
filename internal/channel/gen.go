@@ -14,13 +14,13 @@
 // whole trunk — grid arithmetic, anchoring, packaging, the writer, the store, the
 // timeline — so a hand-written stream would make every one of those tests a test
 // against a stream whose only authority is that someone typed it. Deriving from a
-// capture produced by the baseline command in docs/internal/ffmpeg-references.md buys a
+// capture produced by the baseline command in test/fixtures.md buys a
 // cross-phase check instead: this golden is the expectation the real demux must
 // reproduce from the same capture, so "the demux is correct" and "the trunk is
 // correct" are never judged by the same test.
 //
 // The capture itself is committed, and the command that made it is in
-// docs/internal/ffmpeg-references.md. A test fixture derived from a command nobody else has
+// test/fixtures.md. A test fixture derived from a command nobody else has
 // is not reproducible.
 //
 // There are four captures. The second exists because of what the first one
@@ -69,7 +69,7 @@ import (
 
 // captures are the committed transport streams and the files each one derives.
 // A capture joins the lane by being listed here and by having its command in
-// docs/internal/ffmpeg-references.md; nothing else knows there are three.
+// test/fixtures.md; nothing else knows how many there are.
 var captures = []capture{
 	{ts: "testdata/capture.ts", fixture: "testdata/units.fixture", golden: "testdata/units.golden"},
 	{

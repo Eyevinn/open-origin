@@ -86,9 +86,9 @@ func TestTheSameProgrammesOnEveryTransport(t *testing.T) {
 			poster := ""
 			if arm.feed.chunked {
 				poster = filepath.Join(t.TempDir(), "cmafposter")
-				build := exec.Command("go", "build", "-o", poster, filepath.Join("..", "..", "hack", "cmafposter"))
+				build := exec.Command("go", "build", "-o", poster, filepath.Join("..", "..", "test", "cmafposter"))
 				if out, err := build.CombinedOutput(); err != nil {
-					t.Fatalf("building hack/cmafposter: %v\n%s", err, out)
+					t.Fatalf("building test/cmafposter: %v\n%s", err, out)
 				}
 			}
 			file, fx := writeProgrammeFixture(t)
@@ -105,7 +105,7 @@ func TestTheSameProgrammesOnEveryTransport(t *testing.T) {
 	// hls-program-date-time anchor, as the 24 h trial's svt1 does, so the arm
 	// runs once (decision, user, 2026-10-26, #1295). Its d is not the matrix's:
 	// pullDocument leaves it to the source, the poster's 2 s EXTINF
-	// (hack/cmafposter), which equals matrixSegment, so the fixture and the
+	// (test/cmafposter), which equals matrixSegment, so the fixture and the
 	// bounds below read matrixSegment on this arm too.
 	t.Run("hls-pull", func(t *testing.T) {
 		t.Parallel()
@@ -273,7 +273,7 @@ func xmltvLane(t *testing.T, xmltv, refresh string) (*Harness, string) {
 	if err := os.WriteFile(file, []byte(xmltv), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", "ladder.cue.tmpl"))
+	body, err := os.ReadFile(filepath.Join("..", "..", "test", "live", "ladder.cue.tmpl"))
 	if err != nil {
 		t.Fatal(err)
 	}

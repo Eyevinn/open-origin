@@ -21,7 +21,7 @@ import (
 // The format-adoption lanes: what a re-emitted parameter set costs a running
 // channel, measured under each carriage on one recipe (m3-contribution AD-8).
 //
-// The feed is the only part of this that needed inventing, and hack/tsfeed's
+// The feed is the only part of this that needed inventing, and test/tsfeed's
 // README records why: a mid-stream bitrate change cannot be produced by one
 // ffmpeg process, and without `-x264-params nal-hrd=cbr` a bitrate change does
 // not reach the SPS at all. So the change is arranged at the transport layer —
@@ -71,7 +71,7 @@ const (
 	// for "served exactly one window" to be about.
 	adoptionSpliceAfter = 30 * time.Second
 
-	// adoptionWindow is hack/live/adoption.cue.tmpl's window, restated so the
+	// adoptionWindow is test/live/adoption.cue.tmpl's window, restated so the
 	// retirement arithmetic reads against one name. config_test.go's own case
 	// holds the template to it, and its own comment says why it is 20 s.
 	adoptionWindow = 20 * time.Second
@@ -186,7 +186,7 @@ func TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater(t *
 
 // The three init-defining changes DEMUX-10 names beside the frame size, each on
 // the init-defining lane's recipe with one thing moved (#1648, criterion 1).
-// Sender: ffmpeg encodes spliced by hack/tsfeed over UDP, as on the lanes above;
+// Sender: ffmpeg encodes spliced by test/tsfeed over UDP, as on the lanes above;
 // a mid-stream change cannot come out of one ffmpeg process.
 
 // TestACodecChangeOnARunningChannelOpensANewConfiguration splices libx264 to
@@ -348,7 +348,7 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 		spliceAfter: adoptionSpliceAfter,
 		spliceFor:   adoptionFor(),
 	}
-	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", template+".cue.tmpl"))
+	body, err := os.ReadFile(filepath.Join("..", "..", "test", "live", template+".cue.tmpl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1251,7 +1251,7 @@ func parseXSDuration(value string) (time.Duration, bool) {
 // --- the feed -------------------------------------------------------------
 
 // adoptionEncodes are the two transport streams the feeder splices, generated
-// once per run by the command hack/tsfeed/README.md records.
+// once per run by the command test/tsfeed/README.md records.
 //
 // Generated rather than committed: a stream long
 // enough to carry a window on each side of the splice is tens of megabytes, and
@@ -1484,7 +1484,7 @@ func TestACMAFIngestHeaderChangeOpensANewConfigurationWithNoFillerGap(t *testing
 	r.waitForDoor()
 	r.feed = startProcess(t, "cmafposter", buildThePoster(r.Harness),
 		"-url", fmt.Sprintf("http://127.0.0.1:%d%s", r.ports.CMAFIngest, matrixIngestPath),
-		"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"),
+		"-fixture", filepath.Join("..", "..", "test", "cmafposter", "testdata"),
 		"-switch-fixture", second, "-switch-after", switchAfter.String())
 	waitForLive(t, r.Harness, r.tracks()...)
 

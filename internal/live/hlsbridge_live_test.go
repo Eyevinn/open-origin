@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
-// The HLS bridge's lanes (#1244): hack/cmafposter -source hls pulling the
+// The HLS bridge's lanes (#1244): test/cmafposter -source hls pulling the
 // poster's own HLS origin (-serve hls, #1243) into a cmaf-ingest-tfdt channel,
 // each segment's tfdt moved onto its EXT-X-PROGRAM-DATE-TIME.
 //
@@ -44,9 +44,9 @@ func startHLSOrigin(t *testing.T, extra ...string) string {
 // that keeps its log as the feed's evidence.
 func startHLSOriginProcess(t *testing.T, extra ...string) (string, *Process) {
 	t.Helper()
-	args := append([]string{"run", filepath.Join("..", "..", "hack", "cmafposter"),
+	args := append([]string{"run", filepath.Join("..", "..", "test", "cmafposter"),
 		"-serve", "hls", "-listen", "127.0.0.1:0",
-		"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata")}, extra...)
+		"-fixture", filepath.Join("..", "..", "test", "cmafposter", "testdata")}, extra...)
 	origin := startProcess(t, "hls origin", "go", args...)
 	t.Cleanup(func() { stopProcess(origin) })
 	served := regexp.MustCompile(`serving HLS at (http://\S+/master\.m3u8)`)

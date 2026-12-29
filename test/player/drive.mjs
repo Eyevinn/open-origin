@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// hack/player/drive.mjs — drive real Chrome through hack/player's page, or
-// hack/viewer's with --page viewer, and judge the result with assertions.mjs's
+// test/player/drive.mjs — drive real Chrome through test/player's page, or
+// viewer's with --page viewer, and judge the result with assertions.mjs's
 // pure state machine.
 //
 // Every decision about what counts as passed/failed lives in assertions.mjs
@@ -12,7 +12,7 @@
 //
 // Usage:
 //
-//   node hack/player/drive.mjs --base-url http://127.0.0.1:8000 \
+//   node test/player/drive.mjs --base-url http://127.0.0.1:8000 \
 //     --channel ladder --scenario abr-settle [--origin http://127.0.0.1:8081] [--repeat 3] \
 //     [--player hls|dash|both] [--dash-mpd timeline|manifest] [--control URL] \
 //     [--expect-verdict measured-not-passed] [--soak-seconds N] [--page player|viewer]
@@ -47,12 +47,12 @@
 //
 // kill-rendition needs to know which *encoded height* the "lo" leg actually
 // feeds, and that mapping is config-specific, not something this driver can
-// assume (hack/live/ladder.cue.tmpl feeds "lo" at 180p, not 540p). GET
+// assume (test/live/ladder.cue.tmpl feeds "lo" at 180p, not 540p). GET
 // /leg-map is how the --control endpoint reports the mapping it actually
 // knows -- it started the encoder, so it is the authority.
 //
 // Chrome only: {channel: 'chrome'}, never Playwright's bundled Chromium —
-// hack/player/.npmrc turns that download off on purpose (see README.md), so
+// test/player/.npmrc turns that download off on purpose (see README.md), so
 // there isn't one installed here, and falling back to it would fail
 // confusingly deep inside Playwright rather than with a clear message here.
 
@@ -131,7 +131,7 @@ function originDownHint() {
   } catch {
     return (
       "Nothing is serving the URL this lane drives. It measures an origin you " +
-      "already started and starts none of it itself. See hack/player/README.md's " +
+      "already started and starts none of it itself. See test/player/README.md's " +
       '"Running it".\n'
     );
   }
@@ -142,19 +142,19 @@ function originDownHint() {
 // and any other channel as $Number$.
 const DASH_MPDS = ["timeline", "manifest"];
 
-// The pages this driver drives: hack/player's, which plays hls.js and dash.js
-// side by side, and hack/viewer's (#2395), which plays one engine at a time, the
+// The pages this driver drives: test/player's, which plays hls.js and dash.js
+// side by side, and viewer's (#2395), which plays one engine at a time, the
 // one its <select> names, so --player both is one load per player there. The
 // viewer's harness probes start only on ?harness; its addresses are hashes.
 const PAGES = ["player", "viewer"];
-// The scenarios hack/viewer's page can run (hack/player/README.md, "--page
+// The scenarios viewer's page can run (test/player/README.md, "--page
 // viewer"): the ones that read only snapshot(). abr-settle is its "live".
 const VIEWER_SCENARIOS = ["abr-settle", "start-over", "play-programme", "node-restart"];
 
 // pageScenarioRefusal names why --page cannot run the scenario, or null.
 function pageScenarioRefusal(page, scenario) {
   if (page !== "viewer" || VIEWER_SCENARIOS.includes(scenario)) return null;
-  return `--page viewer runs only ${VIEWER_SCENARIOS.join(", ")}; "${scenario}" needs hack/player's page`;
+  return `--page viewer runs only ${VIEWER_SCENARIOS.join(", ")}; "${scenario}" needs test/player's page`;
 }
 const VIEWER_ENGINES = { hls: "hlsjs", dash: "dash" };
 
@@ -178,8 +178,8 @@ function viewerPageUrl(baseUrl, dashMpd = "timeline") {
   return `${baseUrl.replace(/\/$/, "")}/?harness${mpdQuery(dashMpd)}`;
 }
 
-// viewerHash is hack/viewer's address for the channel live or one programme,
-// its `from` as the list spells it (hack/viewer/viewer.mjs hashFor).
+// viewerHash is viewer's address for the channel live or one programme,
+// its `from` as the list spells it (viewer/viewer.mjs hashFor).
 function viewerHash(channel, programme = null) {
   return programme ? `#${channel}/${programme.from}` : `#${channel}`;
 }
@@ -244,19 +244,19 @@ async function preflightReason(url, page = "player", timeoutMs = 5000) {
   if (!(await response.text()).includes(HARNESS_SURFACE)) {
     return (
       `${url} answered, but the page it returned does not define ${HARNESS_SURFACE} ` +
-      `-- that is not hack/${page}/index.html. Check that --base-url points at ` +
-      `hack/${page}/serve.py`
+      `-- that is not the ${page} page's index.html. Check that --base-url points at ` +
+      `${page === "viewer" ? "viewer" : "test/player"}/serve.py`
     );
   }
   return null;
 }
 
 function usage() {
-  return `node hack/player/drive.mjs --base-url URL --channel NAME --scenario NAME [options]
+  return `node test/player/drive.mjs --base-url URL --channel NAME --scenario NAME [options]
 
 Required:
-  --base-url URL        hack/player's serve.py origin, e.g. http://127.0.0.1:8000,
-                        or hack/viewer's with --page viewer
+  --base-url URL        test/player's serve.py origin, e.g. http://127.0.0.1:8000,
+                        or viewer's with --page viewer
   --channel NAME         channel name in the URL, e.g. ladder
   --scenario NAME        one of: ${SCENARIOS.join(", ")}
 
@@ -669,7 +669,7 @@ async function unpinToAuto(page, player) {
   }, player);
 }
 
-// viewerCapBps is abr-settle's cap on hack/viewer: deriveCapBps over the
+// viewerCapBps is abr-settle's cap on viewer: deriveCapBps over the
 // ladder the engine read, aimed at its bottom rung, so the cap sits between
 // the bottom two rungs as DEFAULT_CAP_BPS does on the ladder it was tuned to.
 // null when the ladder has one rung or none.
@@ -1619,8 +1619,8 @@ async function captureBaseline(page, pageErrors) {
 }
 
 // nextLoad is the players whose load starts next in an attempt that has run
-// loads, or null once none does: hack/player's page plays every player in one
-// load, hack/viewer's one load per player in turn, and none starts once
+// loads, or null once none does: test/player's page plays every player in one
+// load, viewer's one load per player in turn, and none starts once
 // loadNotStarted refuses it at nowMs (#2486). It reads no clock.
 function nextLoad(args, players, loads, nowMs) {
   const left = players.filter((p) => !(p in loads));
@@ -1628,8 +1628,8 @@ function nextLoad(args, players, loads, nowMs) {
   return args.page === "player" ? left : [left[0]];
 }
 
-// runOneAttempt is one load of hack/player's page with every player, or on
-// hack/viewer's one load per player, each choosing its own programme, since a
+// runOneAttempt is one load of test/player's page with every player, or on
+// viewer's one load per player, each choosing its own programme, since a
 // start-over is over once the load before it has played it to its end. A load
 // nextLoad does not start is listed as not started (#2486). load and now are
 // runOneLoad and the wall clock; a test passes a stub of each.
@@ -1670,18 +1670,18 @@ async function runOneLoad(browser, args, attempt, players) {
     // that actually targets it -- see runKillRendition/deriveCapBps), and
     // encoder-restart/reconfiguration mutate the whole feed and use no cap at
     // all.
-    // On hack/viewer the one engine has the page's cap to itself, so a fixed
+    // On viewer the one engine has the page's cap to itself, so a fixed
     // figure can sit above the whole ladder (2.2 Mbit/s over a 2041k top rung):
     // there the cap comes from the ladder once the baseline has read it
     // (viewerCapBps; user, 2026-11-25).
-    // node-restart takes its cap from --cap-bps: the field trial's viewers
-    // share one measured link (hack/fieldtrial/viewers.py, #2506).
+    // node-restart takes its cap from --cap-bps, for viewers that share one
+    // measured link.
     const preNavCapBps = args.capBps ??
       (args.scenario === "abr-settle" && args.page === "player" ? DEFAULT_CAP_BPS : null);
     if (preNavCapBps) await applyBandwidthCap(page, preNavCapBps);
 
     // node-restart judges on the channel's own grid, read off its playlist
-    // (readSegmentSeconds); the other scenarios keep hack/live's 2 s.
+    // (readSegmentSeconds); the other scenarios keep test/live's 2 s.
     let segmentSeconds = SEGMENT_DURATION_SECONDS;
     if (args.scenario === "node-restart") {
       const read = await readSegmentSeconds(args);
@@ -1727,9 +1727,8 @@ async function runOneLoad(browser, args, attempt, players) {
 }
 
 // A programme run's raised attempt keeps what its players were seen doing (err.observed, #2552), and
-// one that raised once the run was sent SIGTERM was ended from outside (hack/fieldtrial/viewers.py
-// stops its viewers so): blocked-not-failed. Any other raise is the harness's, and a soak run's is
-// kept as before, with no samples, so the trial's grader judges it as before (trialgrade.judge_report).
+// one that raised once the run was sent SIGTERM was ended from outside:
+// blocked-not-failed. Any other raise is the harness's, and a soak run's is kept with no samples.
 let terminated = false;
 function inconclusiveAttempt(args, attempt, err) {
   const { observed, ended } = args.programme ? { observed: err.observed, ended: terminated } : {};
@@ -1853,7 +1852,7 @@ async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
       try {
         attempts.push(await runOneAttempt(browser, args, attempt));
       } catch (err) {
-        // A programme run (hack/fieldtrial/viewers.py's) has no soak, and still reports what it saw (#2552).
+        // A programme run has no soak, and still reports what it saw (#2552).
         if (args.soakSeconds === 0 && !args.programme) throw err;
         attempts.push(inconclusiveAttempt(args, attempt, err));
         // A control scenario may have failed between opposite mutations. Its

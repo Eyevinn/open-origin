@@ -1850,8 +1850,8 @@ func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 	return index, true, nil
 }
 
-// recoverPackIndex reads a footerless pack the way the start-up sweep and
-// hack/packextract both do (#2261): marker to marker from the first byte,
+// recoverPackIndex reads a footerless pack, for the start-up sweep and for
+// OpenPack (#2261): marker to marker from the first byte,
 // keeping each whole segment, and stopping at the first marker that is not
 // one, whose length runs past the file's end, whose CRC fails, or whose
 // position its segment's mfhd disagrees with (strides). end is where the last

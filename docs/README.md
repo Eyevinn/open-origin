@@ -96,11 +96,11 @@ Eight documents live beside the thing they document, under the rule in § 2.4.
 
 | File | The question it answers |
 |---|---|
-| [`hack/player/README.md`](../hack/player/README.md) | How do I put a real browser player — hls.js, dash.js, Safari's own engine — against a running node? |
-| [`hack/viewer/README.md`](../hack/viewer/README.md) | How do I list a node's programmes and play one, live or from its start, in a browser? |
-| [`hack/tsfeed/README.md`](../hack/tsfeed/README.md) | How do I feed something other than one clean stream: damaged TS, a cut leg of a ladder? |
+| [`test/player/README.md`](../test/player/README.md) | How do I put a real browser player — hls.js, dash.js, Safari's own engine — against a running node? |
+| [`viewer/README.md`](../viewer/README.md) | How do I list a node's programmes and play one, live or from its start, in a browser? |
+| [`test/tsfeed/README.md`](../test/tsfeed/README.md) | How do I feed something other than one clean stream: damaged TS, a cut leg of a ladder? |
 | [`hack/macos/README.md`](../hack/macos/README.md) | How does the one lane no Linux runner can run — `mediastreamvalidator`, `hlsreport`, `safaridriver` — compose and report? |
-| [`hack/live/README.md`](../hack/live/README.md) | What do the committed live templates own, and what does the Go harness own? |
+| [`test/live/README.md`](../test/live/README.md) | What do the committed live templates own, and what does the Go harness own? |
 | [`hack/inspect/README.md`](../hack/inspect/README.md) | How do I dump MP4 boxes while diagnosing, and why is that not a gate? |
 | [`internal/channel/testdata/README.md`](../internal/channel/testdata/README.md) | Which of the two layouts in this directory is a given fixture in, and what changes when it moves? |
 | [`internal/demux/psi/testdata/README.md`](../internal/demux/psi/testdata/README.md) | Where did these section bytes come from, and who is vouching for them? |
@@ -231,7 +231,7 @@ nothing outside the tree edits anything inside it.
 
 > **A document whose subject is a directory belongs in that directory.**
 
-`hack/tsfeed/README.md` answers "how do I run these three scripts"; a reader arrives by opening the
+`test/tsfeed/README.md` answers "how do I run these three scripts"; a reader arrives by opening the
 directory, not by searching the guides. The exemption covers how to run the thing and what its
 output means. It does not license an argument about how the packager works (developer guide), a
 threshold (runbook), or what a run of it proved on a date (`internal/archive/`).

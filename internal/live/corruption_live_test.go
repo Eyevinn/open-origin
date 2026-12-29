@@ -15,7 +15,7 @@ import (
 )
 
 // This file's one scenario shells out to the committed, seeded
-// hack/tsfeed/corruption-plan.txt over hack/tsfeed/tsfeed.py, replaying a
+// test/tsfeed/corruption-plan.txt over test/tsfeed/tsfeed.py, replaying a
 // deliberately malformed transport stream against a running channel.
 
 // TestACommittedCorruptionPlanNeverRestartsTheChannel proves the channel
@@ -74,7 +74,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	key := `open_origin_channel_restarts_total{channel="ladder"}`
 	before, _, _, _ := h.metric(key)
 	h.stopFeed()
-	planBody, err := os.ReadFile(filepath.Join("..", "..", "hack", "tsfeed", "corruption-plan.txt"))
+	planBody, err := os.ReadFile(filepath.Join("..", "..", "test", "tsfeed", "corruption-plan.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 		t.Fatalf("LIVE_CORRUPTION_SECONDS must be a positive number, got %q", duration)
 	}
 	planDeadline := time.Duration(durationSeconds*float64(time.Second)) + 30*time.Second
-	h.feed = startProcess(t, "tsfeed corruption", "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+	h.feed = startProcess(t, "tsfeed corruption", "python3", filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 		"--file", filepath.Join("..", "channel", "testdata", "capture.ts"), "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi), "--plan", plan, "--duration", duration, "--seed", "20260820", "--loop")
 	waitForLive(t, h, "v1080", "a-main")
 	baselineBody, _ := h.metrics()
@@ -375,7 +375,7 @@ func (f *flipRelay) run() {
 // flip XORs one bit of the PTS of a video PES of the relay's shape, and only
 // where the XOR moves it in the asked direction (the bit is clear for +1 and
 // set for −1), so the step is the asked one. ISO/IEC 13818-1 2.4.3.7's layout,
-// as hack/tsfeed's flip_pts_bit reads it.
+// as test/tsfeed's flip_pts_bit reads it.
 func (f *flipRelay) flip(p []byte) bool {
 	if p[0] != 0x47 || p[1]&0x40 == 0 {
 		return false

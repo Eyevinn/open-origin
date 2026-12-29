@@ -16,11 +16,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Two fixtures ffmpeg cannot produce, per docs/internal/ffmpeg-references.md: a stream
+// Two fixtures ffmpeg cannot produce, per test/fixtures.md: a stream
 // carrying SCTE-35 and teletext PIDs, and a PES packet whose declared length is a
 // lie. They are built here in Go rather than committed as bytes, deliberately — a
 // committed blob nobody can regenerate is exactly the unreproducible fixture the
-// ffmpeg reference document exists to prevent, and a table-driven builder is a
+// fixtures document exists to prevent, and a table-driven builder is a
 // thing a reviewer can read.
 
 // The PIDs and stream types the crafted stream uses. They are the ones a real DVB

@@ -25,7 +25,7 @@
 // reaches through the doors' and the control listener's request bodies.
 //
 // The tools the gates run, golangci-lint, cue and govulncheck, are pinned in
-// hack/tools/go.mod and not in a tool block here, and the one test that reads
+// tools/go.mod and not in a tool block here, and the one test that reads
 // PromQL with Prometheus's parser is there too: with them this file named 257
 // modules, and without them 54.
 module github.com/Eyevinn/open-origin

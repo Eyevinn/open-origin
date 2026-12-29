@@ -85,7 +85,7 @@ type matrixRun struct {
 	video, audio string
 	spec         scenarioSpec
 
-	// poster is the built hack/cmafposter, made on first use.
+	// poster is the built test/cmafposter, made on first use.
 	poster string
 
 	// framing is what the transport carries its transport stream in, and
@@ -138,7 +138,7 @@ type matrixFeed struct {
 	size string
 	rate int
 
-	// chunked asks the CMAF-Ingest arm for hack/cmafposter's long-running POST
+	// chunked asks the CMAF-Ingest arm for test/cmafposter's long-running POST
 	// per track instead of ffmpeg's per-fragment dash muxer. It matters in
 	// exactly one scenario: on this door an attempt is a request, so a
 	// per-fragment encoder spends the flap scenario's whole budget on its own
@@ -189,7 +189,7 @@ func (r *matrixRun) launchFeed(feed matrixFeed) (what, marker string) {
 		}
 		r.feed = startProcess(r.t, "cmafposter", r.poster,
 			"-url", fmt.Sprintf("http://127.0.0.1:%d%s", r.ports.CMAFIngest, matrixIngestPath),
-			"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"))
+			"-fixture", filepath.Join("..", "..", "test", "cmafposter", "testdata"))
 		return "the poster to read its fixture and start posting", "tracks from"
 	}
 	return r.launchSender(feed)
@@ -414,7 +414,7 @@ const matrixCMAFAttempts = 20
 // chose, and the normative shape was the one that lost.** Measured on
 // 2026-09-21, the first run of this matrix: a chunked encoder — one
 // long-running POST per track, which several deployed encoders do and which
-// hack/cmafposter imitates — has its POST end when it dies, the reader returns
+// test/cmafposter imitates — has its POST end when it dies, the reader returns
 // at once, and the channel fills in about 15 ms. A per-fragment encoder — one
 // object per request, which is what DASH-IF Interface 1 §6.2 item 3 actually
 // describes and what ffmpeg's dash muxer sends — has no open request to end,

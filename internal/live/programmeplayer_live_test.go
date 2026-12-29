@@ -22,7 +22,7 @@ import (
 //
 // The channel's schedule is a run of short programmes, so within one lane a
 // programme ends and the next airs. The driver picks each attempt's programme
-// off the origin's programme list (hack/player/assertions.mjs, pickProgramme)
+// off the origin's programme list (test/player/assertions.mjs, pickProgramme)
 // and loads the page with programme=<from>.
 
 // programmeLength is the fixture's programme length (decision, user,
@@ -109,7 +109,7 @@ func writeShortProgrammes(t *testing.T, programmeLength, offset time.Duration) s
 // programmes, offset past the grid, appended.
 func newProgrammeHarness(t *testing.T, programmeLength, offset, window time.Duration) *Harness {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", "ladder.cue.tmpl"))
+	body, err := os.ReadFile(filepath.Join("..", "..", "test", "live", "ladder.cue.tmpl"))
 	if err != nil {
 		t.Fatal(err)
 	}

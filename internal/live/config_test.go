@@ -16,7 +16,7 @@ import (
 )
 
 // This file is the other untagged half of internal/live, alongside
-// probe_test.go: it checks the committed hack/live/*.cue.tmpl scenario
+// probe_test.go: it checks the committed test/live/*.cue.tmpl scenario
 // templates and the multicast interface-resolution helper, both without
 // starting a process or opening a socket. TestEveryLiveTemplateRendersToA
 // ValidConfiguration replaces every declared @TOKEN@, rejects any token a
@@ -77,7 +77,7 @@ func RenderTemplate(body []byte, replacements map[string]string) ([]byte, error)
 }
 
 func TestEveryLiveTemplateRendersToAValidConfiguration(t *testing.T) {
-	templates, err := filepath.Glob(filepath.Join("..", "..", "hack", "live", "*.cue.tmpl"))
+	templates, err := filepath.Glob(filepath.Join("..", "..", "test", "live", "*.cue.tmpl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,7 +610,7 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		//
 		// The track names are the first, and they are the muxer's rather than
 		// an aesthetic choice: both of the lane's feeders name their objects
-		// from a DASH $RepresentationID$ — hack/cmafposter reads one directory
+		// from a DASH $RepresentationID$ — test/cmafposter reads one directory
 		// per track and ffmpeg's dash muxer templates the same value — so
 		// stream0 and stream1 are what make one path routable by both without
 		// the receiver guessing. A track name is a storage-key component, so
@@ -727,7 +727,7 @@ func TestMulticastLocalIPResolvesToItsInterfaceName(t *testing.T) {
 // and the whole failure mode here is a field somebody added to one of them.
 func TestTheTwoAdoptionTemplatesDifferOnlyInTheirCarriage(t *testing.T) {
 	read := func(name string) []string {
-		body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", name))
+		body, err := os.ReadFile(filepath.Join("..", "..", "test", "live", name))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,7 +2,7 @@
 """Drive Safari's native HLS engine through Apple's WebDriver endpoint.
 
 Python stdlib only -- no Selenium, no third-party HTTP client, no
-virtualenv, matching hack/conformance/msvverdict.py's convention and this
+virtualenv, matching test/conformance/msvverdict.py's convention and this
 repository's "no new third-party dependency" rule.
 
 safaridriver ships with macOS but is not reliably on PATH (it lives under
@@ -21,10 +21,10 @@ Safari has no rendition-switch API of its own, so the claim this script
 makes is deliberately narrow: native HLS starts, plays at 1.0x, and keeps
 advancing through whatever origin scenario is already running when it is
 pointed at native.html. It says nothing about ABR switch behavior -- that
-evidence comes from hack/player/drive.mjs against hls.js/dash.js, not from
+evidence comes from test/player/drive.mjs against hls.js/dash.js, not from
 here. Do not read a Safari pass in this file as a ladder pass.
 
-    ./hack/player/drive-safari.py --base-url http://127.0.0.1:8000 --channel ladder \
+    ./test/player/drive-safari.py --base-url http://127.0.0.1:8000 --channel ladder \
         [--origin http://127.0.0.1:8081]
 
 Every session this script opens is torn down on every exit path -- success,
@@ -136,12 +136,12 @@ HINT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, 
 
 # A missing hint file must not turn a named failure into a traceback -- the
 # whole point here is that the operator gets an answer. The fallback is
-# deliberately short: if hack/origin-down.txt is gone, something is wrong with
+# deliberately short: if test/origin-down.txt is gone, something is wrong with
 # the checkout, and restating its contents here would be the fourth copy the
 # shared file exists to prevent.
 HINT_FALLBACK = (
     "Nothing is serving the URL this lane drives. It measures an origin you "
-    "already started and starts none of it itself. See hack/player/README.md's "
+    "already started and starts none of it itself. See test/player/README.md's "
     "\"Running it\".\n"
 )
 
@@ -367,8 +367,8 @@ def preflight_reason(url, timeout=PREFLIGHT_TIMEOUT_SECONDS):
     if HARNESS_SURFACE.encode("utf-8") not in body:
         return (
             f"{url} answered, but the page it returned does not define "
-            f"{HARNESS_SURFACE} -- that is not hack/player/native.html. "
-            "Check that --base-url points at hack/player/serve.py"
+            f"{HARNESS_SURFACE} -- that is not test/player/native.html. "
+            "Check that --base-url points at test/player/serve.py"
         )
     return None
 
@@ -387,8 +387,8 @@ def missing_surface_reason(page_url, probe):
     where = f"Safari is on {href}" + (f" (page title {title!r})" if title else "")
     return (
         f"{page_url} loaded, but the page there does not define {HARNESS_SURFACE}, "
-        f"so it is not hack/player/native.html. {where}. "
-        "The usual cause is that nothing is serving the page: hack/player/serve.py, "
+        f"so it is not test/player/native.html. {where}. "
+        "The usual cause is that nothing is serving the page: test/player/serve.py, "
         "and the origin it proxies to, both have to be running before this check is."
     )
 
@@ -460,7 +460,7 @@ def quit_automation_safari(before_pids):
     invocations, does not quit Safari.app itself: like most macOS apps, it
     keeps running with zero windows open once its automated window closes.
     That is the leaked-process shape this function exists to close --
-    hack/player/README.md and this file's own module docstring both promise
+    test/player/README.md and this file's own module docstring both promise
     every session is torn down on every exit path, and `DELETE /session`
     ending the WebDriver session while the browser process keeps running is
     an incomplete teardown, not a boundary this file stops at.
@@ -583,7 +583,7 @@ def _install_signal_handlers():
 def main(argv=None):
     _install_signal_handlers()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--base-url", required=True, help="hack/player's serve.py origin, the page")
+    parser.add_argument("--base-url", required=True, help="test/player's serve.py origin, the page")
     parser.add_argument("--origin", help="the delivery listener the page's video plays from, straight "
                         "(native.html's default: the node's public listener, http://127.0.0.1:8081)")
     parser.add_argument("--channel", default="ladder")

@@ -439,8 +439,7 @@ type StageOptions struct {
 	// TimingInvariants judges the stage's state invariants after every unit
 	// and once at a stop, at abandon (#1763), counting and logging each that
 	// breaks and changing nothing else (invariantcheck.go, #1678):
-	// node.timingInvariants, on in the live lanes and the field trials and off
-	// by default.
+	// node.timingInvariants, on in the live lanes and off by default.
 	TimingInvariants bool
 
 	// Logger is where the two things this stage has to say go: a frame rate that

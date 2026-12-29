@@ -28,7 +28,7 @@ import (
 // measurement the whole wire-learned-timescale decision rests on.
 //
 // **Two feeders, because the receiver accepts two POST shapes and only one of
-// them is the protocol's.** hack/cmafposter holds one chunked POST per track
+// them is the protocol's.** test/cmafposter holds one chunked POST per track
 // open for the length of the stream, which is what several deployed encoders do
 // and is not what §6.2 item 3 describes; ffmpeg's dash muxer posts one object
 // per request, which is. A lane that ran only the first would leave the

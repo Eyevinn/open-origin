@@ -1,4 +1,4 @@
-// hack/player/assertions.test.mjs — node --test over assertions.mjs's pure
+// test/player/assertions.test.mjs — node --test over assertions.mjs's pure
 // state machine, with no browser launched. This file imports nothing from
 // playwright and never calls chromium.launch; `make player-driver-check`
 // depends on that being true (see README.md).
@@ -789,7 +789,7 @@ test("deriveCapBps picks a value strictly between the target rung and the next o
 });
 
 test("deriveCapBps on a differently-shaped ladder lands between the correct rungs, not a fixed figure", () => {
-  // hack/live/ladder.cue.tmpl's declared bandwidths: v1080=3000000,
+  // test/live/ladder.cue.tmpl's declared bandwidths: v1080=3000000,
   // v720=1800000, v540=900000 -- a fixed 2.2 Mbit/s cap sits between mid and
   // hi here, not between lo and mid, which is why it cannot be hardcoded.
   const levels = [

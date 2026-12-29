@@ -49,7 +49,7 @@ import (
 //
 // Every sender that can replay a file through the door, on the colour lane's
 // rule (replaySenders): ffmpeg on all four doors, GStreamer and tsduck over UDP
-// and SRT, and hack/tsfeed over UDP. A restart is the sender stopped and
+// and SRT, and test/tsfeed over UDP. A restart is the sender stopped and
 // started again on the next encode. senderCannot names every other cell.
 
 // hevcRestartSeconds is how long each encode lasts: longer than a cell spends
@@ -238,7 +238,7 @@ func (r *matrixRun) launchReplay(files map[string]string, epoch string) (*Proces
 		return startProcess(r.t, name, "tsp", append([]string{"-I", "file", ts, "-P", "regulate",
 			"-P", "pcrextract", "--pcr", "--log"}, out...)...), "pcrextract:"
 	case sender == tsfeedSender:
-		return startProcess(r.t, name, "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+		return startProcess(r.t, name, "python3", filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 			"--file", ts, "--host", "127.0.0.1", "--port", fmt.Sprint(r.ports.RelayHi),
 			"--plan", fmt.Sprintf("clean:%d", hevcRestartSeconds)), "-> clean"
 	}

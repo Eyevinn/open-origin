@@ -237,7 +237,7 @@ func ParseMetrics(body []byte) map[string]float64 {
 	return values
 }
 
-// sampleRow is one line of hack/tsfeed/sample.py's stdout: the three growth
+// sampleRow is one line of test/tsfeed/sample.py's stdout: the three growth
 // series a soak gates on, at the instant the sampler read them.
 type sampleRow struct {
 	AtSeconds  float64 `json:"atSeconds"`
@@ -284,7 +284,7 @@ func parseSamplerOutput(text string) []sampleRow {
 	return rows
 }
 
-// samplerFixture is real `hack/tsfeed/sample.py` stdout, captured verbatim on
+// samplerFixture is real `test/tsfeed/sample.py` stdout, captured verbatim on
 // 2026-09-12 against a stub control listener: the header row it prints once and
 // three data rows. It is committed rather than hand-written because a
 // hand-written line is a restatement of what this parser already believes, and
@@ -372,7 +372,7 @@ const (
 	growthReadableFraction = 0.9
 )
 
-// growthSeries is what hack/tsfeed/sample.py's three series did over one run.
+// growthSeries is what test/tsfeed/sample.py's three series did over one run.
 //
 // The quarters are where the flatness claim is actually made, and the first row
 // is deliberately not a baseline: a channel's RAM ring is empty when it opens

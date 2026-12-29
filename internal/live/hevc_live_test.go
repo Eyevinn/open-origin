@@ -73,7 +73,7 @@ import (
 // and exactly twenty closed cannot be met by a channel that flapped.
 const hevcCycles = 20
 
-// hevcSegment is hack/live/filler.cue.tmpl's grid, restated for the assertions
+// hevcSegment is test/live/filler.cue.tmpl's grid, restated for the assertions
 // that need a duration rather than a playlist reading.
 const hevcSegment = 2 * time.Second
 

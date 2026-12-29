@@ -16,7 +16,7 @@ import (
 // TestTheStoresRecoveryAdmitsThePackagersOwnNumbering runs the packager's real
 // output, video and audio, through the store's crash recovery (#2261). Each
 // track's segments are spilled into a pack a crash leaves open, and the reader the
-// start-up sweep and hack/packextract share (store.OpenPack) must recover every
+// start-up sweep and store.OpenPack share must recover every
 // one of them. The recovery checks each segment's first mfhd against its marker's
 // position under the stride the pack's segments agree on, and the synthetic
 // segments in internal/store's tests number themselves; this is where that check

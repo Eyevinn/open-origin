@@ -1,4 +1,4 @@
-"""hack/viewer/serve.py: what it serves, what it proxies where, and what it refuses (#1504)."""
+"""viewer/serve.py: what it serves, what it proxies where, and what it refuses (#1504)."""
 import http.client
 import inspect
 import os
@@ -69,7 +69,7 @@ class ViewerServer(unittest.TestCase):
         self.assertEqual((status, ctype), (200, "text/javascript"))
         self.assertIn(b"export function documentURL", body)
 
-    def test_the_probe_is_hack_players_module_served_as_javascript(self):
+    def test_the_probe_is_the_harnesss_module_served_as_javascript(self):
         # #2420: one probe for both pages; a module served as anything else does not run.
         status, ctype, body = self.get("/probe.mjs")
         self.assertEqual((status, ctype), (200, "text/javascript"))
@@ -144,7 +144,7 @@ class ViewerServer(unittest.TestCase):
         self.assertEqual(status, 405)
         self.assertEqual(self.delivery.seen, [])
 
-    def test_the_players_are_hack_players_pinned_copies(self):
+    def test_the_players_are_the_harnesss_pinned_copies(self):
         with tempfile.TemporaryDirectory() as root:
             for rel in serve.VENDOR:
                 path = os.path.join(root, "node_modules", rel[len("/vendor/"):])
@@ -166,7 +166,7 @@ class ViewerServer(unittest.TestCase):
     def test_the_page_follows_a_player_on_one_kept_alive_connection(self):
         # A browser fetches the players and then viewer.mjs on one HTTP/1.1
         # connection, which is one handler: the players' directory must not
-        # outlive their request, or viewer.mjs is looked for under hack/player.
+        # outlive their request, or viewer.mjs is looked for under test/player.
         with tempfile.TemporaryDirectory() as root:
             rel = sorted(serve.VENDOR)[0]
             path = os.path.join(root, "node_modules", rel[len("/vendor/"):])

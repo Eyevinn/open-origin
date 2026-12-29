@@ -1,22 +1,21 @@
 #!/usr/bin/env python3
 """Serve the viewer page (#1504), and proxy what it reads, from one HTTP origin.
 
-  ./hack/viewer/serve.py [--delivery http://127.0.0.1:8081] [--port 8001]
+  ./viewer/serve.py [--delivery http://127.0.0.1:8081] [--port 8001]
   open http://127.0.0.1:8001/
 
 GET /, /index.html, /viewer.mjs
                     the page, and its logic as a module
 GET /vendor/hls.js/dist/hls.min.js, /vendor/dashjs/dist/modern/umd/dash.all.min.js
-                    the two players hack/player pins, from its node_modules
-GET /probe.mjs      the harness's probe, hack/player's own module (#2420)
+                    the two players test/player pins, from its node_modules
+GET /probe.mjs      the harness's probe, test/player's own module (#2420)
 GET /channels, /channels/*
                     proxied from the delivery listener: the channel list, the programme
                     list, the live and programme documents, and their media
 HEAD /channels/*    the same, proxied: dash.js times itself by a HEAD of the MPD (#2626)
 
 Every other path is 404, /api/streams among them: the page reads the node's public listener
-only, never its control listener (MON-10, #2394). The proxy is hack/player/serve.py's, reused
-as the field-trial portal reuses it (hack/fieldtrial/serve.py), and like the portal's it holds
+only, never its control listener (MON-10, #2394). The proxy is test/player/serve.py's. It holds
 no credential: it forwards only range, accept, accept-encoding and user-agent. Python 3 stdlib only.
 """
 import argparse
@@ -29,7 +28,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def _player_serve():
-    spec = importlib.util.spec_from_file_location("player_serve", os.path.join(HERE, "..", "player", "serve.py"))
+    spec = importlib.util.spec_from_file_location("player_serve", os.path.join(HERE, "..", "test", "player", "serve.py"))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -39,7 +38,7 @@ player = _player_serve()
 PLAYER_DIR = player.HERE
 PAGES = {"/": "/index.html", "/index.html": "/index.html", "/viewer.mjs": "/viewer.mjs"}
 VENDOR = {"/vendor/hls.js/dist/hls.min.js", "/vendor/dashjs/dist/modern/umd/dash.all.min.js"}
-PROBE = "/probe.mjs"  # hack/player's file, not a script src: the page imports it
+PROBE = "/probe.mjs"  # test/player's file, not a script src: the page imports it
 
 
 class Handler(player.Handler):
@@ -51,12 +50,12 @@ class Handler(player.Handler):
         path = self.path.split("?", 1)[0]
         if path in PAGES:
             # A kept-alive connection is one handler: a player request before
-            # this one left its directory on hack/player.
+            # this one left its directory on test/player.
             self.directory = HERE
             self.path = PAGES[path]
             SimpleHTTPRequestHandler.do_GET(self)
         elif path in VENDOR or path == PROBE:
-            # hack/player's handler maps /vendor/ onto its node_modules, and says
+            # test/player's handler maps /vendor/ onto its node_modules, and says
             # how to install them when they are missing; /probe.mjs is its own file.
             self.directory = PLAYER_DIR
             player.Handler.do_GET(self)

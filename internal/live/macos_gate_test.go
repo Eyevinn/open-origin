@@ -51,7 +51,7 @@ func macOSLaneFails(verdicts []macosVerdict) bool {
 	return false
 }
 
-// gradeSoakSample is step 6's verdict: what hack/tsfeed/sample.py's three
+// gradeSoakSample is step 6's verdict: what test/tsfeed/sample.py's three
 // series did over the run.
 //
 // It is here rather than inside stopSampler for this file's own stated reason --
@@ -78,7 +78,7 @@ func macOSLaneFails(verdicts []macosVerdict) bool {
 //   - otherwise passed, with the numbers.
 func gradeSoakSample(rows []sampleRow) (macosVerdict, string) {
 	if len(rows) == 0 {
-		return verdictInconclusiveHarness, "hack/tsfeed/sample.py produced no parseable RSS/goroutine/fd samples"
+		return verdictInconclusiveHarness, "test/tsfeed/sample.py produced no parseable RSS/goroutine/fd samples"
 	}
 	growth := summariseGrowth(rows)
 	if !growth.fdsMeasured() {
@@ -140,7 +140,7 @@ func TestTheSoakSampleStepGradesTheSeriesItAlreadyTook(t *testing.T) {
 // exit code and for `make live-player`'s pass/fail gate). combineVerdicts
 // reports the *worst* of every per-player, per-attempt slot, so a single
 // dash.js-library-blocked slot (the startup getCurrentDVRInfo().range
-// null-dereference documented in hack/player/README.md's "Known library
+// null-dereference documented in test/player/README.md's "Known library
 // defect" section -- external, pinned, unmodified dash.js 4.7.4 code, not a
 // open-origin defect) keeps the combined verdict off "passed" even when every
 // measurement that actually ran was clean. A weekly report that reads
@@ -223,7 +223,7 @@ func renderPlayerStepVerdict(report []byte, overall string) (macosVerdict, strin
 	}
 	if passedCount > 0 && blockedCount > 0 {
 		return verdictBlockedNotFailed, fmt.Sprintf(
-			"every measurement that ran was clean (%d passed, %d blocked-not-failed); the blocked slot(s) are dash.js 4.7.4's own startup getCurrentDVRInfo().range null-dereference (hack/player/README.md, \"Known library defect\"), a third-party library defect, not a product or driver failure",
+			"every measurement that ran was clean (%d passed, %d blocked-not-failed); the blocked slot(s) are dash.js 4.7.4's own startup getCurrentDVRInfo().range null-dereference (test/player/README.md, \"Known library defect\"), a third-party library defect, not a product or driver failure",
 			passedCount, blockedCount)
 	}
 	if passedCount > 0 {
@@ -271,8 +271,7 @@ func gradeMacOSPlayerSoak(report []byte) (macosVerdict, string) {
 	// `complete` is drive.mjs's own arithmetic over the same two numbers it
 	// reports here, so re-deriving it is the cheap half of the same
 	// reconciliation the attempt counts get below. It also closes the gap that
-	// matters to the ledger: docs/internal/archive/m1-verification.md names this grader as
-	// what pays a row headed `make macos-soak MACOS_SOAK_SECONDS=7200`, while
+	// matters: a two-hour claim rests on `make macos-soak MACOS_SOAK_SECONDS=7200`, while
 	// msvTimeoutFromEnv accepts any positive MSV_TIMEOUT -- so without this, a
 	// sixty-second run yields the same passed verdict and the same green lane
 	// as the two-hour one it claims to be.

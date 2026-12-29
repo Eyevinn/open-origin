@@ -33,7 +33,7 @@ import (
 // units-bframes.fixture is that stream with the reordering the first one leaves
 // out. This one asks what it does with media that is not. capture-damaged.ts is
 // capture.ts with three declared runs of video access units dropped by ffmpeg's
-// noise bitstream filter — the command is in docs/internal/ffmpeg-references.md
+// noise bitstream filter — the command is in test/fixtures.md
 // — so the damage is a recorded transformation of a committed capture rather
 // than a mutation someone typed, and re-deriving it is `make fixtures-check`.
 //

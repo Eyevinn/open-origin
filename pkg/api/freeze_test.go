@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"go/types"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -40,9 +39,6 @@ const (
 // the same as naming the downstream load it was designed against, and only the
 // second one is evidence. The rest are standards a trace legitimately cites in
 // prose: "SCTE-35 signalled on the single-period grid" is context, not a load.
-//
-// gen.go applies the same list, because the gate and the table it publishes
-// cannot disagree about what counts as evidence.
 var (
 	requirementID   = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,7})-\d{1,4}\b`)
 	notRequirements = []string{"ADR", "AES", "CEA", "CTA", "EN", "ISO", "RFC", "SCTE"}
@@ -137,45 +133,6 @@ func TestAProvisionalTypeIsOutsideThePin(t *testing.T) {
 	}
 	if strings.Contains(string(pin), "Provisional") {
 		t.Errorf("a provisional type is pinned, so changing it would fail TestTheFrozenSignaturesArePinned:\n%s", pin)
-	}
-}
-
-// TestTheFreezePageCountsOnlyFrozenTypes runs gen.go over the same fixture: a
-// provisional type is listed in a section of its own, and neither the frozen
-// total, the frozen tables nor the load coverage names it.
-func TestTheFreezePageCountsOnlyFrozenTypes(t *testing.T) {
-	out := filepath.Join(t.TempDir(), "interface-freeze.md")
-	cmd := exec.Command("go", "run", "gen.go", "-dir", filepath.Join("testdata", "provisional"), "-out", out)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go run gen.go: %v\n%s", err, output)
-	}
-	page, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatalf("reading the generated page: %v", err)
-	}
-
-	if !strings.Contains(string(page), "**1 frozen · 1 provisional**") {
-		t.Errorf("the page does not count the fixture's frozen and provisional types apart:\n%s", page)
-	}
-	sections := map[string]string{}
-	for _, section := range strings.Split(string(page), "\n## ")[1:] {
-		heading, body, _ := strings.Cut(section, "\n")
-		sections[heading] = body
-	}
-	if !strings.Contains(sections["Provisional types"], "[`Provisional`]") {
-		t.Errorf("the provisional type is not listed under \"Provisional types\":\n%s", page)
-	}
-	if !strings.Contains(sections["Frozen values"], "[`Frozen`]") {
-		t.Errorf("the fixture's frozen type is not under \"Frozen values\", so the test proves nothing:\n%s", page)
-	}
-	for _, heading := range []string{"Frozen seams", "Frozen values", "Downstream load coverage"} {
-		body, ok := sections[heading]
-		if !ok {
-			t.Errorf("the page has no %q section", heading)
-		}
-		if strings.Contains(body, "`Provisional`") {
-			t.Errorf("%q lists the provisional type:\n%s", heading, body)
-		}
 	}
 }
 

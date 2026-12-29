@@ -23,9 +23,9 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// player_live_test.go composes the Phase 4 live harness with hack/player's
-// pinned Chrome driver (drive.mjs, see hack/player/README.md): it starts a
-// real "ladder" channel with newHarness, serves it and hack/player's page
+// player_live_test.go composes the Phase 4 live harness with test/player's
+// pinned Chrome driver (drive.mjs, see test/player/README.md): it starts a
+// real "ladder" channel with newHarness, serves it and test/player's page
 // through serve.py on a loopback origin of its own, the players reading the
 // harness's public listener straight ("Why no proxy" in README.md),
 // answers drive.mjs's --control protocol against this harness's own
@@ -47,7 +47,7 @@ import (
 //
 // So every TestPlayers* test below skips unless LIVE_PLAYER=1, which `make
 // live-player` sets, and, defensively, skips with the exact install command
-// whenever Node or hack/player/node_modules is absent -- the same shape as
+// whenever Node or test/player/node_modules is absent -- the same shape as
 // multicast_live_test.go:18 and smoke_live_test.go:245, the two explicit
 // skips a green `make live` already reports.
 
@@ -59,16 +59,16 @@ func requirePlayerDriver(t *testing.T) {
 		t.Skip("player-driven scenarios run only through make live-player")
 	}
 	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("make live-player needs Node; see hack/player/README.md")
+		t.Skip("make live-player needs Node; see test/player/README.md")
 	}
 	if info, err := os.Stat(playerNodeModules(t)); err != nil || !info.IsDir() {
-		t.Skip("hack/player/node_modules is missing; run: npm ci --prefix hack/player")
+		t.Skip("test/player/node_modules is missing; run: npm ci --prefix test/player")
 	}
 }
 
 func playerDir(t *testing.T) string {
 	t.Helper()
-	abs, err := filepath.Abs(filepath.Join("..", "..", "hack", "player"))
+	abs, err := filepath.Abs(filepath.Join("..", "..", "test", "player"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func playerNodeModules(t *testing.T) string { return filepath.Join(playerDir(t),
 
 // --- the --control server ---------------------------------------------
 //
-// This is the Go-side implementation of hack/player/README.md's "Driving an
+// This is the Go-side implementation of test/player/README.md's "Driving an
 // origin mutation" protocol, the exact, complete specification drive.mjs was
 // written against. Every action either mutates the harness and confirms the
 // product fact that mutation is supposed to produce (never a sleep) before
@@ -87,7 +87,7 @@ func playerNodeModules(t *testing.T) string { return filepath.Join(playerDir(t),
 // non-2xx JSON body with an "error" field -- which drive.mjs always reads as
 // blocked-not-failed, never a false pass.
 
-// Only the "lo" leg (track v540 under hack/live/ladder.cue.tmpl) is ever
+// Only the "lo" leg (track v540 under test/live/ladder.cue.tmpl) is ever
 // requested: drive.mjs's kill-rendition targets "lo" and nothing else, so any
 // other rendition is refused as 501 (not implemented) rather than papered
 // over.
@@ -120,12 +120,12 @@ func (pc *playerControl) encoderRestarts() int {
 // subprocess: unlike serve.py, this protocol only this test package
 // implements, and only this harness's own unexported verbs can perform it).
 // The initial sizes match Harness.startFeed's own default
-// startFeedWithSizes("640x360", "480x270", "320x180") -- hack/live's ladder
+// startFeedWithSizes("640x360", "480x270", "320x180") -- test/live's ladder
 // hi/mid/lo legs are declared v1080/v720/v540 but, under this template,
 // actually encode 360p/270p/180p (README.md, "GET /leg-map exists because a
 // leg name is nominal").
 // startPlayerControlFor is startPlayerControl for a template whose channel is
-// not hack/live's four-track ladder. The tracks a mutation waits to see healthy
+// not test/live's four-track ladder. The tracks a mutation waits to see healthy
 // again are the channel's, not a constant: pointed at the two-track filler
 // template, a server waiting for v1080/v540 times out on tracks that were never
 // declared and answers 500, and the driver correctly reports
@@ -447,7 +447,7 @@ func waitForTrackMissingNonFatal(h *Harness, timeout time.Duration, track string
 
 // --- serve.py: the player page -------------------------------------------
 
-// playerPage is hack/player/serve.py's page and the delivery origin its
+// playerPage is test/player/serve.py's page and the delivery origin its
 // players fetch from, straight: the origin's answers carry CORS headers
 // (#2690), so nothing proxies between them.
 type playerPage struct {
@@ -455,7 +455,7 @@ type playerPage struct {
 	proc         *Process
 }
 
-// startPlayerPage starts hack/player/serve.py as a child process (the same
+// startPlayerPage starts test/player/serve.py as a child process (the same
 // startProcess/stopProcess/processText plumbing the harness itself uses for
 // ffmpeg and open-origin) on a port reserved the same way reservePorts reserves
 // the harness's own ports: probe-then-close, then hand the number to the
@@ -503,7 +503,7 @@ type driverRun struct {
 	Requests []string `json:"-"`
 }
 
-// runDriver runs hack/player/drive.mjs to completion and parses its one
+// runDriver runs test/player/drive.mjs to completion and parses its one
 // JSON object off stdout. drive.mjs's own contract (see its header comment)
 // is that a run always prints that JSON before deciding its exit code, so a
 // missing or unparsable stdout is a driver plumbing failure and fails the Go
@@ -561,7 +561,7 @@ func driveArgs(page *playerPage, scenario string, extra ...string) []string {
 // (#1063). Every other lane on these templates keeps the default.
 func newIntervalHarness(t *testing.T, template string) *Harness {
 	t.Helper()
-	body, err := os.ReadFile(filepath.Join("..", "..", "hack", "live", template+".cue.tmpl"))
+	body, err := os.ReadFile(filepath.Join("..", "..", "test", "live", template+".cue.tmpl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -600,7 +600,7 @@ func requireAPeriodPerReanchor(t *testing.T, h *Harness, restarts int) {
 // --- the two committed scenarios ------------------------------------------
 
 // TestPlayersSettleAndSwitchWithoutNewStalls drives real Chrome (hls.js and
-// dash.js both, via drive.mjs -- see hack/player/README.md, "Pinned
+// dash.js both, via drive.mjs -- see test/player/README.md, "Pinned
 // dependencies") through abr-settle (auto ABR settles below the top
 // rendition and holds) and forced-switch (hls.nextLevel/setQualityFor switch
 // without a new stall), each repeated three times. Neither scenario needs

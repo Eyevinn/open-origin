@@ -462,9 +462,9 @@ func TestReproducesOpenEveryPositionMarkedFinding(t *testing.T) {
 	if os.Getenv("LIVE_DIAGNOSE") != "1" {
 		t.Skip("known-finding diagnostic runs only through make live-diagnose")
 	}
-	// The leg `a-main` rides on hack/live/ladder.cue.tmpl, beside v1080.
+	// The leg `a-main` rides on test/live/ladder.cue.tmpl, beside v1080.
 	const audioLeg = "hi"
-	// hack/live/ladder.cue.tmpl's own window. The recovery phase has to outlast
+	// test/live/ladder.cue.tmpl's own window. The recovery phase has to outlast
 	// it or the outage's positions never age out where anything can see them.
 	const channelWindow = 20 * time.Second
 	const configuredFreshnessDeadline = 4 * time.Second

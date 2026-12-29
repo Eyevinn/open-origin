@@ -28,7 +28,7 @@ accepted on #1246 under the user's standing grant. Each is attributed below.
 
 - **Keep the relay** (ffmpeg → TS → UDP). Rejected: it loses the source's timeline, carries one
   rendition, and needs a pacing layer a CMAF source does not need.
-- **Keep the bridge** (`hack/cmafposter -source hls` POSTing into the CMAF-Ingest door on
+- **Keep the bridge** (`test/cmafposter -source hls` POSTing into the CMAF-Ingest door on
   `cmaf-ingest-tfdt`). It is the spike, and it works: 4 h with no shape refusal and an unchanged
   offset. Not the product path (user, 2026-10-21: the bridge comes first, as a measured spike): an
   operator whose upstream is an HLS origin should declare an input, with no relay process beside the

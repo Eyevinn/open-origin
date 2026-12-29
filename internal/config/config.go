@@ -369,7 +369,7 @@ type NodeConfig struct {
 	// TimingInvariants turns on the timing stage's invariant check on every
 	// channel (#1678): open_origin_timing_invariant_violations_total and one WARN
 	// per invariant per Interval, and nothing else changes. On in every live
-	// lane and field trial; off by default, in release and in the demo.
+	// lane; off by default, in release and in the demo.
 	TimingInvariants bool `json:"timingInvariants"`
 }
 

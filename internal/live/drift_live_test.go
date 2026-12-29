@@ -86,7 +86,7 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 			alongside(arm.channel, func(t *testing.T) {
 				h := newHarnessFromBody(t, "drift-"+arm.channel,
 					[]byte(fmt.Sprintf(residualDocument, arm.channel)), feedChoice{coldStart: true})
-				h.feed = startProcess(t, "tsfeed "+arm.channel, "python3", filepath.Join("..", "..", "hack", "tsfeed", "tsfeed.py"),
+				h.feed = startProcess(t, "tsfeed "+arm.channel, "python3", filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 					"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
 					"--plan", fmt.Sprintf("clean:%d", int((feedFor+time.Minute)/time.Second)), "--ppm", fmt.Sprint(arm.ppm))
 				h.WaitFor(15*time.Second, "tsfeed sending", func() (bool, string, error) {

@@ -36,7 +36,7 @@ import (
 //
 // The configuration is generated in Go (scale_test.go, with the two facts about
 // it that hold before anything starts). The feed is one encoder fanned out by
-// hack/tsfeed/legrelay.py, because twenty ffmpegs measure twenty encoders.
+// test/tsfeed/legrelay.py, because twenty ffmpegs measure twenty encoders.
 
 // --- the run ----------------------------------------------------------------
 
@@ -212,14 +212,14 @@ func (r *scaleRun) startRelay(name string, listen int, destinations ...string) *
 	portHandover.RLock()
 	defer portHandover.RUnlock()
 	r.reservation.yield(listen)
-	args := append([]string{filepath.Join(repoRoot(r.t), "hack", "tsfeed", "legrelay.py"), strconv.Itoa(listen)}, destinations...)
+	args := append([]string{filepath.Join(repoRoot(r.t), "test", "tsfeed", "legrelay.py"), strconv.Itoa(listen)}, destinations...)
 	return startProcess(r.t, name, "python3", args...)
 }
 
 // cutChannelInput and restoreChannelInput are the churn. Killing a channel's own
 // relay stops exactly one input: the encoder is untouched, every other channel's
 // stream is untouched, and the channel's PTS never goes backwards -- which is
-// why this is a relay and not a second encoder (hack/tsfeed/legrelay.py).
+// why this is a relay and not a second encoder (test/tsfeed/legrelay.py).
 func (r *scaleRun) cutChannelInput(index int) {
 	r.t.Helper()
 	// A cut lands wherever the stream happens to be, so the last datagram the
@@ -381,7 +381,7 @@ func (r *scaleRun) streams() []scaleStream {
 }
 
 // startSeries and stopSeries are the RSS/goroutine/fd series beside a cost
-// measurement, from hack/tsfeed/sample.py -- the same sampler the soaks gate on.
+// measurement, from test/tsfeed/sample.py -- the same sampler the soaks gate on.
 //
 // It is here and not only in the soak because the calibration report is what
 // task #147 reads, and a per-channel megabyte figure taken as a difference of
@@ -416,7 +416,7 @@ func (r *scaleRun) measurementContext() map[string]any {
 		"videoEncoder": strings.Join(r.videoEncoder(), " "),
 		"ladder": fmt.Sprintf("one udp input, v720 video at %d bit/s and a-main audio at %d bit/s, %s segments on a %s window",
 			scaleVideoBandwidth, scaleAudioBandwidth, scaleSegmentDuration, scaleWindow),
-		"feed": "one ffmpeg at 640x360/25 fanned out by hack/tsfeed/legrelay.py",
+		"feed": "one ffmpeg at 640x360/25 fanned out by test/tsfeed/legrelay.py",
 	}
 }
 

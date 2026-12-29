@@ -1,9 +1,9 @@
 """Tests for drive-safari.py -- no Safari, no safaridriver, no network.
 
-Following hack/conformance/test_msvverdict.py's convention of a stdlib-only
+Following test/conformance/test_msvverdict.py's convention of a stdlib-only
 sibling import, except drive-safari.py's filename carries a hyphen (to match
-how it is invoked as a script: `python3 hack/player/drive-safari.py ...`,
-mirroring hack/conformance/msvverdict.py's own script convention) and a
+how it is invoked as a script: `python3 test/player/drive-safari.py ...`,
+mirroring test/conformance/msvverdict.py's own script convention) and a
 hyphenated name cannot be `import`ed directly. It is loaded here by path
 with importlib instead -- still no third-party dependency, still exercised
 as the exact module the Makefile target runs.
@@ -401,7 +401,7 @@ def preflight_with(opener, url=PAGE_URL, **kwargs):
 class PreflightTest(unittest.TestCase):
     """Regression for the M1 incident this function exists to answer.
 
-    `make safari-check` was run with neither hack/player/serve.py nor the
+    `make safari-check` was run with neither test/player/serve.py nor the
     origin it proxies to running. Safari navigated to a connection-refused
     error page -- which WebDriver reports as a *successful* navigation --
     PLAY_SCRIPT's `if (v && v.paused)` guard made it a silent no-op on that

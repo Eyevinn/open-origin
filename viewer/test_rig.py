@@ -54,32 +54,23 @@ class Schedule(unittest.TestCase):
 
 class Cue(unittest.TestCase):
     def test_a_longer_window_is_every_channels_and_the_quota_follows_it(self):
-        # --window (user, 2026-11-04: 4 h on the trial box for a morning demo); 2 h stays the default
-        doc = rig.cue("/run", svt1=True, hours=4)
-        self.assertEqual(re.findall(r'window: +"(\d+)h"', doc), ["4", "4"])
+        doc = rig.cue("/run", hours=4)
+        self.assertEqual(re.findall(r'window: +"(\d+)h"', doc), ["4"])
         declared = sum(int(b) for b in re.findall(r"bandwidth: (\d+)", doc))
         mib = int(re.search(r'segdirQuota: "(\d+)MiB"', doc).group(1))
         self.assertGreaterEqual(mib * 8 * 1024 * 1024, declared * 4 * 3600)
-        self.assertEqual(re.findall(r'window: +"(\d+)h"', rig.cue("/run", svt1=True)), ["2", "2"])
+        self.assertEqual(re.findall(r'window: +"(\d+)h"', rig.cue("/run")), ["2"])
 
     def test_the_quota_holds_every_declared_track_for_the_window(self):
-        for svt1_all in (False, True):
-            with self.subTest(svt1_all=svt1_all):
-                self.quota_holds(rig.cue("/run", svt1=True, svt1_all=svt1_all))
-
-    def quota_holds(self, doc):
+        doc = rig.cue("/run")
         declared = sum(int(b) for b in re.findall(r"bandwidth: (\d+)", doc))
         mib = int(re.search(r'segdirQuota: "(\d+)MiB"', doc).group(1))
         self.assertGreaterEqual(mib * 8 * 1024 * 1024, declared * rig.WINDOW_HOURS * 3600)
         self.assertLess((mib - 1) * 8 * 1024 * 1024, declared * rig.WINDOW_HOURS * 3600)
 
-    def test_svt1_and_prometheus_only_when_asked(self):
-        bare = rig.cue("/run", prometheus=False, svt1=False)
-        self.assertNotIn("svt1", bare)
-        self.assertNotIn("prometheus", bare)
-        full = rig.cue("/run", prometheus=True, svt1=True)
-        self.assertIn('svt1: {', full)
-        self.assertIn('prometheus: url: "http://127.0.0.1:18593"', full)
+    def test_prometheus_only_when_asked(self):
+        self.assertNotIn("prometheus", rig.cue("/run", prometheus=False))
+        self.assertIn('prometheus: url: "http://127.0.0.1:18593"', rig.cue("/run", prometheus=True))
 
     def test_the_viewer_is_given_the_public_listener_and_no_control_listener(self):
         # #2394: the page reads /channels off the public listener, never control (MON-10).
@@ -88,28 +79,10 @@ class Cue(unittest.TestCase):
         self.assertNotIn("--control", argv)
         self.assertFalse(any(str(rig.PORTS["control"]) in a for a in argv), argv)
 
-    def test_svt1_all_takes_every_rendition_and_stays_on_loopback(self):
-        laptop = rig.cue("/run")
-        demo = rig.cue("/run", svt1_all=True)
-        svt1 = lambda doc: re.findall(r'\{name: "([^"]+)", kind: "[^"]+", bandwidth: \d+, [^}]*rendition: ',
-                                      doc[doc.index("svt1: {"):])
-        self.assertEqual(svt1(laptop), ["v360", "v720", "a-swe"])
-        self.assertEqual(svt1(demo), [t[0] for t in rig.SVT1_ALL_TRACKS])
+    def test_every_listener_stays_on_loopback(self):
         # MON-10: the node refuses a control listener off loopback with no token.
-        self.assertEqual(re.findall(r'(control|public): \{host: "([^"]+)"', demo),
+        self.assertEqual(re.findall(r'(control|public): \{host: "([^"]+)"', rig.cue("/run")),
                          [("control", "127.0.0.1"), ("public", "127.0.0.1")])
-
-    def test_svt1s_tracks_are_svt1_pull_cues(self):
-        here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "..", "fieldtrial", "svt1-pull.cue")) as f:
-            pull = f.read()
-        self.assertEqual(len(rig.SVT1_ALL_TRACKS), len(re.findall(r'\{name: "[^"]+", kind: "', pull)))
-        for name, kind, bandwidth, rendition, fmt in rig.SVT1_ALL_TRACKS:
-            row = re.search(r'\{name: "%s", kind: "%s", bandwidth: ([\d_]+), (.*)\}' % (name, kind), pull)
-            self.assertIsNotNone(row, name)
-            self.assertEqual(int(row.group(1).replace("_", "")), bandwidth)
-            self.assertIn(f'rendition: "{rendition}"', row.group(2))
-            self.assertIn(fmt, row.group(2))
 
     def test_the_cue_is_balanced(self):
         doc = rig.cue("/run", prometheus=True)
@@ -178,8 +151,7 @@ class Ports(unittest.TestCase):
 
     def test_only_macos_needs_the_wildcard_probe(self):
         # Linux refuses a loopback bind beside a wildcard listener, so loopback finds both there,
-        # and a listener on another address is no conflict: tailscale serve fronting the rig's
-        # loopback ports on the tailnet held the wildcard probe (the trial box, 2026-11-04)
+        # and a listener on another address, such as a VPN's, is no conflict.
         self.assertEqual(rig.probe_addresses("linux"), ("127.0.0.1",))
         self.assertEqual(rig.probe_addresses("darwin"), ("127.0.0.1", "0.0.0.0"))
 

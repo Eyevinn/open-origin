@@ -17,7 +17,7 @@ import (
 // Every scenario in `matrix_live_test.go` is one body run over four transports,
 // and this is what makes that possible: one channel, one input, and the
 // transport as a parameter rather than as a file. It exists because the
-// alternative had been tried — thirty hand-written templates under `hack/live`,
+// alternative had been tried — thirty hand-written templates under `test/live`,
 // one per scenario per transport — and what that produced was not thirty
 // careful documents but *drift*: the same scenario covered over UDP and not
 // over a door, with nothing anywhere to say which transport was missing from

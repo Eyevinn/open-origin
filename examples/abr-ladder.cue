@@ -4,10 +4,9 @@
 //
 //	open-origin serve -config examples/abr-ladder.cue
 //
-// Feed it with the two-rendition command from docs/internal/ffmpeg-references.md, extended
-// to three legs. One process and one source, so the IDRs are aligned across the
-// renditions — which is the encoder contract this channel depends on and cannot
-// fix (PKG-6):
+// Feed it with one ffmpeg process and one source, so the IDRs are aligned across
+// the renditions — which is the encoder contract this channel depends on and
+// cannot fix (PKG-6):
 //
 //	ffmpeg -re -f lavfi -i "testsrc2=size=1920x1080:rate=25" -f lavfi -i "sine=f=1000" \
 //	  -map 0:v -map 1:a -s:v 1920x1080 -b:v 6000k -g 50 -keyint_min 50 -sc_threshold 0 \

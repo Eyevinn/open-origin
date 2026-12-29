@@ -81,7 +81,7 @@ func TestTheConsoleAnswers401Unauthenticated(t *testing.T) {
 }
 
 // TestTheVendoredPlayersAreThePinnedReleases: ui.go says app/vendor holds hls.js
-// 1.5.20 and dash.js 5.2.1, the first the release hack/player/package-lock.json
+// 1.5.20 and dash.js 5.2.1, the first the release test/player/package-lock.json
 // pins. Each library carries its version in its own source, as a string its API
 // returns, so a file replaced by another release (a bump that took the wrong
 // dist, or half of one) is a bundle the page loads and the licence file beside it

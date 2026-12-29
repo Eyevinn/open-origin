@@ -12,10 +12,8 @@ CHANGELOG.md merge=union
 # Machine-written files, marked linguist-generated so a GitHub diff collapses
 # them by default and keeps them out of the language statistics. Each one is
 # the output of a make target; the change to review is always the generator's,
-# never the output's. `docs/internal/archive/m1-verification.md` says which target
-# regenerates what.
+# never the output's.
 *.golden linguist-generated=true
-docs/internal/interface-freeze.md linguist-generated=true
 internal/packager/testdata/oracle/** linguist-generated=true
 **/testdata/fuzz/** linguist-generated=true
 internal/channel/testdata/*.ts linguist-generated=true

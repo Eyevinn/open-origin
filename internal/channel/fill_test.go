@@ -2434,7 +2434,7 @@ func slateSamples(t *testing.T, units []fixtureUnit, track api.TrackID, seg int6
 // positions behind when the fill opens, and that is the failover shape: a leg
 // returns, the channel re-anchors on it, and it goes away again.
 //
-// Measured on the twenty-cycle failover lane (`hack/live/redundancy.cue.tmpl`,
+// Measured on the twenty-cycle failover lane (`test/live/redundancy.cue.tmpl`,
 // a one-segment loss timeout on a two-second grid): on every one of the twenty
 // switch-backs `a-main` was three positions behind the live edge, the timeout
 // let the fill reach one, and the position between became an `EXT-X-GAP` an

@@ -19,9 +19,8 @@ import (
 // matrix_coeffs where colour_primaries belongs, in the VUI reader or in the
 // DASH CICP writer, wrote the same number and passed every test in the tree.
 // And every HEVC capture was **limited range**, so forcing the HEVC
-// video_full_range_flag to false passed too. The M3 close-out audit showed all
-// three with mutation probes (C2, C3, C4 in
-// docs/internal/archive/audit/requirements-m3-closeout-2026-09-26.md). The two sources
+// video_full_range_flag to false passed too. Mutation probes showed all
+// three. The two sources
 // such a mistake mislabels are ordinary: an HD encode tagged with the SD matrix,
 // and anything that came from a JPEG-shaped pipeline — a webcam, a screen
 // recorder — which is full range with the BT.601 matrix.
@@ -39,7 +38,7 @@ import (
 //     through a node beside the HDR capture, so its GOP is the grid's: an IDR
 //     every 50 frames at 25 fps.
 //
-// The commands are in docs/internal/ffmpeg-references.md, "The two colour
+// The commands are in test/fixtures.md, "The two colour
 // captures". The literal expectations below are what ffprobe read off the same
 // bytes at derivation time — bt709 / bt709 / smpte170m at tv range, and bt709 /
 // iec61966-2-1 / smpte170m at pc range — so the parser is checked against

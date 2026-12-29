@@ -144,8 +144,7 @@ func NewAuth(cfg config.ListenerConfig, logger *slog.Logger) (*Auth, error) {
 // That the comparison is constant-time is held by `make conventions`, not by a
 // test: swapping subtle.ConstantTimeCompare for bytes.Equal over the same two
 // digests leaves every test in this repository green, because constant time is
-// a timing property Go's testing cannot observe (#65, and the mutation register
-// in docs/internal/archive/m2-operability-verification.md). The rule refuses, in this
+// a timing property Go's testing cannot observe (#65). The rule refuses, in this
 // file, a variable-time comparison helper, a == or != over a credential or its
 // digest, and a Verify that does not call subtle.ConstantTimeCompare at all. If
 // you are here to change this line, change the rule in the same commit or the

@@ -25,8 +25,8 @@ learnings/
 .humanlayer/
 
 # The corruption harness generates its feed rather than committing it.
-/hack/tsfeed/*.ts
+/test/tsfeed/*.ts
 
-# hack/player's browser-side dependencies are pinned by package-lock.json and
-# restored with `npm ci --prefix hack/player`; the installed tree is not committed.
-/hack/player/node_modules/
+# test/player's browser-side dependencies are pinned by package-lock.json and
+# restored with `npm ci --prefix test/player`; the installed tree is not committed.
+/test/player/node_modules/

@@ -3,12 +3,9 @@
 # definition.
 #
 # A clean clone needs the Go toolchain and Python 3 stdlib: golangci-lint, cue
-# and govulncheck are pinned as tool dependencies in hack/tools/go.mod and run
+# and govulncheck are pinned as tool dependencies in tools/go.mod and run
 # through `go tool`, while the conformance verdict unit tests deliberately have no
 # Python package dependencies.
-#
-# The reasons behind the less obvious defaults below live in
-# docs/internal/archive/m1-verification.md, "Makefile defaults, and why".
 
 FUZZTIME ?= 1m
 
@@ -168,17 +165,17 @@ export LIVE_VIDEO_ENCODER
 LIVE_PLAYER_PARALLEL ?= 1
 LIVE_PLAYER_TIMEOUT ?= 45m
 
-# macos-check/macos-soak's one report root and one soak-window knob (see
-# hack/macos/README.md). MACOS_SOAK_SECONDS maps onto MSV_TIMEOUT —
+# macos-check/macos-soak's one report root and one soak-window knob.
+# MACOS_SOAK_SECONDS maps onto MSV_TIMEOUT —
 # mediastreamvalidator's --timeout IS the soak duration — so the Go test's own
 # internal deadlines derive from that one number rather than a second
 # hardcoded one. 7200 is the plan's own soak criterion.
 MACOS_REPORT_DIR   ?= $(HOME)/Library/Logs/open-origin-verification
 MACOS_SOAK_SECONDS ?= 7200
 
-# hack/player's standalone driver targets (player-check, player-diagnose,
+# test/player's standalone driver targets (player-check, player-diagnose,
 # safari-check) run against an origin the operator already started by hand —
-# see hack/player/README.md, "Running it" — and never start a channel
+# see test/player/README.md, "Running it" — and never start a channel
 # themselves. PLAYER_CONTROL is empty by default: absent a --control endpoint
 # the control scenarios can only ever report blocked-not-failed, never a false
 # pass; the only committed --control server lives inside `make live-player`'s
@@ -192,20 +189,20 @@ PLAYER_REPEAT   ?= 3
 PKG ?= ./...
 ## RUN is read with $(value RUN), unexpanded, so a regex's `$` reaches go test as
 ## written: RUN='^A$|^B$' runs A and B (a `$$` still works, as an anchor twice).
-# The pinned tools are in a module of their own (hack/tools/go.mod), and run on
+# The pinned tools are in a module of their own (tools/go.mod), and run on
 # this one.
-GO_TOOL = go tool -modfile=hack/tools/go.mod
+GO_TOOL = go tool -modfile=tools/go.mod
 
 RUN ?=
 GO_TEST_RUN = $(if $(value RUN),-run '$(value RUN)',)
 
-.PHONY: check build test golden race cover vet-tags conventions doc-refs prbody-check conformance-verdict-check tsfeed-check slowdisk-check fieldtrial-check promql-check alerts-test handover-facts lint vulncheck api-deps api-freeze silence silence-check dolby-silence dolby-silence-check generate oracle oracle-check fixtures fixtures-check timecode-check takeover-model fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
+.PHONY: check build test golden race cover vet-tags conventions conformance-verdict-check tsfeed-check promql-check alerts-test lint vulncheck api-deps silence silence-check dolby-silence dolby-silence-check oracle oracle-check fixtures fixtures-check timecode-check fuzz-targets fuzz conformance dashif-image dashif dashif-check live live-senders tls-acme-live live-corruption-soak filler-soak contribution-soak scale-soak scale-load calibrate-weights live-diagnose console-check viewer-check player-driver-check player-check player-diagnose safari-check live-player live-player-diagnose macos-check macos-soak hostile-srt hostile-rtmp hostile-cmaf-ingest clean
 
-## check: build, test, lint, the tagged-file type check, the two pkg/api gates,
-## the convention greps, the doc-reference check, the PR-body and
-## conformance-verdict tests, the console's and viewer's JS tests, the console's
-## PromQL and the alert-rule tests — the one command CI runs
-check: build test lint vet-tags api-deps api-freeze silence-check conventions doc-refs prbody-check conformance-verdict-check tsfeed-check slowdisk-check fieldtrial-check console-check viewer-check promql-check alerts-test
+## check: build, test, lint, the tagged-file type check, pkg/api's import gate,
+## the convention greps, the conformance-verdict and feed-sender tests, the
+## console's and viewer's JS tests, the console's PromQL and the alert-rule
+## tests — the one command CI runs
+check: build test lint vet-tags api-deps silence-check conventions conformance-verdict-check tsfeed-check console-check viewer-check promql-check alerts-test
 
 ## build: the single static pure-Go binary. Version identity comes from
 ## runtime/debug.ReadBuildInfo inside the binary, so nothing is stamped here.
@@ -235,7 +232,7 @@ golden:
 		echo "-update unexpectedly passed; the golden guard is not active"; exit 1; fi
 	@git diff --stat -- ':(glob)**/testdata/**'
 	@go test $(PKG) $(GO_TEST_RUN)
-	@git diff --quiet -- ':(glob)**/*.mpd.golden' || python3 -m unittest discover -s hack/conformance -p 'test_*.py' >/dev/null 2>&1 || \
+	@git diff --quiet -- ':(glob)**/*.mpd.golden' || python3 -m unittest discover -s test/conformance -p 'test_*.py' >/dev/null 2>&1 || \
 		echo "an MPD golden changed, so its recorded DASH-IF verdict is stale: run make dashif, or make conformance-verdict-check to see which"
 	@git diff --quiet -- ':(glob)**/testdata/**' || { \
 		echo "goldens updated and verified; review the diff, then run make test, make check"; exit 1; }
@@ -323,8 +320,7 @@ cover:
 ## cannot see. Swapping subtle.ConstantTimeCompare for bytes.Equal over the same
 ## two digests leaves every test in this repository green — constant time is a
 ## timing property, and Go's testing cannot observe a nanosecond on a loaded
-## machine (#65; the mutation register in
-## docs/internal/archive/m2-operability-verification.md has the round it survived). So
+## machine (#65). So
 ## the guard is a gate instead of a test. It reads named files rather than the
 ## tree, so NOT_REPOSITORY_CONTENT does not apply to it; the cost is that the
 ## guard travels with each file's name, which is why the last check per file is
@@ -431,11 +427,10 @@ conventions:
 		hits=$$(sed 's|//.*||' "$$f" | grep -nwE '(Configuration|Profile|Settings)' || true); \
 		[ -z "$$hits" ] || { echo "$$f uses a media-plane word as an identifier:"; echo "$$hits"; fail=1; }; \
 	done; \
-	machine=$$(grep -rIlF -e "$$HOME/" -e "$$(hostname -s)" -e '/private/tmp/claude-' -e '.claude/worktrees/' \
+	machine=$$(grep -rIlF -e "$$HOME/" \
 		$(NOT_REPOSITORY_CONTENT) --exclude=.git --exclude=Makefile . || true); \
 	[ -z "$$machine" ] || { \
-		echo "these files name this machine (its home directory, host name, a session scratchpad or worktree path);"; \
-		echo "nothing machine-local enters the tree:"; echo "$$machine"; fail=1; }; \
+		echo "these files name this machine's home directory; nothing machine-local enters the tree:"; echo "$$machine"; fail=1; }; \
 	defined=" $$(grep -oE '^[0-9]+(, [0-9]+)*\.' AGENTS.md | grep -oE '[0-9]+' | tr '\n' ' ')"; \
 	for n in $$(grep -rIhoE 'AGENTS\.md,? rules? [0-9]+((, | and )[0-9]+)*' $(NOT_REPOSITORY_CONTENT) --exclude=.git . \
 		| grep -oE '[0-9]+' | sort -un); do \
@@ -445,11 +440,9 @@ conventions:
 	[ -z "$$anglicised" ] || { \
 		echo "the standards' own terms keep the American spelling (CONTEXT.md, Programme):"; \
 		echo "$$anglicised"; fail=1; }; \
-	[ "$$(grep -h 'notRequirements = \[\]string' pkg/api/freeze_test.go pkg/api/gen.go | sort -u | wc -l | tr -d ' ')" = 1 ] || { \
-		echo "pkg/api's two notRequirements copies disagree"; fail=1; }; \
-	[ "$$(grep -hoE 'cuelang\.org/go v[^ ]+' go.mod hack/tools/go.mod | sort | uniq -c | awk '{print $$1}')" = 2 ] || { \
-		echo "go.mod and hack/tools/go.mod pin different versions of cuelang.org/go:"; \
-		echo "the trial specs would be read by another CUE than the node's"; fail=1; }; \
+	[ "$$(grep -hoE 'cuelang\.org/go v[^ ]+' go.mod tools/go.mod | sort | uniq -c | awk '{print $$1}')" = 2 ] || { \
+		echo "go.mod and tools/go.mod pin different versions of cuelang.org/go:"; \
+		echo "make's cue would read a configuration differently from the node's"; fail=1; }; \
 	gomp4=$$(grep -rIn 'github.com/abema/go-mp4' --include='*.go' $(NOT_REPOSITORY_CONTENT) . || true); \
 	[ -z "$$gomp4" ] || { \
 		echo "github.com/abema/go-mp4 is a forbidden import; this tree's MP4 library is Eyevinn/mp4ff."; \
@@ -529,15 +522,15 @@ conventions:
 		| sed -E 's|^\./||; s|^([^:]*):[0-9]+:[[:space:]]*|\1: |' \
 		| awk 'FNR==NR { if ($$0 !~ /^#/ && $$0 != "") keep[$$0]++; next } \
 			{ if (keep[$$0] > 0) keep[$$0]--; else print "NEW " $$0 } \
-			END { for (l in keep) for (i = 0; i < keep[l]; i++) print "GONE " l }' hack/wallclock-allowlist.txt - | LC_ALL=C sort); \
+			END { for (l in keep) for (i = 0; i < keep[l]; i++) print "GONE " l }' test/wallclock-allowlist.txt - | LC_ALL=C sort); \
 	wallnew=$$(printf '%s\n' "$$wallcmp" | sed -n 's/^NEW //p'); \
 	[ -z "$$wallnew" ] || { \
-		echo "a unit test waits on a literal wall-clock duration (#1902, #1433); these lines are in no entry of hack/wallclock-allowlist.txt."; \
+		echo "a unit test waits on a literal wall-clock duration (#1902, #1433); these lines are in no entry of test/wallclock-allowlist.txt."; \
 		echo "A wait for something that should come takes testsupport.WaitCap(t); a deadline the test needs to run out is added to the list, and graded in the PR that adds it:"; \
 		echo "$$wallnew"; fail=1; }; \
 	wallgone=$$(printf '%s\n' "$$wallcmp" | sed -n 's/^GONE //p'); \
 	[ -z "$$wallgone" ] || { \
-		echo "hack/wallclock-allowlist.txt pins lines no *_test.go holds any more (#1902): a line was edited or removed. Update or strike the entry:"; \
+		echo "test/wallclock-allowlist.txt pins lines no *_test.go holds any more (#1902): a line was edited or removed. Update or strike the entry:"; \
 		echo "$$wallgone"; fail=1; }; \
 	declared=$$(grep -ohE '^(\| *[A-Z][A-Z0-9]{1,7}-[0-9]{1,4} *\| *P[0-9]|- \*\*[A-Z][A-Z0-9]{1,7}-[0-9]{1,4})' REQUIREMENTS.md \
 		| grep -oE '[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}' | sort -u); \
@@ -570,76 +563,39 @@ conventions:
 		echo "$$gone"; fail=1; }; \
 	exit $$fail
 
-## doc-refs: every commit, branch and tag a tracked Markdown file cites is
-## reachable from a ref on origin or upstream, and a record's dead one is named in
-## docs/internal/README.md's dead-reference table (hack/docrefs/docrefs.py says
-## why each half). The one target here that needs the network: it fetches both
-## remotes' branch, tag and pull-request heads into a namespace of its own and
-## deletes it after. Skipped, saying so, from a `git archive` copy and under
-## GitHub Actions, whose shallow checkout resolves nothing and which cannot read
-## the private upstream.
-doc-refs:
-	python3 -m unittest discover -s hack/docrefs -p 'test_*.py'
-	python3 hack/docrefs/docrefs.py
-
-## prbody-check: the PR-body script's tests, against PR #211's body as it merged
-## and two current ones. The script itself runs on a body before `gh pr create`
-## (hack/prbody/prbody.py says how); a PR does not exist when `check` runs.
-prbody-check:
-	python3 -m unittest discover -s hack/prbody -p 'test_*.py'
-
 ## conformance-verdict-check: the fail-closed Apple and DASH-IF report parsers'
 ## stdlib tests, plus the gate that every committed MPD golden has a recorded
 ## DASH-IF verdict for its current bytes (#181; `make dashif-check` itself needs
 ## Docker and stays out of `check`).
 conformance-verdict-check:
-	python3 -m unittest discover -s hack/conformance -p 'test_*.py'
+	python3 -m unittest discover -s test/conformance -p 'test_*.py'
 
 ## tsfeed-check: duration scaling and RTP framing/loss/reorder state, stdlib only.
 tsfeed-check:
-	python3 -m unittest discover -s hack/tsfeed -p 'test_*.py'
+	python3 -m unittest discover -s test/tsfeed -p 'test_*.py'
 
-## slowdisk-check: the #2267 slow-disk rig's own logic (refusals, the scope, the device's teardown
-## with fake tools, the parsing and the analysis), stdlib only. The rig itself runs on Linux.
-slowdisk-check:
-	python3 -m unittest discover -s hack/slowdisk -p 'test_*.py'
-
-## fieldtrial-check: the #475 field-trial rig (relay loop, sampler, portal server and freeze), stdlib
-## Python, and the trial specs (#2554), which trialspec.py reads through the cue hack/tools pins;
-## the first `cue version` compiles it once, before the classes run at once.
-## Its tests wait on real subprocesses and timers, so each TestCase class runs in
-## its own process, all at once. A discovery that names no test class of its own
-## (an import error) fails here rather than running nothing.
-fieldtrial-check:
-	$(GO_TOOL) cue version >/dev/null
-	cd hack/fieldtrial && classes=$$(python3 -c 'import unittest as u; \
-		f = lambda s: [n for t in s for n in f(t)] if isinstance(s, u.TestSuite) else [type(s).__module__ + "." + type(s).__name__]; \
-		n = sorted(set(f(u.defaultTestLoader.discover(".", "test_*.py")))); \
-		assert n and not any(x.startswith("unittest.") for x in n), n; print("\n".join(n))') && \
-	echo "$$classes" | xargs -P 0 -n 1 python3 -m unittest
-
-## viewer-check: hack/viewer's proxy (#1504), stdlib only, and its page logic,
+## viewer-check: viewer's proxy (#1504), stdlib only, and its page logic,
 ## viewer.test.mjs, under Node with no npm (#1813); player-driver-check runs it too.
 ## No lane plays the viewer page in a browser: viewer.test.mjs, against stubs, is
-## its logic's only coverage (#1630). hack/player's four Node tests, the verdicts
+## its logic's only coverage (#1630). test/player's four Node tests, the verdicts
 ## drive.mjs judges a player by, its --page viewer helpers and the probe both pages
 ## load (#2420), need no npm either and run here too (#1630).
 viewer-check:
 	@command -v node >/dev/null || { echo "make viewer-check needs Node 18 or later (node --test)"; exit 1; }
-	@test -n "$(VIEWER_TESTS)" || { echo "make viewer-check found no hack/viewer/*.test.mjs; a bare node --test would test the whole tree"; exit 1; }
-	node --test $(VIEWER_TESTS) hack/player/assertions.test.mjs hack/player/drive.test.mjs hack/player/index.test.mjs hack/player/probe.test.mjs
-	python3 -m unittest discover -s hack/viewer -p 'test_*.py'
+	@test -n "$(VIEWER_TESTS)" || { echo "make viewer-check found no viewer/*.test.mjs; a bare node --test would test the whole tree"; exit 1; }
+	node --test $(VIEWER_TESTS) test/player/assertions.test.mjs test/player/drive.test.mjs test/player/index.test.mjs test/player/probe.test.mjs
+	python3 -m unittest discover -s viewer -p 'test_*.py'
 
-VIEWER_TESTS = $(wildcard hack/viewer/*.test.mjs)
+VIEWER_TESTS = $(wildcard viewer/*.test.mjs)
 
 ## promql-check: every query the console's trend routes send, parsed by
 ## Prometheus's own parser, and its labels against the ones the registry exports
-## (#1645). It is a module of its own, hack/tools, which `go test ./...` does not
+## (#1645). It is a module of its own, tools, which `go test ./...` does not
 ## enter; what it reads is a golden internal/monitor's tests keep in step. That
 ## file is outside its module, where Go's test cache does not look for a change,
 ## so -count=1: without it a stale pass answers for a query that no longer parses.
 promql-check:
-	cd hack/tools && go vet ./... && go test -count=1 ./...
+	cd tools && go vet ./... && go test -count=1 ./...
 
 ## alerts-test: evaluate deploy/alerts.yaml against the cases in
 ## deploy/alerts_test.yaml with promtool (#394). internal/monitor/alerts_test.go
@@ -682,14 +638,6 @@ alerts-test:
 		GOWORK=off go -C "$$dir" build -mod=readonly -o $(PROMTOOL).$$$$ ./cmd/promtool && \
 		mv -f $(PROMTOOL).$$$$ $(PROMTOOL); }
 	$(PROMTOOL) test rules deploy/alerts_test.yaml
-
-## handover-facts: print the reproducible state after both verification gates.
-handover-facts: check oracle-check
-	@printf 'sha: '; git rev-parse HEAD
-	@printf 'tree: '; test -z "$$(git status --short)" && echo clean || git status --short
-	@printf 'freeze: '; grep -m1 -E '[0-9]+ frozen' docs/internal/interface-freeze.md
-	@echo 'check: green'
-	@echo 'oracle-check: green and current'
 
 # LIVE_WITH_SKIP_SUMMARY runs the go test command line $(1) for `live` and
 # `live-player` (#1621): it echoes and streams the run as before, then lists
@@ -794,7 +742,7 @@ live-corruption-soak: build
 
 ## filler-soak: the always-on channel under periodic input loss for
 ## FILLER_SOAK_SECONDS (default 7200s, the milestone's own criterion), with RSS
-## and goroutine count sampled once a second by hack/tsfeed/sample.py and both
+## and goroutine count sampled once a second by test/tsfeed/sample.py and both
 ## asserted flat at the end. The channel loses and regains its input on a cycle
 ## that crosses the loss timeout on the way down and the hysteresis on the way
 ## up, so every cycle is a whole live -> filler -> live transit; a run that
@@ -821,7 +769,7 @@ filler-soak: build
 ## SHA-256 on cmaf-ingest-tfdt. The gate (a frozen-time media-box diff, PKG-15, in
 ## CI plus soak) is Milestone HA's and stays unbuilt.
 ##
-## Needs neither ffmpeg nor Python: the encoder is hack/cmafposter over the
+## Needs neither ffmpeg nor Python: the encoder is test/cmafposter over the
 ## committed fixture, which is what makes the two nodes' input the same bytes by
 ## construction rather than two captures that agree. Outside `make check` and
 ## outside default `make live` for the reason every long lane here is -- the
@@ -838,7 +786,7 @@ contribution-soak: build
 		-run '^TestTwoNodesStayByteIdenticalForTheWholeWindow$$'
 
 ## scale-soak: twenty channels from a configuration generated in Go, fed by one
-## ffmpeg fanned out with hack/tsfeed/legrelay.py, for SCALE_SOAK_SECONDS
+## ffmpeg fanned out with test/tsfeed/legrelay.py, for SCALE_SOAK_SECONDS
 ## (default 10800s -- three hours; see the knob for why that does not meet OPS-3
 ## and what does). Three of the twenty lose and regain their input on the
 ## filler lane's own cycle and one adopts a new format mid-run, while RSS,
@@ -937,28 +885,28 @@ console-check:
 
 CONSOLE_TESTS = $(wildcard internal/monitor/ui/app/*.test.mjs)
 
-## player-driver-check: hack/player's assertion state machine and Safari
-## WebDriver client, and hack/viewer's page logic, without a browser. NEEDS Node/npm/hack/player/node_modules
-## (npm ci --prefix hack/player); it never launches Chrome or Safari.
+## player-driver-check: test/player's assertion state machine and Safari
+## WebDriver client, and viewer's page logic, without a browser. NEEDS Node/npm/test/player/node_modules
+## (npm ci --prefix test/player); it never launches Chrome or Safari.
 ## Two discovery forms on purpose: unittest discovers the directory (-s),
 ## node --test takes a quoted glob — the reasons are in the runbook.
 player-driver-check:
-	@command -v node >/dev/null || { echo "make player-driver-check needs Node; see hack/player/README.md"; exit 1; }
-	@command -v npm >/dev/null || { echo "make player-driver-check needs npm; see hack/player/README.md"; exit 1; }
-	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
-	node --test 'hack/player/*.test.mjs' 'hack/viewer/*.test.mjs'
-	python3 -m unittest discover -s hack/player -p 'test_*.py'
+	@command -v node >/dev/null || { echo "make player-driver-check needs Node; see test/player/README.md"; exit 1; }
+	@command -v npm >/dev/null || { echo "make player-driver-check needs npm; see test/player/README.md"; exit 1; }
+	@test -d test/player/node_modules || { echo "test/player/node_modules is missing; run: npm ci --prefix test/player"; exit 1; }
+	node --test 'test/player/*.test.mjs' 'viewer/*.test.mjs'
+	python3 -m unittest discover -s test/player -p 'test_*.py'
 
 ## player-check: drive real Chrome through one scenario against an origin the
-## operator already started (hack/player/README.md, "Running it"). NEEDS
-## Node/hack/player/node_modules and a system-installed Google Chrome;
+## operator already started (test/player/README.md, "Running it"). NEEDS
+## Node/test/player/node_modules and a system-installed Google Chrome;
 ## drive.mjs refuses loudly, by name, if Chrome is not there (never Playwright's
 ## bundled Chromium — see .npmrc). Absent PLAYER_CONTROL the control scenarios
 ## report blocked-not-failed, never a false pass.
 player-check:
-	@command -v node >/dev/null || { echo "make player-check needs Node; see hack/player/README.md"; exit 1; }
-	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
-	node hack/player/drive.mjs --base-url $(PLAYER_PAGE) --origin $(PLAYER_ORIGIN) --channel $(CHANNEL) \
+	@command -v node >/dev/null || { echo "make player-check needs Node; see test/player/README.md"; exit 1; }
+	@test -d test/player/node_modules || { echo "test/player/node_modules is missing; run: npm ci --prefix test/player"; exit 1; }
+	node test/player/drive.mjs --base-url $(PLAYER_PAGE) --origin $(PLAYER_ORIGIN) --channel $(CHANNEL) \
 		--scenario $(PLAYER_SCENARIO) --repeat $(PLAYER_REPEAT) \
 		$(if $(PLAYER_CONTROL),--control $(PLAYER_CONTROL),)
 
@@ -970,9 +918,9 @@ player-check:
 ## measures. (The kill-rendition ledger contradiction this resolved is in the
 ## runbook.)
 player-diagnose:
-	@command -v node >/dev/null || { echo "make player-diagnose needs Node; see hack/player/README.md"; exit 1; }
-	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
-	node hack/player/drive.mjs --base-url $(PLAYER_PAGE) --origin $(PLAYER_ORIGIN) --channel $(CHANNEL) \
+	@command -v node >/dev/null || { echo "make player-diagnose needs Node; see test/player/README.md"; exit 1; }
+	@test -d test/player/node_modules || { echo "test/player/node_modules is missing; run: npm ci --prefix test/player"; exit 1; }
+	node test/player/drive.mjs --base-url $(PLAYER_PAGE) --origin $(PLAYER_ORIGIN) --channel $(CHANNEL) \
 		--scenario $(PLAYER_SCENARIO) --repeat $(PLAYER_REPEAT) \
 		$(if $(PLAYER_CONTROL),--control $(PLAYER_CONTROL),) \
 		--expect-verdict measured-not-passed
@@ -983,14 +931,14 @@ player-diagnose:
 ## `safaridriver --enable` when Safari Automation has not been granted.
 safari-check:
 	@command -v python3 >/dev/null || { echo "make safari-check needs python3"; exit 1; }
-	python3 hack/player/drive-safari.py --base-url $(PLAYER_PAGE) --origin $(PLAYER_ORIGIN) --channel $(CHANNEL)
+	python3 test/player/drive-safari.py --base-url $(PLAYER_PAGE) --origin $(PLAYER_ORIGIN) --channel $(CHANNEL)
 
 LIVE_PLAYER_RUN = $(if $(value RUN),$(value RUN),^TestPlayers)
 
 ## live-player: the composed live+player lane — internal/live/player_live_test.go
-## starts a real "ladder" channel, hack/player/serve.py, and this test
+## starts a real "ladder" channel, test/player/serve.py, and this test
 ## package's own --control server, then drives real Chrome through drive.mjs.
-## NEEDS FFMPEG, Python 3, and Node/hack/player/node_modules; the Go tests
+## NEEDS FFMPEG, Python 3, and Node/test/player/node_modules; the Go tests
 ## themselves also skip, never silently, if Node or node_modules is missing.
 ## Not part of default `make live` — LIVE_PLAYER=1 turns TestPlayers* on. Runs
 ## sequentially with its own -timeout for Chrome's sake, not the product's
@@ -998,8 +946,8 @@ LIVE_PLAYER_RUN = $(if $(value RUN),$(value RUN),^TestPlayers)
 live-player: build
 	@command -v ffmpeg >/dev/null || { echo "make live-player needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make live-player needs python3"; exit 1; }
-	@command -v node >/dev/null || { echo "make live-player needs Node; see hack/player/README.md"; exit 1; }
-	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
+	@command -v node >/dev/null || { echo "make live-player needs Node; see test/player/README.md"; exit 1; }
+	@test -d test/player/node_modules || { echo "test/player/node_modules is missing; run: npm ci --prefix test/player"; exit 1; }
 	$(call LIVE_WITH_SKIP_SUMMARY,OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_PLAYER=1 \
 		go test -tags live -count=1 -v -parallel $(LIVE_PLAYER_PARALLEL) -timeout $(LIVE_PLAYER_TIMEOUT) ./internal/live \
 		-run '$(LIVE_PLAYER_RUN)')
@@ -1011,8 +959,8 @@ live-player: build
 live-player-diagnose: build
 	@command -v ffmpeg >/dev/null || { echo "make live-player-diagnose needs ffmpeg"; exit 1; }
 	@command -v python3 >/dev/null || { echo "make live-player-diagnose needs python3"; exit 1; }
-	@command -v node >/dev/null || { echo "make live-player-diagnose needs Node; see hack/player/README.md"; exit 1; }
-	@test -d hack/player/node_modules || { echo "hack/player/node_modules is missing; run: npm ci --prefix hack/player"; exit 1; }
+	@command -v node >/dev/null || { echo "make live-player-diagnose needs Node; see test/player/README.md"; exit 1; }
+	@test -d test/player/node_modules || { echo "test/player/node_modules is missing; run: npm ci --prefix test/player"; exit 1; }
 	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin LIVE_REPORT_DIR=$(LIVE_REPORT_DIR) LIVE_PLAYER=1 LIVE_PLAYER_DIAGNOSE=1 \
 		go test -tags live -count=1 -v -timeout $(LIVE_PLAYER_TIMEOUT) ./internal/live \
 		-run '^TestPlayersKillRenditionAgainstTheKnownFinding$$'
@@ -1020,10 +968,8 @@ live-player-diagnose: build
 ## macos-check: one composed macOS-only report — Darwin multicast, the live
 ## harness, Apple's mediastreamvalidator + hlsreport, Chrome and Safari player
 ## drivers, and an RSS/goroutine sample, written to a dated Markdown report
-## plus raw evidence under MACOS_REPORT_DIR. See hack/macos/README.md.
-##
-## hack/macos/run-verification.sh is a prerequisite checker ONLY — the Go test
-## owns the long-lived harness and invokes every child against it.
+## plus raw evidence under MACOS_REPORT_DIR. The Go test owns the long-lived
+## harness and invokes every child against it.
 ##
 ## NEVER run a target with a `build` prerequisite (build, live, live-player,
 ## check, ...) while the harness is up: a rebuild underneath a running node
@@ -1032,10 +978,9 @@ live-player-diagnose: build
 ## safe children; this target depends on build exactly once, up front.
 ##
 ## NEEDS macOS, mediastreamvalidator, hlsreport, safaridriver, ffmpeg,
-## Node/npm/hack/player/node_modules, and Google Chrome — run-verification.sh
-## checks every one by name. MANUAL: expect a long run.
+## Node/npm/test/player/node_modules, Docker and Google Chrome. MANUAL: expect a
+## long run.
 macos-check: build
-	./hack/macos/run-verification.sh
 	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin MACOS_REPORT_DIR=$(MACOS_REPORT_DIR) MACOS_CHECK=1 \
 		MSV_TIMEOUT=$(MSV_TIMEOUT) \
 		go test -tags 'live darwin' -count=1 -v -timeout 30m ./internal/live \
@@ -1061,7 +1006,6 @@ macos-soak: build
 		echo ""; \
 		exit 2; \
 	fi
-	./hack/macos/run-verification.sh
 	OPEN_ORIGIN_BIN=$(CURDIR)/open-origin MACOS_REPORT_DIR=$(MACOS_REPORT_DIR) MACOS_SOAK=1 \
 		MSV_TIMEOUT=$(MACOS_SOAK_SECONDS) \
 		go test -tags 'live darwin' -count=1 -v -timeout $$(( $(MACOS_SOAK_SECONDS) + 1800 ))s ./internal/live \
@@ -1076,7 +1020,7 @@ lint:
 	go vet ./...
 	GOLANGCI_LINT_CACHE=$${GOLANGCI_LINT_CACHE:-$(CURDIR)/.lintcache} $(GO_TOOL) golangci-lint run --allow-serial-runners
 
-## vulncheck: govulncheck over the module, from the x/vuln hack/tools/go.mod pins
+## vulncheck: govulncheck over the module, from the x/vuln tools/go.mod pins
 ## as a tool. Reachability-based: it fails only on a vulnerability this module's
 ## own code calls, in a dependency or in the Go standard library, and reports
 ## the rest. It reads the vulnerability database at run time, so unchanged code
@@ -1125,12 +1069,6 @@ api-deps:
 		exit 1; \
 	fi
 
-## api-freeze: docs/internal/interface-freeze.md still says what pkg/api's doc comments
-## say. Generated files rot unless something fails when they are stale
-## (NFR-11); this is that something. Regenerate with `make generate`.
-api-freeze:
-	cd pkg/api && go run gen.go -check
-
 ## silence: rewrite internal/slate's committed AAC silence frames from the
 ## raw_data_block syntax that defines them.
 silence:
@@ -1158,10 +1096,6 @@ dolby-silence:
 dolby-silence-check:
 	cd internal/slate && go run gen_dolby.go -check
 
-## generate: rewrite the committed generated files.
-generate:
-	go generate ./pkg/api
-
 ## oracle: regenerate PKG-15's conformance oracles by reading this package's
 ## committed boxes with independent tools: GPAC reads every init/media
 ## artifact, Shaka independently parses every init's decoder configuration.
@@ -1179,7 +1113,7 @@ oracle-check:
 ## fixtures: rederive the golden unit streams from the committed TS captures.
 ## NEEDS FFMPEG — reproducible but not hermetic, which is why it is a target
 ## rather than a test. The three captures and the encoder flags each one
-## exists to exercise are documented in docs/internal/ffmpeg-references.md.
+## exists to exercise are documented in test/fixtures.md.
 fixtures:
 	cd internal/channel && go run gen.go
 
@@ -1188,12 +1122,6 @@ fixtures:
 ## NEEDS FFMPEG.
 fixtures-check: dolby-silence-check
 	cd internal/channel && go run gen.go -check
-
-## takeover-model: the takeover's TLA+ model (hack/models/takeover, #2264) checks clean at the
-## recorded bounds, and each rule taken out is a fault TLC finds. NEEDS JAVA and tla2tools.jar
-## v1.7.4 in TLA2TOOLS_JAR (download URL in check.sh's header), which is why it is not in `check`.
-takeover-model:
-	bash hack/models/takeover/check.sh
 
 ## timecode-check: an independent probe reads the Time Code SEI off a generated
 ## HEVC span, at the four rates GEN-6 names. NEEDS FFPROBE — which is why it is
@@ -1238,8 +1166,7 @@ fuzz:
 	go test -run='^$$' -fuzz='^$(FUZZ)$$' -fuzztime=$(FUZZTIME) "./$$pkg"
 
 ## conformance: Apple's mediastreamvalidator over a channel that is already
-## serving — the HLS half of the milestone gate. Status and open findings live
-## in docs/internal/archive/m1-verification.md; tool versions in docs/developer-guide.md.
+## serving. Tool versions are in docs/developer-guide.md.
 ##
 ##	make conformance ORIGIN=http://127.0.0.1:8091 CHANNEL=ladder MSV_TIMEOUT=7200
 ##
@@ -1248,7 +1175,7 @@ fuzz:
 ## the feed-first startup order is a live trap the runbook documents. Only the
 ## multivariant playlist is named: the validator follows every rendition
 ## itself. The verdict is read out of the report by
-## hack/conformance/msvverdict.py because mediastreamvalidator exits 0 while
+## test/conformance/msvverdict.py because mediastreamvalidator exits 0 while
 ## printing "MUST fix issues" (observed on 1.24.5, twice — the runbook has the
 ## measurement). hlsreport is a separate manual run, deliberately not
 ## conditional here; the offline DASH-IF pass is `make dashif-check`.
@@ -1259,14 +1186,14 @@ conformance:
 	}
 	@curl_err=$$(curl -fsS -o /dev/null $(ORIGIN)/channels/$(CHANNEL)/hls/index.m3u8 2>&1) || { \
 		echo "the channel is not loadable: no multivariant playlist at $(ORIGIN)/channels/$(CHANNEL)/hls/index.m3u8$${curl_err:+ -- $$curl_err}"; \
-		cat hack/origin-down.txt; \
+		cat test/origin-down.txt; \
 		exit 1; \
 	}
 	@mkdir -p $(MSV_OUT)
 	mediastreamvalidator --timeout $(MSV_TIMEOUT) \
 		--validation-data-path $(MSV_OUT)/$(CHANNEL).json \
 		$(ORIGIN)/channels/$(CHANNEL)/hls/index.m3u8
-	@python3 hack/conformance/msvverdict.py $(MSV_OUT)/$(CHANNEL).json
+	@python3 test/conformance/msvverdict.py $(MSV_OUT)/$(CHANNEL).json
 	@echo "conformance: $(CHANNEL) validated clean; the report is $(MSV_OUT)/$(CHANNEL).json"
 	@echo "conformance: run hlsreport over it for the HLS Authoring Specification pass, and run"
 	@echo "conformance: \`make dashif-check\` for the offline DASH-IF MPD pass"
@@ -1278,7 +1205,7 @@ conformance:
 dashif-image:
 	@command -v docker >/dev/null || { echo "make dashif-image needs docker"; exit 1; }
 	@docker info >/dev/null 2>&1 || { echo "make dashif-image needs a running docker daemon"; exit 1; }
-	docker build --file hack/conformance/dashif.Dockerfile \
+	docker build --file test/conformance/dashif.Dockerfile \
 		--tag $(DASHIF_IMAGE) .
 
 ## dashif: regenerate the committed, normalized DASH-IF evidence. The command
@@ -1286,7 +1213,7 @@ dashif-image:
 ## diff, then run `make dashif-check`.
 dashif: dashif-image
 	@command -v python3 >/dev/null || { echo "make dashif needs python3"; exit 1; }
-	python3 hack/conformance/dashif.py --image $(DASHIF_IMAGE) \
+	python3 test/conformance/dashif.py --image $(DASHIF_IMAGE) \
 		--out-dir $(DASHIF_OUT) --write
 
 ## dashif-check: validate every committed MPD golden under internal/ with
@@ -1302,7 +1229,7 @@ dashif: dashif-image
 ## and `make dashif` will not write that evidence unless this lane passed (#181).
 dashif-check: dashif-image
 	@command -v python3 >/dev/null || { echo "make dashif-check needs python3"; exit 1; }
-	python3 hack/conformance/dashif.py --image $(DASHIF_IMAGE) --out-dir $(DASHIF_OUT)
+	python3 test/conformance/dashif.py --image $(DASHIF_IMAGE) --out-dir $(DASHIF_OUT)
 
 ## hostile-srt / hostile-rtmp / hostile-cmaf-ingest: one contribution door under
 ## HOSTILE_CONNECTS (default 10000) hostile connects paced across

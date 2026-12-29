@@ -1,4 +1,4 @@
-// hack/player/drive.test.mjs — node --test over drive.mjs's --page viewer
+// test/player/drive.test.mjs — node --test over drive.mjs's --page viewer
 // helpers, with no browser launched and no npm tree (drive.mjs loads
 // playwright only when it launches Chrome). Importing drive.mjs must not run
 // its CLI.
@@ -114,7 +114,7 @@ test("node-restart --observe on the live edge starts no load of an attempt once 
   const player = { ...observe, page: "player" };
   const ran = (p) => ({ outcome: { [p]: { verdict: "passed" } } });
 
-  // Window open: hack/viewer starts hls, then dash; hack/player both in one load.
+  // Window open: viewer starts hls, then dash; test/player both in one load.
   assert.deepEqual(nextLoad(viewer, players, {}, 999), ["hls"]);
   assert.deepEqual(nextLoad(viewer, players, { hls: ran("hls") }, 999), ["dash"]);
   assert.equal(nextLoad(viewer, players, { hls: ran("hls"), dash: ran("dash") }, 999), null);
@@ -145,7 +145,7 @@ test("node-restart --observe on the live edge starts no load of an attempt once 
   }
 });
 
-test("runOneAttempt starts the loads nextLoad names, on its own clock, and keeps hack/player's attempt shape (#2486)", async () => {
+test("runOneAttempt starts the loads nextLoad names, on its own clock, and keeps test/player's attempt shape (#2486)", async () => {
   // A stub load: each takes one tick of a scripted clock, and records what it ran.
   const run = async (args) => {
     let clock = 0;
@@ -160,19 +160,19 @@ test("runOneAttempt starts the loads nextLoad names, on its own clock, and keeps
   };
   const observe = { observe: true, programme: null, soakDeadline: 1 };
 
-  // hack/viewer, window open: hls, then dash, one load each.
+  // viewer, window open: hls, then dash, one load each.
   const open = await run({ ...observe, page: "viewer", soakDeadline: 99 });
   assert.deepEqual(open.calls, ["hls", "dash"]);
   assert.deepEqual(open.attempt.outcome, { hls: { verdict: "passed" }, dash: { verdict: "passed" } });
   assert.equal(open.attempt.notStarted, undefined);
 
-  // hack/viewer, window over once hls's load has taken its tick: dash is listed, not run.
+  // viewer, window over once hls's load has taken its tick: dash is listed, not run.
   const over = await run({ ...observe, page: "viewer" });
   assert.deepEqual(over.calls, ["hls"]);
   assert.deepEqual(over.attempt.outcome, { hls: { verdict: "passed" } });
   assert.deepEqual(over.attempt.notStarted, { dash: "not started, window over" });
 
-  // hack/player: one load with both players, and the attempt is that load's report.
+  // test/player: one load with both players, and the attempt is that load's report.
   const player = await run({ ...observe, page: "player" });
   assert.deepEqual(player.calls, ["hls+dash"]);
   assert.deepEqual(player.attempt, { attempt: 7, preNavCapBps: null, baseline: { tick: 1 },
@@ -277,7 +277,7 @@ run({ launch: async () => browser }, 200);
   assert.equal(report.attempts[0].harnessError.includes("fake browser"), true);
 });
 
-// #2552: a programme viewer (hack/fieldtrial/viewers.py's, no --soak-seconds)
+// #2552: a programme viewer (no --soak-seconds)
 // whose page closed mid-attempt wrote no report, so what it had seen across
 // the press was lost. It now reports the samples it took: blocked-not-failed
 // when the run was sent SIGTERM (the launcher's stop, on which Playwright

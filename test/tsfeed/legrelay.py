@@ -16,14 +16,14 @@ procedure.
 Relaying one leg avoids both. The encoder is untouched, every leg's IDR phase is
 untouched, and stopping this process stops exactly one input:
 
-    ./hack/tsfeed/legrelay.py 6002 5002       # point the lo leg at :6002
+    ./test/tsfeed/legrelay.py 6002 5002       # point the lo leg at :6002
     kill "$(pgrep -f 'legrelay.py 6002')"     # the lo leg's input is now dead
 
 Several destinations fan one encoder out to many channels, which is what a
 scale run needs and what its per-channel numbers depend on: twenty channels fed
 by twenty ffmpegs measure the encoders, not the node.
 
-    ./hack/tsfeed/legrelay.py 6000 5000 5001 5002 ... # one leg -> twenty inputs
+    ./test/tsfeed/legrelay.py 6000 5000 5001 5002 ... # one leg -> twenty inputs
 
 It is the same loop and the same socket -- one recv, one sendto per
 destination -- so the 4 MiB receive buffer below still covers every

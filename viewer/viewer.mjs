@@ -5,7 +5,7 @@
 // documentURL is the channel's live document, or one programme's when from is
 // given. from is the programme row's `from` verbatim and is never escaped: the
 // origin routes on the raw path, so `%3A` for its colons names no programme.
-// mpd picks the DASH document, as hack/player's page does: timeline or manifest.
+// mpd picks the DASH document, as test/player's page does: timeline or manifest.
 // The page's engines are hlsjs, native (Safari's own, HLS only) and dash.
 export function documentURL(channel, engine, from = '', mpd = 'timeline') {
   const base = from ? `/channels/${channel}/programmes/${from}` : `/channels/${channel}`;
@@ -148,8 +148,8 @@ export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, 
   };
 }
 
-// The harness (#2395): window.openOriginHarness.snapshot() is hack/player's
-// (hack/player/README.md) over this page's one player, so drive.mjs --page viewer
+// The harness (#2395): window.openOriginHarness.snapshot() is test/player's
+// (test/player/README.md) over this page's one player, so drive.mjs --page viewer
 // judges it as it judges that page. counters is one load's: the element's
 // waiting, stalled and error events and where it first played, which the page
 // counts, and what attach counts.
@@ -161,7 +161,7 @@ export function counters() {
 function fragment(count) { count.fragmentRequests++; count.lastFragmentRequestAt = performance.now(); }
 
 // harnessSnapshot is snapshot()'s players: the chosen engine's under its name in
-// hack/player's snapshot (hls for hlsjs, dash), the other {unsupported: true}, as
+// test/player's snapshot (hls for hlsjs, dash), the other {unsupported: true}, as
 // both are for Safari's own. lib is the engine's object, null until it is
 // attached; probe is the frame and audio probe's fields, none without ?harness.
 export function harnessSnapshot(engine, lib, video, count, probe = {}) {
@@ -308,7 +308,7 @@ export function hlsSettings(start) {
   return { startPosition: start, liveSyncDurationCount: 1e6, liveMaxLatencyDurationCount: Infinity };
 }
 
-// dashSettings is the dash.js settings for what plays, hack/player's (user,
+// dashSettings is the dash.js settings for what plays, test/player's (user,
 // 2026-11-02): live catch-up on at ±0.05 for live, off for a start-over and a
 // recorded programme, whose start must not drift toward a live edge.
 export function dashSettings(mode) {

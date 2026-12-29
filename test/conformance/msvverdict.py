@@ -3,7 +3,7 @@
 
 `make conformance` calls this on the JSON the validator writes:
 
-    ./hack/conformance/msvverdict.py /tmp/open-origin-conformance/ladder.json
+    ./test/conformance/msvverdict.py /tmp/open-origin-conformance/ladder.json
 
 It exists because **mediastreamvalidator exits 0 while printing "MUST fix
 issues"** — observed on 1.24.5 (686.23b-241115) both against a deliberately
@@ -36,7 +36,7 @@ one level up: the tool's own no-op looked like a pass. So a report must now also
 *contain a measurement* — at least one variant carrying at least one segment —
 and a report that does not is refused by name rather than passed.
 
-Python 3 only — no packages, no virtualenv, like the rest of hack/.
+Python 3 only — no packages, no virtualenv.
 """
 import collections
 import json

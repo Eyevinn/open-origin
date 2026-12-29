@@ -11,8 +11,8 @@
 // nothing on this path estimates a rate from the stream, so the loader refuses
 // this channel outright without frameRate and every track's resolution or
 // channel count. 1280x720 at 25 fps and stereo 48 kHz are the committed
-// capture's own format (docs/internal/ffmpeg-references.md), which is what
-// hack/cmafposter's fixture is derived from.
+// capture's own format (test/fixtures.md), which is what
+// test/cmafposter's fixture is derived from.
 //
 // **filler.lossTimeout is long on purpose, and it is the one number here that
 // is about the harness rather than about the feature.** A channel that declares

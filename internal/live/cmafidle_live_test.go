@@ -58,7 +58,7 @@ func TestOneQuietCMAFTrackFillsAloneAndTheInputIsNotRebound(t *testing.T) {
 	poster := buildThePoster(r.Harness)
 	r.feed = startProcess(t, "cmafposter", poster,
 		"-url", fmt.Sprintf("http://127.0.0.1:%d%s", r.ports.CMAFIngest, matrixIngestPath),
-		"-fixture", filepath.Join("..", "..", "hack", "cmafposter", "testdata"),
+		"-fixture", filepath.Join("..", "..", "test", "cmafposter", "testdata"),
 		"-shape", "per-fragment",
 		"-stall-track", r.audio, "-stall-after", stallAfter.String(), "-stall-for", quiet.String())
 	waitForLive(t, r.Harness, r.tracks()...)

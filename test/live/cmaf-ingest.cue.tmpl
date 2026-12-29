@@ -2,7 +2,7 @@
 // and the two tracks both of the lane's feeders produce (ING-14).
 //
 // The track names are the muxer's and not an aesthetic choice. Both feeders name
-// their objects from a DASH $RepresentationID$ — hack/cmafposter reads one
+// their objects from a DASH $RepresentationID$ — test/cmafposter reads one
 // directory per track and ffmpeg's dash muxer templates the same value — so
 // declaring stream0 and stream1 is what makes one path routable by both without
 // the receiver guessing. A track name is a storage-key component, so it is

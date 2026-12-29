@@ -30,7 +30,7 @@ import (
 // so a shell fixture can only ever reach the kill, while a `go run` grandchild
 // takes the interrupt and goes — which is what says the group was signalled and
 // not merely killed. The program is written here rather than borrowed so that
-// nothing about this assertion depends on what a hack tool does.
+// nothing about this assertion depends on what a feed sender does.
 //
 // stopProcessGrace is stopProcess's own wait before it escalates from the
 // signal to the kill. The bound below is against that number: a tree the signal

@@ -91,7 +91,7 @@ func TestTheNoiseGaugeSettlesOverTheWindowOfTheEstimatorsWeight(t *testing.T) {
 // than that from its own arrival, and the only way to put an ordinary unit
 // there without a step is a source clock that runs fast: the same timestamps
 // delivered sooner in wall time, so each unit leads its arrival by a little more
-// than the last (skewedVideoUnits, which is how hack/tsfeed.py --ppm does it).
+// than the last (skewedVideoUnits, which is how test/tsfeed.py --ppm does it).
 //
 // Two feeds of 9000 frames, 360 s, with the skew set so that the last unit leads
 // its arrival by about 31 s and about 61 s. The grid puts the map somewhere in a

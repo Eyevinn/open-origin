@@ -129,7 +129,7 @@ Watch each through the player page (section 4). The always-on cases are in secti
 | **Time-shift** | `window: "10m"` and scrub back, or add `?nowMS=` | older segments read back from disk byte-identical; after a `SIGKILL` whole packs survive |
 | **Input loss** | Kill a leg or the feed, then restore it | `DEGRADED`, then `FILLER` after `lossTimeout`, freshness under `d`, no `EXT-X-GAP` |
 | **Late return** | Drop and restore a buffering relay before SRT | a new session re-anchors once; a return within one session costs short positions (runbook [A7](runbook.md#a7-spans-the-archive-refused)) |
-| **Corrupted input** | `hack/tsfeed/tsfeed.py` with a corruption plan | logs, concealment, `DEGRADED`, never a restart; a damaged SPS can cost two Configuration boundaries |
+| **Corrupted input** | `test/tsfeed/tsfeed.py` with a corruption plan | logs, concealment, `DEGRADED`, never a restart; a damaged SPS can cost two Configuration boundaries |
 | **RTP loss and reordering** | `tsfeed.py --transport rtp` with loss and reordering | swaps reordered in a 16-datagram window, holes counted as ingest loss |
 | **Drifting clock** | `tsfeed.py --ppm` | nothing corrected; `open_origin_ingest_clock_skew_seconds` grows (runbook [A16](runbook.md#a16-ingest-clock-skew)) |
 | **Multicast** | `examples/multicast.cue` (a group address and an `interface`) | consistent playlists; one host does not prove the network half |
@@ -141,8 +141,8 @@ The origin serves media and no HTML. Every answer carries `Access-Control-Allow-
 page, the repo ships a small server for one; the page's `origin=` points its players at the origin:
 
 ```sh
-npm ci --prefix hack/player                     # one-time: pins hls.js 1.5.20 + dash.js 5.2.1 locally
-./hack/player/serve.py --port 8000
+npm ci --prefix test/player                     # one-time: pins hls.js 1.5.20 + dash.js 5.2.1 locally
+./test/player/serve.py --port 8000
 open 'http://127.0.0.1:8000/?channel=demo&origin=http://127.0.0.1:8081'          # hls.js and dash.js side by side
 open 'http://127.0.0.1:8000/native.html?channel=demo&origin=http://127.0.0.1:8081'   # Safari's built-in HLS engine
 ```
@@ -154,7 +154,7 @@ This same setup is what `make player-check` and `make safari-check` drive agains
 started; they start none of it for you.
 
 To list a node's programmes and play one live, from its start or recorded, run
-`./hack/viewer/serve.py --delivery http://127.0.0.1:8081` (its README has the rest). The page
+`./viewer/serve.py --delivery http://127.0.0.1:8081` (its README has the rest). The page
 reads the public listener only, its channel list included (`GET /channels`), and its proxy holds
 no credential, so a page served from it never carries a secret.
 

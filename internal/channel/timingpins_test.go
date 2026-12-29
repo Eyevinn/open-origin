@@ -10,10 +10,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Three of the timing behaviours the 2026-10-13 coverage audit found no test
-// held (#980 rows 1, 2 and 4; docs/internal/archive/audit/
-// requirements-time-demux10-2026-10-13.md §3): each survived a mutation that
-// broke it, with every channel test green.
+// Three timing behaviours no other test holds (#980): each survived a mutation
+// that broke it, with every other channel test green.
 
 // openedConfigurations is every ConfigurationOpened row the channel logged, in
 // order.
