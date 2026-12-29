@@ -2527,7 +2527,7 @@ func TestTwoReadsOfOnePlaylistDeriveTheSamePDT(t *testing.T) {
 
 // TestADerivedAudioRunTellsNoStepAtTheNextStamp (dev-2360): AAC cut at the frame
 // nearest each 2 s, its EXTINFs printed to the ms and so rounded, stamped
-// exactly once every few segments, to the ms or to the µs (TV5Monde's origin).
+// exactly once every few segments, to the ms or to the µs, as a real origin does.
 // Each derived PDT carries the rounding of the EXTINFs summed into it, which
 // returns at once at the next stamp, and sits off the track's ticks by up to
 // that sum; R grown by half each EXTINF's printed resolution, in the tick check

@@ -71,8 +71,8 @@ func TestARedirectedMasterIsReadFromWhereItLanded(t *testing.T) {
 }
 
 // TestASparselyStampedPlaylistIsPlacedOnItsStamps is dev-2360 live: the origin
-// stamps EXT-X-PROGRAM-DATE-TIME on every third segment only, as TV5Monde, NPO
-// and S4C do. Each segment listed after a stamp in the same read takes the
+// stamps EXT-X-PROGRAM-DATE-TIME on every third segment only, as three real
+// origins do. Each segment listed after a stamp in the same read takes the
 // stamp plus the EXTINFs between, so on the PDT anchor nothing is refused
 // pdt-missing, no step is told, and every position after LIVE is delivered.
 // Refused unstamped, two segments in three are lost on every track.

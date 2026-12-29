@@ -243,7 +243,7 @@ func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
 }
 
 // TestARedirectedMastersCDNPathIsNeverPrinted (dev-2405): a master redirected to a
-// CDN that carries its token in the path (NPO's /bpk-token/<token>/) still
+// CDN that carries its token in the path (as /bpk-token/<token>/) still
 // resolves its renditions there (dev-2357), but a fetch detail and a log line
 // print the URI relative to the URL it was read from and the configured master,
 // never the CDN's path. The refusals that name a rendition or a segment do too,

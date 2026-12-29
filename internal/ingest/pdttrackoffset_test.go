@@ -29,7 +29,7 @@ func (p *pdtSession) offsets() map[api.TrackID]time.Duration {
 }
 
 // TestTheTrackOffsetReadsEachTracksMoveOffItsPDTAgainstTheReference is dev-2356 on
-// dev-2354's shape (skynewsarabia, dev-2353): at d = 4 s the video PDT is printed in
+// dev-2354's shape (a real channel, dev-2353): at d = 4 s the video PDT is printed in
 // whole seconds, one second before each grid line, and the audio's to the
 // millisecond. place moves the video 1 s onto the grid line, R being a whole
 // second, and the audio by its video's move (dev-2354), so the reference video

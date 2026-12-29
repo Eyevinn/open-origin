@@ -15,7 +15,7 @@ import (
 )
 
 // TestAudioIsMovedByWhatItsVideoWasMoved is dev-2354 on the shape it was found on
-// (skynewsarabia, dev-2353): at d = 4 s the video PDT is printed in whole seconds,
+// (a real channel, dev-2353): at d = 4 s the video PDT is printed in whole seconds,
 // one second before each grid line, and the audio's to the millisecond, both at
 // the same media time. place moves the video 1 s onto the grid line and the
 // audio by the same second, so the two end where the source put them against

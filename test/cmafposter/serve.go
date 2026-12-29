@@ -87,7 +87,7 @@
 //     object is served under /P/ only, so a puller that resolves the master's
 //     relative rendition URIs against the URL it asked for is answered 404;
 //   - -pdt-every N: only a segment whose media sequence is a multiple of N
-//     carries EXT-X-PROGRAM-DATE-TIME, as TV5Monde, NPO and S4C stamp (dev-2360);
+//     carries EXT-X-PROGRAM-DATE-TIME, as three real origins stamp (dev-2360);
 //   - -segment-fragments K: each segment is K of the fixture's fragments in a
 //     row, its EXTINF their sum; K divides the fixture's fragment count;
 //   - -lead-rendition R: video rendition R lists each segment one segment
