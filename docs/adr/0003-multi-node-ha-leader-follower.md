@@ -8,7 +8,7 @@ byte-identical cross-node output kept only as a documented *affordance*. It is n
 
 ## Decision
 
-- **Topology = leader/follower.** All nodes packr the same contribution and serve live behind the
+- **Topology = leader/follower.** All nodes package the same contribution and serve live behind the
   CDN (active/active for *availability*). Exactly one node — the **leader** — writes through to the
   shared archive. **Followers** stay byte-aligned to the leader and are hot standbys.
 - **Leader publishes, followers adopt.** The leader establishes the per-channel, **per-interval**

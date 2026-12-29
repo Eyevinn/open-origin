@@ -34,7 +34,7 @@ const (
 	// Calibrated in task #147 on 2026-09-14, and calibrated in one dimension
 	// only. Read this before changing a number.
 	//
-	// What was measured: `make scale-load` at the epic tip 99ecc1d, on an
+	// What was measured: `make scale-load`, on an
 	// arm64 Mac, h264_videotoolbox, one 640x360/25 encoder fanned out by
 	// test/tsfeed/legrelay.py. Twenty channels settled at 275.2 MB RSS
 	// (0.0048 cores each, 32 fds, 214 goroutines); fifty reached 730.6 MB and
@@ -198,16 +198,16 @@ const (
 	weightInputRTP = 2
 
 	// The three contribution transports, **measured** (ING-4, ING-5, ING-14).
-	// eRTMP rests on the sittings below (#1347), and SRT's 2 on the re-sit at
-	// the sized door, as the user decided on 2026-11-10 (#1352, #1359);
+	// eRTMP rests on the sittings below (#1347), and SRT's 2 on the one of
+	// 2026-11-09, with the door's socket buffer sized (#1352, #1359);
 	// CMAF-Ingest and hls-pull rest on #1320's (weightInputCMAFIngest). The
 	// earlier sittings and their method are in #1320 and #1347.
 	// Each arm is run at one channel and at twenty, and the weight is the
 	// *slope* between them, because `measurePerChannelCost` divides the whole
 	// process by its channel count and so carries the node's own fixed cost.
 	//
-	// **The re-measure** (#1347): three sittings on 2026-10-25 at the
-	// epic/hls-cmaf-bridge base d6dee65b, one machine with nothing else
+	// **The re-measure** (#1347): three sittings on 2026-10-25, one
+	// machine with nothing else
 	// running, each arm alone from a pristine `git archive` copy at one channel
 	// and at twenty, the udp arm the control in the same sitting. Every arm is
 	// fed the lane's live encode (testsrc2 720p25, libx264 at 3 Mbit/s, GOP d,
@@ -233,10 +233,10 @@ const (
 	// more memory than udp and uses about a third less CPU, and this scale
 	// cannot express a fifth of an input.
 	//
-	// **SRT is 2, as the user decided on 2026-11-10 (#1359).** Re-sat 2026-11-09 on
-	// the Linux gate box at the sized door: three sittings, no sequence skipped on any
+	// **SRT is 2.** Measured again 2026-11-09 on a Linux machine, with the door's
+	// socket buffer sized: three sittings, no sequence skipped on any
 	// channel of any twenty-channel srt arm, RSS 0.92-1.12x and CPU 1.47-1.55x
-	// udp's, so the rule reads 2. Two caveats stand: the box-wide `Udp RcvbufErrors`
+	// udp's, so the rule reads 2. Two caveats stand: the machine-wide `Udp RcvbufErrors`
 	// moved in every twenty-channel arm while no sequence was skipped at read
 	// (ARQ recovered them), and the grant was measured with `rmem_max` raised,
 	// not on a default Linux. The sittings before it read 3 off the CPU
@@ -258,7 +258,7 @@ const (
 	weightInputRTMP = 1
 
 	// weightInputCMAFIngest is **measured** by #1320: three sittings on
-	// 2026-10-24 at the epic/hls-cmaf-bridge base 2433413a, on one machine with
+	// 2026-10-24, on one machine with
 	// nothing else running, each arm run alone from a pristine `git archive`
 	// copy by `make calibrate-weights` at one channel and at twenty, with the
 	// udp arm as the control in the same sitting. **Every arm carries the same

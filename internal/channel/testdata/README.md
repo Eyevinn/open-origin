@@ -21,19 +21,19 @@ is `-bf 0`, decode order equals presentation order; `capture-bframes.ts` is the
 same six seconds with adaptive B-frames so composition offsets vary within the
 clip; `capture-mono.ts` changes only `-ac 2` to `-ac 1` so channel-count
 propagation is exercised past the stereo value the packager once hardcoded. The
-exact ffmpeg commands are in `docs/internal/ffmpeg-references.md`.
+exact ffmpeg commands are in `test/fixtures.md`.
 
 They are owned by the generator, not by any one test, because they are read by
 name from outside this package:
 
-- `internal/demux/capture_test.go:39-42` reads `capture.ts`, `units.golden`,
+- `internal/demux/capture_test.go` reads `capture.ts`, `units.golden`,
   `capture-mono.ts`, and `units-mono.golden` directly — this is the cross-phase
   check: `internal/channel`'s golden was derived offline by ffmpeg and mp4ff,
   and `internal/demux` has to reproduce the same units through the demuxer this
   phase adds, so the two are never judged by the same code.
-- `internal/ingest/composite_test.go:30` reads `capture.ts` to prove the
+- `internal/ingest/composite_test.go` reads `capture.ts` to prove the
   composite source is wired to a real transport.
-- `internal/packager/reorder_test.go:42` reads `units-bframes.fixture` to prove
+- `internal/packager/reorder_test.go` reads `units-bframes.fixture` to prove
   a reordered fixture actually reorders.
 
 None of these copy the file into their own `testdata`. As
@@ -44,11 +44,11 @@ than under the packages that read it — it is genuinely cross-package, not
 mis-filed.
 
 Two more references are worth naming so a `grep` does not overcount the
-consumers above: `internal/packager/fragment.go:46` and the doc comment at
-`internal/packager/reorder_test.go:31` both *mention* `capture-bframes.ts` in
+consumers above: `internal/packager/fragment.go` and the doc comment at
+`internal/packager/reorder_test.go` both *mention* `capture-bframes.ts` in
 prose, explaining why the fixture exists. Neither opens the file — production
 code does not depend on this directory, and the only test-side dependency is
-the one at `reorder_test.go:42` already listed above.
+the one at `reorder_test.go` already listed above.
 
 Generator-owned files change through the generator, not through hand edits:
 
@@ -98,14 +98,14 @@ than normalized into one.
 ## Outside both: `previousformat/`, a previous binary's volume
 
 ```
-previousformat/segdir/         a segdir origin/main's binary wrote at 52995d73
+previousformat/segdir/         a segdir written by the binary before the timeline database
 previousformat/served.sha256   the digest of each v720 and a-main segment that binary served
 ```
 
-Neither generator-owned nor a golden: `segdir/` is what a released binary left on
+Neither generator-owned nor a golden: `segdir/` is what that earlier binary left on
 disk (FLXPACK2 packs and `.configuration`, no `.state/`), and `served.sha256` is
 what that binary served from it on the v720 and a-main playlists (the
 v720-iframe track is on the volume but has no digest), so nothing in this tree
 can rederive either.
 Only `previousformat_test.go` reads them; its header comment says how they were
-written. They change only by re-capturing with a released binary.
+written. They change only by capturing again with such a binary.

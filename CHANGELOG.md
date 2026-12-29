@@ -92,7 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A failover between two inputs on one clock no longer sends a unit twice when the lost input's last
   unit was still on its way to the packager
 - A restarted `hls-pull` channel no longer moves its positions, or marks fetched ones missing, when
-  its origin serves the catch-up faster than the node packages it (#39)
+  its origin serves the catch-up faster than the node packages it
 - A restart no longer packages again, with other bytes, a position the volume holds, and a
   position listed before a `SIGKILL` but in no pack is marked missing
 - A position the volume refused or never wrote is marked missing when the RAM ring lets it go or
@@ -157,7 +157,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `open_origin_ingest_mux_delay_seconds` (a TS input's PTS less PCR),
   `open_origin_ingest_srt_rtt_seconds`, `open_origin_ingest_srt_recv_lost_total`,
   `open_origin_ingest_srt_recv_dropped_total` (the packets the receiver gave up on, the holes TSBPD
-  skipped, #2239), and
+  skipped), and
   `open_origin_ingest_oneway_latency_seconds` from an RTCP sender report on RTP or a `prft` on
   CMAF-Ingest
 - `open_origin_ingest_dts_repeats_total` counts the units an eRTMP input sends on its track's last
@@ -219,30 +219,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   B-frames no longer reads its reorder delay as drift and fires `OpenOriginAVDriftHigh`
 - Audio stays on its video, and ladder renditions on their reference, after a timestamp step, a
   stall, a lost gap or a re-anchor, and at a start where the audio arrives ahead, where it could sit
-  from a fraction of a second to the whole step off until the next re-anchor (#1109, #1465, #1470,
-  #1794, #1809, #1840, #1843, #1844, #1845, #1898, #1926, #2077, #2078, #2092, #2095, #2099, #2103,
-  #2134, #2136, #2138, #2142, #2150, #2152)
+  from a fraction of a second to the whole step off until the next re-anchor
 - A ladder leg or IDR stamped, stepped or jittered by a frame or less, a jittered anchoring IDR and
   a reordered GOP's B-frames no longer cost the first GOP or a position; the start waits up to a
   segment for the reference video's IDR; and a reference that restarts or steps forward alone no
   longer leaves its siblings placed positions off it, uncounted: a leg ahead of its map waits for
-  it, and one left behind is refused and counted on A26 (#1416, #1451, #1459, #1472, #1700,
-  #1793, #1853, #1927, #1936, #1938, #2019, #2028, #2113, #2124)
+  it, and one left behind is refused and counted on A26
 - Media held across a break or a degraded start is placed, not dropped: a whole GOP of video at a
   stepped IDR's stall, about 3 s of audio after a realign, twice the step of audio following a
   backward step, a leading audio run (199 units, uncounted), and what a degraded start held before
   a jump; a format change held before the open no longer opens an empty first Configuration, and a
-  degraded start also opens when a later held epoch is packageable (#1952, #1959, #2101,
-  #2106, #2141, #2149)
+  degraded start also opens when a later held epoch is packageable
 - Whole-millisecond feeds on 15,360 or 12,800 Hz clocks, and a millisecond clock with no declared
   `frameRate`, lock the rate they carry instead of faulting the channel or locking a wrong one (40,
-  50 or 45.45 fps for a 30 fps feed) (#1467, #1934)
+  50 or 45.45 fps for a 30 fps feed)
 - Media on a new anchor carries its Boundary, so the DASH Period or HLS discontinuity it opens is
   no longer missed after a re-anchor on reordered video, two judged jumps within one audio lag, a
   sibling left outside the band, or on a 1 kHz clock with B-frames, and a held keyframe no longer
   opens a second Interval; an encoder's frame-rate change re-anchors on its new grid with its
-  current parameter sets, where an out-of-band parameter-set epoch kept the old grid (#1482, #1624,
-  #1864, #2027, #2048, #2125)
+  current parameter sets, where an out-of-band parameter-set epoch kept the old grid
 - A CMAF-Ingest or `hls-pull` channel whose `tfdt` restarts at 0 is no longer unwrapped as a 33-bit
   TS timestamp, which held placement or anchored the new Interval whole wraps off; a channel with a
   UDP, RTP or SRT input still unwraps

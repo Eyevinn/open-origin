@@ -1,11 +1,12 @@
 # Archive storage: tiers, packed objects, sidx/mfra index, configurable granularity
 
-**Status:** accepted — realizes ARC-1/ARC-2; refines PKG-11; sys-arch §5/§5.1
+**Status:** accepted — realizes ARC-1/ARC-2; refines PKG-11 and `docs/system-architecture.md`
+§5/§5.1
 
-The `SegmentStore` (ARC-1) needs concrete tiers and a packed-object shared-archive layout that avoids
-the per-segment **deletion** bottleneck (§5: at ~50 channels, naive 1-object-per-segment is ~325
-creates **+ 325 deletes/s forever**, and the deletes are what bite — lifecycle lag, tombstones,
-metadata churn, writer-side unlink/fsync storms).
+The `SegmentStore` (ARC-1) needs concrete tiers and a packed-object shared-archive layout that
+avoids the per-segment **deletion** bottleneck (system architecture §5: at ~50 channels, naive
+1-object-per-segment is ~325 creates **+ 325 deletes/s forever**, and the deletes are what bite —
+lifecycle lag, tombstones, metadata churn, writer-side unlink/fsync storms).
 
 ## Tiers (behind the one SegmentStore API)
 
@@ -33,9 +34,9 @@ Single-node runs RAM + ring-files; HA/multi-node adds the shared packed-object t
 
 - **Video, audio, and subtitles each have an independently configurable pack granularity.**
 - The choice trades **object count** (fewer/larger packs = less namespace churn) against the
-  **crash-loss window**: a pack's content is only durable in the shared store once the pack is flushed,
-  so a long pack risks losing that much on a node failure before flush. **Audio must not use a long
-  (e.g. 1 h) pack** — the loss window is too large despite audio being tiny in bytes.
+  **crash-loss window**: a pack's content is only durable in the shared store once the pack is
+  flushed, so a long pack risks losing that much on a node failure before flush. **Audio must not
+  use a long (e.g. 1 h) pack** — the loss window is too large despite audio being tiny in bytes.
 - Mitigations that bound the window: multipart/part-wise upload of a filling pack, and — in **HA** —
   the follower's failover backfill (HA-6) re-supplies an un-flushed pack lost to node failure.
   **Single-node has no such backstop**, so there pack granularity *is* the loss window.
@@ -45,8 +46,8 @@ Single-node runs RAM + ring-files; HA/multi-node adds the shared packed-object t
 
 - **Retrieval / interop tier only** — a write-side adapter at pack granularity + a read-side facade
   behind the ARC-1 seam (TAMS-speaking production tooling interoperates). **Never the delivery
-  window** (§5.1: per-segment metadata writes, presigned-URL lookups, reference-tracking deletes, no
-  LL).
+  window** (system architecture §5.1: per-segment metadata writes, presigned-URL lookups,
+  reference-tracking deletes, no LL).
 
 ## Consequences
 

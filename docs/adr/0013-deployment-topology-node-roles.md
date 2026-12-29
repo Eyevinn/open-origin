@@ -16,7 +16,8 @@ Architecture B's planes map to a concrete, scalable node topology.
 - **View role — stateless serving:** *manifest* rendering (ARC-4) + segment serving (hot tail from a
   packager, warm from the archive via the origin shim) + **transcryption at delivery** (DRM-12).
   Stateless → **scale horizontally by request load, behind the CDN.**
-- **Worker role — async:** harvester, asset conditioner, retranscode, FAST scheduler; scale by job load.
+- **Worker role — async:** harvester, asset conditioner, retranscode, FAST scheduler; scale by job
+  load.
 - **Shared infra (external):** object store (packed archive) + Postgres (timeline / catalog / config /
   lease) + CDN.
 - **Scaling by channel count = more packager nodes.** Channels are **sharded / placed across packager
@@ -32,5 +33,5 @@ Architecture B's planes map to a concrete, scalable node topology.
   single binary runs any role set.
 - HA gains **channel placement across nodes** (new requirement).
 - Single-node = all roles + local backends (the ADR-0001 A profile); no external infra required.
-- The roles are exactly the plane split of sys-arch §3–§4.B; nothing new is invented, it is made a
-  deployment contract.
+- The roles are exactly the plane split of `docs/system-architecture.md` §3 and §4.B; nothing new is
+  invented, it is made a deployment contract.

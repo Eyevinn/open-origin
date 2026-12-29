@@ -58,7 +58,7 @@ flowchart LR
     behind a small `monitor.Reporter` interface.
 
 `internal/config` is the only CUE importer; `internal/testgolden` and `internal/testsupport` exist
-for tests. A package arrives in the milestone that has a consumer.
+for tests. A package arrives when it has a consumer.
 
 **A filled position:** the packager's twice-per-segment tick reaches the sink; `loss.go` decides
 which tracks the generator feeds; `fill.go`'s `fillLost` runs **before** `CheckDeadlines` on the same
@@ -74,9 +74,8 @@ it does not, `Governed by:` (at least one requirement ID) and `Vocabulary (CONTE
 ## 2. Where the rules come from
 
 - **`REQUIREMENTS.md`**: the numbered requirements code and charters cite. ID-like families that are
-  not requirements are one `notRequirements` list, kept on one line in both
-  `pkg/api/freeze_test.go` and `pkg/api/gen.go`.
-- **`docs/adr/`**: 15 accepted decisions; write one when a change alters an architectural
+  not requirements are the `notRequirements` list in `pkg/api/freeze_test.go`.
+- **`docs/adr/`**: the accepted decisions; write one when a change alters an architectural
   commitment or a frozen type's shape.
 - **`CONTEXT.md`**: the vocabulary and its *avoid* lists; reviewers hold names to it.
 
@@ -87,16 +86,13 @@ it does not, `Governed by:` (at least one requirement ID) and `Vocabulary (CONTE
 - **Stdlib-only imports**, checked by a unit test and `make api-deps`. Media crosses as `[]byte` plus
   a discriminator.
 - **Every exported type declares** `Stability: frozen` or `provisional` and `Designed against:` a
-  requirement ID; `docs/internal/interface-freeze.md` is generated from those comments
-  (`make generate`; `make api-freeze` fails when stale).
+  requirement ID; `pkg/api/freeze_test.go` holds both.
 - **Frozen protects the shape.** Adding a field is allowed. A rename fails
   `TestTheFrozenSignaturesArePinned`, and its golden is regenerated deliberately
   (`make golden PKG=./pkg/api RUN=TestTheFrozenSignaturesArePinned`). Retyping is argued on its
-  merits. Once `pkg/api` has an outside consumer, renames are breaking too.
-- **New frozen types are a milestone-plan decision**, and a new method on a frozen interface takes
-  the user's decision, an ADR line and the signatures pin.
-
-If your diff touches `pkg/api`, run `make generate` before `make check`.
+  merits. A rename breaks an outside consumer, so it needs the same argument.
+- **A new frozen type, and a new method on a frozen interface, are a maintainer's decision**, with an
+  ADR line and the signatures pin.
 
 **Adding a slate backend.** The seam is two methods:
 
@@ -113,38 +109,31 @@ A new codec is an arm in `internal/slate/generator.go`'s `prepare` and a `backen
 them), and encode each distinct frame once per Configuration. Pin it with a golden like
 `TestSlateIsAPureFunctionOfItsArguments`. A refusal restated from the library needs a guard like
 `TestTheHEVCRefusalsAreTheOnesHi265Makes`. Appearance may degrade, capability may not. Put a real
-encoder's parameter sets through the library early. AV1 waits on `hiav1`
-(`docs/internal/reuse-risks.md` R-2).
+encoder's parameter sets through the library early. AV1 waits on
+`hiav1`, which is not published.
 
 ## 4. The gates, and what to run when
 
 `make check` is the only build path — CI runs it and holds no knowledge you don't have locally. It
-is hermetic but for one target and one first run: build, `go test ./...`, `go vet` + pinned
-`golangci-lint`, the two `pkg/api` gates, `internal/slate`'s silence-frame check (`silence-check`),
+is hermetic but for one first run: build, `go test ./...`, `go vet` + pinned `golangci-lint`, the
+`pkg/api` import check (`api-deps`), `internal/slate`'s silence-frame check (`silence-check`),
 the convention greps (`conventions`, which include a row in `docs/architecture.md`'s build-unit
-table for every package under `internal/`), the Python PR-body, verdict-parser, tsfeed and
-field-trial rig tests, the operator console's JS tests under Node 18 or later (`console-check`),
+table for every package under `internal/`), the Python verdict-parser and tsfeed tests, the operator console's JS tests under Node 18 or later (`console-check`),
 the viewer's proxy, rig and page tests and the player driver's verdict tests (`viewer-check`; no
 lane plays the viewer page in a browser, so its stubbed page tests are that logic's only coverage),
 the console's PromQL read by Prometheus's own parser (`promql-check`),
 and the alert-rule evaluation (`alerts-test`: promtool, built once per user from the Prometheus
-module the Makefile pins, which that first build downloads). The exception is `doc-refs`, which
-fetches both remotes' refs to prove that every commit, branch and tag a Markdown file cites is still
-served by one; from a `git archive` copy and under GitHub Actions it says it skipped. Its unittests
-run first and everywhere, among them the table that holds the TIME-4 and TIME-10 prose
-(`hack/docrefs/test_prose.py`). The `check` targets are independent, so `make -j8 check` runs them
+module the Makefile pins, which that first build downloads). The `check` targets are independent, so `make -j8 check` runs them
 side by side: on a Mac it took 90 s where one after another took 175-204 s, with the same verdicts;
-under `-j` the output of the targets interleaves. Everything else is an explicit lane. How a claim is judged, what each gate cannot see, and
-how the timing picture is re-run: `verification.md`. The decision table:
+under `-j` the output of the targets interleaves. Everything else is an explicit lane. How a claim is
+judged, and what each gate cannot see, is [`verification.md`](verification.md). The decision table:
 
 | You touched… | Run before pushing | What catches you if you don't |
 |---|---|---|
 | anything at all | `make check` | CI, identically |
-| `pkg/api` | `make generate` then `make check` | `api-freeze` (stale table), `api-deps` (imports) |
+| `pkg/api` | `make check` | `pkg/api/freeze_test.go` (stability, signatures), `api-deps` (imports) |
 | `go.mod` — a dependency bump, or a new import | `make vulncheck` (pinned govulncheck, live database; fails only on a vulnerability the module's code reaches) | the `govulncheck` workflow on push, pull request and weekday mornings — not in `make check`, since the database moves |
 | added or removed a package under `internal/` | a row in `docs/architecture.md`'s build-unit table, then `make check` | `conventions` |
-| a doc that cites a commit, branch or tag | `make doc-refs`; a record's dead reference gets a row in `docs/internal/README.md`'s dead-reference table, never an edit to the record | `doc-refs`, in `make check`, in a checkout and not in CI |
-| a pull request's body | `python3 hack/prbody/prbody.py body.md` before `gh pr create --body-file body.md`; the body needs a `Spec:` line (below) | nothing yet: a PR does not exist when `make check` runs, and CI is off until the Actions quota resets |
 | a trend's query in `internal/monitor/series.go` | `make golden PKG=./internal/monitor RUN=PromQLChecksGolden`, review the diff, then `make promql-check` | both, in `make check` |
 | a golden's expected bytes | `make golden PKG=./internal/<pkg> RUN=<Test>`, review the diff | the golden diff in `make check` |
 | box/fragment layout in `packager` | `make oracle-check` (needs Docker) | oracle drift vs GPAC + Shaka — nightly, or a reviewer |
@@ -166,16 +155,15 @@ how the timing picture is re-run: `verification.md`. The decision table:
 | a **transport's** per-input cost — a new door, a reader's buffering, anything that changes what one input holds | `make calibrate-weights CALIBRATE_TRANSPORT=<t> CALIBRATE_CHANNELS=<n>` on an idle machine, then the slope between two channel counts | nothing — `internal/hub/cost.go`'s per-input terms are numbers from a sitting |
 | a listener's TLS: the `#TLS` block, `bind`'s wrap, or anything under `internal/output`'s acme path | `make tls-acme-live` (needs `pebble` on `PATH`: `go install github.com/letsencrypt/pebble/v2/cmd/pebble@latest`) | nothing — `make check` never completes an ACME exchange; `internal/output/tlsmetrics_test.go` covers only the metric wiring and the `GetCertificate` wrapper |
 
-**Tiers by blast radius.** Every PR body carries a `Spec:` line (`prbody.py` fails one without):
-the law, invariant or shape that is red without the change, or `Spec: none — <why>` when the change
-touches no judged behaviour. The tier says which gates a path owes, all of them listed above or in §6; a PR
-that spans tiers owes the highest.
+**Tiers by blast radius.** A pull request says which law, invariant, named shape or test is red without
+the change, or why the change touches no judged behaviour. The tier says which gates a path owes, all of
+them listed above or in §6; a pull request that spans tiers owes the highest.
 
 | Tier | Paths | Owes |
 |---|---|---|
-| 1 | the timing stage, the packager, `internal/testsupport/timingshapes` | a `Spec:` line naming an invariant or law; the timing oracle, `make test` and `make test ORACLE_SHAPES=10000` (§6; `100000` where §6 says); the invariant runner green with no invariant red outside the expected-red list (`go test ./internal/timing -run TestEveryInvariant`, inside both `make test` runs); three gated lane runs for a moved bound (AGENTS.md rule 9) |
-| 2 | the doors, the hub, `internal/output`, the monitor, config | a mutation proof seen red then green (AGENTS.md rule 12) and the lanes the decision table above names for the paths it touches |
-| 3 | docs, `hack/`, rigs | `make check` |
+| 1 | the timing stage, the packager, `internal/testsupport/timingshapes` | the invariant or law that was red, named; the timing oracle, `make test` and `make test ORACLE_SHAPES=10000` (§6; `100000` where §6 says); the invariant runner green with no invariant red outside the expected-red list (`go test ./internal/timing -run TestEveryInvariant`, inside both `make test` runs); three runs of the lane for a moved bound |
+| 2 | the doors, the hub, `internal/output`, the monitor, config | a test seen red and then green, and the lanes the decision table above names for the paths it touches |
+| 3 | docs, `test/`'s tools, `viewer/` | `make check` |
 
 Three traps. `make golden` **fails by design** — the run that rewrote expectations proves nothing;
 review the diff, then run `make test`. **Never run two live lanes in one worktree** — each lane's
@@ -183,10 +171,10 @@ review the diff, then run `make test`. **Never run two live lanes in one worktre
 short can leave the machine dirty**: the harness stops every process it started through
 `startProcess` (the feeders and nodes) when a run hits its deadline, takes SIGINT or SIGTERM, or
 loses its parent (`go test` or `make` killed), and says so on stderr (`live: <why> — stopping N
-process group(s)`, then `— stopped`; `armSweeps`, #1940). A binary that dies running none of its own
+process group(s)`, then `— stopped`; `armSweeps`). A binary that dies running none of its own
 code (a `kill -9` of it or of its whole process group, or a panic) is covered by a watchdog in a
 process group of its own, which stops what is left once the binary's pipe to it closes (`live: test
-binary ended — …`, #2155). If a lane fails after one of those lines, the sweep stopped its feeder:
+binary ended — …`). If a lane fails after one of those lines, the sweep stopped its feeder:
 the failure is the cut's effect, not the lane's own. Outside both, stopped only by their lane's own
 cleanup that a run cut short never reaches: the player driver (`internal/live/player_live_test.go`),
 the console lane's docker container (`internal/live/console_live_test.go`) and the Chrome soak
@@ -196,27 +184,18 @@ with it. After either, sweep the machine — `ps -Ao pid,ppid,comm` for `ffmpeg`
 the numbers from any lane that followed it are suspect.
 
 **A Linux live host needs `net.core.rmem_max` ≥ 4194304.** Below it, every UDP/RTP lane's teardown
-sweep goes red on the WARN `udp receive buffer smaller than requested` (#2266), and it is meant to:
+sweep goes red on the WARN `udp receive buffer smaller than requested`, and it is meant to:
 the rig would otherwise measure loss and timing on a socket with a fraction of the buffer the lanes
 assume. Read `sysctl net.core.rmem_max` before the run. A Mac's default cap grants the 4 MiB. A
 takeover lane needs `net.core.wmem_max` ≥ 4194304 per forwarded input as well, or its sweep goes red
-on `hand-off send buffer smaller than requested` (#2314).
-
-**A capture through the stage.** `go run ./hack/timingreplay -vector <ts|ertmp|cmaf|cmaf-tfdt|hls-pdt|ladder>
-[-rate N/D] [-d D] FILE [FILE2]` replays a real encoder's stamps (an FLV, or a TS read by the TS
-door's own demuxer) through `timing.Stage` under one ingest's option vector, with the invariants on,
-and prints the invariants violated, the Intervals, the positions each track lost, and the audio
-positions the packager would read as short. Run it when a field or study finding names the stamps as
-its cause, and before trusting a timing change on real stamps: the oracle draws synthetic shapes, and
-no live lane replays a field capture's stamps. The captures stay in the evidence repository, never in the
-tree (AGENTS.md rule 21); `make check` runs only the tool's own test, over a capture it writes.
+on `hand-off send buffer smaller than requested`.
 
 **Two suites on one Mac.** Two `make live` at the default `LIVE_PARALLEL` may run at once on a Mac,
 as may a `make live` beside a `make contribution-soak`, each from its own copy. Anything else that
 measures runs with nothing beside it: `live-player`, the other soaks, the scale lanes,
 `calibrate-weights`, a manual rig. The suite is scripted wall clock, not CPU: about 8,600
-harness-seconds behind 334 s of sequential lanes. At 0d2b6bdb on an 11-core M3 Pro (2026-11-05/06),
-two suites side by side took 2633 s each against 2584 s alone, with 0 of 8 red. A contribution-soak
+harness-seconds behind 334 s of sequential lanes. On an 11-core M3 Pro (measured 2026-11-05/06), two
+suites side by side took 2633 s each against 2584 s alone, with 0 of 8 red. A contribution-soak
 beside a suite was green 3 of 3 on both sides. `live-player` beside a suite was red 1 of 3 on its
 playback timeouts. The limit is the media engine: at `LIVE_PARALLEL=16`, VideoToolbox refused
 encoder sessions in 3 of 3 runs, so suites × `LIVE_PARALLEL` stays at or under 8. None of this was
@@ -236,18 +215,17 @@ states both numbers. The rest are recorded here because nothing in the build fai
 | Shaka Packager | v3.9.3 (`0a8ba4f`), image `google/shaka-packager@sha256:3cc287d8…de897e9` | init/decoder-config oracle, digest-pinned |
 | DASH-IF Conformance | v2.4.1 (`4f818a06…d938f`), source archive SHA-256 `e59116c1…abc90` | offline MPD schema + Schematron gate |
 | Docker | 24.0.2 | runs the oracle and DASH-IF lanes; never in `make check` |
-| ffmpeg / ffprobe | 9.0.1 | test feeds and byte probes; commands in `docs/internal/ffmpeg-references.md` |
+| ffmpeg / ffprobe | 9.0.1 | test feeds and byte probes; commands in [`test/fixtures.md`](../test/fixtures.md) |
 | Google Chrome | 141, and 151 for the last two sessions | Playwright-driven player runs |
 | Playwright | 1.61.0 (node) | player automation |
 | hls.js | 1.5.20 | pinned in `test/player/index.html` |
-| dash.js | 5.2.1 | pinned in `test/player/index.html` (#1532). `hack/fieldtrial/portal.html` stays on 4.7.4, which it loads from jsDelivr with the SRI hash of the file the npm lock pinned before |
+| dash.js | 5.2.1 | pinned in `test/player/index.html` |
 | `mp4ff` | v0.65.0 | writes the boxes **and** reads them back in the manual probes, and derives the `ftyp`/`styp` brands; NFR-10's floor |
 | `hi264` | v0.12.3 | the AVC slate: an IDR coded against the live SPS/PPS, P_Skip runs, the burnt-in text overlay (`internal/slate/avc.go`, `repeat.go`) |
-| `hi265` | v0.6.2 | the HEVC slate. Pinned before a backend imports it, so the surface it is planned against is asserted at compile time in `internal/slate/hi265floor_test.go`; it codes a P-skip against a weighted-prediction PPS (#111), and it has no text overlay of its own (GEN-5 composes one from `hi264/pkg/yuv`) |
+| `hi265` | v0.6.2 | the HEVC slate. Pinned before a backend imports it, so the surface it is planned against is asserted at compile time in `internal/slate/hi265floor_test.go`; it codes a P-skip against a weighted-prediction PPS, and it has no text overlay of its own (GEN-5 composes one from `hi264/pkg/yuv`) |
 | `dash-mpd` | v0.20.0 | MPD rendering |
 | `hls-m3u8` | v0.7.0 | playlist rendering |
 | `gots` | v3.0.1 | TS demux |
-| open-origin workflow plugin | 1.1.0 | the `/open-origin:*` Claude Code skills that plan, build and review work here; a private repository, installed as its README says |
 
 The Go row is a floor and an observation: under `GOTOOLCHAIN=auto` a newer installed toolchain
 runs as-is. GPAC and Shaka are pinned by digest, so an oracle's answer moves only by a deliberate
@@ -270,7 +248,7 @@ Each rule says whether a machine or a reviewer enforces it.
 - **Fixtures carry claims** (*review*; *machine* via
   `TestEveryFixtureClaimHasAMatrixRowAndAProvingTest` and
   `TestEveryCommittedCaptureCarriesAFixtureClaim`): mark the proving test `// Fixture claim: <id>.` and
-  keep `docs/internal/ffmpeg-references.md`'s matrix; every in-position damage shape owes a
+  keep the matrix in `test/fixtures.md`; every in-position damage shape owes a
   cross-boundary twin.
 - **Assert the kind, not the configuration** (*review*): select every `segment.concealed` row, not
   the default policy's; a quiet-counter lane names the counter that must move.
@@ -285,7 +263,7 @@ Each rule says whether a machine or a reviewer enforces it.
   `internal/channel/starvation_test.go`).
 - **A unit test's real-time wait is capped by the run's own deadline** (*review*; `make conventions` for a literal cap): a poll or select on
   an observed fact gives up at `testsupport.WaitCap(t)`, never at a constant tuned on one machine; an
-  elapsed bound on real compute is dropped for the scripted deadline it stood in for (#1433).
+  elapsed bound on real compute is dropped for the scripted deadline it stood in for.
 - **Live scenarios assert relations, not constants** (*review*): wait 2·d, never `4s`, timed from the
   harness's own action.
 - **Land a timed signal off the producer** (*review*): `requireThePackagerJustClosedAPosition`, never
@@ -302,16 +280,14 @@ Each rule says whether a machine or a reviewer enforces it.
   counts in the PR. A PR that rewrites an entry in `timingshapes.ExpectedRed` runs `ORACLE_SHAPES=100000`
   instead: those records are keyed by shape count (1,000 and 100,000), a 10k draw has none of its own and
   checks only that no shape outside a class is red, and the bound is enumerated only from
-  `timingshapes.Exhaustive`. One `ORACLE_SHAPES=100000` run also goes on the final base of a wave that
-  merged a timing change, before the wave closes; a record that moved there is rewritten in a fix-forward
-  PR. Add a fix's shape to `timingshapes.Named` and `oracleNamedRows`. Known defects are
+  `timingshapes.Exhaustive`. Add a fix's shape to `timingshapes.Named` and `oracleNamedRows`. Known defects are
   `timingshapes.ExpectedRed`, held to exactly what they break, so a fix rewrites its entry in the same
   PR. Which law lives where is `internal/timing/oracle_test.go`'s header.
 - **Every timing clause has a law or a named shape, and every named shape cites a clause** (*machine*:
   `make test`). The index is `timingshapes.Clauses` in `internal/testsupport/timingshapes/contract.go`:
   each TIME row and input-contract predicate (C1–C16) with the laws and invariants that judge it and the
-  named shapes that carry it, or why neither can. `timingshapes.SpecReds` beside it names each wave C
-  issue's spec red: its clause, its law and its shapes in `ExpectedRed`. `TestTheClauseIndexIsGathered`
+  named shapes that carry it, or why neither can. `timingshapes.SpecReds` beside it names each known
+  defect's red: its clause, its law and its shapes in `ExpectedRed`. `TestTheClauseIndexIsGathered`
   holds both, so a new named shape adds its clause row, and a fix that removes its entry removes its
   spec red.
 
@@ -325,8 +301,8 @@ Each rule says whether a machine or a reviewer enforces it.
 - **A live test failed:** its evidence is under `/tmp/open-origin-live/<TestName>-<timestamp>/`,
   written before cleanup.
 - **Reproducing a known finding:** the `*-diagnose` targets succeed on the expected verdict.
-- **Byte-level doubt:** `hack/inspect/mp4.sh`, `docs/internal/ffmpeg-references.md`, `make oracle`,
-  `make dashif-check`.
+- **Byte-level doubt:** `make oracle`, `make dashif-check`, and `test/fixtures.md` for how a capture was
+  made.
 - **Hostile input:** `test/tsfeed/tsfeed.py` with a corruption plan; `make live-corruption-soak`.
 - **A goroutine leak:** `internal/testsupport`'s checker.
 - **Startup fails within ~10 s:** the feed-first rule, unless the channel declared its format.
@@ -362,8 +338,7 @@ descriptors. `VIDEO-RANGE` is written even on SDR ladders.
 ### 8.3 Why an HDR deployment is two channels
 
 Safari refuses PQ on an SDR display, and the capability APIs describe the decoder, not the display.
-HLS Authoring 1.24 requires SDR streams, which only an encoder can supply
-(`docs/internal/archive/m3-codecs-hdr-verification.md`).
+HLS Authoring 1.24 requires SDR streams, which only an encoder can supply.
 
 ### 8.4 The fill's two thresholds, the backstop and the seam
 
@@ -393,8 +368,7 @@ AVC Baseline and x264 High, a codec-string difference.
 
 x265 enables weighted prediction from `veryfast` up; hi265 writes `pred_weight_table`, and the live
 harness pins `weightp=1`. hi265's pattern uses 16-sample blocks and x265 64, so after a join HEVC
-slate is flat grey (AD-3). hi265 writes Level 3.0 always, which 1080p and 720p50 exceed. The
-measurements are `docs/internal/archive/m3-codecs-hdr-verification.md`.
+slate is flat grey (AD-3). hi265 writes Level 3.0 always, which 1080p and 720p50 exceed.
 
 ### 8.6 `gopPolicy`: what triggers it, and what each policy codes
 
@@ -488,8 +462,7 @@ the rule. On the tfdt anchor units are placed by decode time and composition off
 the IDR's; the door applies a video `elst` on the arrival anchor and an audio `elst` on both.
 `joining` (`internal/channel/fill.go`) keeps a reordered join from reading as dead air. Pad after a
 mid-reorder cut continues `frame_num` from the last reference and the picture order from the last
-shown, with a `ref_pic_list_modification` on AVC (`internal/channel/padorder_test.go`). The leads
-and goldens are `docs/internal/archive/bframe-grid-2026-09-24.md`.
+shown, with a `ref_pic_list_modification` on AVC (`internal/channel/padorder_test.go`).
 
 ### 8.14 A return after a lost session: which discontinuity is judged to the end of its run
 
@@ -504,7 +477,7 @@ feed whose timeline never moved. One stamp per track is kept, so a double rebind
 late return within one session is not stamped and costs short positions until another re-anchor
 (runbook A7; ADR-0008's addendum of 2026-10-12). A run too short to judge waits for its track's next
 unit however long the input is quiet, a lost session included: only that unit tells a lost session
-from a gap that carries on (`TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap`, #2033).
+from a gap that carries on (`TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap`).
 
 ### 8.15 An audio timeline that restarts alone: the re-map and its residue
 
@@ -534,4 +507,4 @@ it retried.
 
 **`timing.SameMap` assumes a whole-nanosecond `d`** (and after a 33-bit wrap a whole number of
 90 kHz ticks). `"1.042708334s"` and, after a wrap, `"1.25125s"` can mark a resume wrongly; the common
-durations are unaffected, and refusing the others at load would close it (#1084).
+durations are unaffected, and refusing the others at load would close it.

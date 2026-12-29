@@ -19,7 +19,7 @@ Placing a **new** paragraph is the same map read backwards, and § 3 is that rul
 | [`CONTEXT.md`](../CONTEXT.md) | What does this word mean here, and which word should I use? |
 | [`REQUIREMENTS.md`](../REQUIREMENTS.md) | What is in scope, at what priority, under what ID, built on which reused library? |
 | [`CLAUDE.md`](../CLAUDE.md) | What must an agent know before its first edit in this repository? |
-| [`AGENTS.md`](../AGENTS.md) | Which operating rules, learned by losing work, does no gate or other document state? |
+| [`AGENTS.md`](../AGENTS.md) | Which operating rules for agents does no gate or other document state? |
 | [`CHANGELOG.md`](../CHANGELOG.md) | What changed for a user of the binary or `pkg/`, release by release? It refuses the why: that is the commit message's and the PR's. |
 | [`CONTRIBUTING.md`](../CONTRIBUTING.md) | How do I report a bug or propose a change, and under what terms? It refuses the how of the change: that is the developer guide's. |
 | [`LICENSE`](../LICENSE) | Under what terms may I use, change and redistribute this code? |
@@ -31,32 +31,33 @@ Placing a **new** paragraph is the same map read backwards, and § 3 is that rul
 | [`user-guide.md`](user-guide.md) | I am running this binary — what do I do, what will I see, and what will it cost me? |
 | [`developer-guide.md`](developer-guide.md) | I am changing this code — where does it live, what rule governs it, which gate proves it, and why is it built this way? |
 | [`runbook.md`](runbook.md) | Something fired at 3am — what is the threshold, why that number, and what do I do? |
-| [`verification.md`](verification.md) | How do we know a claim about the node is true — which judge, which gate, what each layer cannot see, and how is the picture re-run when the system grows? It refuses the gates' own recipes (developer guide § 4), the test conventions (§ 6), the contract's prose (user guide) and any number measured on a date (a record). |
+| [`verification.md`](verification.md) | How do we know a claim about the node is true: which judge, which gate, what can each layer not see, and what does a change owe? It refuses the gates' own recipes (developer guide § 4), the test conventions (§ 6) and the contract's prose (user guide). |
 
 ### The timing contract — `timing/`
 
-Living documents by ID, cited by issues, named shapes and the map records; each row states what the node does at HEAD and names the open issue that departs from it.
+Living documents by ID, cited by the tests and their named shapes. Each row states what the node does
+today, and says so where the node departs from it.
 
 | File | The question it answers |
 |---|---|
-| [`timing/predicates.md`](timing/predicates.md) | What may a stream do, and what does the node do inside and outside each clause of the timing contract (C1–C16)? It refuses the operator's prose (user guide), the thresholds' arguments (ADR-0008) and any measurement (the map records). |
-| [`timing/invariants.md`](timing/invariants.md) | What is true of the timing stage's state after every unit (A1–E2), and which decision or issue does each statement encode? It refuses the checker's mechanism (developer guide) and the oracle's laws (`timing/predicates.md` § 4). |
+| [`timing/predicates.md`](timing/predicates.md) | What may a stream do, and what does the node do inside and outside each clause of the timing contract (C1–C16)? It refuses the operator's prose (user guide) and the thresholds' arguments (ADR-0008). |
+| [`timing/invariants.md`](timing/invariants.md) | What is true of the timing stage's state after every unit (A1–E2), and why? It refuses the checker's mechanism (developer guide) and the oracle's laws (`timing/predicates.md` § 4). |
 
 ### Design authority
 
 | File | The question it answers |
 |---|---|
 | [`system-architecture.md`](system-architecture.md) | What would the full 24/7 + events + retrieval + VOD/FAST system look like, and which of four candidate architectures does it take? |
-| [`architecture.md`](architecture.md) | What does the code actually do today, in 4+1 views, at a commit it names? |
+| [`architecture.md`](architecture.md) | What does the code actually do today, in 4+1 views? |
 | [`landscape.md`](landscape.md) | Why build this rather than wrap Shaka, GPAC, ffmpeg or GStreamer, and which external library does what? |
 
 ### Contracts
 
 | File | The question it answers |
 |---|---|
-| [`contracts/assumptions.md`](contracts/assumptions.md) | What does one component assume of another, of a door, or of a channel before its first read, and what holds it? It refuses the timing stage's own contract (the timing documents, `timing/`), thresholds (the runbook), measurements (the records) and rationale (the ADRs). |
-| [`contracts/state-machines.md`](contracts/state-machines.md) | What states can this be in, and what moves it? It answers for eighteen machines no type states: a channel's lifecycle against its content word, a door's loss latch, the node drain and a missing span (SM1–SM4); the two halves of the hand-off (SM5, SM6), the hls-pull follower (SM7), a resumed channel's catch-up (SM8), the SRT door's deferred bind (SM9), a committing spill pack (SM10), the timing reference's epoch and step wait (SM11), the map a restart, takeover or catch-up adopts (SM12), the owed step (SM13), the follow (SM14), the Restart press outcome (SM15), held writes (SM16), and the two ends of a takeover (SM17, SM18); each with the code that moves it and the test that holds it. It refuses thresholds (the runbook), measurements (the records), rationale (the ADRs), and the states of any machine it does not list. |
-| [`contracts/constants.md`](contracts/constants.md) | Where does this value come from, and what holds it? It answers for every value the node runs on that no configuration document sets (named constants, inline durations, Go fallbacks, schema defaults), each with its source, the test that fails when it moves, and what the milestone #7 triage did with it. It refuses thresholds an operator acts on (the runbook), measurements (the records) and rationale (the ADRs). |
+| [`contracts/assumptions.md`](contracts/assumptions.md) | What does one component assume of another, of a door, or of a channel before its first read, and what holds it? It refuses the timing stage's own contract (`timing/`), thresholds (the runbook) and rationale (the ADRs). |
+| [`contracts/state-machines.md`](contracts/state-machines.md) | What states can this be in, and what moves it? It answers for eighteen machines no type states: a channel's lifecycle against its content word, a door's loss latch, the node drain and a missing span (SM1–SM4); the two halves of the hand-off (SM5, SM6), the hls-pull follower (SM7), a resumed channel's catch-up (SM8), the SRT door's deferred bind (SM9), a committing spill pack (SM10), the timing reference's epoch and step wait (SM11), the map a restart, takeover or catch-up adopts (SM12), the owed step (SM13), the follow (SM14), the Restart press outcome (SM15), held writes (SM16), and the two ends of a takeover (SM17, SM18); each with the code that moves it and the test that holds it. It refuses thresholds (the runbook), rationale (the ADRs), and the states of any machine it does not list. |
+| [`contracts/constants.md`](contracts/constants.md) | Where does this value come from, and what holds it? It answers for every value the node runs on that no configuration document sets (named constants, inline durations, Go fallbacks, schema defaults), each with its source and the test that fails when it moves. It refuses thresholds an operator acts on (the runbook) and rationale (the ADRs). |
 
 ### ADRs — 17 files
 
@@ -77,31 +78,22 @@ Each answers "what was decided, between which alternatives, and what does it com
 | [`adr/0011`](adr/0011-configuration-management.md) | Configuration management: CUE-validated, templated, transactional — and the config-plane/media-plane word collision |
 | [`adr/0012`](adr/0012-missing-data-and-multi-input.md) | Missing data: don't serve, signal, track — and multi-input ABR |
 | [`adr/0013`](adr/0013-deployment-topology-node-roles.md) | Deployment topology: node roles, co-location boundary, channel sharding |
-| [`adr/0014`](adr/0014-av1-support.md) | AV1 support: `av01` packaging, inband sequence headers, hiav1 slate — *decided, and not built in M3* |
-| [`adr/0015`](adr/0015-pull-ingest.md) | Pull ingest: `hls-pull`, the outbound-request policy (`allowHosts`) and the `hls-program-date-time` anchor — *decided; the input and the first read are built (#1248), the per-segment PDT offset and its refusals are #1249's* |
+| [`adr/0014`](adr/0014-av1-support.md) | AV1 support: `av01` packaging, inband sequence headers, hiav1 slate — *decided, not built* |
+| [`adr/0015`](adr/0015-pull-ingest.md) | Pull ingest: `hls-pull`, the outbound-request policy (`allowHosts`) and the `hls-program-date-time` anchor |
 | [`adr/0016`](adr/0016-programme-last-position-trim.md) | A programme's last position is trimmed at delivery: the one exception to ARC-4's no media rewrite |
 | [`adr/0017`](adr/0017-takeover.md) | A takeover: a new process takes a running node's sockets and writer beside resume and mint (`serve --takeover`); the term it switches on is one node's, not HA-2's lease |
 
-### Records — `internal/`
-
-Evidence taken at a commit. Each answers "what was run, on what, and what it showed" — not "what
-is true now". The index is [`internal/README.md`](internal/README.md): three living files at that
-level (the generated `interface-freeze.md`, `ffmpeg-references.md`, `reuse-risks.md`), a routing
-table from question to record, and [`internal/archive/`](internal/archive/README.md) holding every
-record written up to the close of Milestone 3. A reader picks a record there, not here.
-
 ### Tool and fixture READMEs — outside `docs/`
 
-Eight documents live beside the thing they document, under the rule in § 2.4.
+These live beside the thing they document, under the rule in § 2.4.
 
 | File | The question it answers |
 |---|---|
 | [`test/player/README.md`](../test/player/README.md) | How do I put a real browser player — hls.js, dash.js, Safari's own engine — against a running node? |
 | [`viewer/README.md`](../viewer/README.md) | How do I list a node's programmes and play one, live or from its start, in a browser? |
 | [`test/tsfeed/README.md`](../test/tsfeed/README.md) | How do I feed something other than one clean stream: damaged TS, a cut leg of a ladder? |
-| [`hack/macos/README.md`](../hack/macos/README.md) | How does the one lane no Linux runner can run — `mediastreamvalidator`, `hlsreport`, `safaridriver` — compose and report? |
 | [`test/live/README.md`](../test/live/README.md) | What do the committed live templates own, and what does the Go harness own? |
-| [`hack/inspect/README.md`](../hack/inspect/README.md) | How do I dump MP4 boxes while diagnosing, and why is that not a gate? |
+| [`test/fixtures.md`](../test/fixtures.md) | Which command made each committed capture, and which test proves what each fixture is for? |
 | [`internal/channel/testdata/README.md`](../internal/channel/testdata/README.md) | Which of the two layouts in this directory is a given fixture in, and what changes when it moves? |
 | [`internal/demux/psi/testdata/README.md`](../internal/demux/psi/testdata/README.md) | Where did these section bytes come from, and who is vouching for them? |
 
@@ -120,8 +112,8 @@ entries and code it is drawn from.
 **[`README.md`](../README.md) — the front door.**
 
 - **Answers:** what is this, what does it do *today*, what is it deliberately not going to do, and
-  where is everything else? The roadmap table is the milestone-by-milestone claim, and the
-  non-goals are load-bearing.
+  where is everything else? What works and what is planned are separate lists there, and the non-goals
+  are load-bearing.
 - **Refuses:** how to run it (user guide), how to change it (developer guide), what number to alarm
   at (runbook), and why any decision went the way it did (the ADRs). It also refuses to be the index
   of every document — that is this page.
@@ -168,13 +160,12 @@ entries and code it is drawn from.
 
 **[`verification.md`](verification.md) — the verification guide.**
 
-- **Answers:** how do we know a claim about the node is true? Which judge (law, invariant, lane or
-  trial check) and which gate carry it, what each layer cannot see, what a green gate means, and how
-  the picture is re-run when the system grows.
-- **Refuses:** the gates' own recipes (developer guide § 4), the test conventions (§ 6), the
-  contract's prose (user guide), and any number measured on a date (a record).
-- **Audience:** a reviewer reading a PR body or an audit, and a lead re-running the picture; an
-  agent is sent here by `AGENTS.md`.
+- **Answers:** how do we know a claim about the node is true? Which judge (law, invariant or lane) and
+  which gate carry it, what each layer cannot see, what a green gate means, and what a pull request
+  shows.
+- **Refuses:** the gates' own recipes (developer guide § 4), the test conventions (§ 6) and the
+  contract's prose (user guide).
+- **Audience:** a reviewer reading a pull request, and whoever writes one.
 
 ### 2.2 Design authority
 
@@ -189,12 +180,11 @@ what to build next, or citing an ID in a package charter.
 writing prose, code, a commit message or an issue here; `make conventions` greps for three of its
 rulings and requires every package charter to cite it.
 
-**The two architecture documents are split by tense, and each says so in its opening paragraph.**
-`system-architecture.md` argues between four candidate architectures — **future tense** — so a
-paragraph of it read as a description of the build is a design option mistaken for a shipped fact.
-`architecture.md` describes the code at a commit it names, every structural claim with its source
-path — **past tense** — and a claim in it is true of that commit and owed a re-grep at any other.
-The test is one line: a capability in `system-architecture.md` and not in `architecture.md` has not
+**The two architecture documents answer different questions, and each says so in its opening
+paragraph.** `system-architecture.md` argues between four candidate architectures for a system that is
+not built, so a paragraph of it read as a description of the build is a design option mistaken for a
+shipped fact. `architecture.md` describes the code as it is, every structural claim with its source
+path. The test is one line: a capability in `system-architecture.md` and not in `architecture.md` has not
 been built. `make conventions` holds `architecture.md`'s build-unit table to the packages under
 `internal/`.
 
@@ -202,30 +192,17 @@ been built. `make conventions` holds `architecture.md`'s build-unit table to the
 GPAC, ffmpeg or GStreamer, which external library covers which part, and what no engine gives you.
 Refuses to describe what was actually built. Note the date on each claim.
 
-**[`CLAUDE.md`](../CLAUDE.md)** — answers what an agent must know before its first edit. Refuses
-everything else, deliberately: it is a pointer file and its job is to be read in full every session.
+**[`CLAUDE.md`](../CLAUDE.md)** and **[`AGENTS.md`](../AGENTS.md)** — answer what a coding agent must
+know before its first edit. `CLAUDE.md` is a pointer file that imports `AGENTS.md`, which holds the
+operating rules that no gate enforces and no other document states. It refuses any rule the tree
+already holds, and any rule true only on one machine.
 
-**[`AGENTS.md`](../AGENTS.md)** — answers which operating rules an agent in a worktree must know that
-no gate enforces and no other document states. `CLAUDE.md` imports it. Refuses any rule the tree
-already holds, which it points at instead, and any rule true only on one machine. Each rule cites
-its row in the dated harvest record under `internal/archive/audit/`.
-
-### 2.3 Trees with their own rule
+### 2.3 The decisions
 
 **[`adr/`](adr/) — decisions, fixed at their date.** An ADR answers what was decided, between which
 alternatives, on what evidence, and what it commits us to. It refuses to say what the code does now;
-that is the point of the form. The rule for the tree: an ADR is appended to, never rewritten. A
-decision that no longer holds gets a **new** ADR that names the one it supersedes.
-
-**[`internal/`](internal/README.md) — records, not a fifth guide.** Every record answers "what was
-run, on what, and what it showed", at a named commit, on a named date, and collectively they refuse
-"what is true now" — evidence ages without becoming wrong. So they are never rewritten to match the
-present, and a guide must not cite a record for a claim about current behaviour: it cites the record
-for the *measurement* and states the current behaviour itself. Three files at that level are not
-records: `interface-freeze.md` is generated by `go generate ./pkg/api` and gated by `make api-freeze`
-(never edit it; run `make generate`); `ffmpeg-references.md` and `reuse-risks.md` are living
-references, dated claim by claim. Superseding evidence goes in a new record under `archive/`;
-nothing outside the tree edits anything inside it.
+that is the point of the form. An ADR is appended to, never rewritten. A decision that
+no longer holds gets a **new** ADR that names the one it supersedes.
 
 ### 2.4 Documentation outside `docs/`, and why it is exempt
 
@@ -233,8 +210,8 @@ nothing outside the tree edits anything inside it.
 
 `test/tsfeed/README.md` answers "how do I run these three scripts"; a reader arrives by opening the
 directory, not by searching the guides. The exemption covers how to run the thing and what its
-output means. It does not license an argument about how the packager works (developer guide), a
-threshold (runbook), or what a run of it proved on a date (`internal/archive/`).
+output means. It does not license an argument about how the packager works (developer guide) or a
+threshold (runbook).
 
 | Question | Where it goes |
 |---|---|
@@ -242,7 +219,6 @@ threshold (runbook), or what a run of it proved on a date (`internal/archive/`).
 | What do its outputs mean? | that directory's README |
 | Why is the system it exercises built this way? | developer guide |
 | What number makes its output alarming? | runbook |
-| What did a run of it prove, on what date? | `internal/archive/` |
 
 ---
 
@@ -264,8 +240,8 @@ order and stop at the first that fires:
 1. **Does it carry a number something should alarm at, with an argument for that number?** →
    **runbook**. A threshold stated anywhere else is a second copy that will drift from
    `deploy/alerts.yaml`. Inverted: a paragraph with no number in it is usually not the runbook's.
-2. **Does it record what was measured, on what, on a date?** → **`internal/archive/`**, as a record.
-   A guide cites the record and states the current behaviour in its own words.
+2. **Does it record what was measured, on what, on a date?** → beside the claim it supports, in the
+   document that makes the claim, with the date and the conditions.
 3. **Does it say what was decided and what it was decided *against*?** → **`adr/`**. The developer
    guide holds the mechanism a decision produced; an ADR holds the alternatives it beat.
 4. **Does it answer "why is it built this way"?** → **developer guide § 8**.
@@ -273,18 +249,16 @@ order and stop at the first that fires:
 6. **Is it a claim about the project as a whole — what ships, what is deliberately not being built,
    where to start?** → **README**.
 
-Nothing reaches the bottom of that list. A paragraph that seems to is usually two paragraphs: split
-it, and pay the cost the split creates — **every pointer names where the content went**. Code
-comments cite section numbers, so `grep -rn 'user-guide\|developer-guide\|runbook' --include='*.go'`
-is part of moving a section, not an afterthought.
+A paragraph that seems to fit none of these is usually two paragraphs: split it, and say in each where
+the other went. Code comments cite section numbers, so `git grep -n 'user-guide\|developer-guide\|runbook'
+-- '*.go'` is part of moving a section.
 
 **The documents this rule does not govern.** `CONTEXT.md` takes a paragraph only when it is a
 definition. `REQUIREMENTS.md` only when it changes what is in scope or at what priority — and citing
 a requirement ID in a new `.go` or `.cue` file is a documentation change too, since `make
-conventions` gates its `UNBUILT` block. `CLAUDE.md` takes nothing. `AGENTS.md` takes a paragraph
-only when it is an operating rule an agent has tripped and no other document states: one sentence
-and the harvest row that argues for it. `CHANGELOG.md` takes one or two lines under `[Unreleased]`
-per change a user would notice, naming the affected command, flag, config key or API. The seven
+conventions` gates its `UNBUILT` block. `CLAUDE.md` takes nothing. `AGENTS.md` takes a rule
+only when no gate can hold it and no other document states it. `CHANGELOG.md` takes one or two lines under `[Unreleased]`
+per change a user would notice, naming the affected command, flag, config key or API. The
 READMEs outside `docs/` follow § 2.4.
 
 **Adding a document** is a new row in § 1, in the same commit, and the row is not finished until it

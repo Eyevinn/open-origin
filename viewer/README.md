@@ -2,7 +2,7 @@
 
 A page that lists a node's channels and each channel's programmes, and plays the channel live, the
 airing programme from its start, or a recorded programme from its start to its end, in hls.js,
-Safari's own HLS engine or dash.js (#1504, epic #1500). A `hack/` tool: the node does not serve it.
+Safari's own HLS engine or dash.js. It is a tool beside the node: the node does not serve it.
 
 ```sh
 npm ci --prefix test/player          # once: the pinned hls.js and dash.js
@@ -10,26 +10,22 @@ npm ci --prefix test/player          # once: the pinned hls.js and dash.js
 open http://127.0.0.1:8001/
 ```
 
-The page's layout and words are the user's, approved from five mockups on 2026-11-02 (#1552). On
-2026-11-04 the user asked for a logo, programme thumbnails on the timeline and a shelf of recordings
-under it, which the page calls fluxplayr, and then for a gopher: open-origin's (`images/favico.svg`,
-adapted from the Go gopher by Renée French, CC BY 4.0) with a play badge for its segment badge, the
-header's mark and the favicon, in the open-origin logo's slate, sky and amber.
+The page calls itself fluxplayr. Its gopher, the header's mark and the favicon, is open-origin's
+(`images/favico.svg`, adapted from the Go gopher by Renée French, CC BY 4.0) with a play badge.
 
 - **Times of day** are on the viewer's clock, in the browser's language, and 24-hour wherever the
   viewer's time zone is in Europe: a browser exposes its language but not the region set beside it,
-  so an en-US browser in Europe/Stockholm writes 21:00 (user, 2026-11-04). Elsewhere the browser
+  so an en-US browser in Europe/Stockholm writes 21:00. Elsewhere the browser
   locale's own clock applies.
 - **Posters**: each programme's picture, in the guide, on its card and in "More from …", is the
-  schedule's image (the list's `icon`, SVT's for svt1), else a frame of its own from the image track
+  schedule's image (the list's `icon`), else a frame of its own from the image track
   30 s in (halfway to now while it is younger than a minute), else its title's first letter.
 - **The guide** (the home, wider than 700 px): one row per channel, time across, a now line. Left of
   it is recorded, on it is live, right of it the one upcoming programme the node lists. A channel not
   LIVE says so under its name. Clicking the programme on now opens the channel live; clicking a
   recorded one plays it. One that has left the window is hatched and the next one dashed; neither is
   clickable, and hovering says why. The guide spans the earliest listed start to the latest end when
-  the median programme gets at least 200 px that way, else 200 px per median programme (96 until
-  blocks carried posters), scrolled sideways with the channel names pinned, opening with now at 70 %
+  the median programme gets at least 200 px that way, else 200 px per median programme, scrolled sideways with the channel names pinned, opening with now at 70 %
   of the view; **Now** scrolls back. Ticks step 5, 10, 15, 30 min, 1, 2, 3 or 6 h, the first at
   least 70 px apart, on the viewer's clock. A block shows its poster from 150 px wide, its title,
   span and category from 40 px, and under 40 px its title on hover only, where the sub-title joins
@@ -39,7 +35,7 @@ header's mark and the favicon, in the open-origin logo's slate, sky and amber.
   its description. A card plays the recording.
 - **The watch page**: `#{channel}` plays the channel live, `#{channel}/{from}` one programme, `from`
   as the list spells it; both reload and share. **The player has the page's own controls** over the
-  video, not the browser's, which cannot show an image track (user, 2026-11-04): its bar spans the
+  video, not the browser's, which cannot show an image track: its bar spans the
   programme with a knob at the playhead, then play and pause, mute and volume, the playhead's
   instant and the programme's span, a pill naming what plays (a start-over's or a recording's takes
   it to live) and full screen. Full screen takes the player, controls and previews with the video;
@@ -51,8 +47,7 @@ header's mark and the favicon, in the open-origin logo's slate, sky and amber.
   and description, where the schedule gives them. "More from …" lists the channel's programmes
   under **Earlier**, **On now** and **Up next**: **Live** and **From start** on the airing one,
   **Play** on a recorded one. **← Guide** goes back.
-- **Scrub previews** (#1579; user, 2026-11-02; on the player's own bar since 2026-11-04, in and out
-  of full screen): hovering or dragging the player's bar shows,
+- **Scrub previews**, in and out of full screen: hovering or dragging the player's bar shows,
   above the pointer, the channel's image-track tile at that instant and the instant on the viewer's
   clock, for live, a start-over and a recorded programme, never past now. Letting go plays from
   there: a programme seeks, and live starts the airing programme over from that instant. A channel
@@ -60,9 +55,7 @@ header's mark and the favicon, in the open-origin logo's slate, sky and amber.
   track's newest complete sheet.
 - **The debug tab**, on the watch page, collapsed until clicked. Events: the player library's and the
   video element's events, warnings and errors, filtered all / warn / error (a level and those above
-  it), copied as JSON. The log keeps the newest 1000 events, n = 1000 being the user's choice (#1633;
-  no derivation is claimed: the pane is hidden on the other tabs and while the section is closed, and
-  sizes to its content); Copy JSON copies the shown lines of that list, and each new event adds one
+  it), copied as JSON. The log keeps the newest 1000 events; Copy JSON copies the shown lines of that list, and each new event adds one
   line. Stats: position, buffer ahead, behind the live edge, rendition, bitrate, dropped frames.
   Node: the channel's state and now/next from `/channels`, and its raw programme list.
 - **A phone** (700 px and below) has no guide: the watch page with channel tabs under the player,
@@ -71,31 +64,31 @@ header's mark and the favicon, in the open-origin logo's slate, sky and amber.
 Playback tries to start with sound; a browser that refuses (a link opened with no click behind it)
 gets it muted. A mute of the viewer's own stays across programmes. dash.js starts the element
 itself, from `initialize`: it refreshes a live MPD only once it has seen the element's `play` event,
-so a page that plays first leaves `timeline.mpd` stalled seconds in (#1580). The player menu at the top right
+so a page that plays first leaves `timeline.mpd` stalled seconds in. The player menu at the top right
 picks the engine; on a watch page a change plays what it plays again in the new engine. Leaving
 dash.js for another engine can log `Cannot set properties of null (setting 'playbackRate')` from
 `dash.all.min.js`: rate listeners dash.js 5.2.1's `reset()` leaves on the element, dash.js's own and
-harmless (seen on #1557; not reported upstream). dash.js
+harmless. dash.js
 runs with `test/player`'s settings: live catch-up on at ±0.05 for live, off for a start-over and a
-recorded programme (user, 2026-11-02). hls.js plays a programme from its start with no live sync:
+recorded programme. hls.js plays a programme from its start with no live sync:
 hls.js 1.5.20 starts an open EVENT playlist's alternate audio at its live-sync position whatever
-`startPosition` says, so a start-over of a long airing programme (svt1) buffered video from 0, audio
-from the live edge, and never played (2026-11-04). `?mpd=manifest` hands dash.js `dash/manifest.mpd` in place
+`startPosition` says, so a start-over of a long airing programme would buffer video from 0 and audio
+from the live edge, and never play. `?mpd=manifest` hands dash.js `dash/manifest.mpd` in place
 of `dash/timeline.mpd`, as `test/player`'s page does.
 
 The guide and the tabs reload when the earliest airing programme of any channel ends, or with none
 airing when the next starts, by the viewer's clock: the schedule sets the pace, not a timer. If the
 node still lists the programme airing then, the page asks again each second until it turns. It
 also asks each second while `/channels` names a programme on now that the channel's list does not
-yet list airing, and only while the channel is `LIVE` whatever its list records (user, 2026-11-03),
+yet list airing, and only while the channel is `LIVE` whatever its list records,
 or the list's last recorded programme ends at that one's start: the node writes a programme's row at
-the first segment it completes after the start (user, 2026-11-02). It stops when the row appears. A
+the first segment it completes after the start. It stops when the row appears. A
 reload that fails asks again a second later.
 
 ## The laptop rig
 
 `rig.py` brings up what the page and the console need on one laptop, from a tree with `./open-origin`
-built (`make build`) and `test/player`'s modules installed (#1601):
+built (`make build`) and `test/player`'s modules installed:
 
 ```sh
 ./viewer/rig.py             # Ctrl-C stops every process and the container it started
@@ -107,23 +100,20 @@ open http://127.0.0.1:18592/     # the viewer page; the console is http://127.0.
   schedule of 5 min programmes on the wall clock's grid. ffmpeg needs `drawtext` (Homebrew's
   `ffmpeg-full` has it). The clock is the wall clock when the frame is drawn (`RTCTIME`), and the
   title turns on the programme's boundary by that clock, so it reads the same in a recording as live.
-- `svt1`: SVT1 pulled by the node, its 360p and 720p renditions and Swedish audio, on SVT's own
-  schedule through `hack/fieldtrial/svt-eit.py`. `--no-svt1` leaves it out.
-- `--window N` keeps N hours on each channel instead of 2, and sizes `segdirQuota` for them.
+- `--window N` keeps N hours on the channel instead of 2, and sizes `segdirQuota` for them.
 - **Restart** in the console's header starts a new build without stopping the rig: the node starts
   `./open-origin serve --takeover` as it is on disk, which takes it over, and the old node exits. The
   rig follows the taker by the pid `/api/streams` names, says so, and runs it beside the same
   feed, page and Prometheus, so `make build` then Restart runs the new build. Ctrl-C stops the
   taker too. A refused Restart leaves the old node running. Any other exit of the node stops the rig.
-- Both keep a 2 h window on disk, 8,482 MiB at most (`segdirQuota`, the declared bandwidths times
-  the window; 18,031 MiB with `--svt1-all`), under `--out` (default `$TMPDIR/open-origin-laptop-rig`).
+- It keeps a 2 h window on disk, 2,857 MiB at most (`segdirQuota`, the declared bandwidths times
+  the window), under `--out` (default `$TMPDIR/open-origin-laptop-rig`).
 - With Docker and the console lane's pinned Prometheus image pulled, a Prometheus scrapes the
   control port every 5 s and the console draws trends; without, the rig says so and runs on.
 - Every listener is on 127.0.0.1: ports 18590 (delivery), 18591 (control, the console), 18592 (the
   page), 18593 (Prometheus) and UDP 18571 to 18573 (the feed). A port already held is refused before
   anything starts.
-- `--svt1-all` gives `svt1` all of `hack/fieldtrial/svt1-pull.cue`'s renditions, for a live demo
-  from a box (#1599). The listeners stay on 127.0.0.1 there too, and a laptop reaches the page and
+- On another machine the listeners stay on 127.0.0.1 too, and a laptop reaches the page and
   the console over `ssh -L 18591:127.0.0.1:18591 -L 18592:127.0.0.1:18592 <box>`. The node refuses
   a control listener off loopback with no token (MON-10).
 - The rig's pid is in `<out>/rig.pid` while it runs. A rig started under `setsid` on another box is
@@ -141,7 +131,7 @@ open http://127.0.0.1:18592/     # the viewer page; the console is http://127.0.
 
 The scrub previews read the channel's HLS image playlist whatever the engine: the DASH image
 AdaptationSet addresses the same sheets under the same numbers (OUT-1). A programme's own documents
-carry no image track (epic #1500), so a recorded programme and a start-over read the channel's,
+carry no image track, so a recorded programme and a start-over read the channel's,
 whose window holds every playable programme. A sheet starts at the playlist's
 `EXT-X-PROGRAM-DATE-TIME` plus the `EXTINF`s before it, and `EXT-X-TILES` says which tile of it
 stands for which instant. The bar's progress and a release count from the instant the playing
@@ -154,8 +144,8 @@ A programme's URL is built from the row's `from` exactly as the list spells it. 
 the origin routes on the raw path, so `%3A` for a colon names no programme and answers 404.
 
 A row is greyed out, with no button, when it is the schedule's next programme or the node lists it
-`playable: false`, which a programme whose start has left the channel's window is (a decision of
-2026-10-30: no partial asset). A recorded programme's documents are closed (HLS `ENDLIST`, a static
+`playable: false`, which a programme whose start has left the channel's window is: no partial
+programme is offered. A recorded programme's documents are closed (HLS `ENDLIST`, a static
 MPD) and play from their start. The airing programme's are still live, so the page tells each
 engine to start at the programme's start: hls.js `startPosition: 0` (the first segment of the EVENT
 playlist), Safari a seek to the start of `seekable`, dash.js a start of 0 (the programme MPD's
@@ -165,25 +155,24 @@ would add the client's clock error).
 ## The harness
 
 The page defines `window.openOriginHarness`, `test/player`'s surface (`test/player/README.md`) over
-its one player, so `test/player/drive.mjs --page viewer` judges this page as it judges that one
-(#2395): `snapshot()` answers the chosen engine's fields under `hls` (hls.js) or `dash` (dash.js),
+its one player, so `test/player/drive.mjs --page viewer` judges this page as it judges that one: `snapshot()` answers the chosen engine's fields under `hls` (hls.js) or `dash` (dash.js),
 the other `{unsupported: true}`, and both for Safari's own engine. The counters are each load's.
 Its probes, a 64x36 canvas readback and an audio tap each second (`framesPresented`, `frameHash`,
 `hashUnchangedFor`, `slate`, `audioLevel`), start only when the address carries `?harness`, which
-the driver sets: a viewer's device pays for neither (user, 2026-11-25). The switch and seek calls
+the driver sets: a viewer's device pays for neither. The switch and seek calls
 of `test/player`'s harness are not here: no scenario run on this page uses them.
 
 ## The proxy
 
 `serve.py` serves the page and proxies the delivery listener from one origin: the listener serves
 no page, and one port puts the page and every request it makes in one place. It reuses
-`test/player/serve.py`'s proxy, as the field-trial portal does. It holds no credential and forwards
+`test/player/serve.py`'s proxy. It holds no credential and forwards
 none: only `range`, `accept`, `accept-encoding` and `user-agent` reach the listener. It knows no
-control listener: the page reads the public listener only (MON-10, #2394), so a node with a control
+control listener: the page reads the public listener only (MON-10), so a node with a control
 bearer token lists its channels to it as one without does.
 
 It serves the page, `viewer.mjs`, the two player bundles from `test/player/node_modules`,
-`test/player`'s `/probe.mjs` (#2420), `/channels` and `/channels/*`. Every other path, `/api/streams` among them, is 404 and reaches no
+`test/player`'s `/probe.mjs`, `/channels` and `/channels/*`. Every other path, `/api/streams` among them, is 404 and reaches no
 listener.
 
 ## Tests
@@ -196,6 +185,6 @@ listener.
   the bar under the player says, the tile a scrub shows, read from `internal/hls`'s image
   playlist goldens, and the harness's snapshot and counters.
 - No lane plays this page in a browser: `viewer.test.mjs` calls stubs of hls.js, dash.js and the
-  video element, so it is the page logic's only coverage (#1630). The live-player lane (#1505)
+  video element, so it is the page logic's only coverage. The live-player lane
   plays `test/player`'s page, not this one. `drive.mjs --page viewer` ("The harness") plays it in
   Chrome by hand, against a node you started; Safari's engine here is a human sitting's.

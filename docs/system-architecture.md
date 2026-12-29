@@ -2,15 +2,16 @@
 
 **This document is in the future tense.** It is an exploratory design study of a system that does
 not exist yet, and it argues between four candidate architectures for it. Its sibling
-[`docs/architecture.md`](architecture.md) is in the past tense: the as-built 4+1 view of the code at
-a named commit, every claim citing the file it was read from. **Nothing here is a statement about
-what runs today, and nothing there is a statement about where the system is going.** A capability
-you find here and not there has not been built — read a paragraph of this document as a design
-option, never as a shipped fact.
+[`docs/architecture.md`](architecture.md) is in the past tense: the 4+1 view of the code as built,
+every claim citing the file it was read from. **Nothing here is a statement about what runs today,
+and nothing there is a statement about where the system is going.** A capability you find here and
+not there has not been built — read a paragraph of this document as a design option, never as a
+shipped fact.
 
-**Status:** exploratory design study. This document deliberately steps *outside* the current
-REQUIREMENTS.md scope (a single-node live origin packager with an in-memory sliding window) and asks:
-what does a **full system** look like that
+**Status:** exploratory design study, written in July 2026.
+[ADR-0001](adr/0001-architecture-b-target.md) took its recommendation. It deliberately steps
+*outside* the scope REQUIREMENTS.md had when it was written (a single-node live origin packager with
+an in-memory sliding window) and asks: what does a **full system** look like that
 
 1. runs 24/7 channels *and* time-limited events,
 2. stores media **and metadata** for later retrieval driven by an EPG (catch-up, start-over, nPVR,
@@ -33,14 +34,14 @@ should be a component of, and where the seams go.
 | Capability | Current REQUIREMENTS.md | Full system |
 |---|---|---|
 | Live edge (DASH/HLS/LL) | ✅ core | unchanged |
-| Time-shift window | in-memory ring, minutes–hours, lost on restart (OUT-2/OUT-8) | durable 24 h+ window, survives restart, shared across nodes |
-| Catch-up / start-over | ❌ | EPG-addressed retrieval of any past interval as VOD-style or seekable-live manifests |
+| Time-shift window | in-memory ring, minutes–hours, lost on restart; with `node.segdir`, a disk tier on the one node that a restart reads back (OUT-2/OUT-8) | durable 24 h+ window, survives restart, shared across nodes |
+| Catch-up / start-over | programme views over the node's own window (OUT-12) | EPG-addressed retrieval of any past interval as VOD-style or seekable-live manifests |
 | Live-to-VOD | ❌ | "harvest" a programme/event interval into a permanent VOD asset |
 | nPVR | ❌ | per-user recording entitlements over the same archive (policy: common-copy vs private-copy) |
 | VOD asset store | ❌ (FAST clips only, AD-9) | first-class conditioned asset library |
 | FAST channels | AD-9 (P2, V2L assembler) | scheduler + virtual channels over the asset store |
 | Retranscode | TRANS extension | archive-driven: regenerate ladders/codecs from the stored top rendition (or stored contribution) |
-| Metadata | SDT/EIT surfaced in UI | EPG + timeline database as a queryable system of record |
+| Metadata | SDT service name and the planned schedule surfaced in UI (MON-5, DEMUX-12) | EPG + timeline database as a queryable system of record |
 
 ---
 
@@ -50,10 +51,10 @@ should be a component of, and where the seams go.
 
 TIME-1 already defines: segment N covers `[d·N, d·(N+1))` from the Unix epoch, immutable
 `availabilityStartTime`, constant `$Number$`. GEN-4/GEN-7 guarantee the grid is **dense** — input
-loss produces slate, never holes. (Built as of 2026-09-02 for AVC video and AAC audio; a channel
-whose codec has no generator yet still leaves holes, so density is for now a property of the design
-that codec coverage has to catch up with rather than one already true of every channel.) Together
-this means:
+loss produces slate, never holes. (As built, the node fills AVC and HEVC video, AAC audio, and AC-3
+and E-AC-3 audio in the shapes it has a silence frame for. A track it cannot fill, AV1 included,
+still leaves holes, so density is for now a property of the design that codec coverage has to catch
+up with rather than one already true of every channel.) Together this means:
 
 - **wall-clock time ⇔ segment number ⇔ storage key ⇔ MoQ group ID** are all the *same number*
   (`floor(epochTime/d)`; TIME-7's UTC-modulo group IDs are the identical formula).
@@ -107,7 +108,7 @@ differ in **which seams become process/network boundaries**.
 **Metadata plane**
 5. **Timeline service** — append-only log of per-channel events: discontinuity/re-anchor,
    format-adoption version switch, DRM key period, SCTE-35 (break/program/blackout), EPG programme
-   boundaries (EIT/DEMUX-12 or external XMLTV), channel state (LIVE/FILLER). The system of record
+   boundaries (DEMUX-12, from an external XMLTV file), channel state (LIVE/FILLER). The system of record
    from which any manifest for any interval is regenerable.
 6. **Catalog** — channels, EPG programmes, VOD assets, recordings (nPVR entitlements), FAST schedules.
 
@@ -170,7 +171,7 @@ contribution ──▶ [ open-origin node ]────────────�
 ```
 
 **Pros**
-- Smallest delta from REQUIREMENTS.md; one binary, one deploy; matches the single-node non-goal.
+- Smallest delta from REQUIREMENTS.md; one binary, one deploy, one node.
 - Lowest live latency (everything in-process); LL trivially unchanged.
 - No network storage dependency; great for appliance/edge/single-tenant deployments.
 - Timeline in an embedded DB is simple and fast.
@@ -443,7 +444,7 @@ cheap moves capture it behind the ARC-1 seam without touching the delivery path:
 
 ## 6. Metadata: timeline + catalog, in a boring database
 
-- **Postgres** as system of record: channels, EPG programmes (EIT/XMLTV ingest), assets, recordings,
+- **Postgres** as system of record: channels, EPG programmes (XMLTV ingest), assets, recordings,
   FAST schedules, DRM **key-period history** (KID + period ↔ time range; the keys themselves stay
   in the KMS/CPIX domain, never in this DB), and the **timeline event log** per channel
   (discontinuity/re-anchor, `v{n}` format adoption, SCTE-35 in/out + program + blackout, channel

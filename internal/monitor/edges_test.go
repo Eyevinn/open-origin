@@ -57,7 +57,7 @@ func TestTheReanchorEdgeNamesTheLateReturn(t *testing.T) {
 		"help":          newHealthCollector(NewHealth(nil)).dropped.String(),
 		"runbook's row": row,
 	} {
-		if !strings.Contains(text, "late return") || !strings.Contains(text, "#1421") {
+		if !strings.Contains(text, "late return") || !strings.Contains(text, "stays on the map in force") {
 			t.Errorf("the %s never says a late return whose IDR stays on the map in force (#1421) moves timing-reanchor", name)
 		}
 	}

@@ -34,17 +34,19 @@ configuration the grid never breaks.
 interval boundaries**: it falls *within* an interval if the encoder stayed alive through the gap
 (timestamps continuous → anchor still valid), or *between* two intervals if the encoder restarted
 (timestamp discontinuity → new anchor → new interval).
-- **Live:** filled with slate (hi264/hi265/hiav1 + silent AAC, matching the configuration's parameter sets —
-  GEN-1/3/5) as ordinary segments on the continuous grid → the live player sees an unbroken timeline.
+- **Live:** filled with slate (hi264/hi265/hiav1 + silent AAC, matching the configuration's
+  parameter sets — GEN-1/3/5) as ordinary segments on the continuous grid → the live player sees an
+  unbroken timeline.
 - **VOD / time-shift harvest — filler policy (per asset, default gapless):** **gapless** (filler
   removed, real spans back-to-back, a configuration change → a Period); **collapsed marker** (each
-  filler span → one short "data missing" slate segment via hi264/hi265/hiav1 text overlay); or **as-run**
-  (full-length slate / air-times preserved). All three are pure harvest-time choices over the same
-  archive (real content) + timeline (filler spans) + deterministic slate generator — no media rewrite.
+  filler span → one short "data missing" slate segment via hi264/hi265/hiav1 text overlay); or
+  **as-run** (full-length slate / air-times preserved). All three are pure harvest-time choices over
+  the same archive (real content) + timeline (filler spans) + deterministic slate generator — no
+  media rewrite.
 - **Not archived — regenerated on demand:** filler is a deterministic function of the Configuration
   (byte-identical slate), so the archive stores **only real content**. The live edge serves filler
-  from its ring; catch-up/DVR views **regenerate** it from the timeline's filler span + config; harvest
-  omits it. The timeline is the recipe; slate bytes are never stored.
+  from its ring; catch-up/DVR views **regenerate** it from the timeline's filler span + config;
+  harvest omits it. The timeline is the recipe; slate bytes are never stored.
 - A **sub-segment glitch** (a few missing frames) is concealed within the segment (GEN-8), not a span.
 
 **No overlap — monotonic numbering per configuration.** Segment numbers within a `{configID, track}`
@@ -85,29 +87,28 @@ but a separate concept (an event may span several intervals or configurations).
   intervals, and filler spans are `TimelineEvent`s (ARC-3); harvest elides filler (ARC-2).
 - Retrieval/VOD spanning multiple configurations → multi-period asset; a single-config event →
   single-period asset with dead air removed.
-- **Cross-protocol limit (ADR-0006):** a Configuration change that keeps the track set is expressible
-  in both HLS (`EXT-X-DISCONTINUITY`) and DASH (Period). HLS requires a **constant rendition set**;
-  track/ladder variation across configurations is absorbed by a **stable superset with slot-filling** —
-  empty subtitle track, copied audio, and **next-lower-bitrate aliasing** for a missing video
-  rendition. DASH multi-period expresses the true set per Period; dual channels declare the superset
-  up front.
+- **Cross-protocol limit (ADR-0006):** a Configuration change that keeps the track set is
+  expressible in both HLS (`EXT-X-DISCONTINUITY`) and DASH (Period). HLS requires a **constant
+  rendition set**; track/ladder variation across configurations is absorbed by a **stable superset
+  with slot-filling** — empty subtitle track, copied audio, and **next-lower-bitrate aliasing** for
+  a missing video rendition. DASH multi-period expresses the true set per Period; dual channels
+  declare the superset up front.
 
-## Addendum (2026-09-11): a standalone restart resumes its namespace — #40's option 1, revisited
+## Addendum (2026-09-11): a standalone restart resumes its namespace
 
-**Status:** accepted, narrower than the option it revisits. Implements issue #116; supersedes
-nothing above.
+**Status:** accepted; supersedes nothing above.
 
 Deciding a ConfigID by projecting the channel's own events is correct given its input, and in the
 standalone profile its input is not: `internal/timeline`'s log lives in the process, so a restarted
-node projects an empty log and concludes the channel has never run. #40 closed the collision that
-follows — two runs writing two formats into namespace `1` — by raising every *minted* ConfigID above
-the namespaces the spill directory already holds. The resumption exemption was supposed to keep an
-unedited channel out of that path, but a resumption is decided by matching the observation against a
-`prior` that only the log can supply, so in the one profile the floor exists for the exemption could
-never fire. Every restart minted, and the whole of the previous window was left under a ConfigID no
-manifest referenced again: measured at 28 packs and 35 MB on a ten-minute HEVC channel, correctly
-counted against `segdirQuota` the whole time and unlinked at the first ordinary eviction, but
-addressable only by a URL somebody already held.
+node projects an empty log and concludes the channel has never run. The collision that follows — two
+runs writing two formats into namespace `1` — was closed earlier by raising every *minted* ConfigID
+above the namespaces the spill directory already holds. The resumption exemption was supposed to
+keep an unedited channel out of that path, but a resumption is decided by matching the observation
+against a `prior` that only the log can supply, so in the one profile the floor exists for the
+exemption could never fire. Every restart minted, and the whole of the previous window was left
+under a ConfigID no manifest referenced again: measured at 28 packs and 35 MB on a ten-minute HEVC
+channel, correctly counted against `segdirQuota` the whole time and unlinked at the first ordinary
+eviction, but addressable only by a URL somebody already held.
 
 **The decision is to persist the comparison's own input beside the volume.** The latest
 `api.ConfigurationOpened` for a channel is written to `segdir/{channel}/.configuration`, encoded
@@ -120,10 +121,10 @@ well as the directory names is strictly safer than the names alone, because a ru
 Configuration and spilled nothing under it leaves no directory to raise above. IDs therefore still
 never repeat: A → B → A mints 3.
 
-This is #40's rejected option 1 — a small durable record beside `segdir` — accepted at one tenth its
-original scope. It is one event, not a log, and it decides one question: which namespace this run
-continues in. It stops short of the other thing that option could have been, **rebuilding the
-advertised window from disk**, which stays rejected (OUT-8, user guide §8, issue #39): both
+A small durable record beside `segdir` was rejected when that floor was built; this accepts it at
+one tenth its original scope. It is one event, not a log, and it decides one question: which
+namespace this run continues in. It stops short of the other thing such a record could do,
+**rebuilding the advertised window from disk**, which stays rejected (OUT-8, user guide §8): both
 manifests still restart at the live edge, and the surviving packs are fetchable without being
 listed. What changes for a client is that they are now *decodable* by one that arrives after the
 restart, because the init the resumed namespace advertises is the init they were written against.
@@ -143,12 +144,12 @@ was writing reopens that partition's pack under the resumed namespace and trunca
 partition of the previous run's trailing positions is lost — ten seconds at the 2 s default — and
 they are positions no restarted node advertises in any case.
 
-## Addendum (2026-09-11): a resumed restart rebuilds its advertised window — #39's objection, answered
+## Addendum (2026-09-11): a resumed restart rebuilds its advertised window
 
-**Status:** accepted. Implements issue #119; reverses the addendum above where it says rebuilding
-the advertised window from disk stays rejected, and removes the one cost that addendum accepted.
+**Status:** accepted. Reverses the addendum above where it says rebuilding the advertised window
+from disk stays rejected, and removes the one cost that addendum accepted.
 
-#39 refused to advertise a restarted node's spilled window, and the refusal was about a *number*.
+Until now a restarted node did not advertise its spilled window, and the reason was a *number*.
 `@timeShiftBufferDepth` is one MPD-level attribute and the retention floor is one integer per track,
 so a depth read off the store would have promised seekable range over every position between the
 oldest pack and the live edge — including the outage the restart is, and including whatever the
@@ -158,20 +159,20 @@ packs stayed fetchable by a URL somebody already held.
 
 **Three things have since made that sentence sayable, and none of them is a depth.** Every committed
 pack carries its own index of segment numbers, so what the volume holds is a *list of positions* and
-not an estimate (`Spill.CommittedPositions`, footer reads only). The startup sweep already opens each
-footer and adopts the committed packs as this tier's own (#57, #55). And #116 put them under the
-*live* ConfigID, so they are this Configuration's own content rather than a previous
+not an estimate (`Spill.CommittedPositions`, footer reads only). The startup sweep already opens
+each footer and adopts the committed packs as this tier's own. And the addendum above put them under
+the *live* ConfigID, so they are this Configuration's own content rather than a previous
 Configuration's.
 
 **The decision is that a resumed open seeds the writer from the volume.** The Configuration's
 published anchor is reached back to the lowest committed position across its tracks — both halves of
 the anchor move together (`timing.PullBackTo`, `PushPast`'s mirror), so the PTS→grid map is the
-identical function and no media is renumbered — each track's produced-through watermark is seeded at
+identical function and no media is renumbered — each track's packaged-through watermark is seeded at
 its own highest committed position, and every hole in between is recorded as a *closed*
 `api.SegmentsMissing` span: the outage between the runs, a rendition whose own packs start higher,
 and a leg that committed nothing at all. Nothing new is rendered. `internal/hls` already turns those
 spans into `EXT-X-GAP` inside one contiguous media-sequence run and `internal/dash` into
-`SegmentTimeline` breaks, and #39's handover clamp — which is read off the timeline rather than off
+`SegmentTimeline` breaks, and the handover clamp — which is read off the timeline rather than off
 the store — follows the handover down on its own. Both manifests therefore advertise one window by
 construction, and the depth is true of every position either document lists.
 
@@ -196,6 +197,6 @@ read, never unlinked, and never counted against the quota.
 
 What "full" means after a restart is therefore: the configured window, minus the outage, minus
 whatever the previous run never committed — up to `max(10s, 5·d)` if it was killed rather than
-drained (#57 seals the open packs on a graceful stop, so a rolling deploy loses only the outage).
-Those appear as a gap *behind* the live edge, which a player skips, rather than as a window that
-grows from zero in front of it.
+drained (a graceful stop seals the open packs, so a rolling deploy loses only the outage). Those
+appear as a gap *behind* the live edge, which a player skips, rather than as a window that grows
+from zero in front of it.

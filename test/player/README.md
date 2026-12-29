@@ -6,9 +6,8 @@ by side against the delivery origin its `origin=` names, and `native.html` runs 
 engine against the same. `package.json` and
 `package-lock.json` pin the two JS libraries (and Playwright, for driving Chrome — see below).
 
-They are here rather than in a shell history for the same reason `test/tsfeed` and
-`docs/internal/ffmpeg-references.md` are: a verification run nobody else can repeat is a verification run
-that proves nothing.
+They are here rather than in a shell history because a verification run nobody else can repeat is a
+verification run that proves nothing.
 
 Python 3 only for the server — no packages, no virtualenv.
 
@@ -42,19 +41,17 @@ their own small dependencies.
 ## Why no proxy
 
 `internal/output/origin.go` serves media routes and no static files, so the page is served from
-somewhere else: `serve.py` serves it and `/vendor/`, and nothing of a channel. Since #2690 every
-answer carries `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: Date`, so
+somewhere else: `serve.py` serves it and `/vendor/`, and nothing of a channel. Every
+answer of the public listener carries `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: Date`, so
 hls.js and dash.js fetch the origin straight from a page on another origin, and read the `Date` of
 dash.js's UTCTiming HEAD. The page's `origin=` names the origin (the node's default public
 listener, `http://127.0.0.1:8081`, when absent); `drive.mjs --origin`, `drive-safari.py --origin`
-and `make`'s `PLAYER_ORIGIN` pass it on. Until #2750 `serve.py` proxied `/channels/*` so the players
-saw one origin; the bytes under test are the origin's own either way.
+and `make`'s `PLAYER_ORIGIN` pass it on. The bytes under test are the origin's own.
 
 With no proxy there is no request log. A lane that needs what the page asked for runs
 `drive.mjs --log-requests`, which puts every request the page made, `METHOD path status`, in the
-report's `requests`. `Handler.proxy` stays in `serve.py` for `viewer/serve.py` and the
-field-trial portal, which subclass `Handler` and proxy for reasons of their own; this server routes
-nothing to it.
+report's `requests`. `Handler.proxy` is in `serve.py` for `viewer/serve.py`, which subclasses `Handler` and
+proxies for reasons of its own; this server routes nothing to it.
 
 ## Running it
 
@@ -82,13 +79,13 @@ rung label (`manifest 1080p`) is the ladder as the player read it at load — hl
 multivariant playlist during live playback and dash.js's representation list is read once — so after
 a reconfiguration it goes on naming a rung that no longer exists. `decoded 1280x720` is
 `videoWidth × videoHeight`, what the decoder is producing now, and the log gets a `decoded size ->`
-line at the instant it changes (#224). The same two fields are on
+line at the instant it changes. The same two fields are on
 `window.openOriginHarness.snapshot()` as `decodedWidth`/`decodedHeight`, and `drive.mjs`'s
 reconfiguration verdict reads them for the same reason (below).
 
 **After a packager restart, hard-reload the page before the next scenario.** The origin comes back
 with an empty live playlist for a moment, hls.js and dash.js both treat that as fatal and never
-retry (#115 — reproduced, unchanged by decision; user guide §8), so both MSE players on this page
+retry (user guide §8), so both MSE players on this page
 are dead until reloaded. Safari's native engine on `native.html` recovers on its own.
 
 ## The precondition all three driven lanes share
@@ -124,22 +121,6 @@ inside the driver. Each driver builds that check and its own script from one con
 asserts the committed page satisfies it: rename the surface in only one of the two files and a test
 fails here, rather than a browser run failing later.
 
-What this replaces, measured before the change:
-
-```
-# make safari-check
-Safari WebDriver session failed: WebDriver error (status 500): {"value":{"error":"javascript error",
-"message":"A JavaScript exception occured: undefined is not an object
-(evaluating 'window.openOriginNative.snapshot')"}}
-
-# make player-check   (after launching Chrome for nothing)
-page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:8000/?channel=demo
-    at runOneAttempt (.../test/player/drive.mjs:936:14)
-```
-
-Both name this repository's own source for a condition that has nothing to do with it.
-`make conformance` already had a `curl` guard and is the shape the other two were brought to.
-
 ## Driving it without a human
 
 The stat and log lines are DOM text on purpose, so the same pages answer the same questions under
@@ -173,9 +154,9 @@ await page.evaluate(() => window.openOriginHarness.snapshot());
 //   at, visibilityState }
 ```
 
-The last five per-player fields are the player pass's probe (#275, #348), now `probe.mjs`, which
-the page loads so every `drive.mjs` sample records them. They see what the players' own counters cannot: in the pass,
-every encoder-restart verdict said `passed` while a 2–4 s NO INPUT slate was on screen. Only
+The last five per-player fields come from `probe.mjs`, which the page loads so every `drive.mjs`
+sample records them. They see what the players' own counters cannot: without them an encoder restart
+read as clean while a 2–4 s NO INPUT slate was on screen. Only
 `node-restart` judges them (`framesPresented` rising, no `slate`); everywhere else they are
 measurements only.
 
@@ -188,7 +169,7 @@ measurements only.
   second, so a frozen slate is also visible.
 - `slate` is true when the band at 2–18 % of the picture's height (above the NO INPUT overlay)
   splits into seven column means that are each within ±50 of SMPTE 75 % bars (191/0) in at least 6 of
-  7 columns. That calibration was measured in #331. 100 % bars (GStreamer `pattern=smpte`) and
+  7 columns. 100 % bars (GStreamer `pattern=smpte`) and
   `testsrc2` read 0/7.
 - `audioLevel` is the RMS level in dBFS of the element's audio, tapped through `captureStream()`
   into an `AnalyserNode` that feeds a zero-gain node, so the element stays muted and the page stays
@@ -242,10 +223,9 @@ Two things that decide whether such a run measures anything:
   rather than to one it was never using (`drive.mjs`'s `kill-rendition` scenario enforces this as an
   explicit precondition; see below).
 
-  **The figure is config-specific, not a universal constant.** An earlier revision of this
-  document recorded "~2.2 Mbit/s" as *the* cap, tuned to `examples/abr-ladder.cue`'s declared
-  bitrates (`540p@1412k 720p@3274k 1080p@6310k`), where it happens to sit between the bottom two
-  rungs. Measured directly: against `test/live/ladder.cue.tmpl`'s declared bandwidths
+  **The figure is config-specific, not a universal constant.** 2.2 Mbit/s sits between the bottom two
+  rungs of `examples/abr-ladder.cue`'s declared bitrates (`540p@1412k 720p@3274k 1080p@6310k`), but
+  against `test/live/ladder.cue.tmpl`'s declared bandwidths
   (`v1080=3000000 v720=1800000 v540=900000`), that same 2.2 Mbit/s sits between *mid* and *hi*
   instead, so `auto` settles on the *mid* leg and cutting *lo* under that cap measures the control
   case, not the scenario — exactly the class of vacuous gate this driver exists to avoid. `2200000`
@@ -279,12 +259,12 @@ unknown `--scenario` fails immediately, printing that exact list rather
 than a stack trace.
 
 dash.js loads `dash/timeline.mpd` unless `--dash-mpd manifest` (the page's `mpd=manifest`) hands it
-`dash/manifest.mpd`, which an `hls-program-date-time` channel serves as its SegmentTimeline (#1343).
+`dash/manifest.mpd`, which an `hls-program-date-time` channel serves as its SegmentTimeline.
 
-`--page viewer` (#2395) drives `viewer`'s page instead, with `--base-url` at its `serve.py`:
+`--page viewer` drives `viewer`'s page instead, with `--base-url` at its `serve.py`:
 the scenarios that only read `snapshot()` (`abr-settle`, the viewer's "live" scenario; `start-over`;
 `play-programme`; `node-restart`) run there with the same verdicts, so "no viewer stall" is measured on the page a
-viewer uses (epic #2391). That page plays one engine at a time, the one its `<select>` names, so
+viewer uses. That page plays one engine at a time, the one its `<select>` names, so
 `--player both` is one load per player, each picking its own programme: an attempt reports each
 load under `loads.hls` and `loads.dash`, and the combined `outcome` as here. The driver opens
 `/?harness`, which starts the page's probes, chooses the engine in the `<select>`, then sets the
@@ -292,10 +272,10 @@ page's address, `#{channel}` or `#{channel}/{from}` (`viewer/README.md`, "The ha
 There `abr-settle` takes no `DEFAULT_CAP_BPS`: the one engine would have the page's whole cap, above
 the test channel's top rung, where test/player splits it between two. Once the baseline has read the
 ladder, the driver caps the page with `deriveCapBps` aimed at the bottom rung, between the bottom two
-rungs (user, 2026-11-25), and reports it as the load's `capBps`.
+rungs, and reports it as the load's `capBps`.
 Any other scenario with `--page viewer` is refused by name, exit 2, before a browser starts.
 
-`play-programme` and `start-over` (#1505) play one programme from its start through the page's
+`play-programme` and `start-over` play one programme from its start through the page's
 `programme=<from>`, which loads `/channels/{channel}/programmes/{from}/…` instead of the live
 documents and starts both players at 0 (hls.js `startPosition: 0`, dash.js a start time of 0). Each
 attempt reads `GET /channels/{channel}/programmes` and picks its programme there (`pickProgramme`):
@@ -308,13 +288,13 @@ whether the first document a player loaded was open: a start-over that found it 
 (`TestPlayersPlayAProgramme`, `TestPlayersStartOverAProgramme`). A player whose `seekable` range
 starts more than a segment past 0 loaded a programme whose start the channel does not hold: one it
 joined late, or one whose start has already aged out of the channel's retention (`window`):
-`blocked-not-failed` (#2400). `pickProgramme` cannot avoid either: the programme list does
+`blocked-not-failed`. `pickProgramme` cannot avoid either: the programme list does
 not say which positions the channel holds. hls.js counts 0 from its first listed segment, so its
 start check passes on such a programme too.
 
-`node-restart` (#2400) presses the console's Restart mid-playback: `POST /api/node/restart` with
+`node-restart` presses the console's Restart mid-playback: `POST /api/node/restart` with
 `Content-Type: application/json` on `--node-control`, the node's own control listener, which a
-local node answers with no token (user, 2026-11-25); `--control` is a rig's `/actions/*` and is not
+local node answers with no token; `--control` is a rig's `/actions/*` and is not
 used. It presses once each player has played a segment past the start-up baseline, then reads
 `GET /api/streams` at every sample: a new `node.pid` is the press handed over, `node.restart`
 `refused` with a newer `at` is the press refused. The outcome is waited for as long as the node's
@@ -323,31 +303,30 @@ its floor and the successor's answer at the drain timeout each, and the successo
 `pressOutcomeBoundSeconds`, with `drainTimeout` from `GET /api/config`), as `internal/live`'s press
 lanes wait; past that the press is undecided. d is the channel's own, read off its first variant
 playlist through `--base-url` (the median `EXTINF`, `segmentSecondsOf`): an hls-pull channel takes
-the source's (svt1's 3.2 s) and states it in no other document. The play-through, the press's bound
+the source's (3.2 s, say) and states it in no other document. The play-through, the press's bound
 and `--programme`'s pick and end are all on that d; a node whose largest d is another channel's
-longer one decides within a bound this d does not cover. Each player is held to #2400's rule, with no threshold: from the
+longer one decides within a bound this d does not cover. Each player is held to one rule, with no threshold: from the
 baseline on, no new `waiting`, `stalled` or `error` event and no fatal error, `framesPresented`
 rising from each of the driver's samples to the next, judged from the second sample on and never
 against the baseline, which the first sample follows within a frame (so a load decided on its
 first sample has no frames judged, and is `blocked-not-failed`, "fewer than two samples, frames not
-judged", where it would have passed: user, 2026-12-01), and no `slate`; a handed-over press passes once the player has played past
+judged", where it would otherwise have passed), and no `slate`; a handed-over press passes once the player has played past
 everything it had buffered when the hand-over was read and two positions more, so the successor's
 own media is on screen (`evaluateNodeRestart`). A refused press is `blocked-not-failed`, an
 undecided one `measured-not-passed`. `--programme start-over|play-programme` plays that
 scenario's programme across the press instead of the live edge, and holds it to its end as those
-scenarios do. `--observe` presses nothing and watches a press something else makes (`rig.py
-press`, #2401), seen on `/api/streams` the same way; an attempt that saw no press, the programme
+scenarios do. `--observe` presses nothing and watches a press something else makes, seen on `/api/streams` the same way; an attempt that saw no press, the programme
 played to its end or, on the live edge, the `--soak-seconds` window over, passes on the same rule
 and says no press fell within it; a load whose first sample falls after the window reads that on
 it, so it is `blocked-not-failed`, fewer than two samples. The run passes only if at least one attempt saw a press handed
 over and every load that ran passed, so no press was refused and nothing stalled: a run whose decided
 presses were all refused is `blocked-not-failed`, as each refused attempt is, and one in which no
 attempt saw a press decided is `blocked-not-failed`, "no press seen"; both exit non-zero
-(`runVerdict`, `observedRunVerdict`; user, 2026-11-27, #2486). A run with one press handed over and
+(`runVerdict`, `observedRunVerdict`). A run with one press handed over and
 another refused is `blocked-not-failed` too: a refused press keeps its attempt blocked-not-failed; a
-run passes only when every decided press was handed over and nothing stalled (user, 2026-11-30). On
-the live edge `--observe` needs `--soak-seconds`, and starts no load once that window is over
-(user, 2026-12-01, #2486): an attempt `--repeat` still owes, or `--page viewer`'s dash load, lists
+run passes only when every decided press was handed over and nothing stalled. On
+the live edge `--observe` needs `--soak-seconds`, and starts no load once that window is over:
+an attempt `--repeat` still owes, or `--page viewer`'s dash load, lists
 its player under the attempt's `notStarted`, "not started, window over", and on stderr; it is never
 a pass and never counted, and the run is graded on the loads that ran (`loadNotStarted`,
 `attemptOfLoads`). A pressing run and a `--programme` one have no window and start every load. So
@@ -359,33 +338,29 @@ covering the press. A load that started inside the window but whose start-up str
 deadline reads its first sample after it, and is still `blocked-not-failed`, fewer than two
 samples. `--cap-bps N` caps the page's throughput at N bit/s before it loads, by the same
 `Network.emulateNetworkConditions` as `abr-settle`'s cap, and each load reports it as
-`preNavCapBps`: the field trial's viewers pass the cap they derive from the link they share
-(`hack/fieldtrial/viewers.py`, #2506). They take the highest rung where players × BANDWIDTH fits
-that link and cap midway to the next rung up, `deriveCapBps`'s convention, since a player capped
-exactly at a rung settles one rung lower (the user's D-2508-2); on the top rung they pass no cap.
-Every viewers run is capped, the default six-viewer one too (the user's D-2508-1), so a default run
-on a slow link may start nothing. The flags
-are `node-restart`'s alone, and every other combination is refused before a browser starts:
+`preNavCapBps`. For several players on one shared link, take the highest rung where players ×
+BANDWIDTH fits the link and cap midway to the next rung up, `deriveCapBps`'s convention: a player
+capped exactly at a rung settles one rung lower. These flags are `node-restart`'s alone, and every other combination is refused before a browser starts:
 
 ```bash
-node test/player/drive.mjs --base-url http://127.0.0.1:18592 --page viewer --channel svt1 \
+node test/player/drive.mjs --base-url http://127.0.0.1:18592 --page viewer --channel test \
   --scenario node-restart --node-control http://127.0.0.1:18591 [--programme start-over] \
   [--observe --soak-seconds 86400] [--cap-bps 4628000]
 ```
 
-`pdt-step` (#1356) plays an hls-pull channel whose origin was started to step its PDT back: once the
+`pdt-step` plays an hls-pull channel whose origin was started to step its PDT back: once the
 player plays stably it calls `await-pdt-step`, then holds the player to the recovery evaluator and
 to unchanged stall counters (`evaluatePDTStepRecovery`). The origin steps once, so it runs with
 `--repeat 1` (`TestPlayersRideABackwardPDTStepOnTheSegmentTimeline`).
 
-`thumbnails` (#485) asks dash.js 5.2.1's `provideThumbnail(time, cb)` — through the page's
+`thumbnails` asks dash.js 5.2.1's `provideThumbnail(time, cb)` — through the page's
 `openOriginHarness.dash.thumbnailAt(presentationTime)`, which hands dash.js the DVR-relative offset
 it takes — at three points across the Period being played, and holds each answer to the tile the point's
 presentation time owes on the node's absolute sheet grid, within one cadence, with the sheet served
 as `image/jpeg`. With `--control` it then reconfigures the encoder and measures, before and after a
 reload, the share of the new Period's listed sheets dash.js answers for: dash.js builds a Period's
 thumbnail controller once, so a Period whose image set did not exist when the player first saw it
-gets none until a reload (#992, an accepted limit). The share before the reload is recorded, not
+gets none until a reload (an accepted limit). The share before the reload is recorded, not
 graded; after it, every sample is owed. Two more places dash.js has no answer, both measured and
 kept out of the graded samples: a Period it has not activated (its thumbnail controller is built in
 `Stream.activate`), so earlier Periods of a player that joined at the live edge — recorded as
@@ -433,10 +408,9 @@ retaining such an attempt because its origin may be between opposite mutations; 
 unknown origin state would create evidence, not recover it. A `--programme` run has no soak and is
 retained the same way; any other run without one ends at the raise, with no report. A
 `--programme` run's raised `node-restart` attempt keeps the samples each player took and the press
-as last read, and one that raised after the run was sent `SIGTERM` (`hack/fieldtrial/viewers.py`
-stopping its viewers, on which Playwright closes the browser) is `blocked-not-failed` instead
-(#2552). A soak's raised attempt keeps neither. Such an attempt has no baseline, so the trial
-grader's start-up gate does not apply to it. Once Chrome has exited, a `SIGTERM` ends the run.
+as last read, and one that raised after the run was sent `SIGTERM` (on which Playwright closes the
+browser) is `blocked-not-failed` instead. A soak's raised attempt keeps neither, and has
+no baseline. Once Chrome has exited, a `SIGTERM` ends the run.
 
 **`--expect-verdict` makes that verdict the success condition, not a label.** Without it, `drive.mjs`
 exits 0 only when the combined verdict is `passed`. With `--expect-verdict measured-not-passed`, it
@@ -473,12 +447,12 @@ attempt is honest rather than caught mid-startup. Either way the precondition is
 never assumed.
 
 **`reconfiguration` asks for a ladder whose heights are all different from the starting one** —
-`534x300 / 426x240 / 256x144` against the harness's `640x360 / 480x270 / 320x180`. Until 2026-09-21 it
-asked for the starting sizes themselves, so the mutation was an encoder restart at the same format and
-"decoding a rendition from the new ladder" was true of any height. The recovery verdict reads the
+`534x300 / 426x240 / 256x144` against the harness's `640x360 / 480x270 / 320x180`. At the starting
+sizes the mutation would be an encoder restart at the same format, and "decoding a rendition from the
+new ladder" would be true of any height. The recovery verdict reads the
 **decoded** height (`renderedHeightOf`), not the manifest's rung label, because the label is stale
 across exactly this boundary: the first attempt of a run records hls.js decoding 300 lines while its
-label still reads 360p (#224). Later attempts load a fresh page and the two agree again.
+label still reads 360p. Later attempts load a fresh page and the two agree again.
 
 | Action | Method + path | Request body | Success response | Maps to |
 |---|---|---|---|---|
@@ -529,7 +503,7 @@ unreachable endpoint means the mapping is unresolved; `kill-rendition` then repo
 
 ## Known library defect: dash.js startup null-dereference
 
-dash.js 4.7.4 (the version `package-lock.json` pinned before #1532) can throw an uncaught exception during its own
+dash.js 4.7.4, which this harness pinned before 5.2.1, can throw an uncaught exception during its own
 startup, before it has parsed a manifest or fetched a single segment:
 
 ```
@@ -551,7 +525,7 @@ otherwise log `"Waiting for … ms before playback can start"` and schedule a re
 `AST_IN_FUTURE` — so this is a genuine dash.js robustness gap: `getCurrentDVRInfo()` can legitimately be
 unpopulated the first few times `de` runs (before dash.js has processed enough of the manifest/UTCTiming
 sequence to compute it), and `de` does not guard for that case. It is external to this repository —
-dash.js's own code, pinned exactly, never modified — not a open-origin defect and not a driver bug in the
+dash.js's own code, pinned exactly, never modified — not an open-origin defect and not a driver bug in the
 sense of something this repository's own logic got wrong.
 
 **Contention conditions it was observed under.** It did not reproduce against a lightly loaded standalone
@@ -590,7 +564,7 @@ string.
 
 Python stdlib only — no Selenium, no third-party HTTP client, no virtualenv, matching
 `test/conformance/msvverdict.py`'s convention. It resolves `safaridriver` (checking `PATH` first,
-then the two locations verified on this machine — `/System/Cryptexes/App/usr/bin/safaridriver`, of
+then the two locations macOS keeps it in — `/System/Cryptexes/App/usr/bin/safaridriver`, of
 which `/usr/bin/safaridriver` is a symlink — since a minimal PATH, such as a launchd job's, will not
 reliably carry either), starts it on an allocated loopback port, creates a Safari session over the
 W3C WebDriver protocol, navigates to `native.html`, polls
@@ -640,7 +614,7 @@ sparklines and all trends drawn from Prometheus; the player over HLS and then DA
 each bar spanning its own window to within one segment (the HLS window after watching longer than it, the
 `timeShiftBufferDepth` read off the channel's `timeline.mpd` before and after the bar, which grows on a channel younger than its window), the `live` caption at the bar's end, a
 seek back (landing within one segment of the time its caption promised), the LIVE button back to the edge, the HLS bar's hover tile (a tile past its sheet's first, hovered at its middle and
-held to the sheet URL and offset the image playlist under `/origin/` gives, #1860), and the mute state kept across the switch; unmute; the
+held to the sheet URL and offset the image playlist under `/origin/` gives), and the mute state kept across the switch; unmute; the
 timeline's filler span; and the edit drawer opened by `#/edit/{id}` with the player playing on under
 it unremounted, the evaluated value of the cut channel's `window` (an expression of a hidden
 `_windowSeconds`), an edit applied, one refused as stale (412, showing what the node holds now) and one refused with its field errors. It is a file of its own and not a `drive.mjs`
@@ -662,8 +636,8 @@ python3 -m unittest discover -s test/player -p 'test_*.py'
 `assertions.mjs` holds every pass/fail decision `drive.mjs` makes, as pure functions over
 `window.openOriginHarness.snapshot()` shapes — no import from `playwright`, so
 `assertions.test.mjs` proves the state machine with `node --test` and no browser launched at all.
-`probe.mjs` is the probe, which this page and `viewer`'s both import (#2420);
-`probe.test.mjs` checks its slate signature against the calibration measured in #331, its frame
+`probe.mjs` is the probe, which this page and `viewer`'s both import;
+`probe.test.mjs` checks its slate signature against measured pictures, its frame
 hash, its band and its first-playing rule, and `index.test.mjs` the page's wiring of it.
 `make viewer-check`, in `make check`, runs these Node files, which need no npm;
 `make player-driver-check` runs them and the Python tests below.
@@ -676,7 +650,5 @@ the check, so renaming `window.openOriginNative` in only one of the two files fa
 rather than a Safari run later. Against fabricated responses via `unittest.mock`: no Safari, no
 `safaridriver`, no network beyond one loopback server the proxy-bypass regression starts for itself.
 
-`hack/` has no `__init__.py` anywhere, so a dotted `python3 -m unittest hack.player.test_drive_safari`
-does not import; `python3 -m unittest discover -s test/player -p 'test_*.py'` is the form that
-actually works, matching `conformance-verdict-check`'s own convention
-(`test/conformance`'s target in the `Makefile`) rather than a second one.
+`test/` has no `__init__.py`, so a dotted module path does not import, and `discover` is the form that
+works. `make conformance-verdict-check` does the same.

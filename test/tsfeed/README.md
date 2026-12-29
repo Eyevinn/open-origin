@@ -5,17 +5,14 @@ Three scripts for the manual verification steps that need something other than o
 `sample.py` watches what the node makes of that once a second, and `legrelay.py` forwards one leg
 of a ladder so that leg's input can be cut without restarting the encoder behind it.
 
-They are here rather than in a shell history for the same reason `docs/internal/ffmpeg-references.md` is:
-a verification run nobody else can repeat is a verification run that proves nothing. An early M1
-manual-verification run found two real defects with them, and the record of that run
-(`fix(m1): an archive refusal drops the span, not the channel`,
-`fix(m1): a section whose CRC does not match is not a PMT`) cites the exact invocation below.
+They are here rather than in a shell history because a verification run nobody else can repeat is a
+verification run that proves nothing.
 
 Python 3 only — no packages, no virtualenv.
 
 ## The feed file
 
-Generated, never committed. It is the baseline capture command from `docs/internal/ffmpeg-references.md`
+Generated, never committed. It is the baseline capture command from `test/fixtures.md`
 with a longer `-t`, so it carries the same 2 s closed GOP at 25 fps the grid expects:
 
 ```bash
@@ -69,17 +66,17 @@ bounded reorder window; `test/live/rtp.cue.tmpl` is the committed live topology 
 
 `--pts-start SECONDS` moves every PES PTS and DTS by one shift, modulo 2³³, so the feed's first
 PTS is `SECONDS` on the 90 kHz clock: a feed that crosses the 33-bit wrap without running 26.5
-hours (#1061). 2³³ ticks is 95443.7 s, so `--pts-start 95420` wraps about 24 s in. The steps
+hours. 2³³ ticks is 95443.7 s, so `--pts-start 95420` wraps about 24 s in. The steps
 between timestamps and every PTS − DTS are kept, a `--splice` file takes the same shift, and the
 PCR is not touched — the node reads only its discontinuity bit. A `--loop` starts the file's
 timeline again at `SECONDS`, which is a restart and not a wrap.
 
-`--signal-at SECONDS:TICKS` is an encoder's signalled splice (#1062): it sets the
+`--signal-at SECONDS:TICKS` is an encoder's signalled splice: it sets the
 `discontinuity_indicator` on the first video PES-start packet `SECONDS` into the file (by its PTS)
 that carries an adaptation field, so setting the bit moves no payload byte. It also moves every PES
 PTS and DTS from that packet on, every stream's, by `TICKS` with `--pts-start`'s rewrite. Only the
 file's first video PID is flagged on the wire. The node reads the indicator on the PMT's PCR PID
-alone and latches it onto every declared track (#1124): a file whose PCR rides on that first video
+alone and latches it onto every declared track: a file whose PCR rides on that first video
 PID, as an ffmpeg mux puts it, is signalled on every leg and the audio, and one whose PCR is on
 another PID is not signalled at all. `9000` is a
 100 ms step, inside the drift tolerance at d = 2 s: the node re-anchors on it because the encoder
@@ -87,11 +84,11 @@ said so, where the same step flagged only by loss is concealed. `--unsignalled` 
 at the same packet and leaves the bit unset. `--off-pes-start` puts the bit, and the start of the
 step, on the PCR PID's last packet before that video PES start, and after the video PES start before
 it, that opens no PES: an adaptation-only packet, or a PES continuation carrying a PCR. Those are the
-packets the node must latch the indicator from (#1124), since neither opens a unit to carry it, and
+packets the node must latch the indicator from, since neither opens a unit to carry it, and
 the video's next unit is still the one the default path flags. The rewrite is of the
 file, so a `--loop` makes the splice again on every pass.
 
-`--jitter MS` is an encoder stamping on a millisecond clock (#1255): every PES's PTS and DTS move by
+`--jitter MS` is an encoder stamping on a millisecond clock: every PES's PTS and DTS move by
 one integer drawn uniformly from [−MS, +MS] milliseconds, the same draw for both, so PTS − DTS is
 kept. The draw is clamped, never past ±MS, so each PID's decode stamp (DTS, else PTS) still moves
 forward. It is seeded by `--seed` on a generator of its own, so the corruption plan draws what it
@@ -152,7 +149,7 @@ polices it — so killing a leg means killing every leg, and the restart re-anch
 at once. Three separate encoders avoid that and introduce three independent IDR phases instead,
 which the channel is entitled to refuse to start on. A lane that wants separate encoders on
 purpose, each leg with its own timestamp offset and its own `setts` jitter, uses the two-encoder
-ladder in `internal/live/laddersenders_live_test.go` (#1255); its legs share the host clock, so it
+ladder in `internal/live/laddersenders_live_test.go`; its legs share the host clock, so it
 makes constant offset and independent jitter, never independent drift.
 
 `legrelay.py` avoids both. Point the leg under test at the relay's port instead of the node's, and
@@ -257,10 +254,9 @@ init-defining fields seeing none.
 The **init-defining** half of the lane is the same recipe with the variables swapped: both encodes at
 `800k`, the second at `size=480x270`. One field of the SPS differs — the frame size — and it is one no
 comparison may absorb, so the splice opens exactly one Configuration. A restarted encoder is the easy
-way to produce that change and is what `adoption_live_test.go` did until #172: a restart also restarts
-its timestamps, which breaks the anchor, and a Configuration opened on a *fresh* anchor is the one
-shape that never carried #172's defect. The splice is the reading because it is the path an operator
-changing resolution on a running encoder is actually on.
+way to produce that change, but it measures something else: a restart also restarts its timestamps,
+which breaks the anchor, and the Configuration then opens on a *fresh* one. The splice is the path an
+operator changing resolution on a running encoder is actually on.
 
 Nothing is rewritten. Two encodes of one source at the same rate and GOP give frame *k* the same
 timestamps, so the file the bytes come from changes and the timeline does not; the splice point is
@@ -275,14 +271,13 @@ the splice above. That raises `MediaUnit.Discontinuity`, and `internal/timing`'s
 that flag "on its own must not hold a unit up at all", which is the property the splice relies on.
 
 **The splice does not survive an RTMP relay, and it fails in the shape that passes.** Relaying this
-stream with `ffmpeg -c copy -f flv` to a `gortmplib` publish point was measured while closing #167:
-148 frames crossed the splice and the sequence header was written exactly **once** on both paths (one
+stream with `ffmpeg -c copy -f flv` to a `gortmplib` publish point was measured: 148 frames crossed the splice and the sequence header was written exactly **once** on both paths (one
 `VideoExSequenceStart` for HEVC, one legacy `VideoTypeConfig` for AVC), because ffmpeg's RTMP output
 announces at connect and never mid-stream. So there is no out-of-band announcement for a receiver to
 observe — and yet **3 of those 148 frames carried parameter sets inside the access unit**, under two
 distinct SPS hashes, because x265 repeats its headers at each IDR and the FLV muxer keeps them. A
 lane relaying this file would therefore open its Configuration, pass every assertion, and have
-measured the *in-band* carriage while naming the other one (#187). The out-of-band door has a lane of
+measured the *in-band* carriage while naming the other one. The out-of-band door has a lane of
 its own and a publisher of its own: `internal/live/ertmpadoption_live_test.go`.
 
 The bitrates are chosen to fit under the mux rate the feeder paces at: `MUXRATE_BPS` is 1.5 Mbit/s,
@@ -297,7 +292,7 @@ committed asset nothing re-derives is a blob again within a release".
 from the FIRST-th (0-based, in file order), before anything is sent. It exists because no plan mode
 can damage *one* picture: every mode rots random packets of every PID, so the demux drops and counts
 what it hits, and a lane asserting that a bad IDR costs one blank thumbnail tile while every media
-count stays where it was (#485) cannot be fed by any of them.
+count stays where it was cannot be fed by any of them.
 
 The rot is the second half of each IDR slice NAL, each byte inverted. Everything a demux or a
 packager reads is kept: the TS and PES headers, every NAL header, the slice header, the parameter

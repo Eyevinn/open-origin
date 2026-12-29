@@ -2,7 +2,7 @@
   "schema_version": 1,
   "diagram_type": "architecture",
   "meta": {
-    "title": "open-origin package dependencies at ac9c447",
+    "title": "open-origin package dependencies",
     "quality_profile": "showcase",
     "viewBox": [
       1360,
@@ -98,7 +98,7 @@
       "id": "ingest",
       "type": "backend",
       "label": "internal/ingest",
-      "sublabel": "four transports",
+      "sublabel": "six transports",
       "pos": [
         250,
         489

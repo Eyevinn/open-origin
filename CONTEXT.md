@@ -56,9 +56,10 @@ _Avoid_: "takeover" (in prose), "switchover" (that is the live-to-slate fill, GE
 **Retired Configuration**:
 A Configuration a later one has handed over from, still within the window: its segments and init
 remain in the store and may still be listed, bounded at the handover restated on its *own* grid.
-DASH keeps it as a Period for one window; the HLS media playlists keep it for one `hlsWindow` (at most
-the window) only when its `d` equals its successor's and drop it at the handover otherwise, because an HLS media sequence number is a grid
-position and one playlist cannot list two grids. It leaves the store one window after the handover.
+DASH keeps it as a Period for one window; the HLS media playlists keep it for one `hlsWindow` (at
+most the window) only when its `d` equals its successor's and drop it at the handover otherwise,
+because an HLS media sequence number is a grid position and one playlist cannot list two grids. It
+leaves the store one window after the handover.
 _Avoid_: "old" / "previous" / "expired" configuration, "stale" (the store's word for a namespace it
 sweeps)
 
@@ -97,34 +98,34 @@ _Avoid_: "sync point", "start offset"
 
 **PDT anchor**:
 The `hls-program-date-time` anchor source, open only to a channel of **pull ingest**: each segment
-is placed by its own `EXT-X-PROGRAM-DATE-TIME` (a segment listed with none takes the nearest
-stamped one's before it in the same read plus the `EXTINF`s between, #2360). A video segment lands
-at position PDT / d when its
-PDT is within the PDT text's printed resolution of a whole d and is refused as off the grid
-otherwise; an audio segment lands at its own PDT moved by its session's latest video move, and
-unmoved in a session whose input declares no video (ADR-0015, the #1314 and #2354 amendments). No
-state decides a video position: no offset, no last accepted position and no rejoin places a segment
-(the previous offset is kept only to tell a step), so every node places every video segment the same
-way from the same playlist wherever it joined; audio carries only that one video move. A step in the PDT against the media's own decode times is told as an
-event and moves nothing, and a drift is outside its contract, never corrected.
+is placed by its own `EXT-X-PROGRAM-DATE-TIME` (a segment listed with none takes the nearest stamped
+one's before it in the same read plus the `EXTINF`s between). A video segment lands at position PDT
+/ d when its PDT is within the PDT text's printed resolution of a whole d and is refused as off the
+grid otherwise; an audio segment lands at its own PDT moved by its session's latest video move, and
+unmoved in a session whose input declares no video (ADR-0015). No state decides a video position: no
+offset, no last accepted position and no rejoin places a segment (the previous offset is kept only
+to tell a step), so every node places every video segment the same way from the same playlist
+wherever it joined; audio carries only that one video move. A step in the PDT against the media's
+own decode times is told as an event and moves nothing, and a drift is outside its contract, never
+corrected.
 _Avoid_: "PDT offset" for what places a segment (the offset is only what a step is told by), "rejoin",
 "re-anchor" (the anchor never re-anchors)
 
 **Origin-edge clock**:
 The clock a channel on the PDT anchor judges its positions on, in place of the node's wall clock: the
 newest segment end its origin's playlists list, plus the time since it was first listed, never ahead
-of the wall clock and never more than a cap behind it (`inputclock.Frontier`, #1342). It decides only
+of the wall clock and never more than a cap behind it (`inputclock.Frontier`). It decides only
 when a position is due, for the follower's deadline, the packager's backstop, the fill and the silence
 clauses; it places nothing. Every other channel's clock is the wall clock, less the age of the oldest
 datagram still waiting in an input's socket queue and never more than window − 2·d behind
-(`inputclock.Arrivals`, #2265), and so is this one's before its first playlist load and once no track's
+(`inputclock.Arrivals`), and so is this one's before its first playlist load and once no track's
 listed edge is younger than the cap plus 3·T.
 _Avoid_: "frontier" (the timing code's word for the wall clock's position less the deadline grace,
 the edge a renderer predicts from), "lag" (how far the clock runs behind is never published)
 
 **Resolved-through**:
 The newest grid position the packager's backstop has ruled missing on a track, published per
-Configuration and track beside the packaged-through watermark (`Timeline.PublishResolved`, #1343).
+Configuration and track beside the packaged-through watermark (`Timeline.PublishResolved`).
 What is closed is the newer of the two, and a renderer lists what is closed rather than predicting it
 from a clock; a ruling is never taken back, so no window end or gap mark retracts. Only a channel on
 the PDT anchor publishes it.
@@ -143,10 +144,10 @@ late return the same clock arriving late)
 
 **Reference video**:
 The video track a channel marks `reference: true`, and with none marked the first video track it
-declares, its inputs taken in name order. On `arrival-time` it alone
-moves the channel's timing anchor, on every node and across restarts, and every other video rendition
-is judged against the **band** it sets; it is read from the declaration, never from arrival, and its
-Configuration's row states a marked one (TIME-8, #1664).
+declares, its inputs taken in name order. On `arrival-time` it alone moves the channel's timing
+anchor, on every node and across restarts, and every other video rendition is judged against the
+**band** it sets; it is read from the declaration, never from arrival, and its Configuration's row
+states a marked one (TIME-8).
 _Avoid_: "the anchoring leg" (after a fallback start another leg anchors, with no authority),
 "master", "primary"
 
@@ -179,9 +180,9 @@ On `arrival-time`, how far a rendition other than the **reference video** may si
 reference's map: its keyframes no more than half a frame early and less than one of its own frames
 late. One placed inside it and then outside it for one segment is refused as missing data, its
 positions filled, the channel's other renditions untouched (TIME-8; ADR-0012).
-Not the noise band, 3σ of a track's frame-to-frame noise (decision 15), nor the band of positions
+Not the noise band, 3σ of a track's frame-to-frame noise, nor the band of positions
 a long `lossTimeout` leaves marked `EXT-X-GAP`.
-_Avoid_: "tolerance" (the drift tolerance is half a segment), "sibling veto" (retired)
+_Avoid_: "tolerance" (the drift tolerance is half a segment), "sibling veto"
 
 **Timing lock**:
 The complete set of deterministic timing parameters a node must use to produce byte-identical output:
@@ -211,17 +212,17 @@ a generated hourly schedule (DEMUX-12) and recorded as a timeline overlay when i
 are the unit that recording rules target and that recordings are trimmed to. A semantic overlay like
 an Event; distinct from a Configuration or Interval (which are about media format, not schedule).
 _Avoid_: "show", "asset" (a Programme is a schedule entry, not the media)
-_Avoid_ above all the American spelling: "program" is MPEG's word for a multiplexed set of elementary
-streams — `program_number`, a single-program transport stream — and that sense keeps it, unanglicised,
-because it is the standards' own. The two senses meet in the same files and sometimes the same
-paragraph (`internal/config/channel.go`, `internal/monitor/streams.go`), so the spelling is what says
-which one is meant: `programme` is the schedule entry, `program` is the multiplex. Since #53 that line
-is load-bearing rather than advisory: `pkg/api` spells the schedule entry `ProgrammeEntry` /
-`ProgrammeID` and puts `programme.entry`, `programme` and `programmeID` on the wire, so every remaining
-"program" in this repository is a standard's own: MPEG's multiplex, SCTE-35's `Program Start`/`Program
-End` (0x10/0x11), or HLS's `EXT-X-PROGRAM-DATE-TIME`. Anglicising one of them — `internal/demux/`, or
-a "single-program transport stream" — does not merely read oddly; it removes the only thing that tells
-the two apart.
+_Avoid_ above all the American spelling: "program" is MPEG's word for a multiplexed set of
+elementary streams — `program_number`, a single-program transport stream — and that sense keeps it,
+unanglicised, because it is the standards' own. The two senses meet in the same files and sometimes
+the same paragraph (`internal/config/channel.go`, `internal/monitor/streams.go`), so the spelling is
+what says which one is meant: `programme` is the schedule entry, `program` is the multiplex. The
+code depends on it: `pkg/api` spells the schedule entry `ProgrammeEntry` / `ProgrammeID` and puts
+`programme.entry`, `programme` and `programmeID` on the wire, so every remaining "program" in this
+repository is a standard's own: MPEG's multiplex, SCTE-35's `Program Start`/`Program End`
+(0x10/0x11), or HLS's `EXT-X-PROGRAM-DATE-TIME`. Anglicising one of them — in `internal/demux/`, or
+in "single-program transport stream" — does not merely read oddly; it removes the only thing that
+tells the two apart.
 
 **Recording**:
 A durable, deletable copy-or-entitlement of a Programme's span, kept per recording rules while the rest
@@ -290,22 +291,22 @@ _Avoid_: "listener" when you mean a door (the delivery origin and the control pl
 too), "ingest endpoint", "port", "input" for the socket
 
 **Pull ingest**:
-An input the node fetches rather than one pushed to it: the `hls-pull` transport (ING-15), which names
-an HLS master playlist and pulls its declared tracks' media playlists and CMAF segments from the
-master's own host or from hosts its `allowHosts` names, and from nowhere else. Its segments share the
-CMAF-Ingest door's decode path, yet it has no door: nothing connects to the node. A channel takes at
-most one `hls-pull` input (user, 2026-10-26, #1379). The channel is held unbuilt until its first
-playlist read, which decides the declared tracks it builds and, unless one is written, its segment
-duration, on `arrival-time` as on the PDT anchor (#2362).
-_Avoid_: "relay" or "bridge" (the external rigs it replaced), "HLS ingest" unqualified (the node
-takes no HLS pushed to it), "poller"
+An input the node fetches rather than one pushed to it: the `hls-pull` transport (ING-15), which
+names an HLS master playlist and pulls its declared tracks' media playlists and CMAF segments from
+the master's own host or from hosts its `allowHosts` names, and from nowhere else. Its segments
+share the CMAF-Ingest door's decode path, yet it has no door: nothing connects to the node. A
+channel takes at most one `hls-pull` input. The channel is held unbuilt until its first playlist
+read, which decides the declared tracks it builds and, unless one is written, its segment duration,
+on `arrival-time` as on the PDT anchor.
+_Avoid_: "relay" or "bridge" (a process outside the node; the node itself pulls), "HLS ingest"
+unqualified (the node takes no HLS pushed to it), "poller"
 
 **Operator console**:
 The web UI the node embeds (MON-3): a client page with no build step, served from the control listener
 over its own JSON routes, where the operator reads stream and channel state, plays a channel from the
 delivery origin the listener mounts under `/origin/`, and edits Channel configs and templates through the
 Control API. It has no route of its own that changes anything.
-_Avoid_: "portal" (the field-trial rig's page already uses the word), "dashboard" (a Grafana dashboard is a separate thing the node does not ship)
+_Avoid_: "portal", "dashboard" (a Grafana dashboard is a separate thing the node does not ship)
 
 **Takeover**:
 Replacing a running node with a new process on the same config and segdir without stopping it

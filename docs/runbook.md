@@ -273,7 +273,7 @@ drops the span and runs on (ING-12); this counter and a once-a-minute WARN with 
 `total` are the only evidence. Wire damage is [A10](#a10-sustained-ingest-loss)'s
 (`edge="ingest-demux"`), a far-stepped timestamp is [A8](#a8-implausible-timestamps)'s, and a small
 step back is the packager's `refusing a unit for a position already settled` WARN. B-frames a step
-sent a position behind their own P frame are `edge="timing"`'s, with no log line (#2019). During an
+sent a position behind their own P frame are `edge="timing"`'s, with no log line. During an
 input fault read A10, then A8.
 
 **Lateness also reaches it.** A CMAF-Ingest encoder on `cmaf-ingest-tfdt` delivering more than 2·`d`
@@ -307,16 +307,14 @@ of units, so ten in fifteen minutes is above single-packet noise. "More than ten
 ten as 11). Below the 60 s clamp it also counts three more: a unit whose PTS and DTS are a segment
 or more apart; a lone unit that left its neighbours' timeline by more than half a segment; and a
 unit on the decode time its track placed last, unless it opens a new parameter-set epoch, as a
-redundancy switch's IDR does (#1702; the user's decision of 2026-11-09 on #1715). Each is dropped,
-and a dropped reference frame holds the picture to the end of its GOP. On an eRTMP input that last
-one is not refused here: it is passed on and counted on `open_origin_ingest_dts_repeats_total`, and
-the packager drops an audio repeat on `open_origin_dropped_units_total{edge="packager"}` and ends a
-video repeat's position early, the rest concealed (#1786; the user's decision of 2026-11-10).
-Still placed uncounted: a flip on the first unit after a silence, on the only unit a re-anchor
-releases, or on that track's next unit; duplicates re-delivered from behind the last unit placed
-go to the packager's settled-position WARN.
-A ladder leg whose encoder restarted alone is [A26](#a26-media-this-node-could-not-anchor)'s, not
-this.
+redundancy switch's IDR does. Each is dropped, and a dropped reference frame holds the picture to the
+end of its GOP. On an eRTMP input that last one is not refused here: it is passed on and counted on
+`open_origin_ingest_dts_repeats_total`, and the packager drops an audio repeat on
+`open_origin_dropped_units_total{edge="packager"}` and ends a video repeat's position early, the rest
+concealed. Still placed uncounted: a flip on the first unit after a silence, on the only unit a
+re-anchor releases, or on that track's next unit; duplicates re-delivered from behind the last unit
+placed go to the packager's settled-position WARN. A ladder leg whose encoder restarted alone is
+[A26](#a26-media-this-node-could-not-anchor)'s, not this.
 
 **What to do.** Identify the track: its timestamps are corrupt upstream, or, on an arrival-anchored
 channel, its encoder clock runs fast enough for `MaxLead` to refuse it ([A16](#a16-ingest-clock-skew)).
@@ -334,8 +332,8 @@ rate(open_origin_dropped_units_total{edge="ingest-demux"}[5m]) > 3
 The ingest→demux edge drops by policy (ING-11), so a lossy network moves it. The edge below the
 merge, `open_origin_dropped_units_total{edge="demux-trunk"}`, blocks instead and always reads 0. On RTP
 and SRT a lost datagram counts once as the gap, and once more for each track whose frame in progress
-it tore, which the demuxer drops at the continuity break that follows (#2279). So each loss counts
-at least twice, and three a second is roughly a quarter of a percent of a 6 Mbit/s stream in
+it tore, which the demuxer drops at the continuity break that follows. So each loss counts at least
+twice, and three a second is roughly a quarter of a percent of a 6 Mbit/s stream in
 7-packet datagrams, or less when a datagram tears a video and an audio frame: recompute it for other
 bitrates, and read the value as a trend. **On plain UDP this rule is close to blind**: UDP has no
 sequence number, so network loss shows only where a continuity break tears a frame, one count per
@@ -345,20 +343,20 @@ before it and the next one, and counts one; on audio the frame is a PES, which c
 frames. On every transport-stream input, a silence of over a second within one session (a UDP or RTP
 feed that stops and resumes, or an SRT connection that stays open) drops the frame each track held
 when it went quiet, at most one per track, and counts them when the input resumes, beside the WARN
-`an arrival gap on this input dropped the frame in progress` (#2286). So every such loss of over a
-second moves this edge. A shorter cut the counter cannot see counts nothing, and shows as concealment
+`an arrival gap on this input dropped the frame in progress`. So every such loss of over a second
+moves this edge. A shorter cut the counter cannot see counts nothing, and shows as concealment
 instead.
 
 **What to do.** The contribution network. `open_origin_ingest_jitter_seconds`,
 `open_origin_ingest_reordered_packets_total`, `open_origin_ingest_bitrate_bps`,
-`open_origin_ingest_datagrams_per_second` and `open_origin_ingest_rate_age_seconds` say whether the input
-is bursty, reordering or delivering less. One stray 28-byte datagram every 5 s on a UDP input is a
-neighbouring RTP input's RTCP on port + 1: move one input.
+`open_origin_ingest_datagrams_per_second` and `open_origin_ingest_rate_age_seconds` say whether the
+input is bursty, reordering or delivering less. One stray 28-byte datagram every 5 s on a UDP input
+is a neighbouring RTP input's RTCP on port + 1: move one input.
 
 **SRT inputs on many channels.** Every SRT connection shares the door's one UDP socket, and a socket
-too small for the door's traffic loses media on every channel at once, with the network clean
-(#1359). The door asks for 12,288,000 bytes, libsrt's default, and the OS clamps the ask to its cap.
-The INFO line `the srt door bound its socket` at start gives `receive_buffer_asked_bytes` and
+too small for the door's traffic loses media on every channel at once, with the network clean. The
+door asks for 12,288,000 bytes, libsrt's default, and the OS clamps the ask to its cap. The INFO
+line `the srt door bound its socket` at start gives `receive_buffer_asked_bytes` and
 `receive_buffer_granted_bytes`. Linux doubles what it took, as its allowance for overhead, and
 reports that, so a default `net.core.rmem_max` of 212,992 reads as 425,984; macOS caps at
 `kern.ipc.maxsockbuf` (8,388,608 by default). A grant below the ask is the cap: raise
@@ -368,23 +366,22 @@ socket buffers" (macOS).
 
 **UDP and RTP inputs.** Each input asks for a 4 MiB receive buffer at bind. A grant below the ask
 logs one WARN per input, `udp receive buffer smaller than requested`, with `requested_bytes`,
-`granted_bytes` and `sysctl=net.core.rmem_max` (#2266), and
+`granted_bytes` and `sysctl=net.core.rmem_max`, and
 `open_origin_ingest_udp_receive_buffer_bytes{channel,input}` holds the read-back. Both carry the
 figure as the kernel reports it, doubled on Linux as above, so a full grant there reads 8,388,608
 and the default cap 425,984. Raise `net.core.rmem_max` to at least 4,194,304 and restart the node.
 A takeover's hand-off connection asks for the same 4 MiB send buffer per forwarded input; a grant
 below the ask logs one WARN, `hand-off send buffer smaller than requested`, with
-`sysctl=net.core.wmem_max` (#2314). Raise `net.core.wmem_max` beside `rmem_max`; macOS grants two
+`sysctl=net.core.wmem_max`. Raise `net.core.wmem_max` beside `rmem_max`; macOS grants two
 inputs' 8 MiB and caps a third at `kern.ipc.maxsockbuf`.
 
 **SRT loss before the first packet.** On an SRT input `ingest-demux` counts the sequence numbers
 skipped between one delivered packet and the next. A hole ahead of a connection's first delivered
 packet, such as loss in a burst at connect, is not counted, because gosrt v0.15.0 keeps the
-connection's initial sequence number private. Until gosrt exposes it (#1359, criterion 3, owed; #1745), the
-count starts at the first delivered packet and undercounts a bad start.
-gosrt's own count of the holes its receiver skipped, `PktRecvLost`, does include that hole: with a
-connection's first data packet withheld it read 1 where `ingest-demux` read 0, in 3 runs of 3
-(#2249; gosrt v0.15.0 `congestion/live/receive.go:105`, `:612-614`). So
+connection's initial sequence number private. Until gosrt exposes it, the count starts at the first
+delivered packet and undercounts a bad start. gosrt's own count of the holes its receiver skipped,
+`PktRecvLost`, does include that hole: with a connection's first data packet withheld it read 1
+where `ingest-demux` read 0, in 3 runs of 3 (gosrt v0.15.0 `congestion/live/receive.go`). So
 `open_origin_ingest_srt_recv_dropped_total`, which reads `PktRecvLost`, counts a start hole that
 `open_origin_dropped_units_total{edge="ingest-demux"}` does not.
 
@@ -392,7 +389,7 @@ connection's first data packet withheld it read 1 where `ingest-demux` read 0, i
 `/api/streams`) is the whole window in which a lost packet can be retransmitted, so it has to cover
 the path. Haivision's SRT guide sizes it as a multiple of the round trip: about 4 × RTT on a network
 with little loss, and more as loss grows
-(<https://doc.haivision.com/SRT/1.5.3/Haivision/rtt-multiplier>). Since gosrt v0.13.0 (#1359), the
+(<https://doc.haivision.com/SRT/1.5.3/Haivision/rtt-multiplier>). Since gosrt v0.13.0, the
 node holds a packet exactly that latency past its arrival, as libsrt does. Before it, the two modes
 were off in opposite directions. The listener door held each packet for the sender's handshake time
 on top of the latency, at least one round trip, so a latency sized below the path was partly
@@ -430,7 +427,7 @@ Known shapes:
 [A10](#a10-sustained-ingest-loss) and [A18](#a18-re-anchor-churn) move `packager` and
 `timing-reanchor` too: read them first. A `packager` climb at a hole has one `packager: a hole
 inside a position` WARN per track and position beside it, naming the position. An input whose late
-returns keep staying on the map in force (#1421) moves `timing-reanchor` with neither: the metrics
+returns keep staying on the map in force moves `timing-reanchor` with neither: the metrics
 table's row for it describes that return.
 
 **What to do.** `sum by (track) (rate(open_origin_dropped_units_total{channel="<channel>",edge="<edge>"}[5m]))`
@@ -450,10 +447,10 @@ and count_over_time(open_origin_spill_packs_refused_total[30m])
 No `for:`, **ticket**.
 
 At its quota the spill tier refuses the pack being written rather than evicting (eviction belongs to
-`window`), so the first refusal is the tier failing, and refusals then arrive on every roll. Liveness
-is unaffected; what is lost is how far back a viewer can seek. **What to do:** raise
-`node.segdirQuota`, shorten `channel.window`, or add volume. [A12](#a12-time-shift-depth-below-the-window)
-does not move when a pack is refused.
+`window`), so the first refusal is the tier failing, and refusals then arrive on every roll.
+Liveness is unaffected; what is lost is how far back a viewer can seek. **What to do:** raise
+`node.segdirQuota`, shorten `channel.window`, or add volume.
+[A12](#a12-time-shift-depth-below-the-window) does not move when a pack is refused.
 
 **If the node is killed while this has fired.** A refused position stays in the RAM ring, which
 serves it, and is logged as a closed missing span when the ring lets it go, two partitions later, or
@@ -593,13 +590,13 @@ of one rate.
   its frame.
 - **`open_origin_ingest_jumps_within_noise_total{track}`**: jumps the noise band would have absorbed;
   each still opened an Interval. Most of A18's count landing here means the re-anchors are jitter.
-- **`open_origin_ingest_dts_repeats_total{track}`**: units an eRTMP input sent on the decode time its
-  track sent last, passed on by the anchoring stage (#1786). The sender's muxer clamped a late
-  frame's stamp to the last one it wrote, as GStreamer's `flvmux` does after a re-publish; on another
+- **`open_origin_ingest_dts_repeats_total{track}`**: units an eRTMP input sent on the decode time
+  its track sent last, passed on by the anchoring stage. The sender's muxer clamped a late frame's
+  stamp to the last one it wrote, as GStreamer's `flvmux` does after a re-publish; on another
   transport the unit is refused on [A8](#a8-implausible-timestamps). The packager cannot write two
-  samples at one decode time: an audio repeat is dropped on `open_origin_dropped_units_total{edge="packager"}`,
-  and a video repeat conceals the rest of its position. The sender is lawful and there is nothing to
-  do on the node.
+  samples at one decode time: an audio repeat is dropped on
+  `open_origin_dropped_units_total{edge="packager"}`, and a video repeat conceals the rest of its
+  position. The sender is lawful and there is nothing to do on the node.
 - **`open_origin_output_identity_violations_total{track,identity}`**: positions this node wrote that
   break `tfdt-chain` (TIME-3) or `extinf-sum` (RFC 8216 §4.3.2.1) with no timeline row explaining
   them. Always 0; an increment is a packager defect: file it with the WARN line and the segment.
@@ -628,7 +625,7 @@ DTS stays put read as reorder, not drift.
 It exists on `arrival-time` channels only. On an inherited timeline (`hls-program-date-time`,
 `cmaf-ingest-tfdt`) every unit of an object carries the instant the whole object came in, so the
 difference would be the phase between the audio and video objects plus how far apart the two
-tracks' latest units sit within them (a 0.39 s median on one hls-pull trial channel), not lip-sync.
+tracks' latest units sit within them (a 0.39 s median, measured on one hls-pull channel), not lip-sync.
 The node reports none there, a restart onto such an anchor drops the last reading, and the
 console's A/V drift trend for such a channel holds no point.
 One offset is accepted: on an arrival-anchored channel whose audio timeline alone restarts on a
@@ -644,7 +641,7 @@ segment, an audio by its session's latest video move, unmoved when its input dec
 less how far it moved the reference off its. The reference reads 0.
 It reports every move the node made off the source's own timing, corrections included: a track
 whose timestamps stepped alone, or an audio that follows its video across a step, reads the
-correction, and a track the node put out of lip sync reads that too (#2355). Play the channel to
+correction, and a track the node put out of lip sync reads that too. Play the channel to
 tell a correction from a fault. A source whose tracks are apart before the node is not in it. On
 `cmaf-ingest-tfdt` the gauge is absent: the node does not move its tracks.
 
@@ -727,8 +724,9 @@ the evidence buffer's bound (256 units, or the units the track carries over two 
 debounce where that is more) or still held when the input ends, a ladder leg's held run the
 reference's re-anchor leaves off the new map too, or a ladder leg outside the band for a whole
 segment. A8 says the timestamps are wrong; this says they are consistent and off the map. Nothing
-fires it singly, so any reading is the event. All of these count under `reason="off-map"`; the series' other reason,
-`gop-off-grid`, is a channel failed on its keyframe interval, which is A14's and not read here.
+fires it singly, so any reading is the event. All of these count under `reason="off-map"`; the
+series' other reason, `gop-off-grid`, is a channel failed on its keyframe interval, which is A14's and
+not read here.
 
 **Usually a video leg other than the reference video** (the first declared video track, by input
 name), whose encoder restarted alone or whose keyframes sit more than half a frame early or a frame
@@ -742,9 +740,8 @@ no per-track map can be built.
 **Media delivered faster than real time** is another cause: a burst that crosses the reference's
 re-anchor refuses the lower leg, from about 5 s when it starts at the feed's start, and the count
 depends on where the burst sits; a burst that ends before the reference's first keyframe, and paced
-delivery, refuse none (figures: `docs/internal/reanchor-burst-refusal-2026-11-12.md`). It is a known
-limit (#1872); a replayed capture or a post-stall burst is the usual source, as in the "faster than
-real time" readings of the metric tables below.
+delivery, refuse none. It is a known limit; a replayed capture or a post-stall burst is the usual
+source, as in the "faster than real time" readings of the metric tables below.
 
 **What to do.** For video, look at that leg's encoder (or the reference's, if the reference stepped):
 every input of a channel must share the reference's clock. For audio, file the channel, track and
@@ -766,10 +763,10 @@ half a frame off (20 ms at 25 fps) are inside the contract's jitter clause
 ([user guide](user-guide.md#input-requirements); ADR-0008's 2026-10-28 addendum), and the node
 absorbs them. **Why 2 ms, and why any share:** the line is the millisecond-stamp row's 1 ms read
 twice, because the residual is the difference of two stamps, the frame's and the anchoring
-keyframe's. A feed whose stamps stay within that row puts none past 2 ms: the residual lane's ±1 ms
-jitter arm (`TestTheResidualHistogramReadsTheInput`, at `9e2f087e`) put 17.9 % of its residuals past
-1 ms and none past 2 ms, and its clean arm none past 0.5 ms. So the share is `> 0`, and no rate is
-tuned on a rig. `for: 10m` and the ticket are [A16](#a16-ingest-clock-skew)'s and
+keyframe's. A feed whose stamps stay within that row puts none past 2 ms: in the live test
+`TestTheResidualHistogramReadsTheInput`, a feed with ±1 ms of jitter put 17.9 % of its residuals past
+1 ms and none past 2 ms, and a clean feed none past 0.5 ms. So the share is `> 0`, not a rate tuned
+on a test rig. `for: 10m` and the ticket are [A16](#a16-ingest-clock-skew)'s and
 [A17](#a17-audio-video-drift)'s: the node acts on no residual and the channel is still serving. One
 stray frame does not ticket: it holds the share above 0 for less than the 10 m window, and so for
 less than the `for:`.
@@ -821,9 +818,9 @@ failing at its own configuration document (read, render, stage or write failing,
 or full disk, or a changed permission; the timeline unreadable (500 on the events and catch-up
 routes); a programming fault, such as a route added without its transaction arm, `"%q is not a
 transaction this node has"`, or a response that cannot be encoded (`internal error`, `evaluated: …`);
-and a 5xx the delivery origin answers under `/origin/*`, which counts here as on its own listener. **What to do:** the logs; for an origin 5xx, follow
-[A20](#a20-delivery-server-errors); [A22](#a22-thumbnail-decoder-panic) is the preview-specific
-rule.
+and a 5xx the delivery origin answers under `/origin/*`, which counts here as on its own listener.
+**What to do:** the logs; for an origin 5xx, follow [A20](#a20-delivery-server-errors);
+[A22](#a22-thumbnail-decoder-panic) is the preview-specific rule.
 
 ### A22 thumbnail decoder panic
 
@@ -844,11 +841,11 @@ and count_over_time(open_origin_thumbnail_failures_total{reason="panic"}[1h])
 No `for:`, **ticket**.
 
 A decoder panic is contained (its own goroutine, a `recover`, a counted failure and a 503; AD-4,
-AD-5) and has no other symptom, which is why it needs a rule. The tile and preview readings both carry
-`channel` (#1604), so the alert names the channel. The other `reason` values are standing properties of a channel, not faults:
-`unsupported` (no decoder for the codec, depth or coding, ADR-0010/0014), `budget` (the deadline or a
-structural ceiling) and `decode` (a bitstream the decoder rejected, which rises with corruption;
-[A10](#a10-sustained-ingest-loss)).
+AD-5) and has no other symptom, which is why it needs a rule. The tile and preview readings both
+carry `channel`, so the alert names the channel. The other `reason` values are standing properties of
+a channel, not faults: `unsupported` (no decoder for the codec, depth or coding, ADR-0010/0014),
+`budget` (the deadline or a structural ceiling) and `decode` (a bitstream the decoder rejected, which
+rises with corruption; [A10](#a10-sustained-ingest-loss)).
 
 **What to do.** Find the ERROR line: `the preview decoder panicked` or `the thumbnail decoder panicked`,
 with `channel`, `codec`, `error` and, for a tile, `position`. Capture the newest IDR in that
@@ -886,12 +883,12 @@ Series for a dashboard, not a rule, and why.
 | `open_origin_input_active` | Which leg of a redundant group carries the channel (ING-13). Under `switchBack: "manual"` a channel stays on its standby until restarted. |
 | `open_origin_ingest_dts_recurrences_total{channel,input,track}` | A redundant pair's DTS-equality merge seeing a DTS twice in its window: an assumption under stress, expected to stay absent. If it moves, read the encoder's restarts around the switch and check the segments either side for a skipped instant. |
 | `open_origin_preview_decodes_total`, `open_origin_preview_decode_duration_milliseconds` | A cadence and a capacity graph; the condition is `reason="budget"`. |
-| `open_origin_thumbnail_failures_total{channel,reason}` | Blank tiles. `panic` raises A22. `unsupported` on every tile is a codec the decoder cannot read (`thumbnails: false` stops the cost); `budget` is the tile's own decode overrunning the deadline, or the channel's own decode permit held past it by its preview or another of its tiles (#1604); `queue` is a feed faster than real time; `no_idr` is the encoder's GOP. A blank tile changes nothing a viewer plays. |
+| `open_origin_thumbnail_failures_total{channel,reason}` | Blank tiles. `panic` raises A22. `unsupported` on every tile is a codec the decoder cannot read (`thumbnails: false` stops the cost); `budget` is the tile's own decode overrunning the deadline, or the channel's own decode permit held past it by its preview or another of its tiles; `queue` is a feed faster than real time; `no_idr` is the encoder's GOP. A blank tile changes nothing a viewer plays. |
 | `open_origin_tls_renewal_failures_total` | A24's diagnostic; certmagic retries. |
-| `open_origin_timing_invariant_violations_total{channel,invariant}` | Exported only by a node with `node.timingInvariants: true`, as every live lane and field trial runs; absent on a release node. Units after which, and channel stops at which (each judged once), the timing stage's state broke an invariant (`A1` to `E2`, each stated in `internal/timing/invariants.go`); the first while one anchor is in force logs `timing: the stage's state breaks a timing invariant`. Nothing is refused. Always 0; an increment is a timing-stage defect: file it with the WARN line. A rule waits for one on a release node (#1678). |
-| `open_origin_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor (up to about a GOP plus the mux's audio lead), of an audio re-map, or of a late return, after a cut, a stall or a fill, whose IDR stays on the map in force (#1421): that drops the video ahead of the first IDR the return delivers, under a GOP when that IDR is the return's first, more when it was lost, never audio, and moves no re-anchor counter, so frames here with `open_origin_reanchors_total` flat are that return, not a climb with no event. |
-| `open_origin_dropped_units_total{edge="timing"}` | What the stage held at a pipeline end, the partial GOP before the first anchor, early audio below it, and B-frames a step sent a position behind their own P frame (#2019). A step back stays `packager`'s. |
-| `open_origin_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop (a takeover abandons the position it was writing, #2770), a restarted run's media for a position the volume already holds (once per restart, #2271), and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |
+| `open_origin_timing_invariant_violations_total{channel,invariant}` | Exported only by a node with `node.timingInvariants: true`, as the live test suite runs; absent on a release node. Units after which, and channel stops at which (each judged once), the timing stage's state broke an invariant (`A1` to `E2`, each stated in `internal/timing/invariants.go`); the first while one anchor is in force logs `timing: the stage's state breaks a timing invariant`. Nothing is refused. Always 0; an increment is a timing-stage defect: file it with the WARN line. It gets an alert rule if one is ever seen on a release node. |
+| `open_origin_dropped_units_total{edge="timing-reanchor"}` | The cost of a re-anchor (up to about a GOP plus the mux's audio lead), of an audio re-map, or of a late return, after a cut, a stall or a fill, whose IDR stays on the map in force: that drops the video ahead of the first IDR the return delivers, under a GOP when that IDR is the return's first, more when it was lost, never audio, and moves no re-anchor counter, so frames here with `open_origin_reanchors_total` flat are that return, not a climb with no event. |
+| `open_origin_dropped_units_total{edge="timing"}` | What the stage held at a pipeline end, the partial GOP before the first anchor, early audio below it, and B-frames a step sent a position behind their own P frame. A step back stays `packager`'s. |
+| `open_origin_dropped_units_total{edge="sink"}` | Media for positions the fill wrote (at most two per return), media below a handover or past a stop (a takeover abandons the position it was writing), a restarted run's media for a position the volume already holds (once per restart), and a quarantined or not-yet-stated track's units. Each moves with its event; a climb with none is A28's. |
 | `open_origin_dropped_units_total{edge="packager"}` | The rest of a position cut at a hole or a re-anchored IDR (GEN-8), a lost head, units for a settled position, and audio duplicates at one tick. Read it beside A10 and A18. |
 | `open_origin_dropped_units_total{edge="cmaf-ingest"}`, `open_origin_dropped_units_total{edge="ertmp-ingest"}`, `open_origin_dropped_units_total{edge="ts-ingest"}` | What a door held when its session closed or its channel stopped, about one position at most; on a redundant input, also what a leg held at a cancel or switch. `ts-ingest`'s `track=""` series is datagrams `allowSources` refused. |
 | `open_origin_dropped_units_total{edge="hls-pull"}` | Segments delivered past their deadline, and units that repeat media already offered. |
@@ -926,8 +923,9 @@ bound per door as the user guide says.
 **Door clocks.** `idle` on `ertmp` is the door reaping a publisher silent for
 `listeners.rtmp.idleTimeout` (5 s): an encoder wedged, or an uplink stalling longer than that (raise
 the timeout). Two more clocks end a connection uncounted, visible only on `the input went away;
-rebinding`: SRT's `readTimeout` (the channel's `lossTimeout` with no payload unless the door writes one; the encoder's source) and eRTMP's
-`writeTimeout` (a publisher that stopped reading; off by default).
+rebinding`: SRT's `readTimeout` (the channel's `lossTimeout` with no payload unless the door writes
+one; the encoder's source) and eRTMP's `writeTimeout` (a publisher that stopped reading; off by
+default).
 
 **`draining`** on any door is a new session that arrived while the node drains (503 on CMAF-Ingest);
 the live ones are kept until their channel stops. Nothing to do: point the encoder at another node.
@@ -1005,11 +1003,10 @@ curl -s localhost:8080/api/streams |
   jq -r '.channels[] | .id as $c | .inputs[]? | "\($c)\t\(.name)\t\(.transport)\t\(.endpoint)"'
 ```
 
-The other cause is a `strict` channel that missed its start deadline (five segments, 10 s at the default 2 s segment): it withdraws its
-route,
-and every later publish is refused `route` with no restart counted. Declare the channel's format
-(user guide 6.5) or restart it once the encoder is up. The SRT door splits this into `stopped`,
-`channel`, `input` and `transport`.
+The other cause is a `strict` channel that missed its start deadline (five segments, 10 s at the
+default 2 s segment): it withdraws its route, and every later publish is refused `route` with no
+restart counted. Declare the channel's format (user guide 6.5) or restart it once the encoder is up.
+The SRT door splits this into `stopped`, `channel`, `input` and `transport`.
 
 ### Reading an hls-pull input's refusals and failed requests
 
@@ -1072,7 +1069,7 @@ rebinding` line carries the exact code.
 |---|---|---|
 | `encryption` | 1011 | one end has a passphrase and the other none |
 | `passphrase` | 1010 | the passphrases differ: check what `passphraseRef` resolves to |
-| `handshake` | 1004, 1400 | usually the `streamid`; a open-origin door sends this for one it does not route |
+| `handshake` | 1004, 1400 | usually the `streamid`; an open-origin door sends this for one it does not route |
 | `resource` | 1404–1406, 1415 | nothing is served under this `streamid` in this mode |
 | `refused` | 1002, 1401, 1403 | the peer's access rules for this node's address |
 | `busy` | 1003, 1005, 1402, 1407, 1423 | the peer is full or the resource is held |
@@ -1084,11 +1081,12 @@ Timeouts are not rejections and appear only in the log line.
 
 ### Reading the clock series
 
-`open_origin_ingest_clock_skew_seconds` is the instantaneous distance between a track's media time and
-its arrival. Never take a rate of two scrapes; read `deriv(open_origin_ingest_clock_skew_seconds[1h]) * 1e6`
-as a trend in ppm (positive: the source is fast). The node's end of the difference is this host's
-wall clock, so add the host's own slew, `open_origin_node_clock_slew_ppm` (wall against monotonic,
-fitted over ten minutes, absent for the first minute):
+`open_origin_ingest_clock_skew_seconds` is the instantaneous distance between a track's media time
+and its arrival. Never take a rate of two scrapes; read
+`deriv(open_origin_ingest_clock_skew_seconds[1h]) * 1e6` as a trend in ppm (positive: the source is
+fast). The node's end of the difference is this host's wall clock, so add the host's own slew,
+`open_origin_node_clock_slew_ppm` (wall against monotonic, fitted over ten minutes, absent for the
+first minute):
 
 ```promql
 deriv(open_origin_ingest_clock_skew_seconds[1h]) * 1e6 + on() group_left() open_origin_node_clock_slew_ppm
@@ -1140,27 +1138,23 @@ Three viewer reports with no series behind them.
 
 ## 8. Conditions that cannot fire in this build
 
-MON-15 names conditions this build cannot express. They are listed rather than omitted, because
-an absent rule and a rule that cannot fire look identical from a dashboard, and the next person to
-read this file needs to know which of the two they are looking at. It is this build's list, not one
-milestone's: a row leaves the table on the commit that makes it expressible, whichever milestone
-that commit belongs to.
+MON-15 names conditions this build cannot express. They are listed rather than omitted, because an
+absent rule and a rule that cannot fire look identical from a dashboard. The last column is the
+milestone in the README's plan, or the change, that would make the condition possible.
 
 | Condition | Status | Lands with |
 |---|---|---|
-| **DRM key-fetch failure** | Cannot fire. M2 shipped no DRM at all — Clear Key (DRM-5) was deferred to M4 to land beside CPIX and cbcs — so there is no key provider that can fail and no CPIX/SPEKE fetch, and DRM-10's fail-closed behaviour has nothing to fail closed on. | **M4** (DRM-1..5, DRM-10) |
+| **DRM key-fetch failure** | Cannot fire. This build has no DRM, Clear Key (DRM-5) included, so there is no key provider that can fail and no CPIX/SPEKE fetch, and DRM-10's fail-closed behaviour has nothing to fail closed on. | **M4** (DRM-1..5, DRM-10) |
 | **DRM key-rotation failure** | Cannot fire. Key periods are per-Interval by ADR-0005 and the rotation orchestration does not exist. | **M7** (DRM-6) |
-| **OCR subprocess crash-loop** | Cannot fire. There is no OCR subprocess; DVB-subtitle OCR is a plugin that does not exist yet. | **M6** (SUB-4) |
-| **Transcode subprocess crash-loop** | Cannot fire. There is no transcoder; the ABR ladder is pre-encoded and packaged, never generated here. TRANS-2 — the ffmpeg subprocess an AV1 channel would have filled from — was deferred past M3 with AV1 slate itself (R-2). | **M9** (TRANS-1/2) |
-| **Subprocess supervision generally** | Cannot fire. M2 supervises goroutines, not processes, and M3 did not change that: OPS-2's supervisor existed to run the ffmpeg fallback for AV1 slate, and both were deferred past M3 when `hiav1` was still unpublished (`docs/internal/reuse-risks.md` R-2). | **deferred past M3** (OPS-2) |
+| **OCR subprocess crash-loop** | Cannot fire. There is no OCR subprocess; DVB-subtitle OCR is a plugin that does not exist yet. | **M6** (SUB-6) |
+| **Transcode subprocess crash-loop** | Cannot fire. There is no transcoder; the ABR ladder is pre-encoded and packaged, never generated here. TRANS-2, the ffmpeg subprocess an AV1 channel could fill from, is not built, and neither is AV1 slate. | **M9** (TRANS-1/2) |
+| **Subprocess supervision generally** | Cannot fire. The node supervises goroutines, not worker processes. OPS-2's supervisor would run the OCR and transcode subprocesses, and the ffmpeg fallback for AV1 slate; none of them is built. | the first such subprocess (OPS-2) |
 | **Declared deterministic anchor not in force** ([A25](#a25-anchor-not-deterministic)) | Cannot fire. No path produces a 1 under `source="cmaf-ingest-tfdt"`: on that anchor the stage's only anchor is a fragment's own `tfdt` over `d`, never an arrival, on every transport, on a standby input, across restarts and on a cold start. | the first anchor source that can fall back to arrival at run time: ADR-0002's `temi`, `smpte-timecode` or `coordinated-external`, each refused by the loader today |
 
-A row is deleted by the commit that makes it false rather than edited to point at the new rule, and
-the direction this table cannot see is held by a test: `TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook`
-fails `make check` if a `open_origin_*` family is exported and named by no rule, no recording rule and
-nowhere on this page. A series may still be deliberately unalarmed — most are — but it can no longer
-be *undecided*, which is the state that looked identical to health from a dashboard and identical to
-diligence from this file.
+The change that makes a row false deletes it. The other direction, a series nobody decided about, is
+held by a test: `TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook` fails `make check` if an
+`open_origin_*` family is exported and named by no rule, no recording rule and nowhere on this page. A
+series may be deliberately unalarmed, and most are, but it cannot be undecided.
 
 ---
 
@@ -1169,7 +1163,8 @@ diligence from this file.
 Admission decides before any goroutine starts, so a refusal is a channel that never ran (OPS-1). A
 refused channel stays in `/api/streams` with `lifecycle: "rejected"` and a reason, and `/readyz`
 ignores it. While a reapply's old pipeline still runs under its id, it has no row on `/api/streams`
-or `/channels` until that pipeline ends, and nothing bounds when that is (#2663). Reasons, checked in this order after `awaiting_first_read`:
+or `/channels` until that pipeline ends, and nothing bounds when that is. Reasons, checked in this
+order after `awaiting_first_read`:
 
 | Token | Means | What to do |
 |---|---|---|
@@ -1204,31 +1199,31 @@ measure at the count you will run. The table is generated from `internal/hub/cos
 | Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`) | `weightThumbnails` | 1 |
 | Input over UDP | `weightInputUDP` | 1 |
 | Input over RTP | `weightInputRTP` | 2 |
-| Input over SRT — re-sat 2026-11-09 on the Linux gate box at the sized door (`make calibrate-weights`, three sittings, #1359): RSS 0.9–1.1×, CPU 1.5× udp's with no media lost, so the rule reads 2, as the user decided on 2026-11-10 (#1359), with the caveats that the box-wide `Udp RcvbufErrors` moved in every twenty-channel arm while no sequence was skipped at read, and that the grant was measured with `rmem_max` raised, not on a default Linux | `weightInputSRT` | 2 |
-| Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.7× udp's on the same media (#1347) | `weightInputRTMP` | 1 |
-| Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.9× udp's on the same media (#1320) | `weightInputCMAFIngest` | 1 |
-| Input over hls-pull — tracks CMAF-Ingest's (#1283); measured beside it 2026-10-24: RSS 1.2×, CPU 1.0× udp's (#1320) | `weightInputHLSPull` | 1 |
+| Input over SRT — measured 2026-11-09 on Linux with the door's socket buffer sized (`make calibrate-weights`, three sittings): RSS 0.9–1.1×, CPU 1.5× udp's with no media lost, so the rule reads 2, with the caveats that the machine-wide `Udp RcvbufErrors` moved in every twenty-channel arm while no sequence was skipped at read, and that the grant was measured with `rmem_max` raised, not on a default Linux | `weightInputSRT` | 2 |
+| Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.7× udp's on the same media | `weightInputRTMP` | 1 |
+| Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.9× udp's on the same media | `weightInputCMAFIngest` | 1 |
+| Input over hls-pull — tracks CMAF-Ingest's; measured beside it 2026-10-24: RSS 1.2×, CPU 1.0× udp's | `weightInputHLSPull` | 1 |
 | **The reference channel**: HD video, one audio track, one UDP input | `ReferenceChannelUnits` | 14 |
 <!-- END GENERATED -->
 
 SRT costs about one and a half times UDP's CPU and no more memory, so an all-SRT node hits a CPU
-ceiling before `maxUnits` says so. `weightInputRTP` is unmeasured: the scale lanes feed UDP. Video
+ceiling before `maxUnits` says so. `weightInputRTP` is unmeasured: the scale tests feed UDP. Video
 is bucketed by declared bandwidth, not resolution, because `resolution` is usually empty. The
-preview decoder has one permit per channel (#1604), which holds a channel to one decode at a time,
-but the cost model has no term for the decoder: its decode work grows with the channel count,
-bounded per channel by `preview.cadence` and `preview.deadline`. `thumbnails: true` costs one unit,
+preview decoder has one permit per channel, which holds a channel to one decode at a time, but the
+cost model has no term for the decoder: its decode work grows with the channel count, bounded per
+channel by `preview.cadence` and `preview.deadline`. `thumbnails: true` costs one unit,
 which under-prices its memory about 6.5 times: a node of thumbnail channels is memory-bound before
-`maxUnits` says so. Earlier sittings are in `docs/internal/archive/m3-contribution-verification.md`.
+`maxUnits` says so.
 
 **A takeover's memory while it waits.** `serve --takeover` holds every pack it cuts from its own
 start, not from its answer or from the WARN `the running node has not confirmed the takeover`, and
 keeps a copy of each in memory until the running node's end ('E') or its connection's end lets it
-write them. The hold has no bound (the user, 2026-12-10, #2691), so the new process's memory grows at
-the summed bitrate of the channels it packages, until that 'E' or the connection's end: 10
-channels of 10 Mbit/s are 12.5 MB/s, about 45 GB an hour, on top of the ring's own copy, which stays
-bounded. The new process serves no `/metrics` until the wait ends, so watch its memory on the host.
-Size the host's memory for the wait you will allow, and end the running node's process, as that WARN
-says, rather than leaving the wait open.
+write them. The hold has no bound, so the new process's memory grows at the summed bitrate of the
+channels it packages, until that 'E' or the connection's end: 10 channels of 10 Mbit/s are 12.5
+MB/s, about 45 GB an hour, on top of the ring's own copy, which stays bounded. The new process
+serves no `/metrics` until the wait ends, so watch its memory on the host. Size the host's memory
+for the wait you will allow, and end the running node's process, as that WARN says, rather than
+leaving the wait open.
 
 ### What the node exports about itself
 
@@ -1481,18 +1476,18 @@ maintenance window: both disturb HLS clients (user guide section 5).
 three segment durations in; a channels phase that overruns skips `sealOpenPacks`, and the last
 partition comes back as gaps. Any overrun, in the delivery or the channels phase, abandons the
 position each channel was building: it is a gap on the next start, and the log has no
-`interval.closed` or STOPPED row for that stop (#2318). The 30 s default has room. The seal, once the
-channels have stopped, has a bound of its own, not what is left of the deadline: the slowest of
-each track's latest pack commit times the packs to seal (open ones not refused, and rolls still committing; a refused pack has nothing to commit), never below
-`drainTimeout`, so a drain can run that much past the deadline: size a supervisor's stop timeout above
-it. Its line names `bound`, `commit_cost`, `packs_to_seal` and `drain_timeout` (#2359);
-`commit_cost` is replaced by that track's next pack commit that the fence
-does not refuse, a roll's or a seal's, so a stall is forgotten then (#2409). A seal cut short loses
-no whole segment: the next start recovers the packs it left (#2261). The control listener drains
-last, so a
-draining node can be polled. The deadline starts at the signal and covers any reconcile in flight. A
-draining node refuses every configuration change with 503 (`reload refused: this node is draining`
-for a SIGHUP); the dry run still answers. A signal during startup is held until it can act.
+`interval.closed` or STOPPED row for that stop. The 30 s default has room. The seal, once the
+channels have stopped, has a bound of its own, not what is left of the deadline: the slowest of each
+track's latest pack commit times the packs to seal (open ones not refused, and rolls still
+committing; a refused pack has nothing to commit), never below `drainTimeout`, so a drain can run
+that much past the deadline: size a supervisor's stop timeout above it. Its line names `bound`,
+`commit_cost`, `packs_to_seal` and `drain_timeout`; `commit_cost` is replaced by that track's next
+pack commit that the fence does not refuse, a roll's or a seal's, so a stall is forgotten then. A
+seal cut short loses no whole segment: the next start recovers the packs it left. The control
+listener drains last, so a draining node can be polled. The deadline starts at the signal and covers
+any reconcile in flight. A draining node refuses every configuration change with 503
+(`reload refused: this node is draining` for a SIGHUP); the dry run still answers. A signal during
+startup is held until it can act.
 
 **When the deadline expires, read the phase** (a WARN, exit 0):
 
