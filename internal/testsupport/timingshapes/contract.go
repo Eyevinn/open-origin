@@ -170,14 +170,13 @@ var Clauses = []Clause{
 	{ID: "C16", Laws: []string{"A3", "A4"}, Shapes: []string{"#1100", "#1106"}},
 }
 
-// SpecRed is a wave C issue's spec red (#1679; user, 2026-11-05 on epic
-// #1683): the clause its defect departs from, one law or invariant its shape
-// is red under, recorded by an ExpectedRed entry of the issue, and the named
-// shapes that entry records.
+// SpecRed is a known defect's red (#1679): the clause of the contract it
+// departs from, one law or invariant its shape is red under, recorded by an
+// ExpectedRed entry of the issue, and the named shapes that entry records.
 type SpecRed struct{ Issue, Clause, Law, Shape string }
 
-// SpecReds is each oracle-blind wave C issue's spec red that the tree can
-// hold today, one row per law its shape is red under.
+// SpecReds is each such red that the oracle alone does not see, one row per law
+// its shape is red under. There is none today.
 var SpecReds = []SpecRed{}
 
 func abs(v float64) float64 {

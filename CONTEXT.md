@@ -330,6 +330,12 @@ crosses it: the sockets as descriptors and each channel's anchor first, then the
 sides' cuts, the seal and the answer, under one protocol version both ends must share.
 _Avoid_: "handover" (a grid position), "migration"
 
+**Same-cut gate**:
+What a takeover waits for before the **seal**: the running node and the **taker** cut the same reads
+without the taker writing, and their cuts are compared position by position. The gate passes when both
+have cut one position alike on every track that is forwarded, and refuses the takeover on a position
+cut differently or when none agrees in time.
+
 **Seal**:
 The running node's word to the **taker** that it writes no more: sent only once every pack it had
 open is committed, and carrying each channel's **writer term**, which the taker takes over only from

@@ -3,8 +3,8 @@
 **Status:** accepted — reverses the single-node non-goal; extends ADR-0002
 
 Multi-node high availability was originally an explicit **non-goal** (Vision & Scope), with
-byte-identical cross-node output kept only as a documented *affordance*. It is now promoted to a
-**delivered goal.**
+byte-identical cross-node output kept only as a documented *affordance*. It is now a **goal** the
+product is to deliver. It is not built yet.
 
 ## Decision
 

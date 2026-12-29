@@ -444,9 +444,8 @@ func Named() []Feed {
 	return feeds
 }
 
-// specReds are the shapes of the wave C issues no expected-red entry held
-// before #1679 (epic #1683, user 2026-11-05): each red at HEAD on the law
-// its entry in ExpectedRed names, and cited in SpecReds.
+// specReds are the shapes of defects that no other named shape shows (#1679).
+// They were red when they were written and are green now that each is fixed.
 func specReds() []Feed {
 	// #1459: a ladder leg other than the reference, in phase with it on a
 	// millisecond clock at 29.97 fps (GOP 60 = d = 2.002 s), whose arrival

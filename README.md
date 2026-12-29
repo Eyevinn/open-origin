@@ -20,16 +20,10 @@ input stops. DRM, ad insertion, subtitles, low latency, multi-node high availabi
 Building needs the Go toolchain and nothing else. For a live channel you also want `ffmpeg`, for the
 test feed.
 
-**Start the feed first.** A channel has a start deadline of five segments (10 seconds at the
-default 2-second segment), and a node started before media
-arrives fails the channel by name rather than going on air with a ladder nobody knows is thin. The
-exception is a channel that wrote its ladder down: declare `frameRate` plus every video track's
-`resolution` and every audio track's `channels`, and the channel opens a Configuration from that
-declaration and is on air on slate before its first ingest — matching media, when it arrives, is
-adopted with no boundary at all. A channel that declares none of it still fails by name exactly as
-above, and a half-declaration is a validation error rather than either. Only
-`examples/cold-start.cue` declares a format, and it is meant to be started with no feed; the order
-below is the one every other example wants:
+**Start the feed first.** A channel has a start deadline of five segments (10 seconds at the default
+2-second segment), and one whose media has not arrived by then fails by name rather than going on air
+with a ladder nobody knows is thin. The exception is a channel that declares its format, which goes on
+air on slate at once: see [`cold-start.cue`](examples/cold-start.cue).
 
 ```sh
 ffmpeg -re -f lavfi -i "testsrc2=size=1280x720:rate=25" \
