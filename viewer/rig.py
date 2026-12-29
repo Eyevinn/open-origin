@@ -54,7 +54,7 @@ ABOUT = {
     "Music Live": ("Music", "A 440 Hz sine, live and in mono."),
     "Kids Club": ("Children", "Counting frames together, twenty-five a second."),
 }
-# The console lane's Prometheus and scrape interval (user decisions on #1513).
+# The console lane's Prometheus and scrape interval (#1513).
 PROMETHEUS_IMAGE = "prom/prometheus@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2"
 PROMETHEUS_NAME = "open-origin-laptop-rig-prometheus"
 

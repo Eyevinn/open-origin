@@ -314,9 +314,8 @@ func TestTheHLSWindowAcrossAReconfigurationFetchesEveryPositionItLists(t *testin
 			if entry.gap {
 				marked++
 				// A marked position is one HLS says a client MUST NOT load, so
-				// what has to hold is that it really is absent — a gap on
-				// something the origin serves is the other defect
-				// (23-manual-verification-players-phase-6.md).
+				// what has to hold is that it really is absent — a gap on something the
+				// origin serves is the other defect.
 				if segment.Code != http.StatusNotFound {
 					t.Errorf("%s carries EXT-X-GAP and answers %d, want 404", address, segment.Code)
 				}

@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// #826 (#732 item 4): a unicast UDP or RTP input with allowSources drops a
+// #826 (#732): a unicast UDP or RTP input with allowSources drops a
 // datagram from any other address at the read. Without it, a second sender on
 // the port put the channel on slate, cut its own picture into it, or left it
 // down (#737) — measured live, 2026-10-06.

@@ -6,11 +6,8 @@ import (
 )
 
 // The anchoring stage holds one SourceTimescale for the whole channel, so two
-// inputs that count in different units cannot both be right. Nothing in this
-// build can write such a document — every transport it implements is MPEG-2
-// transport stream at 90 kHz — so the lookup is injected: the rule has to be
-// provable before the transport that breaks it lands, because the task that
-// lands it changes one line and must not have to invent this check too.
+// inputs that count in different units cannot both be right. The lookup is
+// injected, so the rule is held whatever units each transport counts in.
 func TestAChannelWhoseInputsCountInDifferentTimescalesIsRefusedByName(t *testing.T) {
 	channel := ChannelConfig{Inputs: map[string]Input{
 		"ts":      {Address: Address{Transport: "udp"}},
@@ -130,7 +127,7 @@ channels: ladder: inputs: {
 // and unbuilt, so any of the three made the point. As of #156, #157 and #158 all
 // five of the schema's transports have readers, so there is no declarable
 // transport left for this test to be refused about — which is the whole of what
-// "declared, not built" was measuring, and its emptiness is the milestone
+// "declared, not built" was measuring, and its emptiness is what was built
 // rather than a gap in the test. "moq" stands in: it is not in the schema, so no
 // document can reach the loader with it, and it is exactly what a sixth
 // transport looks like to this rule on the day it is added to the vocabulary and

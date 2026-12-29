@@ -144,10 +144,10 @@ func TestARedirectToAnotherSpellingOfAnAllowedHostIsFollowed(t *testing.T) {
 	}
 }
 
-// TestALeadingDotEntryAdmitsTheDomainsSubdomainsOnly is the user's decision on
-// #2357 (2026-11-25): an allowHosts entry ".tv.example" admits every subdomain
-// of tv.example, in every spelling and at any port, as NO_PROXY reads it, and
-// neither the domain itself nor a host that only ends in the same letters.
+// TestALeadingDotEntryAdmitsTheDomainsSubdomainsOnly (#2357): an allowHosts
+// entry ".tv.example" admits every subdomain of tv.example, in every spelling
+// and at any port, as NO_PROXY reads it, and neither the domain itself nor a
+// host that only ends in the same letters.
 func TestALeadingDotEntryAdmitsTheDomainsSubdomainsOnly(t *testing.T) {
 	master, _ := url.Parse("https://bpm.tv.example/hls/master.m3u8")
 	rule := newHostRule(master, []string{".TV.example"})

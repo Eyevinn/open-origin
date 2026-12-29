@@ -19,10 +19,10 @@ import (
 // and resumes a Configuration only under the same one. Unset, every row and
 // every pick is today's (timingcontract_test.go).
 
-// TestTheDeclaredReferenceVideoIsTheOneTheStageIsHanded is criterion 2's pick: a
-// marked track is the reference wherever it is declared, and renaming a track
-// that is not marked moves nothing, where under today's rule the rename that
-// sorts an input first would move the reference to it.
+// TestTheDeclaredReferenceVideoIsTheOneTheStageIsHanded: a marked track is the
+// reference wherever it is declared, and renaming a track that is not marked
+// moves nothing, where under today's rule the rename that sorts an input first
+// would move the reference to it.
 func TestTheDeclaredReferenceVideoIsTheOneTheStageIsHanded(t *testing.T) {
 	t.Parallel()
 	declare := func(first string) config.ChannelConfig {
@@ -45,13 +45,13 @@ func TestTheDeclaredReferenceVideoIsTheOneTheStageIsHanded(t *testing.T) {
 	}
 }
 
-// TestADeclaredReferenceNotFirstIsTheOneThatMovesTheMap is criterion 1 through
-// the sink and the packager, on the ladder fixture (40 ms frames, d = 2 s): v540,
-// the last video declared, is the reference. Its keyframes stepping 30 ms late
-// mid-run move the map, which puts v1080 and v720 30 ms early against it, outside
-// the band, refused on A26 with the channel on air; and the row states v540.
-// Today's pick, v1080, would leave the step a late leg inside the band: nothing
-// refused, which is the red the field ignored shows.
+// TestADeclaredReferenceNotFirstIsTheOneThatMovesTheMap runs through the sink and
+// the packager, on the ladder fixture (40 ms frames, d = 2 s): v540, the last
+// video declared, is the reference. Its keyframes stepping 30 ms late mid-run
+// move the map, which puts v1080 and v720 30 ms early against it, outside the
+// band, refused on A26 with the channel on air; and the row states v540. Today's
+// pick, v1080, would leave the step a late leg inside the band: nothing refused,
+// which is the red the field ignored shows.
 func TestADeclaredReferenceNotFirstIsTheOneThatMovesTheMap(t *testing.T) {
 	t.Parallel()
 	const fixtureClock = 90 // ticks per millisecond
@@ -92,11 +92,11 @@ func TestADeclaredReferenceNotFirstIsTheOneThatMovesTheMap(t *testing.T) {
 	}
 }
 
-// TestAConfigurationIsResumedOnlyUnderTheReferenceItWasOpenedUnder is the
-// decision of 2026-11-12 on #1664: the reference is part of the Configuration's
-// identity, as any edit of the declaration is, so a restart that marks one, or
-// clears it, mints; one that keeps it resumes, adopting it from the row. A row
-// that states none and a channel that declares none still resume, as before.
+// TestAConfigurationIsResumedOnlyUnderTheReferenceItWasOpenedUnder is #1664:
+// the reference is part of the Configuration's identity, as any edit of the
+// declaration is, so a restart that marks one, or clears it, mints; one that
+// keeps it resumes, adopting it from the row. A row that states none and a
+// channel that declares none still resume, as before.
 func TestAConfigurationIsResumedOnlyUnderTheReferenceItWasOpenedUnder(t *testing.T) {
 	t.Parallel()
 	segments := store.NewMemory(store.Options{})
@@ -118,14 +118,14 @@ func TestAConfigurationIsResumedOnlyUnderTheReferenceItWasOpenedUnder(t *testing
 }
 
 // TestMovingTheReferenceMarkAcrossARestartOpensANewConfiguration is the third
-// edit TIME-8's note names (decision of 2026-11-12 on #1664): marking and
-// clearing are held above, and moving the mark from one video to another opens
-// a new Configuration too, because the namespace's Intervals were anchored on
-// the other leg. The grid, the track set and the inits do not change with a
-// moved mark, so only the reference compare can mint here; one that asked only
-// whether a reference is set would resume (probe A4). It runs on the ladder,
-// the one fixture that carries a second video to move the mark to, and moves
-// it back at the end, which mints again rather than resuming the first.
+// edit TIME-8's note names (#1664): marking and clearing are held above, and
+// moving the mark from one video to another opens a new Configuration too,
+// because the namespace's Intervals were anchored on the other leg. The grid,
+// the track set and the inits do not change with a moved mark, so only the
+// reference compare can mint here; one that asked only whether a reference is
+// set would resume. It runs on the ladder, the one fixture that carries a
+// second video to move the mark to, and moves it back at the end, which mints
+// again rather than resuming the first.
 func TestMovingTheReferenceMarkAcrossARestartOpensANewConfiguration(t *testing.T) {
 	t.Parallel()
 	segments := store.NewMemory(store.Options{})

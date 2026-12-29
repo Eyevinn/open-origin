@@ -90,7 +90,7 @@ func TestAnHEVCFillerSegmentIsAGolden(t *testing.T) {
 	}
 	// The anchor maps presentation time onto the grid, and the identity map is
 	// what a filler span has: internal/slate lays its units on grid positions
-	// directly (AD-3), so there is no encoder timeline to translate from.
+	// directly, so there is no encoder timeline to translate from.
 	anchor := timing.Anchor{PTS: 0, Timescale: timing.VideoTimescale, At: timing.Epoch()}
 	for _, unit := range units {
 		if err := media.Push(timing.GridUnit{

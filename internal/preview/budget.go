@@ -493,10 +493,10 @@ func admitHEVCPPS(nalu []byte, spsMap map[uint32]*hevc.SPS) error {
 // and both rise monotonically to their maximum at levels 6, 6.1 and 6.2: twenty
 // columns and twenty-two rows. A conforming bitstream at any level declares no
 // more, so refusing above this refuses nothing legal — and unlike the per-level
-// figure, or the picture-size bound of 23008-2 7.4.3.3 the finding quoted, it
-// needs neither the level nor the picture's dimensions in coding tree blocks to
-// apply. What it bounds is hi265's allocation, which is a slice per column and a
-// slice per row regardless of whether the geometry that follows makes sense.
+// figure, or the picture-size bound of 23008-2 7.4.3.3, it needs neither the
+// level nor the picture's dimensions in coding tree blocks to apply. What it
+// bounds is hi265's allocation, which is a slice per column and a slice per row
+// regardless of whether the geometry that follows makes sense.
 //
 // Twenty columns of int is a hundred and sixty bytes. The bound is not a budget
 // with room in it; it is the legal ceiling, and everything past it is malformed.

@@ -19,7 +19,7 @@ import (
 
 // The format-adoption lane for the Enhanced RTMP extended video path: what an
 // **out-of-band announcement and nothing else** costs a running channel
-// (MEDIA-2, #187, #167, #164 criterion 6).
+// (MEDIA-2, #187, #167, #164).
 //
 // It is the third adoption lane and it reads the same documents through the
 // same sampler and the same assertions as the two over a transport stream. What
@@ -133,8 +133,8 @@ var (
 )
 
 // TestAnOutOfBandAnnouncementOverERTMPOpensExactlyOneBoundaryAndRetiresOneWindowLater
-// is #164's criterion 6 read at the end of the chain, over the door it had only
-// ever been read at the entrance of.
+// is #164 read at the end of the chain, over the door it had only ever been
+// read at the entrance of.
 //
 // The clause it discharges: a parameter-set change that alters an init-defining
 // field opens exactly one Configuration, one init, one DASH Period and one

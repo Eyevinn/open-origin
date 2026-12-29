@@ -247,7 +247,7 @@ func (h *Hub) installChannel(
 		}
 		// The planned hold-out of a channel waiting for its first read is the
 		// ordinary start of every hls-pull channel, not a fault: INFO, and every
-		// other rejection WARN (the user's N7 on #1248).
+		// other rejection WARN (#1248).
 		level := slog.LevelWarn
 		if rejection.Reason == ReasonAwaitingFirstRead {
 			level = slog.LevelInfo

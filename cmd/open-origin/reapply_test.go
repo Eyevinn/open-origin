@@ -135,7 +135,7 @@ func TestAReloadThatDoesNotLoadAdoptsNothing(t *testing.T) {
 	}
 }
 
-// TestAFirstReadReappliesTheHeldChainNotTheFile is the user's B7 on #1248 at
+// TestAFirstReadReappliesTheHeldChainNotTheFile is #1248 at
 // supervision.reapplyHeld, what a resolved first read calls under the control
 // plane's lock (serve's reads.start): it applies the chain the running
 // generation was loaded from, so an edit of the file nobody has applied does not
@@ -197,16 +197,15 @@ func TestASIGHUPDuringATakeoverAppliesNothing(t *testing.T) {
 // transaction arriving together must leave the hub on the generation
 // /api/config reports.
 //
-// The interleaving is the one the review named, held open at a chosen moment.
-// An operator adds channel b by hand and sends SIGHUP; the reload swaps that
-// generation in, and its reconcile is paused on its first plan line — after it
-// has decided to start b and before it has. A second operator then edits b
-// through the control API, against the generation the reload has just swapped.
-// Before the fix the reload held nothing a transaction waits for, so that PUT
-// swapped and converged on its own b, and the paused reconcile then carried out
-// the plan it had already made: it stopped the transaction's b and started the
-// reload's. /api/config reported the PUT's generation and the hub ran the one
-// before it.
+// The interleaving is held open at a chosen moment. An operator adds channel b
+// by hand and sends SIGHUP; the reload swaps that generation in, and its
+// reconcile is paused on its first plan line — after it has decided to start b
+// and before it has. A second operator then edits b through the control API,
+// against the generation the reload has just swapped. Before the fix the reload
+// held nothing a transaction waits for, so that PUT swapped and converged on
+// its own b, and the paused reconcile then carried out the plan it had already
+// made: it stopped the transaction's b and started the reload's. /api/config
+// reported the PUT's generation and the hub ran the one before it.
 //
 // The wait for the PUT is bounded rather than required, because the fixed node
 // is exactly the one where it cannot finish: it waits behind the reload. The

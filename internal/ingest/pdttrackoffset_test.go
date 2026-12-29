@@ -28,13 +28,13 @@ func (p *pdtSession) offsets() map[api.TrackID]time.Duration {
 	return offsets
 }
 
-// TestTheTrackOffsetReadsEachTracksMoveOffItsPDTAgainstTheReference is #2356's
-// criterion 1 on #2354's shape (skynewsarabia, trial #2353): at d = 4 s the
-// video PDT is printed in whole seconds, one second before each grid line, and
-// the audio's to the millisecond. place moves the video 1 s onto the grid line,
-// R being a whole second, and the audio by its video's move (#2354), so the
-// reference video reads 0 and the audio 0 too: the move off each track's PDT
-// less the reference's, not the difference of their PDT − tfdt offsets.
+// TestTheTrackOffsetReadsEachTracksMoveOffItsPDTAgainstTheReference is #2356 on
+// #2354's shape (skynewsarabia, #2353): at d = 4 s the video PDT is printed in
+// whole seconds, one second before each grid line, and the audio's to the
+// millisecond. place moves the video 1 s onto the grid line, R being a whole
+// second, and the audio by its video's move (#2354), so the reference video
+// reads 0 and the audio 0 too: the move off each track's PDT less the
+// reference's, not the difference of their PDT − tfdt offsets.
 func TestTheTrackOffsetReadsEachTracksMoveOffItsPDTAgainstTheReference(t *testing.T) {
 	p := newPDTSession(t)
 	pdt := onTheGridShape(p, p.f.s, &trackMoves{})
@@ -72,10 +72,10 @@ func (p *pdtSession) secondSession(pdt *PDTFacts) *follower {
 	return audio
 }
 
-// TestATrackOnAnInputWithoutTheReferenceReadsAgainstIt is B3 of #2418's review:
-// on an hls-program-date-time channel whose video and audio come through two
-// active hls-pull inputs, the audio's input never places the reference, and
-// still reads the audio's move against the video's, the channel's.
+// TestATrackOnAnInputWithoutTheReferenceReadsAgainstIt (#2418): on an
+// hls-program-date-time channel whose video and audio come through two active
+// hls-pull inputs, the audio's input never places the reference, and still
+// reads the audio's move against the video's, the channel's.
 func TestATrackOnAnInputWithoutTheReferenceReadsAgainstIt(t *testing.T) {
 	p := newPDTSession(t)
 	moves := &trackMoves{}
@@ -94,11 +94,11 @@ func TestATrackOnAnInputWithoutTheReferenceReadsAgainstIt(t *testing.T) {
 	}
 }
 
-// TestEveryBranchOfOneStartSharesTheChannelsTrackMoves is B4 of #2418's review:
-// the tests above hand each session the moves themselves, so this one holds
-// what Composite hands them. Every input of one start gets the same moves, or a
-// track on an input without the reference never reads (none), or never reads
-// against it (one each); the next start gets its own.
+// TestEveryBranchOfOneStartSharesTheChannelsTrackMoves (#2418): the tests above
+// hand each session the moves themselves, so this one holds what Composite
+// hands them. Every input of one start gets the same moves, or a track on an
+// input without the reference never reads (none), or never reads against it
+// (one each); the next start gets its own.
 func TestEveryBranchOfOneStartSharesTheChannelsTrackMoves(t *testing.T) {
 	o := CompositeOptions{Inputs: []InputSpec{{Name: "vid"}, {Name: "aud"}}}
 	var arbitrating atomic.Pointer[arbiter]
@@ -111,10 +111,10 @@ func TestEveryBranchOfOneStartSharesTheChannelsTrackMoves(t *testing.T) {
 	}
 }
 
-// TestAStandbysMovesReadNothingAndAnInputThatStopsCarryingDropsItsOwn is B2 and
-// N1 of #2418's review: an input that does not carry the channel reports no
-// offset for media the channel never carried, and once it stops carrying, the
-// moves it recorded are no longer what the carrying input's tracks read against.
+// TestAStandbysMovesReadNothingAndAnInputThatStopsCarryingDropsItsOwn (#2418):
+// an input that does not carry the channel reports no offset for media the
+// channel never carried, and once it stops carrying, the moves it recorded are
+// no longer what the carrying input's tracks read against.
 func TestAStandbysMovesReadNothingAndAnInputThatStopsCarryingDropsItsOwn(t *testing.T) {
 	p := newPDTSession(t)
 	moves := &trackMoves{}

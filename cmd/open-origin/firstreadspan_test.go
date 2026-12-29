@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-// TestTheFirstReadCarriesTheLongestSegmentOfEveryRendition is N2 of #1290's
-// review: on arrival-time EXTINFs need not be equal, so the channel carries the
-// longest one any selected rendition of the input lists, not the first sample.
-// v4000 lists 5.973 s, which alone would make k = 3 at d = 2 s; v1000 lists
-// 6.016 s then 5.973, so k = 4: not the first sample, nor the last, nor the
-// first rendition's. (A channel takes one hls-pull input,
-// #1379, so the renditions are what differ.) d is written: left to the
-// source, unequal EXTINFs are refused extinf-unequal (#2362).
+// TestTheFirstReadCarriesTheLongestSegmentOfEveryRendition is #1290: on
+// arrival-time EXTINFs need not be equal, so the channel carries the longest
+// one any selected rendition of the input lists, not the first sample. v4000
+// lists 5.973 s, which alone would make k = 3 at d = 2 s; v1000 lists 6.016 s
+// then 5.973, so k = 4: not the first sample, nor the last, nor the first
+// rendition's. (A channel takes one hls-pull input, #1379, so the renditions
+// are what differ.) d is written: left to the source, unequal EXTINFs are
+// refused extinf-unequal (#2362).
 func TestTheFirstReadCarriesTheLongestSegmentOfEveryRendition(t *testing.T) {
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/master.m3u8" {

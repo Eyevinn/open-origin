@@ -78,14 +78,14 @@ type placedIDR struct {
 // judgeable reports whether a video IDR is held for judge: its offset from the
 // boundary of the position it opens moved from its track's baseline by up to
 // half a frame, either way, or it opens its position more than half a frame
-// late (decisions 11 and 20). One whose offset moved by a whole number of
-// frames is not, since no frame after it can tell a jump from jitter: frames
-// missing while the next sits on the lattice are a gap, whatever the hole's
-// length (decision 19). Nor, on a clock cut to the timestamp quantum, is one
-// whose offset moved by less than a quantum: that move is the cut's (#2027).
-// The baseline is the track's first IDR offset under the
-// anchor in force, so a leg constantly off the map is not stepping, and a track
-// with none yet judges nothing. Arrival-time anchors only (decision 16).
+// late. One whose offset moved by a whole number of frames is not, since no
+// frame after it can tell a jump from jitter: frames missing while the next
+// sits on the lattice are a gap, whatever the hole's length. Nor, on a clock
+// cut to the timestamp quantum, is one whose offset moved by less than a
+// quantum: that move is the cut's (#2027). The baseline is the track's first
+// IDR offset under the anchor in force, so a leg constantly off the map is not
+// stepping, and a track with none yet judges nothing. Arrival-time anchors
+// only.
 func (s *stage) judgeable(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	if !unit.RandomAccess || !s.options.Tracks[unit.TrackID].Video || s.options.InheritedTimeline {
 		return false
@@ -117,31 +117,30 @@ func (s *stage) judgeable(unit api.MediaUnit, trackGrid TrackGrid) bool {
 
 // lateAgain reports whether a video IDR opening its own position more than half
 // a frame late follows its track's last IDR, which sat as late under the same
-// anchor, to within half a frame (decisions 20 and 32): the offset persisted
-// across a GOP, so the run stepped, and the IDR re-anchors on itself as a judged
-// jump does. The frames after an IDR cannot tell a step of a whole number of
-// frames from jitter (judgeable's gap rule, and judge's distances, are both
-// within the jitter of 0 then), and under per-frame jitter the frame before the
-// IDR often lands below the boundary, so its position opens on the IDR and
-// misplaced, which reads a position opened off a sync unit, never sees it:
-// every later position presented a frame late until a judgement happened to
-// read jitter as a jump. Unjittered, the frame before a whole-frame step lands
-// on the boundary and misplaced re-anchors as before. Arrival-time anchors only.
-// The lateness compared is that of the last IDR that opened its position: with
-// a GOP shorter than the position the last IDR sits mid-position, where its
-// offset is never as late, and one that opened its position was held for judge,
-// so a step judge re-anchored on never reaches here (#1927).
+// anchor, to within half a frame: the offset persisted across a GOP, so the run
+// stepped, and the IDR re-anchors on itself as a judged jump does. The frames
+// after an IDR cannot tell a step of a whole number of frames from jitter
+// (judgeable's gap rule, and judge's distances, are both within the jitter of 0
+// then), and under per-frame jitter the frame before the IDR often lands below
+// the boundary, so its position opens on the IDR and misplaced, which reads a
+// position opened off a sync unit, never sees it: every later position presented
+// a frame late until a judgement happened to read jitter as a jump. Unjittered,
+// the frame before a whole-frame step lands on the boundary and misplaced
+// re-anchors as before. Arrival-time anchors only. The lateness compared is that
+// of the last IDR that opened its position: with a GOP shorter than the position
+// the last IDR sits mid-position, where its offset is never as late, and one
+// that opened its position was held for judge, so a step judge re-anchored on
+// never reaches here (#1927).
 //
-// The frames between the two IDRs carried the lateness too (decision 32 as
-// reworked on reviews r2 and r3 of #1389): the frame presented last before this
-// IDR is late itself, by the same measure, against its own slot one frame
-// before this IDR's boundary. That is absolute, not taken modulo a frame, and
-// counts no frames, so a frame lost in the GOP cannot fake it (it can only
-// keep it from firing), and per-frame jitter cannot unless that frame is more
-// than half a frame late. A keyframe stamped late on its own, the frames after
-// it on the lattice, is judge's jitter (decision 11): read as a step, the
-// lattice moved off the frames, and the next IDR on time opened its position
-// off a sync unit.
+// The frames between the two IDRs carried the lateness too (#1389): the frame
+// presented last before this IDR is late itself, by the same measure, against
+// its own slot one frame before this IDR's boundary. That is absolute, not
+// taken modulo a frame, and counts no frames, so a frame lost in the GOP cannot
+// fake it (it can only keep it from firing), and per-frame jitter cannot unless
+// that frame is more than half a frame late. A keyframe stamped late on its
+// own, the frames after it on the lattice, is judge's jitter: read as a step,
+// the lattice moved off the frames, and the next IDR on time opened its
+// position off a sync unit.
 func (s *stage) lateAgain(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	if !unit.RandomAccess || !s.options.Tracks[unit.TrackID].Video || s.options.InheritedTimeline {
 		return false
@@ -170,22 +169,22 @@ func (s *stage) lateAgain(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	return late(off) && late(lastOff) && s.grid.WithinHalfFrame(off-lastOff, trackGrid.Timescale) && late(before)
 }
 
-// judge decides a held IDR on the next unit of its track (decisions 11, 13, 16
-// and 20). A frame nearer the IDR's offset than the baseline's carries the
-// shift, so after JudgeFrames such frames, or fewer when the GOP ends first,
-// the shift persists: a jump, and the IDR re-anchors and opens the new Interval
-// itself (realign). A frame nearer the baseline says the offset was the IDR's
-// alone: jitter, and the IDR is placed on the anchor in force. Each frame is
-// measured against the IDR's own slot, so a tie at exactly half a frame is a
-// jump either way. An anchor replaced while the IDR was held leaves it nothing
-// to judge against, so it is placed. So is a unit that does not continue the
-// last one judged (continues, within stepTolerance): another run's first unit
-// is no evidence about the IDR, which is placed as jitter, and the unit goes on
-// to anomalous, which re-anchors its step on its own IDR (#1624, T-Q1). One
-// exemption, the FLV repeat: on the FLV door a unit on the last judged unit's
-// own decode time is the same run, flvmux clamped onto it (#1786), so it stays
-// evidence. A unit that carries parameter sets is no repeat (flvRepeat, #1817):
-// it opens its own Interval, as on any other door.
+// judge decides a held IDR on the next unit of its track. A frame nearer the
+// IDR's offset than the baseline's carries the shift, so after JudgeFrames such
+// frames, or fewer when the GOP ends first, the shift persists: a jump, and the
+// IDR re-anchors and opens the new Interval itself (realign). A frame nearer
+// the baseline says the offset was the IDR's alone: jitter, and the IDR is
+// placed on the anchor in force. Each frame is measured against the IDR's own
+// slot, so a tie at exactly half a frame is a jump either way. An anchor
+// replaced while the IDR was held leaves it nothing to judge against, so it is
+// placed. So is a unit that does not continue the last one judged (continues,
+// within stepTolerance): another run's first unit is no evidence about the IDR,
+// which is placed as jitter, and the unit goes on to anomalous, which
+// re-anchors its step on its own IDR (#1624). One exemption, the FLV repeat: on
+// the FLV door a unit on the last judged unit's own decode time is the same
+// run, flvmux clamped onto it (#1786), so it stays evidence. A unit that
+// carries parameter sets is no repeat (flvRepeat, #1817): it opens its own
+// Interval, as on any other door.
 //
 // kept says unit was taken into the judgement; otherwise the IDR and the
 // frames held with it are out, and unit goes on as any other.
@@ -235,9 +234,9 @@ func (s *stage) judge(
 
 // noteIDR records a placed video IDR for the cut rule: where it was placed
 // (lastIDR), and, as its track's first under the anchor in force within half a
-// frame of its boundary, the baseline judgeable reads (decision 16). An IDR a
-// judged jump anchored is placed here under its own anchor, so after a jump the
-// baseline is that IDR's offset, 0, not the next IDR's.
+// frame of its boundary, the baseline judgeable reads. An IDR a judged jump
+// anchored is placed here under its own anchor, so after a jump the baseline is
+// that IDR's offset, 0, not the next IDR's.
 //
 // A frame placed after it under the same anchor moves the latest presentation
 // lateAgain reads.

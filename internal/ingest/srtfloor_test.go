@@ -20,9 +20,9 @@ import (
 // github.com/datarhei/gosrt entered go.mod at v0.11.0 with this file as its
 // importer, on internal/slate/hi265floor_test.go's model and for its reason: a
 // module nothing imports is a module `go mod tidy` deletes, and rather than
-// import the library for nothing, this pins the exact surface the SRT task was
-// planned against. So it is not a test of gosrt. It is a test of the
-// assumptions the plan rests on, in the package that would have to change if
+// import the library for nothing, this pins the exact surface the SRT door is
+// written against. So it is not a test of gosrt. It is a test of the
+// assumptions the door rests on, in the package that would have to change if
 // one of them moved.
 //
 // **It is datarhei/gosrt and not Eyevinn/gosrt.** The fork named in
@@ -37,7 +37,7 @@ import (
 // longer holds seven transport packets.
 //
 // **No rendezvous and no bonding.** The library implements neither and this
-// epic builds neither, which the ConnType assertion below states as a fact
+// package builds neither, which the ConnType assertion below states as a fact
 // about the vocabulary rather than as a comment: three connection outcomes,
 // none of them a rendezvous.
 var (
@@ -91,9 +91,9 @@ var (
 	_ srtConnFloor     = (srt.Conn)(nil)
 )
 
-// TestTheSRTFloorIsWhatTheTaskPlannedAgainst reads the gosrt facts the task file
-// states as given.
-func TestTheSRTFloorIsWhatTheTaskPlannedAgainst(t *testing.T) {
+// TestTheSRTFloorIsWhatTheDoorIsBuiltAgainst reads the gosrt facts the SRT door
+// takes as given.
+func TestTheSRTFloorIsWhatTheDoorIsBuiltAgainst(t *testing.T) {
 	t.Parallel()
 
 	defaults := srt.DefaultConfig()
@@ -109,9 +109,9 @@ func TestTheSRTFloorIsWhatTheTaskPlannedAgainst(t *testing.T) {
 
 	// TLPKTDROP on is what makes a too-late packet a *gap* rather than a stall,
 	// which is the whole of this transport's loss story at the demux edge: the
-	// receiver gives up on a retransmission and delivers what it has. With it
-	// off, the reader would block behind a packet that is never coming and the
-	// counted-gap criterion would be unreachable.
+	// receiver gives up on a retransmission and delivers what it has. With it off,
+	// the reader would block behind a packet that is never coming, and no gap
+	// would ever be counted.
 	if !defaults.TooLatePacketDrop {
 		t.Error("DefaultConfig().TooLatePacketDrop = false, want true: a too-late packet must be a counted gap, never a stall")
 	}
@@ -154,11 +154,11 @@ func TestTheSRTFloorIsWhatTheTaskPlannedAgainst(t *testing.T) {
 		t.Errorf("MAX_STREAMID_SIZE = %d, want the protocol's 512", srt.MAX_STREAMID_SIZE)
 	}
 
-	// Three outcomes and no fourth. A rendezvous connection would be a fourth,
-	// and the epic builds none — stated here so a library that grew one is
-	// noticed by the task that would have to decide about it.
+	// Three outcomes and no fourth. A rendezvous connection would be a fourth, and
+	// this package builds none — stated here so a library that grew one is
+	// noticed.
 	if srt.REJECT|srt.PUBLISH|srt.SUBSCRIBE != 0b111 {
-		t.Errorf("ConnType vocabulary = {%d, %d, %d}, want the three the plan was written against",
+		t.Errorf("ConnType vocabulary = {%d, %d, %d}, want the three the door is written against",
 			srt.REJECT, srt.PUBLISH, srt.SUBSCRIBE)
 	}
 }

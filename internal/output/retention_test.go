@@ -21,8 +21,7 @@ import (
 // where it does not hold for free: a disk tier that refused a pack holds less than
 // window says, and the manifest has to follow the tier rather than the knob.
 //
-// The measurement this file exists to close is section 3 of
-// 21-manual-verification-spill-and-window.md: a segdirQuota at 20% of the
+// The measurement this file exists to close: a segdirQuota at 20% of the
 // projected window produced 30 of 59 advertised positions returning 404, in
 // steady state, with the channel running, health ok, the quota honoured to the
 // byte, every refusal counted, and zero WARN and zero ERROR in the whole run.
@@ -58,7 +57,7 @@ const spillQuota = 874
 // countingReporter is store.Reporter, hand-written, recording only the one
 // series an assertion here reads. All eight methods are implemented because the
 // interface has eight: a test that cares about one still has to satisfy it, which
-// is the compile-time drift check Decision 6 buys.
+// is a compile-time check against drift.
 type countingReporter struct {
 	mu      sync.Mutex
 	refused []int64
@@ -87,8 +86,7 @@ func (r *countingReporter) refusals() []int64 {
 
 // spillingFixture is evictingFixture with a disk tier under the ring and a quota
 // too small to hold the window, wired the way a composition root wires it: the
-// *store.Spill goes in as WriteThrough and the Durable half comes with it
-// (Decision 12).
+// *store.Spill goes in as WriteThrough and the Durable half comes with it.
 func spillingFixture(t *testing.T, segments int64) (*Origin, *countingReporter) {
 	t.Helper()
 

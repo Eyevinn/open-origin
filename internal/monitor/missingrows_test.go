@@ -98,7 +98,7 @@ func TestSpansTheVolumeDidNotKeepReadAsOneEventPerRollNamingTheVolume(t *testing
 // TestARollThatRefusedOneTrackIsNotJoinedByTheNext: under a quota below the
 // window the tracks refuse in different partitions, so roll p refuses video
 // alone and roll p+1 both. A span joins a roll's event only over that roll's
-// positions, so the two rolls read as two events (#2577 r3 B3).
+// positions, so the two rolls read as two events (#2577).
 func TestARollThatRefusedOneTrackIsNotJoinedByTheNext(t *testing.T) {
 	at := nodeNow.Add(-30 * time.Second)
 	details := missingRows(t,
@@ -131,7 +131,7 @@ func TestARollThatRefusedOneTrackIsNotJoinedByTheNext(t *testing.T) {
 
 // TestASpanBelowTheRollsFirstStartsItsOwnEvent: a track's span wholly below the
 // positions of the roll's first span is an earlier roll's, so it is an event of
-// its own (#2577 r4 N6).
+// its own (#2577).
 func TestASpanBelowTheRollsFirstStartsItsOwnEvent(t *testing.T) {
 	at := nodeNow.Add(-30 * time.Second)
 	video := api.SegmentsMissing{ConfigID: 1, Track: "v720", From: 605, To: 610, Detected: at, Unkept: true}
@@ -151,7 +151,7 @@ func TestASpanBelowTheRollsFirstStartsItsOwnEvent(t *testing.T) {
 
 // TestAThumbnailChannelsRollIsOneEventWhateverOrderItsRowsLand: a thumbnail
 // track rolls once a sheet, and the sheet it hands over lies a partition below
-// the spans the media tracks hand over at the same roll (#2577 r4 B4: v720 and
+// the spans the media tracks hand over at the same roll (#2577: v720 and
 // a-main hand over [15, 20) as v720-thumbs hands over [10, 11)). Whichever order
 // the roll's rows land in, each roll reads as one event naming its three tracks.
 func TestAThumbnailChannelsRollIsOneEventWhateverOrderItsRowsLand(t *testing.T) {
@@ -205,8 +205,7 @@ func TestAThumbnailChannelsRollIsOneEventWhateverOrderItsRowsLand(t *testing.T) 
 // TestASheetJoinsOnlyTheRollWhosePartitionItTrails: a roll hands over a sheet
 // in the partition its media tracks let go or the one below it, so a sheet the
 // volume refused alone, under a quota below the window, is not joined to an
-// earlier or later roll's media spans, however near in the list (#2577 r5 B5,
-// the probe 8 cases B, C and D).
+// earlier or later roll's media spans, however near in the list (#2577).
 func TestASheetJoinsOnlyTheRollWhosePartitionItTrails(t *testing.T) {
 	at := nodeNow.Add(-4 * time.Hour)
 	span := func(track api.TrackID, from, to int64, after time.Duration) api.SegmentsMissing {
@@ -251,7 +250,7 @@ func TestASheetJoinsOnlyTheRollWhosePartitionItTrails(t *testing.T) {
 
 // TestAnImageTracksSheetsTheVolumeDidNotKeepNameTheVolume: a sheet the volume
 // refused reads as the volume's, not as a resume's floor, when its span stands
-// alone in its roll (#2577 r2 N5).
+// alone in its roll (#2577).
 func TestAnImageTracksSheetsTheVolumeDidNotKeepNameTheVolume(t *testing.T) {
 	sheets := api.SegmentsMissing{ConfigID: 1, Track: "v720-thumbs", From: 600, To: 605,
 		Detected: nodeNow.Add(-10 * time.Second), Unkept: true}
@@ -286,8 +285,8 @@ func TestARowTheConsoleLeavesOutDoesNotSplitARoll(t *testing.T) {
 }
 
 // TestAnImageTracksResumeFloorReadsAsOne: the one span an image track records is
-// a resume's floor (#481, review-995 r3 and r4), so the history
-// says which sheets are not listed rather than that the track produced nothing.
+// a resume's floor (#481), so the history says which sheets are not listed
+// rather than that the track produced nothing.
 func TestAnImageTracksResumeFloorReadsAsOne(t *testing.T) {
 	floor := api.SegmentsMissing{ConfigID: 1, Track: "v720-thumbs", From: 60, To: 71,
 		Detected: nodeNow.Add(-10 * time.Second)}

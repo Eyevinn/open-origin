@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-// TestASkewedClockIsLetDriftAndNeverReanchored pins TIME-5's refusal to correct
-// a drifting clock (ADR-0008's 2026-10-12 addendum; #980 row 3): a source clock
-// at ±1500 ppm for two hours drifts 10.8 s from its arrivals, far past the margin
-// the drift half of `anomalous` judges by, and the stage opens no Interval for it.
+// TestASkewedClockIsLetDriftAndNeverReanchored pins TIME-5's refusal to correct a
+// drifting clock (ADR-0008's 2026-10-12 addendum; #980): a source clock at ±1500
+// ppm for two hours drifts 10.8 s from its arrivals, far past the margin the drift
+// half of `anomalous` judges by, and the stage opens no Interval for it.
 //
 // This is the behaviour as it is, and an accepted departure from TIME-5 (its
 // REQUIREMENTS.md note, #1065): the row asks for a fast or slow clock to be

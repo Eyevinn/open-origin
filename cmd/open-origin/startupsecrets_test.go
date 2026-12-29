@@ -74,7 +74,7 @@ var notReadAtStart = map[string]string{
 		"reaches a channel and is read at that channel's position",
 	"templates.*.inputs.*.address.streamKeyRef": "a template is not read on its own: what it declares " +
 		"reaches a channel and is read at that channel's position",
-	"node.postgres.dsn": "nothing reads it: node.postgres is inert until Milestone HA (internal/config/restart.go)",
+	"node.postgres.dsn": "nothing reads it: node.postgres is inert, with no HA backend built (internal/config/restart.go)",
 }
 
 func TestEverySecretAStartReadsIsReadByALiveGeneration(t *testing.T) {

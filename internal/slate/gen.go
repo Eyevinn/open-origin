@@ -11,12 +11,12 @@
 // become an import of the package it feeds.
 //
 // Why a tool rather than a literal. GEN-3 named `assets.AACSilence48kStereo`
-// from dash24_7, which is unpublished (risk R-1), so the frame is produced here
-// instead. Six bytes are short enough to paste into a source file and long
-// enough that nobody reading them afterwards could say what they mean — and a
-// wrong silence frame is not a build failure, it is a channel that plays a burst
-// of noise every 21 ms for the length of an outage. So the bytes are written by
-// the syntax that defines them, field by field, and both the meaning and the
+// from dash24_7, which is unpublished, so the frame is produced here instead.
+// Six bytes are short enough to paste into a source file and long enough that
+// nobody reading them afterwards could say what they mean — and a wrong silence
+// frame is not a build failure, it is a channel that plays a burst of noise
+// every 21 ms for the length of an outage. So the bytes are written by the
+// syntax that defines them, field by field, and both the meaning and the
 // derivation are reviewable.
 //
 // What silence is, in AAC. An AAC-LC frame reconstructs 1024 samples per channel
@@ -33,10 +33,10 @@
 //
 // That is the whole of the frame, which is why it is four bytes for mono and six
 // for stereo — smaller than any encoder's idea of silence, and byte-for-byte
-// deterministic in a way an encoder's output is not (AD-3, HA-4). The sampling
-// rate is deliberately not part of it: a raw_data_block says nothing about the
-// rate, so these same bytes are the 48 kHz silence frame TIME-2 asks for and
-// would be the 44.1 kHz one too.
+// deterministic in a way an encoder's output is not (HA-4). The sampling rate is
+// deliberately not part of it: a raw_data_block says nothing about the rate, so
+// these same bytes are the 48 kHz silence frame TIME-2 asks for and would be the
+// 44.1 kHz one too.
 //
 // internal/slate/aac_test.go reads the committed frames back and re-derives the
 // same fields with an independent bit reader, so `make check` proves what the

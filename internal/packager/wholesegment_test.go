@@ -100,10 +100,10 @@ func runWholeSegments(
 	return run
 }
 
-// TestAWholeSegmentArrivingUpTo2dAfterItsEndIsInTime is #1266's criterion 1
-// and the packager's half of criterion 2: on an inherited timeline, a position
-// delivered whole up to 2·d after its end is produced and not missed, as long
-// as the source stated its last sample's duration.
+// TestAWholeSegmentArrivingUpTo2dAfterItsEndIsInTime is the packager's half of
+// #1266: on an inherited timeline, a position delivered whole up to 2·d after
+// its end is produced and not missed, as long as the source stated its last
+// sample's duration.
 func TestAWholeSegmentArrivingUpTo2dAfterItsEndIsInTime(t *testing.T) {
 	t.Parallel()
 	const d = 2 * time.Second
@@ -157,12 +157,12 @@ func TestAStatedEndCompletesThePositionWithTheBytesTheNextUnitWouldHave(t *testi
 	}
 }
 
-// TestTheDeadlineStillDecidesWhatCompletingAtTheStatedEndDoesNot is #1266's
-// criterion 3. A position whose media never comes — the source stopped — is
-// declared missing at its deadline, d·(N+1) + 2·d, and not a poll earlier; media arriving past that
-// deadline is missed; and channels the change does not cover — the arrival
-// anchor, and a source that states no duration — keep the d past its end a
-// whole-segment delivery had before.
+// TestTheDeadlineStillDecidesWhatCompletingAtTheStatedEndDoesNot (#1266). A
+// position whose media never comes — the source stopped — is declared missing
+// at its deadline, d·(N+1) + 2·d, and not a poll earlier; media arriving past
+// that deadline is missed; and channels the change does not cover — the
+// arrival anchor, and a source that states no duration — keep the d past its
+// end a whole-segment delivery had before.
 func TestTheDeadlineStillDecidesWhatCompletingAtTheStatedEndDoesNot(t *testing.T) {
 	t.Parallel()
 	const d = 2 * time.Second

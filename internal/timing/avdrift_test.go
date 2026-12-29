@@ -20,16 +20,16 @@ func (r *driftSeries) AVDrift(drift time.Duration) {
 }
 
 // TestTheAVDriftGaugeFollowsAnAudioClockThatDriftsAfterTheAnchor is A17's
-// trigger (#984 gap 8): open_origin_av_drift_seconds is the distance between the
+// trigger (#984): open_origin_av_drift_seconds is the distance between the
 // reference video's and the reference audio's latest timestamp-to-arrival skew,
 // so an audio clock that runs away from its arrivals after the anchor is in
 // force must move it, reading by reading.
 //
 // stage_test.go's two drift tests hold the offset still, so a stage that kept
 // the audio skew it saw on the track's first placement under an anchor passed
-// both (probe C2 survived). Here the audio PTS gains 10 ms on its arrival with
-// every frame while video stays on its own clock, so each audio placement must
-// read 10 ms further apart than the one before.
+// both. Here the audio PTS gains 10 ms on its arrival with every frame while
+// video stays on its own clock, so each audio placement must read 10 ms
+// further apart than the one before.
 func TestTheAVDriftGaugeFollowsAnAudioClockThatDriftsAfterTheAnchor(t *testing.T) {
 	t.Parallel()
 	const (

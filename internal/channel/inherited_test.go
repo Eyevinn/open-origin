@@ -119,12 +119,10 @@ func TestATrunkOnAnInheritedTimelineNumbersEverySegmentByItsOwnTfdt(t *testing.T
 	}
 }
 
-// TestAReconnectingEncoderThatContinuesItsTfdtOpensNoInterval is the criterion
-// this task exists for, and it is the one the task file's own text contradicts
-// itself about: its prose says "opens no Interval" two lines above a sentence
-// asking for one Interval. No Interval is what the code does and what HA-4
-// needs — a returning encoder whose tfdt continues has not moved the anchor, so
-// there is nothing for a boundary to announce.
+// TestAReconnectingEncoderThatContinuesItsTfdtOpensNoInterval: no Interval is
+// what the code does and what HA-4 needs — a returning encoder whose tfdt
+// continues has not moved the anchor, so there is nothing for a boundary to
+// announce.
 //
 // The path that opens one on the arrival-time anchor is named in the assertions
 // below: a returning feed's step exceeds DriftTolerance *and* its drift exceeds
@@ -297,10 +295,10 @@ func runTrunkWith(
 // frames and recorded a SegmentConcealed row, HLS listed it at 1.920, the MPD
 // started it two frames before its first picture, and each slate seam overlapped
 // or gapped by two frames. The offset is normalised to the IDR's (the packager's
-// normOf, the user decision of 2026-09-24), so every one of those agrees with the
-// grid: every stored position decodes and presents over exactly [d·N, d·(N+1)),
-// the DASH template starts it at the same instant, HLS lists it at 2.000, and no
-// video position is recorded concealed.
+// normOf), so every one of those agrees with the grid: every stored position
+// decodes and presents over exactly [d·N, d·(N+1)), the DASH template starts it
+// at the same instant, HLS lists it at 2.000, and no video position is recorded
+// concealed.
 func TestAnInheritedReorderedChannelServesWhatItsManifestsSay(t *testing.T) {
 	t.Parallel()
 	const (

@@ -97,13 +97,13 @@ func TestOutOfBandCarriageIsUnchangedByTheCarriageSwitch(t *testing.T) {
 	}
 }
 
-// TestTheColourBoxesAreWrittenUnderBothCarriages is the assertion the task
-// asked for by name rather than the assumption it replaces. describeColour
-// reads Stsd.AvcX and Stsd.HvcX, and mp4ff populating those fields for the
-// inband entry names is a property of mp4ff rather than of this file — if
-// SetAVCDescriptor("avc3", …) ever left AvcX nil, describeColour would be
-// handed a nil entry and every init in this tree would silently lose its colr,
-// mdcv and clli. So the boxes are read back on all four combinations.
+// TestTheColourBoxesAreWrittenUnderBothCarriages asserts what would otherwise
+// be an assumption. describeColour reads Stsd.AvcX and Stsd.HvcX, and mp4ff
+// populating those fields for the inband entry names is a property of mp4ff
+// rather than of this file — if SetAVCDescriptor("avc3", …) ever left AvcX nil,
+// describeColour would be handed a nil entry and every init in this tree would
+// silently lose its colr, mdcv and clli. So the boxes are read back on all four
+// combinations.
 //
 // colr is the one written unconditionally, SDR included, which is what makes it
 // the right box to key this on: an init without it is an init whose colour a
@@ -415,8 +415,8 @@ const (
 	avcNALPPS         = 8
 )
 
-// TestTheDefaultCarriageProducesTheBytesThatWereAlreadyCommitted is the first
-// criterion of this task restated as an assertion instead of as a gate.
+// TestTheDefaultCarriageProducesTheBytesThatWereAlreadyCommitted is the
+// default's byte identity as an assertion instead of as a gate.
 //
 // `make golden` reporting an empty diffstat says it for the whole tree, and it
 // is the real evidence; this says it for the two inits in a form that survives

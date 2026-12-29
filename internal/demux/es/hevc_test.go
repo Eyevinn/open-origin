@@ -355,8 +355,8 @@ func TestTheHEVCHDRSEIBecomesRecordsAfterTheParameterSets(t *testing.T) {
 	}
 }
 
-// TestAChangedMasteringDisplayOpensANewConfiguration is the consequence of AD-5
-// this task is required to state rather than discover, measured over two
+// TestAChangedMasteringDisplayOpensANewConfiguration is the consequence of
+// holding the HDR records to the parameter sets' rule, measured over two
 // synthetic epochs.
 //
 // The mastering display colour volume describes the init, so a stream that

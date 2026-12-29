@@ -20,11 +20,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The cross-phase check. internal/channel's golden unit stream was derived offline
+// The cross-check. internal/channel's golden unit stream was derived offline
 // from the committed transport-stream capture by an independent route — ffmpeg
 // stream-copied the capture into a fragmented mp4 and mp4ff read the access units
 // back out — and this test derives the same stream from the same capture through
-// the demuxer this phase adds.
+// this package's demuxer.
 //
 // That is the point of having two routes. If this test and the trunk's tests both
 // ran on units this demuxer produced, "the demux is correct" and "the trunk is

@@ -30,10 +30,9 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestFFprobeReadsTheTimeCodeOffAGeneratedSpan is GEN-6's acceptance criterion
-// in the words the criterion uses: `ffprobe -show_entries frame_tags=timecode`
-// on a generated HEVC segment reads the expected wall-clock values at 25, 50,
-// 29.97 and 59.94 fps.
+// TestFFprobeReadsTheTimeCodeOffAGeneratedSpan is GEN-6 as an operator's tool
+// reads it: `ffprobe -show_entries frame_tags=timecode` on a generated HEVC
+// segment reads the expected wall-clock values at 25, 50, 29.97 and 59.94 fps.
 //
 // The span is written as an annex-B elementary stream rather than packaged into
 // fMP4, because what is under test is the SEI and not the container, and a raw

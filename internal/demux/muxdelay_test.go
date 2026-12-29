@@ -17,8 +17,8 @@ import (
 // one after the first IDR is measured near 0.62 s and the GOP climbs back to
 // 0.7 s within a dozen frames.
 //
-// The bounds are the decision's bucket edges (0.05 s from 0.1 to 2 s), which are
-// what the console reads the distribution through: every IDR in le=0.70, the
+// The bounds are the histogram's bucket edges (0.05 s from 0.1 to 2 s), which
+// are what the console reads the distribution through: every IDR in le=0.70, the
 // frame after the first one in le=0.65, and nothing outside 0.60 to 0.75.
 func TestTheCapturesMuxDelaySeparatesTheIDRFromTheFramesAfterIt(t *testing.T) {
 	paired := muxDelaysOn(t, readCaptureAt(t, capturePath))
@@ -59,7 +59,7 @@ func TestTheCapturesMuxDelaySeparatesTheIDRFromTheFramesAfterIt(t *testing.T) {
 // PCR and PES timestamp by one offset, chosen so the 33-bit wrap falls half way
 // through it: the PTS crosses the wrap about 0.7 s before the PCR does, and
 // for those frames the plain difference is 26.5 hours. Measured modulo the wrap,
-// every sample is the unmoved capture's to the tick (MON-17, criterion 2).
+// every sample is the unmoved capture's to the tick (MON-17).
 func TestAWrapOfTheProgramClockLeavesTheMuxDelayAsItWas(t *testing.T) {
 	packets := readCaptureAt(t, capturePath)
 	base, ok := firstPCRBase(packets)
@@ -77,16 +77,16 @@ func TestAWrapOfTheProgramClockLeavesTheMuxDelayAsItWas(t *testing.T) {
 	}
 }
 
-// TestABreakInTheProgramClockIsNotMeasuredAcross is the decision's reset and
-// continue (#1662, 2026-11-12). From a video PES start on, the capture moves to
-// a new time base an hour on, and that packet's PCR is taken off it, so the frame
-// it opens has a PTS on the new base and only the old PCR to meet: it is not
-// measured. The next PCR is the new base's, and every frame after it is measured
-// against that one. The break is said with the discontinuity_indicator on that
-// packet, or detected from a lost packet before it on the PCR PID, or from a
-// silence before it longer than MaxArrivalSilence with every counter intact
-// (MON-17's arrival gap, session.go's tear): no packet is lost there and nothing
-// is signalled, so only the silence drops the old PCR.
+// TestABreakInTheProgramClockIsNotMeasuredAcross is the reset and continue of
+// #1662. From a video PES start on, the capture moves to a new time base an hour
+// on, and that packet's PCR is taken off it, so the frame it opens has a PTS on
+// the new base and only the old PCR to meet: it is not measured. The next PCR is
+// the new base's, and every frame after it is measured against that one. The
+// break is said with the discontinuity_indicator on that packet, or detected from
+// a lost packet before it on the PCR PID, or from a silence before it longer than
+// MaxArrivalSilence with every counter intact (MON-17's arrival gap, session.go's
+// tear): no packet is lost there and nothing is signalled, so only the silence
+// drops the old PCR.
 func TestABreakInTheProgramClockIsNotMeasuredAcross(t *testing.T) {
 	packets := readCaptureAt(t, capturePath)
 	want := samplesOf(t, packets)

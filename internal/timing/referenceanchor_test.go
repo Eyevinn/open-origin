@@ -10,14 +10,14 @@ import (
 )
 
 // Concern: how the channel's first anchor treats an absent or late reference
-// leg (#1390, decision 31).
+// leg (#1390).
 
 // TestAnAbsentReferenceLegDoesNotHoldTheChannelOffAir is #1390's fallback: the
-// channel's first anchor waits for ReferenceVideo's IDR (decision 31), and when
-// that leg never comes it anchors on the first video IDR held once that IDR is
-// a segment old by arrival, or once MaxHeld has no more room than the rate
-// measurement needs, whichever is first (#1416). A degraded start goes on air
-// without an absent track, the reference one included (internal/channel's
+// channel's first anchor waits for ReferenceVideo's IDR, and when that leg
+// never comes it anchors on the first video IDR held once that IDR is a segment
+// old by arrival, or once MaxHeld has no more room than the rate measurement
+// needs, whichever is first (#1416). A degraded start goes on air without an
+// absent track, the reference one included (internal/channel's
 // TestADocumentsDegradedStartPolicyGoesOnAirWithoutAnAbsentTrack), so waiting
 // for it without bound would hold the channel until MaxHeld faulted it. Both
 // rows feed lo alone with hi the reference: one at the frame rate, which a
@@ -105,13 +105,12 @@ func referenceLadder(segment time.Duration, gop, join, idr int) (StageOptions, [
 // has room for the rate measurement, whichever ends first (chooseAnchor). The
 // count's end is derived, not tuned: lo's rate is measured during the wait, so a
 // ladder on a broadcast rate waits until about two frames' units are left under
-// MaxHeld, about 5.2 s for two legs and AAC at 25 fps (DefaultMaxHeld kept,
-// criterion 1 narrowed to that window). Before #1416 the count was half of
-// MaxHeld, about 2.6 s, and both rows anchored on lo
-// (TestAReferenceLegPastHalfOfMaxHeldIsNotWaitedFor, accepted on #1390). Each row
-// anchors on hi's IDR: the channel's first Interval is pinned on it, none
-// re-opens, no leg loses a position, and invariant A4, which reads the same end,
-// counts nothing.
+// MaxHeld, about 5.2 s for two legs and AAC at 25 fps (DefaultMaxHeld unchanged).
+// Before #1416 the count was half of MaxHeld, about 2.6 s, and both rows anchored
+// on lo (TestAReferenceLegPastHalfOfMaxHeldIsNotWaitedFor, accepted on #1390).
+// Each row anchors on hi's IDR: the channel's first Interval is pinned on it,
+// none re-opens, no leg loses a position, and invariant A4, which reads the same
+// end, counts nothing.
 func TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -156,10 +155,10 @@ func TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor(t *testing.T) {
 // stage would fault (ING-12). The stage anchors on lo with lo's rate, measured
 // during the wait, and places at once.
 //
-// lo gives the map and no authority (#1262, decision O1 of 2026-10-28): hi's
-// first IDR, more than half a frame early, opens no position on lo's map, so it
-// re-anchors the channel once, and hi loses that one position where it lost
-// every one it spanned. lo, 30 ms late on hi's map, still opens its own.
+// lo gives the map and no authority (#1262, decision O1): hi's first IDR, more
+// than half a frame early, opens no position on lo's map, so it re-anchors the
+// channel once, and hi loses that one position where it lost every one it
+// spanned. lo, 30 ms late on hi's map, still opens its own.
 func TestAReferenceLegPastWhatMaxHeldHoldsIsNotWaitedFor(t *testing.T) {
 	const frames, hiIDR = 900, 130 // 5.2 s, on the 0.4 s GOP both legs share
 	options, units, held := referenceLadder(6*time.Second, 10, 0, hiIDR)
@@ -261,13 +260,13 @@ func TestAReferenceLegOnAWideLadderIsWaitedFor(t *testing.T) {
 // TestAReferenceLegLatchedOnAQuantisedClockHasRoomForItsRate is why the start
 // wait's count keeps maxRateSteps for a reference latch before lo's rate is
 // named, and not the maxRateSteps − k left to lo after k of its steps
-// (decision (a)'s letter, 2026-11-10 on #1416): a millisecond clock at
-// 29.97 fps steps 33 and 34 ms, so no rate is named before maxRateSteps
-// steps, and a reference IDR latched in its place starts its own count from
-// none. Three legs and two AAC languages hold about 6.1 units a frame, all in
-// one burst, so only the count ends the wait. Latched where lo still had k
-// steps' room, hi had no rate at MaxHeld and the stage stopped (ING-12), as it
-// did before #1416 behind half of MaxHeld. Every lo unit is placed.
+// (#1416): a millisecond clock at 29.97 fps steps 33 and 34 ms, so no rate is
+// named before maxRateSteps steps, and a reference IDR latched in its place
+// starts its own count from none. Three legs and two AAC languages hold about
+// 6.1 units a frame, all in one burst, so only the count ends the wait.
+// Latched where lo still had k steps' room, hi had no rate at MaxHeld and the
+// stage stopped (ING-12), as it did before #1416 behind half of MaxHeld. Every
+// lo unit is placed.
 func TestAReferenceLegLatchedOnAQuantisedClockHasRoomForItsRate(t *testing.T) {
 	const frames, gop = 900, 15
 	audio := []api.TrackID{legAud, "a-two"}

@@ -138,13 +138,13 @@ func (p *AVC) Parse(frame pes.Frame, out *[]api.MediaUnit) (*api.ParamSets, erro
 // the failure names the bitstream — beats finding it out three stages later where
 // it names an init segment.
 //
-// The two HDR records are held to exactly the parameter sets' rule, which is
-// the consequence of AD-5 worth stating rather than discovering: they are
-// init-defining, so a stream that changes its mastering display mid-flight
-// opens a new Configuration — a new init, a new period, a discontinuity for
-// every player watching. That is the right answer, because the boxes describing
-// the old colour volume are in the old init and no player re-reads one, but it
-// is a real cost and an encoder that jitters its max-cll pays it.
+// The two HDR records are held to exactly the parameter sets' rule, which has a
+// consequence worth stating rather than discovering: they are init-defining, so
+// a stream that changes its mastering display mid-flight opens a new
+// Configuration — a new init, a new period, a discontinuity for every player
+// watching. That is the right answer, because the boxes describing the old
+// colour volume are in the old init and no player re-reads one, but it is a
+// real cost and an encoder that jitters its max-cll pays it.
 func (p *AVC) epoch(sps, pps [][]byte, mastering, light []byte) (*api.ParamSets, error) {
 	if len(sps) == 0 && len(pps) == 0 && mastering == nil && light == nil {
 		return nil, nil

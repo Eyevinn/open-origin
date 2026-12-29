@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// TestASealPassesOverAPackTheQuotaRefused is the user's decision of 2026-12-10
-// (#2685): a refused open pack does not fail the seal, so a full volume does
-// not refuse a takeover. Its positions were booked unwritten at the refusal and
-// are still handed over for the running node's last commit to mark.
+// TestASealPassesOverAPackTheQuotaRefused (#2685): a refused open pack does not
+// fail the seal, so a full volume does not refuse a takeover. Its positions
+// were booked unwritten at the refusal and are still handed over for the
+// running node's last commit to mark.
 func TestASealPassesOverAPackTheQuotaRefused(t *testing.T) {
 	spill := newSpillWith(t, t.TempDir(), 40*time.Second, 1500, nil) // a quota a partition or so wide
 	ring := memoryOver(spill, 40*time.Second)

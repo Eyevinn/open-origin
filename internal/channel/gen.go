@@ -15,7 +15,7 @@
 // timeline — so a hand-written stream would make every one of those tests a test
 // against a stream whose only authority is that someone typed it. Deriving from a
 // capture produced by the baseline command in test/fixtures.md buys a
-// cross-phase check instead: this golden is the expectation the real demux must
+// cross-check instead: this golden is the expectation the real demux must
 // reproduce from the same capture, so "the demux is correct" and "the trunk is
 // correct" are never judged by the same test.
 //
@@ -198,7 +198,7 @@ type unit struct {
 // GOP structure are the capture's. What it buys is that mp4ff does the access-unit
 // framing and the length-prefixing, which is the one piece of elementary-stream
 // work this tool would otherwise have to duplicate — and duplicating it is the
-// opposite of what the cross-phase check is for.
+// opposite of what the cross-check is for.
 //
 // Fragmented rather than progressive, because a fragment hands its samples over in
 // one call with their absolute decode times already resolved. Walking stsc, stco
@@ -453,10 +453,10 @@ func encodeFixture(units []unit) ([]byte, error) {
 // renderGolden writes the reviewable half: one line per unit, with the payload as
 // a digest rather than as bytes.
 //
-// The digest is what makes this file the cross-phase expectation. A reviewer reads
-// the timestamps and the flags; the real demux, when it lands, has to produce the
-// same digests from the same capture, and a payload that differs by one byte fails
-// the same line a missing unit does.
+// The digest is what makes this file the expectation the demux is held to. A
+// reviewer reads the timestamps and the flags; the real demux has to produce the
+// same digests from the same capture, and a payload that differs by one byte
+// fails the same line a missing unit does.
 func renderGolden(captureFile string, units []unit) []byte {
 	var out strings.Builder
 

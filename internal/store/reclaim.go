@@ -81,15 +81,14 @@ import (
 // projection had nothing left to decide, and a condition that decides nothing
 // is a condition the next reader has to disprove.
 //
-// Decision 14 parked all of this on the tier's behalf and it was right to:
-// startup's posture toward segdir is a node question, not a channel's. The tier
-// serves one channel's configuration and the directory belongs to the node. So
-// NewSpill still neither scans nor deletes, this is never called from inside the
-// tier, and cmd/open-origin decides whether a node sweeps at all and which
-// channels it is holding — while the walk itself lives here, beside packPath,
-// because the shape it matches has to be the shape packPath writes and two
-// copies of that shape in two packages is the one drift this file cannot
-// survive.
+// None of this is the tier's own to do: startup's posture toward segdir is a
+// node question, not a channel's. The tier serves one channel's configuration
+// and the directory belongs to the node. So NewSpill still neither scans nor
+// deletes, this is never called from inside the tier, and cmd/open-origin
+// decides whether a node sweeps at all and which channels it is holding — while
+// the walk itself lives here, beside packPath, because the shape it matches has
+// to be the shape packPath writes and two copies of that shape in two packages
+// is the one drift this file cannot survive.
 
 // segDirMarker is the file that says "open-origin writes this directory, and
 // deletes from it". It is the evidence, and requiring it is the whole of this
@@ -248,14 +247,13 @@ type Reclamation struct {
 // media is the destructive option. The argument is not "these bytes are
 // probably stale". A pack with no footer and no whole segment behind a marker is
 // provably unreadable — Get finds no magic and answers ErrNotFound, so no client
-// can ever be served a byte of it (Decision 13) — and a pack under a channel that
-// has left the configuration is
-// provably unclaimable, because no session will ever open that namespace. The
-// two alternatives both fail on something concrete: refusing to start turns a
-// disk condition into lost liveness, which is the one trade Decision 14 forbids
-// outright and which would also make a node unrestartable without a manual rm;
-// warning and continuing leaves the quota understating the volume forever,
-// which is the defect, not a mitigation of it.
+// can ever be served a byte of it — and a pack under a channel that has left the
+// configuration is provably unclaimable, because no session will ever open that
+// namespace. The two alternatives both fail on something concrete: refusing to
+// start turns a disk condition into lost liveness, which is the one trade the
+// tier forbids outright and which would also make a node unrestartable without a
+// manual rm; warning and continuing leaves the quota understating the volume
+// forever, which is the defect, not a mitigation of it.
 //
 // **It keeps, rather than deleting, the one category a client can still ask
 // for**, and keeping is destructive in the other direction, so it is paid for
@@ -898,12 +896,12 @@ func (w *sweep) fail(err error) {
 // answer, and two parsers is one place for them to differ.
 //
 // A footer whose magic is there and whose index does not check out reports
-// *committed*, which is deliberate and is Decision 13 read the way it was
-// written: once the magic is present the pack claimed to be complete, so this
-// is a broken tier rather than an absent segment, and Get says so with
-// ErrPackCorrupt. Unlinking it here would replace that sentence with a 404 and
-// take the evidence with it — a failing volume reading as a working eviction
-// policy, which is the exact confusion ErrPackCorrupt exists to prevent.
+// *committed*, which is deliberate: once the magic is present the pack claimed
+// to be complete, so this is a broken tier rather than an absent segment, and
+// Get says so with ErrPackCorrupt. Unlinking it here would replace that
+// sentence with a 404 and take the evidence with it — a failing volume reading
+// as a working eviction policy, which is the exact confusion ErrPackCorrupt
+// exists to prevent.
 //
 // The index is the pack's when it read whole, and nil for a corrupt one.
 func packCommitted(path string) ([]packEntry, bool, error) {

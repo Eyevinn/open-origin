@@ -15,9 +15,9 @@ import (
 )
 
 // TestAFailedSegmentIsRetriedUntilItsDeadlineAndIsNeverARefusal is #1334: the
-// loss rule's retry (decision 4 of #1242: a failed request is repeated every
-// T/2 while a retry can still finish before its position's deadline) and its
-// classification (a failed request is a fetch failure, never a refusal, so
+// loss rule's retry (#1242: a failed request is repeated every T/2 while a
+// retry can still finish before its position's deadline) and its classification
+// (a failed request is a fetch failure, never a refusal, so
 // open_origin_ingest_refusals_total stays flat). The origin answers 404 twice,
 // then serves. T is 200 ms, so a retry waits 100 ms and the third request is
 // sent about 200 ms in; the deadline is the test's wait cap (#1876), so no

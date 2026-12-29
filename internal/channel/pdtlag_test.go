@@ -23,11 +23,11 @@ import (
 //
 // It was found on a live lane, not here: a takeover gate refused after the two
 // nodes filled a lagging rendition differently. On this anchor a segment's fate
-// is its own PDT on the channel clock, so the user decided (2026-12-03) that a
-// rendition's position against its siblings' does not make it missing there.
-// The tests below are the head-against-base table that decision was taken on:
-// how far behind a rendition still plays its own media, what happens past that,
-// what a stopped one costs, and that the other anchors keep the relative clause.
+// is its own PDT on the channel clock, so a rendition's position against its
+// siblings' does not make it missing there. The tests below are the table that
+// rule rests on: how far behind a rendition still plays its own media, what
+// happens past that, what a stopped one costs, and that the other anchors keep
+// the relative clause.
 
 // lagged is the rendition these tests list behind its siblings or stop.
 const lagged = api.TrackID("v720")
@@ -71,16 +71,15 @@ func TestARenditionListedASegmentBehindItsSiblingsIsNotFilledOnThePDTAnchor(t *t
 	}
 }
 
-// TestARenditionListedSeveralSegmentsBehindStaysLiveOnThePDTAnchor is the
-// head-against-base table's lagging rows (#2515, the user's option B,
-// 2026-12-03). While its lag is inside the Frontier's cap plus one d (6 s + 2 s
-// here, d = T = 2 s) a rendition listed k segments after its siblings plays
-// its own media and the channel reads LIVE. Past that (4 behind is 8 s plus a
-// reload) its segments complete after their deadline, so it is ruled missing
-// exactly as before the change: at 4 behind its late units are dropped and its
-// positions filled; at 5 behind the packager refuses its late units and its
-// positions are gapped, never filled. The bound is in seconds, not segments: 3
-// behind with a reload about d late behaves as 4 behind does.
+// TestARenditionListedSeveralSegmentsBehindStaysLiveOnThePDTAnchor is that
+// table's lagging rows (#2515). While its lag is inside the Frontier's cap plus
+// one d (6 s + 2 s here, d = T = 2 s) a rendition listed k segments after its
+// siblings plays its own media and the channel reads LIVE. Past that (4 behind
+// is 8 s plus a reload) its segments complete after their deadline, so it is
+// ruled missing exactly as before the change: at 4 behind its late units are
+// dropped and its positions filled; at 5 behind the packager refuses its late
+// units and its positions are gapped, never filled. The bound is in seconds,
+// not segments: 3 behind with a reload about d late behaves as 4 behind does.
 func TestARenditionListedSeveralSegmentsBehindStaysLiveOnThePDTAnchor(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

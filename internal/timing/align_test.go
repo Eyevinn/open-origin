@@ -85,7 +85,7 @@ func TestTheSameSegmentNumberIsTheSameInstantInEveryVariant(t *testing.T) {
 		"a-main": AudioTimescale,
 	}
 	if err := SegmentInstantsAgree(grid, tracks); err != nil {
-		t.Fatalf("the M1 track set does not agree about segment numbers: %v", err)
+		t.Fatalf("the track set does not agree about segment numbers: %v", err)
 	}
 
 	// The check is one exact division per track, so the invariant it stands for is
@@ -276,9 +276,9 @@ func TestAnIDRIntervalTornByALossIsNotACadence(t *testing.T) {
 // on a millisecond clock), two IDR steps in a row a millisecond long agreed, so
 // the stage locked a cadence a millisecond off and PKG-6 refused it; and a
 // jittered frame step read as the track's frame tore honest IDR steps, so no
-// cadence locked at all. The cadence is counted in frames instead (decision 30
-// on #1257): the jittered 2 s GOP locks as 50 frames, and a GOP that truly does
-// not divide d, 48 frames, still locks as 1.92 s and is still refused.
+// cadence locked at all. The cadence is counted in frames instead (#1257): the
+// jittered 2 s GOP locks as 50 frames, and a GOP that truly does not divide d,
+// 48 frames, still locks as 1.92 s and is still refused.
 func TestAMillisecondJitteredCadenceLocksInWholeFrames(t *testing.T) {
 	t.Parallel()
 	const ms = MPEG2TSTimescale / 1000

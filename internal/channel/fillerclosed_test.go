@@ -101,9 +101,9 @@ func TestAFillLostAgainAfterItEndsReadsAsFillFromTheLog(t *testing.T) {
 	}
 }
 
-// TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions is #1085's review
-// B1: a row owed at a boundary the clock has passed is written before a loss
-// can resume what it ends.
+// TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions (#1085): a row owed
+// at a boundary the clock has passed is written before a loss can resume what
+// it ends.
 //
 // The polls run half a poll off the grid and the hysteresis is half a poll, so
 // the return is believed at 21.5 s, inside the cell the fill last wrote, and
@@ -206,13 +206,13 @@ func TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions(t *testing.T) {
 	}
 }
 
-// TestALaggingTrackLostAgainAfterTheSpanClosesLeavesNoGap is #1085's review
-// N1: a span is closed at the end of the furthest track's fill, and a track
-// whose own part ended below that, its ingest still behind it, is lost again
-// after the close. Starting the new fill at the closed span's end left that
-// track's positions in between to nobody, a gap a player is told to skip; the
-// fill starts after the track's own last generated position instead, and only
-// the new span's row is kept off the closed span's end.
+// TestALaggingTrackLostAgainAfterTheSpanClosesLeavesNoGap (#1085): a span is
+// closed at the end of the furthest track's fill, and a track whose own part
+// ended below that, its ingest still behind it, is lost again after the close.
+// Starting the new fill at the closed span's end left that track's positions in
+// between to nobody, a gap a player is told to skip; the fill starts after the
+// track's own last generated position instead, and only the new span's row is
+// kept off the closed span's end.
 //
 // Audio comes back behind the fill and leaves the span at 22 s while the
 // video stays lost; the video comes back later and the span closes at 24 s;

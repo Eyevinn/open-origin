@@ -47,7 +47,7 @@ const contentType = "application/vnd.apple.mpegurl"
 // It is defined here rather than in pkg/api because it is not a protocol a client
 // negotiates — it is a second document of the same protocol, and the frozen
 // surface should not grow a constant to say so. api.Protocol is an open string
-// type precisely so an internal package can name its own rendering, the way M0's
+// type precisely so an internal package can name its own rendering, the way
 // ProtocolNull already did.
 const ProtocolMedia api.Protocol = "hls-media"
 
@@ -143,10 +143,10 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	}
 
 	// Ascending BANDWIDTH, which is what the HLS Authoring Specification asks a
-	// multivariant playlist for and what mediastreamvalidator reports on — the
-	// Phase 6 conformance gate. It is also the friendlier startup: a player with
-	// no bandwidth estimate yet has to guess, and several guess the first variant
-	// listed, so the cheapest rendition is the one that should be there.
+	// multivariant playlist for and what mediastreamvalidator reports on. It is
+	// also the friendlier startup: a player with no bandwidth estimate yet has to
+	// guess, and several guess the first variant listed, so the cheapest
+	// rendition is the one that should be there.
 	//
 	// Sorting the built variants rather than the refs keeps the key honest: it is
 	// the number this document actually states, audio group included, rather than
@@ -243,7 +243,7 @@ func appendVideoVariant(
 //
 // It describes the same pictures its parent's variant does — the parent's codec,
 // the parent's resolution, the parent's colour — because a derived track is the
-// parent's own first samples under another key (AD-3). What it does not carry is
+// parent's own first samples under another key. What it does not carry is
 // FRAME-RATE and AUDIO: RFC 8216 §4.3.4.3 lists neither among this tag's
 // attributes, and both would be false anyway. An I-frame track runs at one frame
 // per position rather than at the grid's rate, and it is never played with audio
@@ -281,11 +281,11 @@ func appendVideoVariant(
 // there is no figure a renderer may state early and still be right about later.
 // What the measurement offers at render time is the mean of the two or three
 // segments this Configuration has weighed, and the playlist a client fetches
-// once at startup keeps that mean for the session. Measured on the macOS lane
-// at b55d90d: the 640x360 derived track declared 55.62 kb/s off its first
-// segments and delivered 61.67 kb/s over the five minutes that followed —
-// 10.88% out, against mediastreamvalidator's 10% tolerance
-// (ValidatorErrorDomain -50044), and the last Must Fix OUT-10 stood red on.
+// once at startup keeps that mean for the session. Measured on the macOS lane:
+// the 640x360 derived track declared 55.62 kb/s off its first segments and
+// delivered 61.67 kb/s over the five minutes that followed — 10.88% out,
+// against mediastreamvalidator's 10% tolerance (ValidatorErrorDomain -50044),
+// and the last Must Fix OUT-10 stood red on.
 //
 // Silence is lawful here and is the honest answer rather than a quieter wrong
 // one. The attribute is OPTIONAL (§4.3.4.3 takes EXT-X-STREAM-INF's attribute
@@ -504,7 +504,7 @@ func renditions(in api.ManifestInput) (video, audio, iframes []api.InitRef, thum
 		// EXT-X-STREAM-INF with a bandwidth well under its parent's: a rung
 		// every ABR player would happily select, and one that decodes as a
 		// slideshow. It is a third class here rather than a filter, because the
-		// document does name it, under the tag that says what it is (AD-3).
+		// document does name it, under the tag that says what it is.
 		//
 		// A thumbnail track carries its parent's parameter sets too, and is a
 		// fourth class for the same reason: as a rung it would be pictures no

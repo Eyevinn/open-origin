@@ -78,10 +78,9 @@ func TestTheResidualIsTheFramesSignedDistanceFromItsLatticeSlot(t *testing.T) {
 	}
 }
 
-// TestACleanFeedHasNoResidualAndNoNoise is criterion 4's first clause and
-// criterion 1's at unit level: every frame on its slot, σ 0, and nothing for the
-// shadow counter. The gauge is reported at 0 before the first frame, for every
-// declared video track and no audio one (decision 1 on #1259).
+// TestACleanFeedHasNoResidualAndNoNoise: with every frame on its slot, σ is 0
+// and the shadow counter counts nothing. The gauge is reported at 0 before the
+// first frame, for every declared video track and no audio one (#1259).
 func TestACleanFeedHasNoResidualAndNoNoise(t *testing.T) {
 	t.Parallel()
 	report := &recordingReporter{}
@@ -108,10 +107,9 @@ func TestACleanFeedHasNoResidualAndNoNoise(t *testing.T) {
 	}
 }
 
-// TestTheNoiseGaugeReadsTheInjectedSigma is criterion 4's second clause: on ±1 ms
-// jitter on every frame, σ is within 10 % of the draw's √(2/3) ms, on every seed,
-// and every residual is inside ±2 ms: the frame's own jitter against the
-// anchoring IDR's.
+// TestTheNoiseGaugeReadsTheInjectedSigma: on ±1 ms jitter on every frame, σ is
+// within 10 % of the draw's √(2/3) ms, on every seed, and every residual is
+// inside ±2 ms: the frame's own jitter against the anchoring IDR's.
 func TestTheNoiseGaugeReadsTheInjectedSigma(t *testing.T) {
 	t.Parallel()
 	for seed := int64(1); seed <= 10; seed++ {
@@ -133,11 +131,11 @@ func TestTheNoiseGaugeReadsTheInjectedSigma(t *testing.T) {
 	}
 }
 
-// TestTheShadowCounterCountsOnlyJumpsInsideTheBand is criterion 4's third clause
-// (decision 15): under ±1 ms jitter the stage judges some keyframes' offsets as
-// jumps, and the band, 3σ over the one frame judged, holds them; a −10 ms step on
-// a clean feed is a jump the stage judges and the band, 0 there, does not. The
-// jump stands either way: the counter decides nothing.
+// TestTheShadowCounterCountsOnlyJumpsInsideTheBand: under ±1 ms jitter the stage
+// judges some keyframes' offsets as jumps, and the band, 3σ over the one frame
+// judged, holds them; a −10 ms step on a clean feed is a jump the stage judges
+// and the band, 0 there, does not. The jump stands either way: the counter
+// decides nothing.
 func TestTheShadowCounterCountsOnlyJumpsInsideTheBand(t *testing.T) {
 	t.Parallel()
 	t.Run("jitter", func(t *testing.T) {
@@ -173,11 +171,10 @@ func TestTheShadowCounterCountsOnlyJumpsInsideTheBand(t *testing.T) {
 	})
 }
 
-// TestTheNoiseAlarmFiresAtHalfAFrame is criterion 4's last clause and decision 3
-// on #1259: one WARN when 3σ reaches half a frame and one when it falls back, and
-// none for a track whose 3σ stays below. Residuals alternating ±a have σ → a√2,
-// so at 25 fps (half a frame 20 ms) a = 4.8 ms reaches it and a = 4.6 ms never
-// does.
+// TestTheNoiseAlarmFiresAtHalfAFrame (#1259): one WARN when 3σ reaches half a
+// frame and one when it falls back, and none for a track whose 3σ stays below.
+// Residuals alternating ±a have σ → a√2, so at 25 fps (half a frame 20 ms) a =
+// 4.8 ms reaches it and a = 4.6 ms never does.
 func TestTheNoiseAlarmFiresAtHalfAFrame(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {

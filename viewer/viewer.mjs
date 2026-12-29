@@ -194,8 +194,7 @@ export function harnessSnapshot(engine, lib, video, count, probe = {}) {
     ...common } };
 }
 
-// The page's own words and measures (#1552), as the user approved them from
-// five mockups on 2026-11-02.
+// The page's own words and measures (#1552).
 export const GROUPS = { recorded: 'Earlier', airing: 'On now', next: 'Up next' };
 export const BADGES = { live: 'Live', startover: 'Start-over', recorded: 'Recorded' };
 
@@ -211,7 +210,7 @@ export const RETRY_MS = 1000;
 // are at least TICK_GAP px apart, a scrolled guide opens with now at NOW_AT of
 // its view, a block narrower than TITLE_MIN px shows its title on hover only,
 // and one at least POSTER_MIN px wide shows its poster beside it. MIN_BLOCK
-// leaves the median programme room for both (user, 2026-11-04; it was 96).
+// leaves the median programme room for both.
 export const MIN_BLOCK = 200;
 export const TICK_GAP = 70;
 export const NOW_AT = 0.7;
@@ -227,7 +226,7 @@ const TICKS = [5, 10, 15, 30, 60, 120, 180, 360].map((m) => m * MINUTE);
 
 // hourCycle is the clock the page writes a time of day in: 24-hour where the
 // viewer's time zone is in Europe, whatever the browser's language (an en-US
-// browser in Europe/Stockholm writes 21:00, user, 2026-11-04), else undefined,
+// browser in Europe/Stockholm writes 21:00), else undefined,
 // the browser locale's own. A browser exposes its language but not the
 // region a viewer set beside it; the time zone is the region it does expose.
 export function hourCycle(timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone) {
@@ -273,10 +272,10 @@ export function dueIn(rows, now) {
 // programme starts, while /channels names it on now at once. True while
 // stream (one /channels entry) names a programme on now that rows
 // do not list airing, and only while the channel is LIVE, whatever rows records
-// (user, 2026-11-03: a channel that has recorded nothing yet gets its first row
+// (a channel that has recorded nothing yet gets its first row
 // the same way), or its last recorded row ends at that programme's start, which
 // says it was writing up to the turn. It stops by itself when the row appears,
-// with no back-off. A hole in the schedule has no now (user, 2026-11-02).
+// with no back-off. A hole in the schedule has no now.
 export function lags(stream, rows) {
   const now = stream && stream.programme && stream.programme.now;
   if (!now || !now.start || !rows) return false;
@@ -308,8 +307,8 @@ export function hlsSettings(start) {
   return { startPosition: start, liveSyncDurationCount: 1e6, liveMaxLatencyDurationCount: Infinity };
 }
 
-// dashSettings is the dash.js settings for what plays, test/player's (user,
-// 2026-11-02): live catch-up on at ±0.05 for live, off for a start-over and a
+// dashSettings is the dash.js settings for what plays, test/player's:
+// live catch-up on at ±0.05 for live, off for a start-over and a
 // recorded programme, whose start must not drift toward a live edge.
 export function dashSettings(mode) {
   return { streaming: { liveCatchup: { enabled: mode === 'live', playbackRate: { min: -0.05, max: 0.05 } } } };
@@ -382,8 +381,8 @@ export function bufferAhead(ranges, t) {
   return 0;
 }
 
-// EVENTS_MAX is how many events the debug tab's log keeps, the newest. It is the user's
-// choice (#1633, 2026-11-11): the pane is hidden on the other tabs and while the debug section
+// EVENTS_MAX is how many events the debug tab's log keeps, the newest. It is a
+// chosen number (#1633): the pane is hidden on the other tabs and while the debug section
 // is closed, and sizes to its content, so no height of its gives a number.
 export const EVENTS_MAX = 1000;
 
@@ -436,11 +435,11 @@ export function nowBar(playing, rows, now, position, origin = NaN) {
   return bar;
 }
 
-// Scrub previews (#1579; user, 2026-11-02): hovering or dragging the bar under
+// Scrub previews (#1579): hovering or dragging the bar under
 // the player shows the channel's image track at the instant under the pointer.
 // The page reads the HLS image playlist for every engine: internal/dash's image
 // AdaptationSet addresses the same sheets under the same numbers (OUT-1). A
-// programme's own documents carry no image track (epic #1500's Skipped), so a
+// programme's own documents carry no image track (#1500), so a
 // recorded programme and a start-over read the channel's, whose window holds
 // every playable programme.
 

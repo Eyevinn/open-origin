@@ -20,9 +20,9 @@
 // channel's log already holds in internal/channel; cmd/open-origin builds the
 // Schedules table), and serving now/next and the schedule's age is
 // internal/monitor's. It reads no in-band programme data: the TS EIT readout is
-// internal/demux's and is not a schedule source (DEMUX-12 as amended for epic
-// #1291). Nor does it fetch: a feed in another form (SVT's GraphQL) is
-// converted to XMLTV outside the node.
+// internal/demux's and is not a schedule source (DEMUX-12, #1291). Nor does it
+// fetch: a feed in another form (SVT's GraphQL) is converted to XMLTV outside the
+// node.
 //
 // Governed by: DEMUX-12, MON-5, ARC-5.
 //

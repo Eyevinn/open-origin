@@ -51,10 +51,10 @@ func testVideoTrack(t *testing.T, grid int64) *cmafTrack {
 	return track
 }
 
-// TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives is
-// m3-contribution FR-8's refusal on an inherited timeline: a fragment whose
-// boundary sits one frame past a grid position is refused by name, dropped
-// whole, and the next on-grid fragment is still taken.
+// TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives is the
+// refusal on an inherited timeline: a fragment whose boundary sits one frame
+// past a grid position is refused by name, dropped whole, and the next on-grid
+// fragment is still taken.
 //
 // Fixture claim: off-grid-fragment.
 func TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives(t *testing.T) {
@@ -112,8 +112,8 @@ func TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives(t *tes
 
 // TestAChannelThatStatesNoGridChecksNoFragmentBoundary: the check is the
 // inherited timeline's, so a channel anchored on arrival — every other channel
-// on this node — is unchanged by this task. Its anchor is snapped from an
-// arrival instant and an off-grid boundary costs it nothing.
+// on this node — is not checked. Its anchor is snapped from an arrival instant
+// and an off-grid boundary costs it nothing.
 func TestAChannelThatStatesNoGridChecksNoFragmentBoundary(t *testing.T) {
 	track := testVideoTrack(t, 0)
 
@@ -763,9 +763,9 @@ func TestAnEditListPastTheDecodeTimeBoundIsRefused(t *testing.T) {
 // #346. On this anchor a position is tfdt / d, so an encoder's delivery delay is
 // not absorbed by the anchor, and one that delivers more than the packager's
 // deadline grace (2·d) behind the wall clock loses every audio position to the
-// backstop. Behaviour is unchanged by decision; the door names it once per
-// input, with the lag and the bound, and says nothing for a feed at the bound or
-// for a channel on the arrival anchor, which absorbs the same delay.
+// backstop. The door changes nothing for it, and names it once per input, with
+// the lag and the bound, and says nothing for a feed at the bound or for a
+// channel on the arrival anchor, which absorbs the same delay.
 //
 // The lag is counted from the end of the earliest position the fragment
 // completes (#1266). A short fragment leaves its position open, so the next

@@ -23,12 +23,12 @@ import (
 // The Enhanced RTMP floor this package reads against, asserted at compile time
 // and then measured, on internal/slate/hi265floor_test.go's model.
 //
-// gortmplib v1.0.2 and mediacommon v2.9.4 entered go.mod for #157, and the
-// plan for #157 rests on four library facts that no signature expresses:
+// gortmplib v1.0.2 and mediacommon v2.9.4 entered go.mod for #157, and the RTMP
+// door (#157) rests on four library facts that no signature expresses:
 //
 //   - The connect command's codec list is reachable *before* the connection is
 //     accepted, which is the only place "refused at connect, not on air" is
-//     literally possible (own correction to FR-2).
+//     literally possible.
 //   - The routing pair is reachable after AcceptConn and only then, as
 //     ServerConn.URL — not as an exported app field, which is why this file
 //     measures the shape of URL.Path rather than pinning a field that is
@@ -152,9 +152,9 @@ func TestARefusedCodecIsVideoOrAudioAsTheGateAssumes(t *testing.T) {
 	}
 }
 
-// TestAPublisherDeclaresItsRoutingPairInTheURLAndNotInAnAppField is the fact
-// the task file got wrong and this floor corrects: there is no exported app,
-// and the app and the stream key are the URL's path elements after AcceptConn.
+// TestAPublisherDeclaresItsRoutingPairInTheURLAndNotInAnAppField is a fact that
+// is easy to get wrong: there is no exported app, and the app and the stream
+// key are the URL's path elements after AcceptConn.
 //
 // It runs a real handshake over a real socket with gortmplib's own client,
 // because the property is about what Initialize and AcceptConn fill in and a

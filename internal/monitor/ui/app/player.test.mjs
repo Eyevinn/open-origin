@@ -1,6 +1,5 @@
 // The player's thumbnail lookup over the image playlists internal/hls writes
-// (internal/hls/testdata/TestTheImagePlaylistsAreAGolden), #1511's second
-// criterion: the thumbnail for an instant is the right tile of the right sheet.
+// (internal/hls/testdata/TestTheImagePlaylistsAreAGolden), #1511: the thumbnail for an instant is the right tile of the right sheet.
 // Run by `make console-check`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -97,7 +96,7 @@ test('the playhead marker stays on the bar when the playhead is outside the wind
 });
 
 // The IntersectionObserver's entries for the player's place on the page, as
-// the browser hands them over (#1550 sitting 2: a browser paused the player
+// the browser hands them over (#1550: a browser paused the player
 // scrolled out of view, so it docks in a corner and keeps playing).
 test('the screen docks while none of its place is in view and returns when any of it is', () => {
   const classes = new Set();
@@ -115,7 +114,7 @@ test('the screen docks while none of its place is in view and returns when any o
 });
 
 // The sticky header (#top) covers the viewport's top, so the observer's root
-// starts below it (#1595 review nit 2), at whatever height it measures now: a
+// starts below it (#1595), at whatever height it measures now: a
 // header that wraps at phone width is taller.
 test('the place counts as in view only below the header, at its measured height', () => {
   assert.equal(below({ offsetHeight: 52 }), '-52px 0px 0px 0px');

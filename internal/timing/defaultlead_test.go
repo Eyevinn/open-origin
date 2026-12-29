@@ -6,7 +6,7 @@ import (
 )
 
 // TestTheDefaultLeadBoundRefusesAUnitPastThirtySecondsAndHoldsOneInsideIt pins
-// defaultMaxLead's value, which every other pace test overrides (#980 row 7).
+// defaultMaxLead's value, which every other pace test overrides (#980).
 //
 // The runbook's A16 argues the cost of a burst from this number — a feed ahead
 // of the clock by more than thirty seconds loses units, one inside it waits —

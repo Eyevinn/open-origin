@@ -27,8 +27,8 @@ const flvRepeats = 1 + 13 + 1
 // flvClampedPublish is a 20 s publish on the eRTMP door's millisecond clock,
 // v720 at 25 fps on 20 + 40n ms (GOP 50) and AAC at 48 kHz on ⌊64n/3⌋ ms,
 // with three sequences flvmux wrote after a re-publish, verbatim from the
-// #1786 investigation's decoded FLV tags (ptsimpl-gstreamer-report.md), each
-// shifted to a point where the lattices line up as they did there:
+// decoded FLV tags of #1786, each shifted to a point where the lattices line
+// up as they did there:
 //
 //   - head run-05, audio: 170 192 | 220 260 260 277 298 340 | 341, frames
 //     10 to 15 of the run on the video tags just written;
@@ -83,14 +83,13 @@ func flvClampedPublish(scale int64) []api.MediaUnit {
 	return units
 }
 
-// TestAnFLVClampedRepeatIsPlacedAndCountedApart is the user's decision on
-// #1786 (2026-11-10, "Place on FLV door"): on the eRTMP door a unit on its
-// track's last placed decode time is placed, not refused, counted on a reason
-// of its own and not pts_implausible, and breaks no invariant, B1 repeat
-// included. Refused, run-32's P-frame left every picture after it to the next
-// IDR decoding from a reference the packager never wrote. The same shape on a
-// 90 kHz door keeps #1715's refusal. It asserts the stage's output, not the
-// packager's (see the file's header).
+// TestAnFLVClampedRepeatIsPlacedAndCountedApart is #1786: on the eRTMP door a
+// unit on its track's last placed decode time is placed, not refused, counted
+// on a reason of its own and not pts_implausible, and breaks no invariant, B1
+// repeat included. Refused, run-32's P-frame left every picture after it to
+// the next IDR decoding from a reference the packager never wrote. The same
+// shape on a 90 kHz door keeps #1715's refusal. It asserts the stage's output,
+// not the packager's (see the file's header).
 func TestAnFLVClampedRepeatIsPlacedAndCountedApart(t *testing.T) {
 	t.Parallel()
 	for _, door := range []struct {

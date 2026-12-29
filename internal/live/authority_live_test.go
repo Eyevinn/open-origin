@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-// Concern: a leg outside the band is alarmed, not arbitrated (#1262 criteria 3
-// and 4), on a real two-rendition feed.
+// Concern: a leg outside the band is alarmed, not arbitrated (#1262), on a real
+// two-rendition feed.
 
 // outOfBandWarning is the WARN line the timing stage writes once when a leg
 // other than the reference leaves the band (#1262).
@@ -22,13 +22,12 @@ func outOfBandLine(track string) *regexp.Regexp {
 	return regexp.MustCompile(`(?m)^time=(\S+) level=WARN .*` + regexp.QuoteMeta(outOfBandWarning) + `.* track=` + regexp.QuoteMeta(track) + `\b.*$`)
 }
 
-// TestALegOutsideTheBandIsAlarmedNotArbitrated is #1262's criteria 3 and 4 on
-// the two-encoder ladder (#1255): hi, the channel's reference video (v1080,
-// the first declared), and lo, another encoder stamping its own timeline,
-// each jittering ±1 ms on its own seed. A reference stamped ±1 ms on a
-// millisecond clock moves the map now and then by itself (the cut rule's
-// judgement on one frame, #1101; on seed 1262 at its keyframes 10, 14, 22,
-// 24 and 44 s in).
+// TestALegOutsideTheBandIsAlarmedNotArbitrated is #1262 on the two-encoder
+// ladder (#1255): hi, the channel's reference video (v1080, the first
+// declared), and lo, another encoder stamping its own timeline, each jittering
+// ±1 ms on its own seed. A reference stamped ±1 ms on a millisecond clock moves
+// the map now and then by itself (the cut rule's judgement on one frame, #1101;
+// on seed 1262 at its keyframes 10, 14, 22, 24 and 44 s in).
 //
 // This lane reaches #1450's mechanism, a leg released from the hold past the
 // band after the reference moves the map, only now and then (#1449's run
@@ -45,16 +44,15 @@ func outOfBandLine(track string) *regexp.Regexp {
 // #1794), which the arms started apart, below, hold.
 //
 // Outside the band: lo starts 10 ms late, inside the band, so its keyframes
-// open their positions and it is placed there (decision 1 of 2026-10-28 on
-// PR #1449: a rendition off the grid from its first segment is the sink's
-// PKG-6 stop, not this), and steps at its 150th frame, one of its keyframes.
-// Not on time to start with: lo shares hi's timestamp origin, so on time sits
-// on ±1 ms. #1451's early first keyframe, which lost its GOP below the
-// channel's first Interval, is placed at the anchor since #1938; what stays of
-// that class is a lone mid-stream early step with no anchor. The band is a frame late and half a frame
-// early (decisions 2 of 2026-10-28 on PR #1449 and its revision on #1262 the
-// same day: the packager moves a position's presentation by at most half a
-// frame, decision 28), so each arm sits clear of its edge and of ±1 ms:
+// open their positions and it is placed there (PR #1449: a rendition off the
+// grid from its first segment is the sink's PKG-6 stop, not this), and steps at
+// its 150th frame, one of its keyframes. Not on time to start with: lo shares
+// hi's timestamp origin, so on time sits on ±1 ms. #1451's early first
+// keyframe, which lost its GOP below the channel's first Interval, is placed at
+// the anchor since #1938; what stays of that class is a lone mid-stream early
+// step with no anchor. The band is a frame late and half a frame early (PR
+// #1449, revised on #1262: the packager moves a position's presentation by at
+// most half a frame), so each arm sits clear of its edge and of ±1 ms:
 //
 //   - late, 40 ms more, to 50 ms on 40 ms frames (not 60 ms: there lo's
 //     frames sit half a frame off the lattice, where ±1 ms flips them from one
@@ -73,22 +71,20 @@ func outOfBandLine(track string) *regexp.Regexp {
 //     that shows the departure, and the GOP between, one position of lo, is
 //     placed and the packager drops it once.
 //
-// Only the reference moves the map (decision O1 of 2026-10-28): every Interval
-// the channel opens is anchored on one of hi's keyframes, none on lo's,
-// whatever order the legs' units arrive in.
-// One WARN names lo within one segment of the first keyframe that shows the
-// departure, as the leg is held a segment from there ("persistently", one
-// segment duration), so the line comes about two segments after the step; the
-// bound adds half a segment for the delivery. lo's media is refused and
-// counted on open_origin_units_unanchorable_total (A26), the filler covers its
-// positions, and hi loses nothing: no position of it filled, no unit dropped
-// by the packager (decision 3).
+// Only the reference moves the map: every Interval the channel opens is
+// anchored on one of hi's keyframes, none on lo's, whatever order the legs'
+// units arrive in. One WARN names lo within one segment of the first keyframe
+// that shows the departure, as the leg is held a segment from there
+// ("persistently", one segment duration), so the line comes about two segments
+// after the step; the bound adds half a segment for the delivery. lo's media is
+// refused and counted on open_origin_units_unanchorable_total (A26), the filler
+// covers its positions, and hi loses nothing: no position of it filled, no unit
+// dropped by the packager.
 //
 // Inside the band, 30 ms late from the start, lo's keyframes open their
 // positions (the frame before each sits 10 ms before the boundary): no WARN,
-// nothing refused, nothing filled on either leg, no Interval on lo
-// (criterion 4). The teardown sweep holds every arm to every other counter and
-// WARN line.
+// nothing refused, nothing filled on either leg, no Interval on lo. The
+// teardown sweep holds every arm to every other counter and WARN line.
 //
 // The rig's start is #1448's: lo reaches the node once the channel places hi's
 // video, its sender started beside hi's and held till then (#2126).
@@ -111,20 +107,20 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 		}
 		return trackSeries(ParseMetrics(body), name, "twoencoders", track)
 	}
-	// reanchoredOnHi is decision O1 read off the timeline: every Interval the
-	// channel opened is anchored on a keyframe of hi, which keys every gop'th
-	// frame from its first, and none on lo's, which sit at least 8 ms off
-	// them. It returns the channel's re-anchors, and wants one at least: with
-	// none it holds only the first Interval (#1462 N3). hi's jitter at seed
-	// 1262 first moves the map at its keyframe 10 s after its first frame
-	// (firstMove, the first of the list above), judged on the frame after it,
-	// so it waits for that re-anchor until hi's tap has sent its next keyframe,
-	// a GOP on: a judgement not made by then is a whole GOP late, and the next
-	// move, at 14 s, is a GOP further still. Inside the band reads once lo has
-	// sent 10 s, about hi's own 10 s, and a single read there raced the
-	// re-anchor and lost it under a full make live (#2226). The started-apart
-	// arms read with hi already past its 10 s keyframe, usually after the
-	// re-anchor; where it is not yet counted they wait the same way.
+	// reanchoredOnHi reads off the timeline that only the reference moves the map:
+	// every Interval the channel opened is anchored on a keyframe of hi, which
+	// keys every gop'th frame from its first, and none on lo's, which sit at least
+	// 8 ms off them. It returns the channel's re-anchors, and wants one at least:
+	// with none it holds only the first Interval (#1462). hi's jitter at seed 1262
+	// first moves the map at its keyframe 10 s after its first frame (firstMove,
+	// the first of the list above), judged on the frame after it, so it waits for
+	// that re-anchor until hi's tap has sent its next keyframe, a GOP on: a
+	// judgement not made by then is a whole GOP late, and the next move, at 14 s,
+	// is a GOP further still. Inside the band reads once lo has sent 10 s, about
+	// hi's own 10 s, and a single read there raced the re-anchor and lost it under
+	// a full make live (#2226). The started-apart arms read with hi already past
+	// its 10 s keyframe, usually after the re-anchor; where it is not yet counted
+	// they wait the same way.
 	reanchoredOnHi := func(t *testing.T, h *Harness) float64 {
 		hi := h.taps["hi"].videoPTS()
 		if len(hi) == 0 {
@@ -147,8 +143,8 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 		})
 		if reanchors < 1 {
 			t.Errorf("the channel re-anchored %v times by hi's keyframe a GOP after the one its jitter first moves "+
-				"the map on, want at least one: the lattice check below then holds only the first Interval "+
-				"(decision O1)", reanchors)
+				"the map on, want at least one: the lattice check below then holds only the first "+
+				"Interval", reanchors)
 		}
 		key := int64(gop*frame/time.Millisecond) * tick
 		for _, interval := range openedIntervals(t, h, "twoencoders") {
@@ -163,7 +159,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 			}
 			if off < -jitter*tick || off > jitter*tick {
 				t.Errorf("an Interval opened at %s anchored %.1f ms off hi's keyframes, want within %d ms: only "+
-					"the reference moves the map (decision O1)", interval.Logged.Format(time.RFC3339Nano),
+					"the reference moves the map", interval.Logged.Format(time.RFC3339Nano),
 					float64(off)/tick, jitter)
 			}
 		}
@@ -200,10 +196,10 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 			h := start(t, onset, arm.step)
 			h.expectsWarning(outOfBandWarning, arm.why)
 			h.expectsCounterToMove("open_origin_units_unanchorable_total",
-				"lo's media is refused outside the band and counted on A26 (#1262, decision O3)")
+				"lo's media is refused outside the band and counted on A26 (#1262)")
 			h.expectsDiscards("packager", arm.placed+" before the keyframe that shows lo left the band open a "+
 				"position off a sync sample, and the packager drops them (loseHead) before the stage can know; "+
-				"asserted below (#1262, decision 3 of 2026-10-28 on PR #1449)")
+				"asserted below (#1262, PR #1449)")
 			var warned time.Time
 			h.WaitFor(stepAt*frame+5*d, "one WARN naming v540", func() (bool, string, error) {
 				log := processText(h.node)

@@ -17,7 +17,7 @@ import (
 // of the redactions keyed on a pattern failure (#507, #575, #613, #670) apply,
 // and the variable it names is unset. The resolver's refusal named the
 // reference, so the secret reached every answer and log line a refusal does.
-// Decided 2026-10-06 (#750 item 1 (a)): the refusal names the field, never the
+// The rule (#750): the refusal names the field, never the
 // variable.
 
 // pastedSecret is the paste: upper-case base32, as about 81% of RFC 4648 keys

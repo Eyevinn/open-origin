@@ -39,11 +39,10 @@ func TestAJitteredAnchoringIDRMapsTheChannelOnItsLatticeSlot(t *testing.T) {
 // slot is taken at every broadcast rate, the two whose frame is no whole
 // number of 90 kHz ticks among them, and no frame after an anchoring IDR on
 // its slot moves it: a run of them jittered alike that ends inside the
-// anchoring position says nothing of where the IDR sits (review-1819 r1 B1
-// and B2, r2 N1 on #1793), on the 50 fps grid too. A jittered IDR alone waits
-// for the frames that name its slot until the first of its two caps: d = 2 s
-// ends the anchoring position first below 50 fps, and the rate window
-// (maxRateSteps) first from 50 fps (review-1819 r3 B2).
+// anchoring position says nothing of where the IDR sits (#1793), on the 50 fps
+// grid too. A jittered IDR alone waits for the frames that name its slot until
+// the first of its two caps: d = 2 s ends the anchoring position first below
+// 50 fps, and the rate window (maxRateSteps) first from 50 fps.
 func TestTheAnchoringSlotHoldsAtEveryBroadcastRateAndAgainstItsFollowers(t *testing.T) {
 	feed := func(rate api.Rational, declared bool, jitter map[int]int64) timingshapes.Feed {
 		gop := int(2 * (rate.Num + rate.Den/2) / rate.Den)
@@ -89,7 +88,7 @@ func TestTheAnchoringSlotHoldsAtEveryBroadcastRateAndAgainstItsFollowers(t *test
 	}
 }
 
-// onItsSlot runs f and holds it to the decision: no Interval, no position
+// onItsSlot runs f and holds it to the slot rule (#1793): no Interval, no position
 // lost, and the anchor on frame 0's slot, to the tick a frame that is no
 // whole number of ticks rounds to.
 func onItsSlot(t *testing.T, f timingshapes.Feed) oracleRun {
@@ -123,7 +122,7 @@ func onItsSlot(t *testing.T, f timingshapes.Feed) oracleRun {
 // holds MaxHeld before its jittered anchoring IDR's frames name the slot. The
 // stage then gives the wait up and maps the channel on the IDR's own stamp,
 // opening the one Interval it opened before #1793, rather than stopping a
-// channel whose feed states its grid (review-1819 r3 B1).
+// channel whose feed states its grid.
 func TestTheSlotWaitGivesUpAtMaxHeldAndKeepsTheStamp(t *testing.T) {
 	feed := func(legs ...timingshapes.Leg) timingshapes.Feed {
 		legs[0].Jitter = map[int]int64{0: 900} // a quarter frame

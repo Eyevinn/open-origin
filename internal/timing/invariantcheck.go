@@ -2,7 +2,7 @@ package timing
 
 import "strings"
 
-// invariantCheck is violated's production call site (task #1678): with
+// invariantCheck is violated's production call site (#1678): with
 // StageOptions.TimingInvariants on, the stage judges its own state after each
 // unit forward takes and once it stops (abandon, which flush ends in), as the
 // unit runner does, and reports what broke. Nothing else changes: a violation

@@ -27,13 +27,13 @@ func openedConfigurations(events []api.TimelineEvent) []api.ConfigurationOpened 
 
 // TestANewConfigurationKeepsTheEpochAsItsAvailabilityStart is TIME-1's "the
 // grid is immutable arithmetic" across the two changes that open a
-// Configuration on a new grid (#980 row 1): a settled frame-rate change, which
-// the timing stage regrids for in place, and a segmentDuration change, which
-// is a restart on a new declaration. Each new Configuration's grid, and the
-// lock projected after it, keep availabilityStartTime at the epoch: a player
-// places every segment from that attribute and a position number, so a grid
-// origin that moved would misplace every segment after the change while every
-// position number stayed valid.
+// Configuration on a new grid (#980): a settled frame-rate change, which the
+// timing stage regrids for in place, and a segmentDuration change, which is a
+// restart on a new declaration. Each new Configuration's grid, and the lock
+// projected after it, keep availabilityStartTime at the epoch: a player places
+// every segment from that attribute and a position number, so a grid origin
+// that moved would misplace every segment after the change while every position
+// number stayed valid.
 //
 // The rate change is rerate_test.go's encoder; the segmentDuration change is
 // dchangeinvariants_test.go's 2 s → 4 s restart.
@@ -97,15 +97,15 @@ func assertEpochOnEveryConfiguration(t *testing.T, logged []api.TimelineEvent, w
 }
 
 // TestADeclaredTrackThatArrivesAfterADegradedStartOpensOneConfiguration is the
-// other half of TestDegradedGoesOnAirWithoutTheTrackAndSaysSo (#980 row 2;
-// DEMUX-10's track set, TIME-6): the declared rendition the degraded start went
-// on air without arrives later, and the channel adopts it into exactly one new
+// other half of TestDegradedGoesOnAirWithoutTheTrackAndSaysSo (#980; DEMUX-10's
+// track set, TIME-6): the declared rendition the degraded start went on air
+// without arrives later, and the channel adopts it into exactly one new
 // Configuration that carries it.
 //
 // Without it a channel that started degraded could stay degraded for good with
-// every test green: the audit dropped the adoption both ways — the track never
-// leaving the absent set, and an absent track refused at the head of
-// reconfigureIfChanged — and nothing failed.
+// every test green: dropping the adoption either way — the track never leaving
+// the absent set, and an absent track refused at the head of
+// reconfigureIfChanged — failed nothing.
 //
 // The capture played three times end to end, with v540 silent until the second
 // pass's first unit, which is a random-access point restating the parameter
@@ -181,9 +181,9 @@ func lateTrack(t *testing.T, units []fixtureUnit, track api.TrackID) []fixtureUn
 }
 
 // TestADeclaredFrameRateHoldsOnTheArrivalAnchor is TIME-3's "operator config
-// overrides" on the anchor every TS, SRT and RTMP channel runs on (#980 row 4):
-// a declared frame rate the stream's own steps contradict is the rate the grid
-// is built on, and the stream does not win.
+// overrides" on the anchor every TS, SRT and RTMP channel runs on (#980): a
+// declared frame rate the stream's own steps contradict is the rate the grid is
+// built on, and the stream does not win.
 //
 // inherited_test.go and anchorgauge_test.go hold the declaration on an
 // inherited timeline (ING-14); dropping it on the arrival anchor alone left

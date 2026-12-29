@@ -5,8 +5,8 @@ import "testing"
 // TestAChannelThatSaysNothingAboutCarriageIsOutOfBand is the default half of
 // PKG-1's codec-choice policy, asserted where it is decided rather than where
 // it is read. Every channel written before the field existed asked for nothing
-// and must keep getting avc1/hvc1 — the whole of this task's byte-identity
-// claim rests on this one default.
+// and must keep getting avc1/hvc1 — the whole byte-identity claim rests on this
+// one default.
 func TestAChannelThatSaysNothingAboutCarriageIsOutOfBand(t *testing.T) {
 	cfg, err := Load(FromBytes("config.cue", []byte(minimalChannel)))
 	if err != nil {

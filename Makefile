@@ -36,7 +36,7 @@ LIVE_CORRUPTION_SECONDS ?= 52
 # go test's default -timeout is ten minutes. Every long lane in this file
 # already names its own because it is obviously longer than that
 # (live-corruption-soak, the scale lanes); `make live` did not,
-# because for two milestones it was not. It is now: m3-contribution added the
+# because for a long time it was not. It is now: it holds the
 # three contribution doors' scenarios, the redundancy pair, the two anchors and
 # the adoption carriages, and the suite crosses ten minutes on this machine at
 # LIVE_PARALLEL=4.
@@ -55,12 +55,12 @@ LIVE_CORRUPTION_SECONDS ?= 52
 # machine: 762 s** — a quarter past the default deadline, which is the whole
 # reason this knob exists. 2700 was three and a half times that, a margin for a
 # slower box and a longer suite: the suite had grown by four scenarios twice in
-# one milestone, and the cost of a number that is too large is nothing at all
+# a short time, and the cost of a number that is too large is nothing at all
 # while the cost of one that is too small is the evidence.
 # **The suite outgrew 2700 too, 2026-11-19, same machine and
 # LIVE_PARALLEL=4:** the default run hit the deadline at 581 pass, 0 fail with
 # four lanes still running, and the same commit with 3600 passed 607 with
-# go test's own time at 2748 s (#2236). 3600 is the user's number (2026-11-19),
+# go test's own time at 2748 s (#2236). 3600 is
 # about 1.3 times that measurement, a smaller margin than 2700's was.
 # Raise it rather than lowering LIVE_PARALLEL if a slow box overruns.
 # docs/developer-guide.md section 4 is the gate table and says which end of a
@@ -78,30 +78,30 @@ CALIBRATE_TIMEOUT_SECONDS ?= 1500
 # both the scenario duration and go test's deadline from this one knob.
 LIVE_CORRUPTION_SOAK_SECONDS ?= 7200
 
-# The always-on channel's own soak window (GEN-7). 7200 is the milestone's own
-# criterion; the scenario derives its cycle count from it and refuses a window
+# The always-on channel's own soak window (GEN-7), two
+# hours; the scenario derives its cycle count from it and refuses a window
 # too short to hold two, so a shortened run says so rather than passing on one
 # outage.
 FILLER_SOAK_SECONDS ?= 7200
 # The two-node CMAF-Ingest byte-identity window (ING-14, HA-4's precursor,
-# PKG-15's gate). Thirty minutes is the criterion's own number, and the lane
+# PKG-15's gate). It lasts thirty minutes, and the lane
 # compares continuously rather than at the end because the scenario's window is
 # twenty seconds: a position not compared while it is listed has rolled out of
 # both nodes' playlists by the time the run finishes.
 CONTRIBUTION_SOAK_SECONDS ?= 1800
-# The hostile-connect lanes (ING-12, m3-contribution AD-9). 10000 connects is
-# AD-9's own number; the window is what makes the RSS half of the criterion a
-# measurement rather than decoration. growthSeries compares a settled quarter's
+# The hostile-connect lanes (ING-12): 10000 connects. The
+# window is what makes the RSS half of the lane a measurement rather than
+# decoration. growthSeries compares a settled quarter's
 # mean RSS against the last quarter's, and the sampler produces one row a
 # second, so a blast that finishes in seconds gates on warm-up against warm-up
 # — the scenario refuses a window too short to hold four quarters by name.
 # Four minutes is the smallest window that gives each quarter sixty rows.
 HOSTILE_CONNECTS ?= 10000
 HOSTILE_WINDOW_SECONDS ?= 240
-# The twenty-channel soak's window (OPS-3, FR-10). 10800 -- three hours -- is a
-# decision the user made on 2026-09-12 and not a reading of the requirement:
-# OPS-3 says "multi-day" and the PRD's FR-10 spells it 72 h, so the default does
-# not meet either and `make scale-soak SCALE_SOAK_SECONDS=259200` is what does.
+# The twenty-channel soak's window (OPS-3). 10800 -- three hours -- is
+# what is practical by default and not a reading of the requirement: OPS-3 says
+# "multi-day", so the default does not meet it, and 72 hours is
+# `make scale-soak SCALE_SOAK_SECONDS=259200`.
 # A verification record written over a three-hour run must say so and mark OPS-3
 # partial. The scenario derives its cycle count from this knob and refuses a
 # window too short to hold two whole live->filler->live transits and one format
@@ -169,7 +169,7 @@ LIVE_PLAYER_TIMEOUT ?= 45m
 # MACOS_SOAK_SECONDS maps onto MSV_TIMEOUT —
 # mediastreamvalidator's --timeout IS the soak duration — so the Go test's own
 # internal deadlines derive from that one number rather than a second
-# hardcoded one. 7200 is the plan's own soak criterion.
+# hardcoded one. 7200 is two hours.
 MACOS_REPORT_DIR   ?= $(HOME)/Library/Logs/open-origin-verification
 MACOS_SOAK_SECONDS ?= 7200
 
@@ -210,7 +210,7 @@ build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' ./cmd/open-origin
 
 ## test: the whole test suite. ORACLE_SHAPES is the timing oracle's switch
-## (epic #1254, decisions 10 and 23; #1256): unset, each law draws 1,000 shapes;
+## (#1254, #1256): unset, each law draws 1,000 shapes;
 ## `make test ORACLE_SHAPES=100000` draws 100,000 per law and enumerates the cut
 ## rule's bound, 122,353 shapes, with no test timeout. ORACLE_SEED replays a
 ## draw (the seed is fixed and logged). Both reach go test as the environment.
@@ -283,8 +283,8 @@ cover:
 ## (gortmplib@v1.0.7/go.mod) and therefore lands in our go.mod as an indirect,
 ## where no gate this repository had would notice an import of it appearing in a
 ## file. This tree already has one MP4 library — Eyevinn/mp4ff — and it is the
-## one every init segment, every fragment and every golden is written by
-## (m3-contribution's dependency row). A second one reached transitively is a
+## one every init segment, every fragment and every golden is written by.
+## A second one reached transitively is a
 ## graph fact we accept; a second one *imported* is two box vocabularies, two
 ## sets of allocation bounds and two answers to "what does this init say", which
 ## is the question #100's four allocation fixes were about. So the rule refuses
@@ -295,21 +295,19 @@ cover:
 ##
 ## The confinement rule is the same shape one step wider, and it is here for the
 ## same reason: api-deps sees only what pkg/api reaches, so nothing noticed a
-## library leaving the package that wraps it. The three M3 PRDs each state one
-## boundary as their NFR-10, and this rule is those three sentences as a grep:
-## certmagic is imported only by internal/output (m3-node-at-scale), gosrt,
-## gortmplib and mediacommon only by internal/ingest (m3-contribution), and hi265
-## only by internal/slate and internal/preview (m3-codecs-hdr). "Only by" means
+## library leaving the package that wraps it. The rule is three boundaries as a grep:
+## certmagic is imported only by internal/output, gosrt, gortmplib and
+## mediacommon only by internal/ingest, and hi265 only by internal/slate and
+## internal/preview. "Only by" means
 ## the package's own directory: a sub-package is another package and is refused.
 ## Test files are exempt, because a door's tests dial it with the library's own
 ## client and the slate's tests decode what it wrote with hi265's own decoder, so
 ## the rule reads non-test Go files only. A file it lists is either a call that
 ## belongs behind the wrapping package's API, or a boundary that has moved on
-## purpose, in which case the list below and the PRD's sentence move with it
-## (#368; the M3 close-out audit, gap 11).
+## purpose, in which case the list below moves with it (#368).
 ##
 ## The colour-box rule is that rule one file narrower, because mp4ff is not in
-## it: m3-codecs-hdr FR-7 says the colr, mdcv and clli boxes are written only in
+## it: the colr, mdcv and clli boxes are written only in
 ## internal/packager/init.go. It refuses a non-test file anywhere else naming
 ## mp4.ColrBox, mp4.MdcvBox, mp4.ClliBox, CreateMdcvBox or CreateClliBox, read
 ## with comments stripped so a comment citing the rule is not a use. Tests are
@@ -348,8 +346,7 @@ cover:
 ## Every check reads the comment-stripped text, and the fail-closed ones have to:
 ## reading the raw file let a comment naming subtle.ConstantTimeCompare satisfy
 ## the check while the code beside it compared two arrays with ==, which is the
-## most likely artefact of exactly the refactor this rule exists to stop (found
-## in review of PR #118, 2026-09-11, and the reason this line is here).
+## most likely artefact of exactly the refactor this rule exists to stop.
 ##
 ## Three residuals it does not close, stated rather than implied. A comparison
 ## moved out of Verify (or out of routeForKey and credentialMatches) into a
@@ -371,7 +368,7 @@ cover:
 ## The requirement-ID rule is #260's, and it runs from the document outward
 ## rather than from the code back. 43 of the 171 IDs REQUIREMENTS.md declares
 ## appear in no .go or .cue file, and nearly all of them are legitimate: SUB,
-## DRM, MOQ and the back half of HA are milestones nobody has started. A gate
+## DRM, MOQ and most of HA are planned and not started. A gate
 ## that demanded an anchor per ID would refuse the roadmap, and a gate that
 ## demanded a requirement per citation is green today and guards drift that has
 ## never happened — one ID is cited in code and absent from the document
@@ -400,8 +397,8 @@ cover:
 ## the same — so a local directory that is not part of the repository can fail a
 ## rule about the repository. The agent scratch directories are the ones that
 ## actually do it: a progress note that quotes the forbidden tag while explaining
-## the rule forbidding it is a correct note and a false positive (observed
-## 2026-09-07, twice under .claude/epics). Excluded by name rather than by
+## the rule forbidding it is a correct note and a false positive (it has
+## happened twice). Excluded by name rather than by
 ## `git grep --cached` because `make check` stays runnable from a `git archive`
 ## copy, which has no .git at all; the cost is that a new local tree has to be
 ## added here.
@@ -455,7 +452,7 @@ conventions:
 		stray=$$(grep -rlF --include='*.go' --exclude='*_test.go' $(NOT_REPOSITORY_CONTENT) "\"$$module" . \
 			| sed 's|^\./||' | grep -vxE "($$(printf '%s' "$$allowed" | tr ' ' '|'))/[^/]+" || true); \
 		[ -z "$$stray" ] || { \
-			echo "$$module may be imported only by $$allowed (the M3 PRDs' NFR-10), and these non-test files import it."; \
+			echo "$$module may be imported only by $$allowed, and these non-test files import it."; \
 			echo "Reach it through that package instead; if the boundary moved on purpose, move it in this rule, in the same commit:"; \
 			echo "$$stray"; fail=1; }; \
 	done; \
@@ -464,7 +461,7 @@ conventions:
 		| sed 's|^\./||' | grep -vx 'internal/packager/init.go' \
 		| while read -r f; do sed 's|//.*||' "$$f" | grep -nE "$$colourboxes" | sed "s|^|$$f:|"; done || true); \
 	[ -z "$$colourstray" ] || { \
-		echo "mp4ff's colour boxes are written only in internal/packager/init.go (m3-codecs-hdr FR-7, NFR-10's mux boundary)."; \
+		echo "mp4ff's colour boxes are written only in internal/packager/init.go."; \
 		echo "Build them there from the integers internal/paramsets reads; these non-test lines name them elsewhere:"; \
 		echo "$$colourstray"; fail=1; }; \
 	keyguard=internal/ingest/ertmp.go; \
@@ -741,7 +738,7 @@ live-corruption-soak: build
 		-run '^TestACommittedCorruptionPlanNeverRestartsTheChannel$$'
 
 ## filler-soak: the always-on channel under periodic input loss for
-## FILLER_SOAK_SECONDS (default 7200s, the milestone's own criterion), with RSS
+## FILLER_SOAK_SECONDS (default 7200s), with RSS
 ## and goroutine count sampled once a second by test/tsfeed/sample.py and both
 ## asserted flat at the end. The channel loses and regains its input on a cycle
 ## that crosses the loss timeout on the way down and the hysteresis on the way
@@ -761,13 +758,13 @@ filler-soak: build
 		-run '^TestAFillerChannelSoaksThroughPeriodicLoss$$'
 
 ## contribution-soak: two whole nodes behind one CMAF-Ingest encoder for
-## CONTRIBUTION_SOAK_SECONDS (default 1800s -- the criterion's thirty minutes),
+## CONTRIBUTION_SOAK_SECONDS (default 1800s, thirty minutes),
 ## with every {configID, track, number} both of them list compared by digest as
 ## it passes through the window. It is the measurement HA-4's "byte-identical by
 ## construction" is owed and the precursor to PKG-15's frozen-time box diff.
 ## It is HA-7's clear-text precursor, not its gate: listed segments compared by
 ## SHA-256 on cmaf-ingest-tfdt. The gate (a frozen-time media-box diff, PKG-15, in
-## CI plus soak) is Milestone HA's and stays unbuilt.
+## CI plus soak) belongs to HA and is not built.
 ##
 ## Needs neither ffmpeg nor Python: the encoder is test/cmafposter over the
 ## committed fixture, which is what makes the two nodes' input the same bytes by
@@ -814,7 +811,7 @@ scale-soak: build
 ## refused `over_budget` with its {weight, used, budget}, with the fifty already
 ## running untouched in the reapply's plan. Per-channel CPU and RSS are recorded
 ## into LIVE_REPORT_DIR beside node.log, feed.log and the sampler's series;
-## task #147 calibrates internal/hub/cost.go's weights from them, so run it on
+## internal/hub/cost.go's weights are calibrated from them (#147), so run it on
 ## the machine whose numbers you mean to keep.
 ##
 ## NEEDS FFMPEG and Python 3. Outside `make check` and outside default
@@ -827,15 +824,15 @@ scale-load: build
 		go test -tags live -count=1 -v -timeout $(SCALE_LOAD_TIMEOUT_SECONDS)s ./internal/live \
 		-run '^TestFiftyChannelsAreAdmittedAndTheFiftyFirstIsRefusedOverBudget$$'
 
-## calibrate-weights: one arm of the per-input calibration sitting (OPS-1,
-## FR-12) — CALIBRATE_TRANSPORT (udp, srt, ertmp, cmaf-ingest, hls-pull) at
+## calibrate-weights: one arm of the per-input calibration run (OPS-1)
+## — CALIBRATE_TRANSPORT (udp, srt, ertmp, cmaf-ingest, hls-pull) at
 ## CALIBRATE_CHANNELS channels, settled and then measured over a window from
 ## outside the node. Per-channel CPU and RSS land in LIVE_REPORT_DIR beside
 ## node.log and feed.log; internal/hub/cost.go's per-input terms are the slopes
 ## between an arm's two channel counts, as ratios against the udp arm's.
 ##
 ## One arm per invocation on purpose: two arms in one process would share an
-## RSS, and the arms of a sitting have to be comparable. Run them one at a
+## RSS, and the arms of a run have to be comparable. Run them one at a
 ## time on the machine whose numbers you mean to keep, and run nothing else on
 ## it while they run.
 ##
@@ -987,7 +984,7 @@ macos-check: build
 		-run '^TestMacOSVerification$$'
 
 ## macos-soak: the same composed report, held open for MACOS_SOAK_SECONDS
-## (default 7200s, the plan's own soak criterion). Real Chrome+hls.js runs
+## (default 7200s). Real Chrome+hls.js runs
 ## concurrently with the validator. go test's own -timeout derives from the
 ## knob plus a 30-minute margin. The recipe sets MSV_TIMEOUT itself, so a
 ## command-line MSV_TIMEOUT would be silently discarded — it is refused by

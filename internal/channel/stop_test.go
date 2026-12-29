@@ -163,11 +163,11 @@ func TestAGracefulStopWhoseInputDiedStopsAtTheFilledBoundary(t *testing.T) {
 // TestACancelledGracefulStopAbandonsTheOpenPosition is the deadline's half of
 // NFR-13. A channel cancelled before it reaches its boundary used to conclude the
 // position where it stood (#45), and a restart then served that concealed
-// position as media. The user's decision of 2026-11-24 on #2315 makes it a gap
-// instead, never served half-built, so the stop ends as a SIGKILL would have
-// (#2318): nothing is concealed, and the Interval stays open for the next
-// process to hold the position as killedBuilding does. The cancellation is still
-// what makes the drain deadline a real bound and not an aspiration.
+// position as media. #2315 makes it a gap instead, never served half-built, so
+// the stop ends as a SIGKILL would have (#2318): nothing is concealed, and the
+// Interval stays open for the next process to hold the position as
+// killedBuilding does. The cancellation is still what makes the drain deadline
+// a real bound and not an aspiration.
 func TestACancelledGracefulStopAbandonsTheOpenPosition(t *testing.T) {
 	t.Parallel()
 	units := ladderFixture(readFixture(t))

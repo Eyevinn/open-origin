@@ -21,24 +21,24 @@ import (
 // of the tile track (timing.ThumbnailCadence) is decoded to a tile, three tiles
 // make a sheet (preview.SheetTiles), and each sheet is written once under its
 // last tile's position (timing.SheetPosition), which is also what moves the
-// image track's watermark (O7).
+// image track's watermark (ADR-0010 O7).
 //
-// The tile track is the one /preview.jpg is taken from (previewTrack, O8), and
-// the decode is the node's one preview.Decoder, so a channel's tile and its
-// preview take the same permit (MON-4). Everything after the tap runs on the stage's own
-// goroutine: deliver hands it one message per position of the tile track,
-// through a bounded queue it never waits on, so no media segment waits for a
-// thumbnail. A tile the queue had no room for, or whose decode failed, is blank
-// and counted by reason on open_origin_thumbnail_failures_total; a position that
-// was never packaged is blank and counted by nothing, since nothing failed
-// (decided on #481).
+// The tile track is the one /preview.jpg is taken from (previewTrack, ADR-0010
+// O8), and the decode is the node's one preview.Decoder, so a channel's tile
+// and its preview take the same permit (MON-4). Everything after the tap runs
+// on the stage's own goroutine: deliver hands it one message per position of
+// the tile track, through a bounded queue it never waits on, so no media
+// segment waits for a thumbnail. A tile the queue had no room for, or whose
+// decode failed, is blank and counted by reason on
+// open_origin_thumbnail_failures_total; a position that was never packaged is
+// blank and counted by nothing, since nothing failed (#481).
 //
 // Filler needs no path of its own: a filled position's slate units reach
-// deliver like any other (AD-1), so its tile is that position's slate IDR,
-// decoded once per tile. The default slate burns a clock into every segment's
-// IDR, so one decode per Configuration would show a stale one (#481, V2). And
-// the image track is never marked filler (ADR-0010, #481 V4): a sheet mixes
-// live and slate tiles and cannot be regenerated on read, so the fill's mark
+// deliver like any other, so its tile is that position's slate IDR, decoded
+// once per tile. The default slate burns a clock into every segment's IDR, so
+// one decode per Configuration would show a stale one (#481). And the image
+// track is never marked filler (ADR-0010, #481): a sheet mixes live and slate
+// tiles and cannot be regenerated on read, so the fill's mark
 // (generation.derived) does not reach it.
 
 // TileDecoder decodes one access unit to a picture under MON-4's boundary:
@@ -61,14 +61,14 @@ type sheetWriter interface {
 // healthy path: a live feed's GOP divides d (checkGOP, checkSegmentStart), and
 // the slate opens each position it fills with one. So a tile position that
 // does not is an anomaly, its head lost or its encoder misaligned, and not an
-// absence like a position never packaged (#481, review-995 N5).
+// absence like a position never packaged (#481).
 const (
 	reasonQueue = "queue"
 	reasonNoIDR = "no_idr"
 )
 
 // thumbnailFailureReasons is every reason the counter is exported under, each
-// from zero on a channel that declares thumbnails (#481, V3).
+// from zero on a channel that declares thumbnails (#481).
 var thumbnailFailureReasons = []string{
 	string(preview.ReasonBudget), string(preview.ReasonPanic), string(preview.ReasonDecode),
 	string(preview.ReasonUnsupported), reasonQueue, reasonNoIDR,
@@ -149,7 +149,7 @@ func newThumbnails(tile api.TrackID, grid api.GridConfig, width, height int, dec
 		decoder: decoder, report: report, log: log,
 		// One sheet's positions: a decoder further behind than the sheet being
 		// made is losing tiles anyway, and loses them now rather than holding
-		// older pictures (O2 sets the sheet).
+		// older pictures (ADR-0010 O2 and O4 set the sheet's positions).
 		queue: make(chan tileJob, timing.SheetSpan(grid)),
 		last:  -1,
 		done:  make(chan struct{}),
@@ -202,7 +202,7 @@ type tileJob struct {
 // generation it belongs to has opened. Its first sheet is the first whose last
 // tile is at or past from (thumbnailStart): a renderer lists the track's sheets
 // from there, so one in a restart's downtime, or one the tile track reaches
-// late, is written blank rather than listed and 404 (#481, review-995 B2, B3).
+// late, is written blank rather than listed and 404 (#481).
 func (t *thumbnails) start(ctx context.Context, writer sheetWriter, from int64) {
 	if t == nil {
 		return
@@ -248,9 +248,9 @@ func (t *thumbnails) tap(placed timing.GridUnit, sets api.ParamSets, seenAt time
 // blank: one encode and one store write, with no decode and no wait on the
 // permit. A stop or a reconfigure therefore never leaves a key with media
 // under it and no sheet, which the next resume would floor above, unlisting
-// every sheet before it (review-995 B3). A sheet whose last tile was not
-// delivered is not written: its tiles past the Configuration's end are not
-// this Configuration's (ADR-0004).
+// every sheet before it. A sheet whose last tile was not delivered is not
+// written: its tiles past the Configuration's end are not this Configuration's
+// (ADR-0004).
 func (t *thumbnails) close() {
 	if t == nil {
 		return
@@ -270,7 +270,7 @@ func (t *thumbnails) close() {
 
 // raiseToWindow moves the sheet being assembled up to the first one the live
 // window still holds at position, dropping its tiles, when the window has
-// passed it: no document lists a sheet below the window (review-995 N4).
+// passed it: no document lists a sheet below the window.
 func (t *thumbnails) raiseToWindow(position int64) {
 	if t.window == nil {
 		return
@@ -284,7 +284,7 @@ func (t *thumbnails) raiseToWindow(position int64) {
 // run assembles sheets from the queued positions in order. A sheet is written
 // once the tile track has delivered its last tile's position or any later one,
 // so a position never packaged, or whose message the queue dropped, leaves a
-// blank tile and holds nothing up (#481, V5). A select with a stop and a queued
+// blank tile and holds nothing up (#481). A select with a stop and a queued
 // position both ready picks either, so a stopped stage handles nothing more:
 // close owns the rest, and decodes none of it (#1074).
 func (t *thumbnails) run(ctx context.Context) {
@@ -309,12 +309,12 @@ func (t *thumbnails) handle(ctx context.Context, job tileJob) {
 	k, span := timing.ThumbnailCadence(t.grid), timing.SheetSpan(t.grid)
 	// Every sheet whose last tile is behind this position is written now,
 	// including one lying wholly inside a span the tile track never packaged:
-	// V5 applied per tile makes it three blank tiles, written at the first
-	// later packaged position. The renderers list an image track's sheets by
-	// its watermark alone, so a sheet skipped here would be listed and 404.
-	// One the window has already passed is listed by nobody, so a jump of
-	// hours starts at the window's floor rather than writing them all
-	// (review-995 N4).
+	// each position never packaged is a blank tile, so it is three blank tiles,
+	// written at the first later packaged position. The renderers list an image
+	// track's sheets by its watermark alone, so a sheet skipped here would be
+	// listed and 404. One the window has already passed is listed by nobody, so
+	// a jump of hours starts at the window's floor rather than writing them
+	// all.
 	t.raiseToWindow(job.position)
 	for t.key(t.next) < job.position && ctx.Err() == nil {
 		t.flush()

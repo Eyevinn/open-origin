@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// This file is #774, decided on #732 item 3: an eRTMP stream key, an input's or
+// This file is #774 (#732): an eRTMP stream key, an input's or
 // the door's, and the CMAF-Ingest credential, bearer or the whole basic
 // "user:password", have SRT's floor of 10 bytes. A door answers a wrong guess
 // as fast as one is sent, so a short key falls in well under a second. A start

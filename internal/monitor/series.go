@@ -20,9 +20,9 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The console's trends (operator console FR-6, MON-16): a channel's named
-// series, answered by the Prometheus server at prometheus.url. The node keeps no
-// history of its own: Prometheus already scrapes it, so a trend is a query.
+// The console's trends (MON-16): a channel's named series, answered by the
+// Prometheus server at prometheus.url. The node keeps no history of its own:
+// Prometheus already scrapes it, so a trend is a query.
 //
 // A trend is the channel as Prometheus sees it, across every node it scrapes
 // that runs the channel: the node does not know which scrape target is itself
@@ -37,10 +37,9 @@ type seriesTemplate struct {
 	shape  string
 }
 
-// seriesTemplates are the series the channel route answers, by name (#1510 and
-// #1550's visual spec §8), in the spec's five groups: output, input, timing,
-// pipeline, and storage and retention. The browser names them and never writes
-// PromQL.
+// seriesTemplates are the series the channel route answers, by name (#1510,
+// #1550), in five groups: output, input, timing, pipeline, and storage and
+// retention. The browser names them and never writes PromQL.
 //
 // open_origin_ingest_bitrate_bps is a reading held until the next window closes,
 // not a counter (its help text), so it is plotted as it is, with no rate().
@@ -93,11 +92,11 @@ var seriesTemplates = map[string]seriesTemplate{
 // Prometheus scrapes exports are not this node's.
 const openOriginNodes = ` and on (instance) open_origin_node_units_budget`
 
-// nodeSeriesTemplates are the series the node route answers, by name (#1550's
-// visual spec §12), in its eight groups: capacity, delivery, control, ingest
-// doors, preview, TLS, clock and process. The node cannot tell which scrape
-// target is itself, so every one keeps the instance label: a line is one
-// node's, and within a node a series is summed over what it does not name.
+// nodeSeriesTemplates are the series the node route answers, by name (#1550),
+// in its eight groups: capacity, delivery, control, ingest doors, preview,
+// TLS, clock and process. The node cannot tell which scrape target is itself,
+// so every one keeps the instance label: a line is one node's, and within a
+// node a series is summed over what it does not name.
 //
 // units draws the budget beside the units used, each line named by its line
 // label. The budget is a setting and not a reading: it moves only on a reload,
@@ -200,7 +199,7 @@ type seriesLine struct {
 
 // seriesRoute is GET /api/channels/{id}/series?name=&name=…&from=&to=, a
 // channel's named series from the Prometheus server at prometheus.url, queried
-// through h.prometheus (operator console FR-6, MON-16).
+// through h.prometheus (MON-16).
 //
 // to defaults to now and from to seriesSpan before it, both RFC 3339, and a
 // span over seriesSpanBound is a 400. The step is the span over seriesPoints,
@@ -215,7 +214,7 @@ type seriesLine struct {
 // scrape-interval call, or has no samples of the channel, is a 200 whose error
 // says so, as a range query Prometheus refuses, or does not answer within the
 // bound, is that series' error in a 200, beside the others: a Prometheus
-// outage is not a 5xx of the control listener, which A21 reads (D1, #1602). A
+// outage is not a 5xx of the control listener, which A21 reads (#1602). A
 // name is asked for once: a repeated one is a 400, so a request sends at most
 // one query per series.
 func (h *controlHandler) seriesRoute(w http.ResponseWriter, r *http.Request) {
@@ -232,10 +231,10 @@ func (h *controlHandler) seriesRoute(w http.ResponseWriter, r *http.Request) {
 
 // nodeSeriesRoute is GET /api/node/series?name=&name=…&from=&to=, the node-wide
 // series of every open-origin node the Prometheus at prometheus.url scrapes, one
-// line per instance (#1550's visual spec §12). It answers on the channel
-// route's terms: the same span, step, rate range, bound and refusals, with the
-// scrape interval learned from open_origin_node_units_budget, which every node
-// exports from its first scrape.
+// line per instance (#1550). It answers on the channel route's terms: the same
+// span, step, rate range, bound and refusals, with the scrape interval learned
+// from open_origin_node_units_budget, which every node exports from its first
+// scrape.
 func (h *controlHandler) nodeSeriesRoute(w http.ResponseWriter, r *http.Request) {
 	h.series(w, r, seriesAsk{route: "node series", templates: nodeSeriesTemplates,
 		scraped: "open_origin_node_units_budget",

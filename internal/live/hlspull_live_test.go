@@ -63,18 +63,18 @@ node: timingInvariants: true
 }
 
 // pullHarness starts a node on the document. A pulled channel's hold-out
-// until its first read is an INFO line (the user's N7 on #1248), so a clean
-// start declares no warning.
+// until its first read is an INFO line (#1248), so a clean start declares no
+// warning.
 func pullHarness(t *testing.T, body []byte) *Harness {
 	t.Helper()
 	return newHarnessFromBody(t, "hls-pull", body, feedChoice{})
 }
 
-// TestAnHLSPullChannelPackagesTheLadderUnderItsCap is #1248's criterion 1: an
-// hls-pull channel packages every declared rendition at or under maxBandwidth,
-// and every one with no cap, plus both audio tracks of the selected renditions'
-// AUDIO group, and goes LIVE; the rendition over the cap is not built (the
-// lead's decision 2), so the channel declares no such track at all.
+// TestAnHLSPullChannelPackagesTheLadderUnderItsCap is #1248: an hls-pull
+// channel packages every declared rendition at or under maxBandwidth, and every
+// one with no cap, plus both audio tracks of the selected renditions' AUDIO
+// group, and goes LIVE; the rendition over the cap is not built, so the channel
+// declares no such track at all.
 func TestAnHLSPullChannelPackagesTheLadderUnderItsCap(t *testing.T) {
 	t.Parallel()
 	master := startHLSOrigin(t)
@@ -125,9 +125,9 @@ func TestAnHLSPullChannelPackagesTheLadderUnderItsCap(t *testing.T) {
 	h.Close()
 }
 
-// TestAMissingSegmentCostsOnlyItsPosition is #1248's criterion 2, as the lead's
-// decision 5 rewords it: a segment the origin answers 404 on every rendition is
-// retried every T/2 until its position's deadline and given up, so
+// TestAMissingSegmentCostsOnlyItsPosition is #1248: a segment the origin
+// answers 404 on every rendition is retried every T/2 until its position's
+// deadline and given up, so
 // open_origin_pull_fetch_failures_total{object="segment",reason="http-4xx"} moves
 // by at least one per track and by no more than the attempts the deadline
 // allows; the channel stays up, the input is never reported lost, nothing
@@ -140,8 +140,8 @@ func TestAMissingSegmentCostsOnlyItsPosition(t *testing.T) {
 	master := startHLSOrigin(t, "-fault-404", fmt.Sprint(missing))
 	h := pullHarness(t, pullDocument(master, map[string]int{"capped": 2_500_000}))
 	// Each declaration names the faulted segment on one rendition and nothing
-	// else: another object, another reason or another segment is a finding (B4
-	// of #1284). The packager declares nothing: a missing segment's position is
+	// else: another object, another reason or another segment is a finding
+	// (#1284). The packager declares nothing: a missing segment's position is
 	// filled or concealed whole. A request is named by its URI relative to the
 	// master, then the configured master (#2405).
 	renditions := map[string]string{"v2000": "video1", "v1000": "video2", "a0": "audio0", "a1": "audio1"}
@@ -275,16 +275,16 @@ func assertOneStepEach(t *testing.T, steps map[string][]timelineRecord, tracks [
 	}
 }
 
-// TestAForwardPDTStepLeavesItsLengthFilled is #1249's criterion 1, as the user
-// decided it on 2026-10-23: the origin's PDT steps one segment forward on every
-// rendition at once, with its tfdt running on (-fault-pdt-step). The media
-// follows the PDT, each track tells one pdt.offset-changed of +d, and the
-// channel opens no Interval and re-anchors nothing. Each video track's skipped
-// position is the filler's: one filler span covers exactly [P−k, P) of it, P
-// the position its step row names, and none of it is a missing span. The
-// fixture's audio segments are 96256 ticks, so its one-segment gap straddles
-// two positions, each holding some of its media: a position is never half
-// filler, so neither is filled, and their concealment sums to k·d.
+// TestAForwardPDTStepLeavesItsLengthFilled is #1249: the origin's PDT steps one
+// segment forward on every rendition at once, with its tfdt running on
+// (-fault-pdt-step). The media follows the PDT, each track tells one
+// pdt.offset-changed of +d, and the channel opens no Interval and re-anchors
+// nothing. Each video track's skipped position is the filler's: one filler span
+// covers exactly [P−k, P) of it, P the position its step row names, and none of
+// it is a missing span. The fixture's audio segments are 96256 ticks, so its
+// one-segment gap straddles two positions, each holding some of its media: a
+// position is never half filler, so neither is filled, and their concealment
+// sums to k·d.
 func TestAForwardPDTStepLeavesItsLengthFilled(t *testing.T) {
 	t.Parallel()
 	const k = 1
@@ -402,18 +402,17 @@ func decodeRecord(t *testing.T, record timelineRecord) api.TimelineEvent {
 	return event
 }
 
-// TestABackwardPDTStepDropsOnlyTheOverlap is #1249's criterion 2 at a step of
-// two segments (#1342): the origin's PDT steps two segments back on every
-// rendition. The first two segments at the new offset land on positions each
-// track already offered, so their units, and no others, are dropped and counted
-// on the hls-pull edge: a video segment's 50 frames (2 s at 25 fps) each, and
-// an audio segment's 94 each (96256 ticks of 1024-sample frames; the third
-// segment starts past what was offered). Each track tells one
-// pdt.offset-changed of −2·d. The channel is judged on its origin's edge,
-// which stood still for the 2·d, so the 3·d with nothing new is neither late
-// nor silent: it stays LIVE, fills no position and opens no Interval. On the
-// wall clock every segment after the step was late and the channel stayed on
-// filler.
+// TestABackwardPDTStepDropsOnlyTheOverlap is #1249 at a step of two segments
+// (#1342): the origin's PDT steps two segments back on every rendition. The
+// first two segments at the new offset land on positions each track already
+// offered, so their units, and no others, are dropped and counted on the
+// hls-pull edge: a video segment's 50 frames (2 s at 25 fps) each, and an audio
+// segment's 94 each (96256 ticks of 1024-sample frames; the third segment
+// starts past what was offered). Each track tells one pdt.offset-changed of
+// −2·d. The channel is judged on its origin's edge, which stood still for the
+// 2·d, so the 3·d with nothing new is neither late nor silent: it stays LIVE,
+// fills no position and opens no Interval. On the wall clock every segment
+// after the step was late and the channel stayed on filler.
 func TestABackwardPDTStepDropsOnlyTheOverlap(t *testing.T) {
 	t.Parallel()
 	backwardStepLane(t, 2)
@@ -468,13 +467,12 @@ func backwardStepLane(t *testing.T, k int, extra ...string) {
 	assertOneStepEach(t, steps, tracks, -time.Duration(k)*d)
 	perSegment := map[string]float64{"v2000": 50, "v1000": 50, "a0": 94, "a1": 94}
 	// A track may give up the step's first repeat at its deadline, which the
-	// step moved back to about the instant it is listed (#1361, expected by of
-	// 2026-10-26): it tells the step one position later than the first track to
-	// tell it, and drops one segment's units fewer. Only the first can race: by
-	// the second the Frontier has moved by the step. The last track to list the
-	// step is judged on a Frontier it moved, so the first position told is the
-	// step's own, and a track losing both repeats, or every track losing one,
-	// fails the count or the bound.
+	// step moved back to about the instant it is listed (#1361): it tells the step
+	// one position later than the first track to tell it, and drops one segment's
+	// units fewer. Only the first can race: by the second the Frontier has moved
+	// by the step. The last track to list the step is judged on a Frontier it
+	// moved, so the first position told is the step's own, and a track losing both
+	// repeats, or every track losing one, fails the count or the bound.
 	told := map[string]int64{}
 	var first int64
 	for _, track := range tracks {
@@ -517,13 +515,13 @@ func backwardStepLane(t *testing.T, k int, extra ...string) {
 	h.Close()
 }
 
-// TestAForwardStepAfterABackwardOneLeavesItsLengthFilled is B1 of #1342's
-// design review: the origin's PDT steps two segments back, the channel runs
-// 2·d behind the wall clock, and ten segments later the origin steps it forward
-// again (-fault-pdt-step-until). The forward step's clock move reaches the
-// packager only behind each track's stepped media, so each video track's two
-// skipped positions are the filler's, exactly [P−2, P), and none is a missing
-// span or a missed deadline, as on a channel that never stepped back.
+// TestAForwardStepAfterABackwardOneLeavesItsLengthFilled is #1342: the origin's
+// PDT steps two segments back, the channel runs 2·d behind the wall clock, and
+// ten segments later the origin steps it forward again (-fault-pdt-step-until).
+// The forward step's clock move reaches the packager only behind each track's
+// stepped media, so each video track's two skipped positions are the filler's,
+// exactly [P−2, P), and none is a missing span or a missed deadline, as on a
+// channel that never stepped back.
 func TestAForwardStepAfterABackwardOneLeavesItsLengthFilled(t *testing.T) {
 	t.Parallel()
 	const k = 2
@@ -613,12 +611,12 @@ func (o *outageOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.proxy.ServeHTTP(w, r)
 }
 
-// TestAnUnreachableOriginFillsAndRecovers is #1249's criterion 5: the origin
-// answers nothing usable for 20 s, past three target durations on every track,
-// so every track goes idle, the input is reported lost as playlist.unreachable
-// and the channel fills; when the origin answers again a track delivers, the
-// input is reported back as playlist.recovered, and the channel returns LIVE.
-// The session is never torn down for it.
+// TestAnUnreachableOriginFillsAndRecovers is #1249: the origin answers nothing
+// usable for 20 s, past three target durations on every track, so every track
+// goes idle, the input is reported lost as playlist.unreachable and the channel
+// fills; when the origin answers again a track delivers, the input is reported
+// back as playlist.recovered, and the channel returns LIVE. The session is
+// never torn down for it.
 func TestAnUnreachableOriginFillsAndRecovers(t *testing.T) {
 	t.Parallel()
 	const outage = 20 * time.Second
@@ -628,7 +626,7 @@ func TestAnUnreachableOriginFillsAndRecovers(t *testing.T) {
 	}
 	// To the origin's root: a proxy to the master's URL joins its path with the
 	// request's, and the node's GET of the master would ask for it twice over
-	// (B1 of #1307).
+	// (#1307).
 	origin := &outageOrigin{proxy: httputil.NewSingleHostReverseProxy(&url.URL{Scheme: upstream.Scheme,
 		Host: upstream.Host})}
 	server := httptest.NewServer(origin)

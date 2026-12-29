@@ -167,11 +167,11 @@ func TestATakersReleaseDropsOnlyItsOwnConcealedRowsForTheYieldedPositions(t *tes
 	}
 }
 
-// TestARunningNodeThatTakesBackKeepsTheConcealedRowsItHeld is #2490's review
-// B3: from its seal the running node's log is held, and a position it
-// conceals then is in its records at once, which its playlist's EXTINF reads,
-// and stays there, and reaches the file, when it takes the file back. Its
-// playlist never lists the position nominal and then short.
+// TestARunningNodeThatTakesBackKeepsTheConcealedRowsItHeld (#2490): from its
+// seal the running node's log is held, and a position it conceals then is in
+// its records at once, which its playlist's EXTINF reads, and stays there,
+// and reaches the file, when it takes the file back. Its playlist never lists
+// the position nominal and then short.
 func TestARunningNodeThatTakesBackKeepsTheConcealedRowsItHeld(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
 	running := openFile(t, path)
@@ -195,12 +195,12 @@ func TestARunningNodeThatTakesBackKeepsTheConcealedRowsItHeld(t *testing.T) {
 	}
 }
 
-// TestAWithdrawnRowKeepsItsPlaceInTheOffsetsAWatcherCounts is #2491's review
-// F1: Release withdraws a yielded row from what QueryChannel reads, not from
-// the records, whose offsets a consumer that counts what it read re-watches
-// from (logTimeline, cmd/open-origin/serve.go). One that read every record up to
-// the release gets the next row appended, not nothing, and never the
-// withdrawn row again.
+// TestAWithdrawnRowKeepsItsPlaceInTheOffsetsAWatcherCounts (#2491): Release
+// withdraws a yielded row from what QueryChannel reads, not from the records,
+// whose offsets a consumer that counts what it read re-watches from
+// (logTimeline, cmd/open-origin/serve.go). One that read every record up to the
+// release gets the next row appended, not nothing, and never the withdrawn row
+// again.
 func TestAWithdrawnRowKeepsItsPlaceInTheOffsetsAWatcherCounts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
 	openRows(t, openFile(t, path), channelA, epoch)
@@ -236,11 +236,11 @@ func TestAWithdrawnRowKeepsItsPlaceInTheOffsetsAWatcherCounts(t *testing.T) {
 	}
 }
 
-// TestAReleaseWithdrawsTheHeldRowNotAReplayedOneEqualToIt is #2491's review
-// F2: the running node concealed position 3 as the taker did, to the same
-// shortfall, and wrote its row before the taker opened the file. The taker's
-// ring gave 3 up, so its own held row goes; the running node's, equal to it
-// field for field, describes the bytes now served and stays.
+// TestAReleaseWithdrawsTheHeldRowNotAReplayedOneEqualToIt (#2491): the
+// running node concealed position 3 as the taker did, to the same shortfall,
+// and wrote its row before the taker opened the file. The taker's ring gave 3
+// up, so its own held row goes; the running node's, equal to it field for
+// field, describes the bytes now served and stays.
 func TestAReleaseWithdrawsTheHeldRowNotAReplayedOneEqualToIt(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
 	running := openFile(t, path)
@@ -453,11 +453,11 @@ func TestARunningNodeWritesItsHeldUnkeptSpansThroughBeforeItDrops(t *testing.T) 
 	}
 }
 
-// TestATakerSplitsASpansTwoRowsAlike is review-2601-r2 N2: a taker adopts a
-// span's two rows one after the other, and its ring can let a position go
-// between them. Asked again for the second row, it would split that row
-// otherwise than the first, leaving one row of a span alone, an open span in
-// its view. It asks once per position, so both rows split alike.
+// TestATakerSplitsASpansTwoRowsAlike: a taker adopts a span's two rows one
+// after the other, and its ring can let a position go between them. Asked
+// again for the second row, it would split that row otherwise than the first,
+// leaving one row of a span alone, an open span in its view. It asks once per
+// position, so both rows split alike.
 func TestATakerSplitsASpansTwoRowsAlike(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
 	running := openFile(t, path)
@@ -483,12 +483,12 @@ func TestATakerSplitsASpansTwoRowsAlike(t *testing.T) {
 	}
 }
 
-// TestWriteUnkeptNeverWritesOneRowOfASpan is review-2601-r2 N1: a writer
-// appends a closed span's two rows one at a time, so WriteUnkept can run
-// between them. Written alone, the first row is an open span to every reader,
-// a gap from its From to the live edge; the second, appended held, would go
-// with the drop. WriteUnkept writes a span's rows only together: one whose twin
-// is not held yet stays held, with the rows after it.
+// TestWriteUnkeptNeverWritesOneRowOfASpan: a writer appends a closed span's
+// two rows one at a time, so WriteUnkept can run between them. Written alone,
+// the first row is an open span to every reader, a gap from its From to the
+// live edge; the second, appended held, would go with the drop. WriteUnkept
+// writes a span's rows only together: one whose twin is not held yet stays
+// held, with the rows after it.
 func TestWriteUnkeptNeverWritesOneRowOfASpan(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
 	running := openFile(t, path)

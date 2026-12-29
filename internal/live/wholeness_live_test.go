@@ -23,12 +23,11 @@ import (
 // validator reads as 1.5 fps against 25 on both neighbours, and the restart lane
 // produces a re-anchor per cycle and reads playlists only.
 //
-// The readings are epic AD-5's three relations, taken from the served bytes:
-// EXTINF against the sum of the sample durations, the media against the
-// position's target duration, and — for video — sample count over EXTINF against
-// the rate the feed declares. mediastreamvalidator computes that third one
-// exactly this way (memory: msv-reads-framerate-off-extinf), which is why it is
-// stated as a rate rather than as a count.
+// The readings are three relations, taken from the served bytes: EXTINF against
+// the sum of the sample durations, the media against the position's target
+// duration, and — for video — sample count over EXTINF against the rate the
+// feed declares. mediastreamvalidator computes that third one exactly this way,
+// which is why it is stated as a rate rather than as a count.
 
 // feedVideoFrameRate is the rate startFeed's `testsrc2=…:rate=25` produces, and
 // so the rate every configuration in this suite anchors to.
@@ -38,12 +37,12 @@ const feedVideoFrameRate = 25
 //
 // internal/live cannot import the unit table that defines the tolerance, so it
 // is restated here with that table's own reason (internal/packager/gop_test.go's
-// wholeTolerance, internal/channel/gap_test.go's relationTolerance, epic AD-2):
-// one frame rather than zero because a 2 s audio position at 48 kHz is 93.75 AAC
-// frames of 1024 samples, so a position holds 93 or 94 of them and only four
-// together close on a whole second, and because a video tfdt is grid-locked at
-// d·N whatever the position holds. At 25 fps the same tolerance is dead slack,
-// and it is still three orders of magnitude away from the single frame #84 left
+// wholeTolerance, internal/channel/gap_test.go's relationTolerance): one frame
+// rather than zero because a 2 s audio position at 48 kHz is 93.75 AAC frames
+// of 1024 samples, so a position holds 93 or 94 of them and only four together
+// close on a whole second, and because a video tfdt is grid-locked at d·N
+// whatever the position holds. At 25 fps the same tolerance is dead slack, and
+// it is still three orders of magnitude away from the single frame #84 left
 // behind.
 func wholeTolerance(video bool) time.Duration {
 	if video {
@@ -150,7 +149,7 @@ func assertBytesEitherSideOfEachReanchor(t *testing.T, h *Harness, records []tim
 	}
 }
 
-// assertDeclaredFrameRate is AD-5's third relation, and it is written as a rate
+// assertDeclaredFrameRate is the third relation, and it is written as a rate
 // rather than as a sample count because the rate is the reading that goes wrong:
 // mediastreamvalidator computes videoFrameRate as sample count over EXTINF, and
 // #86's stretched picture read as 1.5 fps against 25 on either side of it with

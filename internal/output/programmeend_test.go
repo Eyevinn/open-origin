@@ -5,9 +5,9 @@ package output
 // samples presented past an end, and the origin's programme paths: a 404 past
 // the programme's last position, that position trimmed at To on audio and, when
 // To is off the grid, on video (#1577), on the stored path and the regenerated
-// one, with the live paths unchanged. Derived tracks too (2026-11-03): the
-// I-frame position's one sample shortened at To, and no thumbnail sheet
-// starting at or past To.
+// one, with the live paths unchanged. Derived tracks too: the I-frame
+// position's one sample shortened at To, and no thumbnail sheet starting at or
+// past To.
 
 import (
 	"bytes"
@@ -354,8 +354,8 @@ func TestAProgrammesPathsServeNoMediaPastItsEnd(t *testing.T) {
 	}
 
 	// The view instant at each step: both ends in the window, at To + 3·d, from
-	// which a refusal is answered at once (#1899); From below the floor (M2's
-	// third view, +1m4s); To below it as well.
+	// which a refusal is answered at once (#1899); From below the floor (+1m4s);
+	// To below it as well.
 	for _, view := range []struct {
 		name string
 		at   time.Duration
@@ -418,9 +418,9 @@ func servesNoMediaPastItsEnd(t *testing.T, origin *Origin, whole api.ProgrammeEn
 	}
 }
 
-// TestAProgrammeOffTheGridServesNoMediaPastTo is #1577 (option A): with To
-// off the grid the position holding it is the programme's last, served
-// trimmed at To on video as well as audio, and the position after it is a
+// TestAProgrammeOffTheGridServesNoMediaPastTo is #1577: with To off the grid
+// the position holding it is the programme's last, served trimmed at To on
+// video as well as audio, and the position after it is a
 // 404. The live path's position is the stored segment. The path alone decides
 // the cut (#1626): it holds with the programme's From, and then its To, below
 // the window's floor.

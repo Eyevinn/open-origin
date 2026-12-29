@@ -9,12 +9,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// presence's head comment promised this file's subject: DEGRADED was broad
-// because M1 had nothing that could say what was being served while nothing was
-// being served, and FILLER narrows it once something can. These tests are the
-// narrowing, stated as the two things that could go wrong with it — claiming
-// FILLER for a channel that is merely starved, and losing it again the moment
-// slate starts arriving through the same path real media used to.
+// presence's head comment states this file's subject: DEGRADED is broad because
+// it names no more than that something is missing, and FILLER narrows it once
+// something can say what is being served. These tests are the narrowing, stated
+// as the two things that could go wrong with it — claiming FILLER for a channel
+// that is merely starved, and losing it again the moment slate starts arriving
+// through the same path real media used to.
 //
 // They drive the tracker directly rather than through a running sink. The
 // switch that makes the units real is #7; what is assertable here is the word
@@ -99,9 +99,10 @@ func TestAStarvedChannelIsDegradedUntilSomethingFillsIt(t *testing.T) {
 	}
 }
 
-// TestOneFilledTrackIsDegradedAndNotFiller is AD-5 seen from the channel. Video
-// live and audio filled is a channel serving real media, and calling it FILLER
-// would tell an operator the programme is off air while most of it is on.
+// TestOneFilledTrackIsDegradedAndNotFiller is the per-track fill seen from the
+// channel. Video live and audio filled is a channel serving real media, and
+// calling it FILLER would tell an operator the programme is off air while most
+// of it is on.
 func TestOneFilledTrackIsDegradedAndNotFiller(t *testing.T) {
 	t.Parallel()
 	probe := newFillProbe(t)

@@ -16,7 +16,7 @@ import (
 )
 
 // Concern: the PTS-residual histogram reads the input's injected arrival error
-// (#1259 criteria 1 and 4), on a real tsfeed sender.
+// (#1259), on a real tsfeed sender.
 
 // residualDocument is one UDP input at 25 fps on 2 s segments, a GOP of 50.
 const residualDocument = `listeners: {
@@ -66,9 +66,9 @@ func encode25(t *testing.T, file string, seconds int) {
 	}
 }
 
-// TestTheResidualHistogramReadsTheInput is #1259's criteria 1 and 4 live: the
-// residual histogram, the noise gauge and the shadow counter on a clean 25 fps
-// feed and on tsfeed --jitter 1, each on its own channel.
+// TestTheResidualHistogramReadsTheInput is #1259 live: the residual histogram,
+// the noise gauge and the shadow counter on a clean 25 fps feed and on tsfeed
+// --jitter 1, each on its own channel.
 //
 // Clean, every v1080 frame sits on its slot: every residual in side="late"'s
 // le="0.0005" bucket, none early, σ 0, nothing counted within the noise. On
@@ -76,7 +76,7 @@ func encode25(t *testing.T, file string, seconds int) {
 // residual is the frame's jitter against the anchoring keyframe's, so the
 // ±1 ms buckets fill and nothing lands past 2 ms, and σ reads within 10 % of
 // √(2/3) ms. Both channels export the series for v1080 and none for a-main
-// (decision 1 on #1259), and no output identity breaks on either.
+// (#1259), and no output identity breaks on either.
 func TestTheResidualHistogramReadsTheInput(t *testing.T) {
 	t.Parallel()
 	const (
@@ -99,12 +99,12 @@ func TestTheResidualHistogramReadsTheInput(t *testing.T) {
 				"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
 				"--plan", fmt.Sprintf("clean:%d", int((feedFor+segment)/time.Second))}
 			if arm.jitter {
-				// As the jitter lane declares (decision 36 on #1257): a judged
-				// jump's new boundary can split an audio frame.
+				// As the jitter lane declares (#1257): a judged jump's new boundary can
+				// split an audio frame.
 				h.expectsReanchors(arm.channel, 0, "judged jump", anyAmount, jitterReanchors+": 21 in the survey of #1674")
 				h.expectsReanchorDiscards(boundedByEvents, "jitter lasting into the frame after a keyframe is "+
-					"judged a jump (decision 11), and a judged jump's new boundary can split an audio frame the "+
-					"replaced anchor carries, which fits neither Interval (decision 33)")
+					"judged a jump, and a judged jump's new boundary can split an audio frame the "+
+					"replaced anchor carries, which fits neither Interval")
 				args = append(args, "--jitter", "1")
 			}
 			h.feed = startProcess(t, "tsfeed "+arm.channel, "python3", args...)

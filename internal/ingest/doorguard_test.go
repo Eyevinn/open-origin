@@ -22,7 +22,7 @@ import (
 // (srt_test.go), TestAPanicInOneConnectionLeavesTheDoorAccepting
 // (ertmp_test.go), TestAFragmentThatPanicsTheDecoderCostsOneRequest…
 // (cmafdoor_test.go). None of them says anything about the *channel* the
-// connection was feeding, and that is the half AD-9 asks for: two inputs of one
+// connection was feeding, and that is the half held here: two inputs of one
 // ladder, a defect in one of them, and the other still producing.
 //
 // The guard that contains a depacketizer panic is one implementation —
@@ -32,14 +32,14 @@ import (
 // a CMAF-Ingest POST. The table drives each door's address through that one
 // guard and asserts the release happened, which is the door-specific half.
 //
-// The M1 UDP path proved the same claim from the trunk edge and left an
-// obligation behind: `merge` wraps `forwardBranch` in `guarded` and, on a panic,
-// **drains the branch's channel rather than abandoning it** (composite.go's
-// forwarder) — "the one way to turn a contained panic back into the wedged
-// channel it was contained to avoid". So the last assertion here is the one that
-// would catch that: no goroutine is left blocked on a send nobody takes, held to
-// the 4N+1 budget composite.go's header states (it was 3N+2 before the branch
-// became an api.IngestSource).
+// The UDP path proved the same claim from the trunk edge and left an obligation
+// behind: `merge` wraps `forwardBranch` in `guarded` and, on a panic, **drains
+// the branch's channel rather than abandoning it** (composite.go's forwarder) —
+// "the one way to turn a contained panic back into the wedged channel it was
+// contained to avoid". So the last assertion here is the one that would catch
+// that: no goroutine is left blocked on a send nobody takes, held to the 4N+1
+// budget composite.go's header states (it was 3N+2 before the branch became an
+// api.IngestSource).
 
 // guardedSession is a session that panics on a chosen call.
 //
@@ -281,10 +281,10 @@ func TestAPanicOnOneLegCostsThatConnectionAndTheOtherLegKeepsProducing(t *testin
 				t.Errorf("the healthy leg's session was closed %d times by the other leg's panic", got)
 			}
 
-			// Five: nothing is blocked on a send nobody takes. This is the
-			// obligation the M1 UDP path left behind — a contained panic turned
-			// back into the wedged channel it was contained to avoid — held to
-			// the 4N+1 budget composite.go's header states.
+			// Five: nothing is blocked on a send nobody takes. This is the obligation
+			// the UDP path left behind — a contained panic turned back into the wedged
+			// channel it was contained to avoid — held to the 4N+1 budget composite.go's
+			// header states.
 			cancel()
 			assertNoGoroutineGrowth(t, baseline)
 		})

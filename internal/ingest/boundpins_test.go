@@ -15,7 +15,7 @@ var testBackstop = packager.DeadlineBackstop(60*time.Second, 2*time.Second)
 
 // TestTheVisibleIngestBoundsAreTheirDerivedValues pins the CMAF-Ingest and
 // door-limiter bounds a publisher or operator meets against the literal each
-// gives (#2672 item 6, #2677), so a moved derivation is a red row rather than
+// gives (#2672, #2677), so a moved derivation is a red row rather than
 // a changed refusal nobody saw.
 func TestTheVisibleIngestBoundsAreTheirDerivedValues(t *testing.T) {
 	// too-many-samples: the reader's fragment ceiling at E-AC-3's 187.5 units
@@ -55,10 +55,9 @@ func TestTheVisibleIngestBoundsAreTheirDerivedValues(t *testing.T) {
 		}
 	}
 
-	// attempts and bytes: the attempt and byte-budget tables refuse an
-	// untracked source past this. Not derived: #2677's recommended
-	// derivation refused a second source inside the minute on a door of one
-	// connection (doorlimits_test.go), so it waits on the user.
+	// attempts and bytes: the attempt and byte-budget tables refuse an untracked
+	// source past this. Not derived: the derivation #2677 tried refused a second
+	// source inside the minute on a door of one connection (doorlimits_test.go).
 	if maxTrackedSources != 4096 {
 		t.Errorf("maxTrackedSources is %d, want 4096", maxTrackedSources)
 	}
@@ -98,7 +97,7 @@ func TestTheWallclockBoundFollowsTheChannelsBackstop(t *testing.T) {
 // The right-hand column is written out, never computed from the constant: a pin
 // that read its own symbol would agree with any value.
 //
-// The bounds are ratified as they are (constants audit, group B, 2026-12-10).
+// The bounds are ratified as they are (docs/contracts/constants.md).
 // maxSamplesPerFragment, maxWallclockPositions, maxTrackedSources and
 // MaxArrivalSilence are not here: #2677 derives them, and a literal pinned now
 // would be undone there.

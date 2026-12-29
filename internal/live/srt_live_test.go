@@ -108,12 +108,12 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 	// listener-mode SRT input has no host and no port and a single rendering
 	// would have logged "srt://:0" for the life of the channel.
 	//
-	// It used to be read off the log **only**, because for two milestones
-	// nothing in non-test code called api.IngestSource.Describe() and no
-	// SourceInfo reached internal/monitor at all. #166 plumbed it, and the
-	// /api/streams half below is the assertion that reaches the composition
-	// root: it is the one place in the tree where the node's own describer
-	// wiring (cmd/open-origin) is exercised end to end.
+	// It used to be read off the log **only**, because nothing in non-test code
+	// called api.IngestSource.Describe() and no SourceInfo reached
+	// internal/monitor at all. #166 plumbed it, and the /api/streams half below is
+	// the assertion that reaches the composition root: it is the one place in the
+	// tree where the node's own describer wiring (cmd/open-origin) is exercised
+	// end to end.
 	log := processText(h.node)
 	if !strings.Contains(log, "address=srt://"+srtLaneStreamID) {
 		t.Fatalf("no node log line renders this input by its routing key %q:\n%s", srtLaneStreamID, log)
@@ -155,8 +155,8 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 	//   - the SourceLost path, which is this transport's own: the connection
 	//     dies, the read fails, the branch emits SourceLost, and the detector
 	//     treats it as satisfying the loss timeout outright;
-	//   - the starvation path, which is every M1 transport's: nothing arrives,
-	//     and the gap reaches lossTimeout.
+	//   - the starvation path, which is a connectionless transport's: nothing
+	//     arrives, and the gap reaches lossTimeout.
 	//
 	// The template's lossTimeout is five segments precisely so the two are
 	// distinguishable at all, and the claim is that the first beats the second
@@ -181,8 +181,8 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 	// The loss the fill was decided on, as the node reported it: the peer it
 	// was with, the reason the read failed, and no credential. On UDP there is
 	// no such line at all — the socket stays bound and silent — which is why
-	// this is the one assertion in this lane that could not be made about any
-	// M1 transport.
+	// this is the one assertion in this lane that could not be made about a
+	// connectionless transport.
 	lost := processText(h.node)
 	if !strings.Contains(lost, "the input went away; rebinding") {
 		t.Fatalf("the node reported no loss after the SRT peer was killed:\n%s", lost)
@@ -339,8 +339,8 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 	h.Close()
 }
 
-// TestTheSameCaptureOverSRTAndOverUDPProducesTheSameSegmentBytes is the epic's
-// first success criterion, measured.
+// TestTheSameCaptureOverSRTAndOverUDPProducesTheSameSegmentBytes holds that the
+// transport changes nothing in what the node serves.
 //
 // The claim is structural before it is measured: srtReader is a third
 // datagramReader behind #155's producer seam, b.tsSession wraps it in the demux

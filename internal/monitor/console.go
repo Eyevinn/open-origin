@@ -11,9 +11,9 @@ import (
 	"github.com/Eyevinn/open-origin/internal/monitor/ui"
 )
 
-// console serves the operator console's shell at / (operator console FR-1).
-// The page is a client of this listener's own JSON routes: it renders nothing
-// server-side, so this is the one embedded file and nothing else.
+// console serves the operator console's shell at /. The page is a client of
+// this listener's own JSON routes: it renders nothing server-side, so this is
+// the one embedded file and nothing else.
 func (h *controlHandler) console(w http.ResponseWriter, _ *http.Request) {
 	serveApp(w, "index.html")
 }

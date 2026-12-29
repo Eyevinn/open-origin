@@ -45,7 +45,7 @@ const dropFrameDenominator = 1001
 // overlay's clock() renders how long an input has been gone; this one renders
 // where a frame sits on the grid, which is a position and not a duration.
 // Nothing here reads time.Now, and nothing here can: both numbers arrive as
-// arguments (AD-3).
+// arguments.
 type timecodeClock struct {
 	// rate is the timecode counting rate — frames per timecode-second — which
 	// is the *rounded* frame rate for the 1001-denominator families: 29.97
@@ -98,14 +98,14 @@ func newTimecodeClock(rate api.Rational, framesPerSegment int64) (timecodeClock,
 // `FirstSegment × d + frameIndex / rate` in the grid's epoch, which is what
 // GEN-6 asks a monitoring probe to be able to read off a filled picture.
 //
-// The criterion states that expression in seconds and this states it in frames,
-// and the two are the same number because cadence() already refused every grid
-// where they would not be: a segment holds a whole number of frames or the
-// Configuration is unfillable, so `d × rate` is exactly framesPerSegment and the
-// frame number in the epoch is exactly `position × framesPerSegment +
-// frameIndex`. Counting in frames rather than in seconds is not a convenience —
-// it is what keeps the arithmetic exact at 30000/1001, where the seconds are not
-// representable and TIME-3 forbids the float that would hide it.
+// That expression is in seconds and this counts in frames, and the two are the
+// same number because cadence() already refused every grid where they would not
+// be: a segment holds a whole number of frames or the Configuration is
+// unfillable, so `d × rate` is exactly framesPerSegment and the frame number in
+// the epoch is exactly `position × framesPerSegment + frameIndex`. Counting in
+// frames rather than in seconds is not a convenience — it is what keeps the
+// arithmetic exact at 30000/1001, where the seconds are not representable and
+// TIME-3 forbids the float that would hide it.
 //
 // The label arithmetic itself is hi265's, deliberately. Drop-frame counting is
 // four lines of easily-plausible and easily-wrong code (labels are skipped, not
@@ -162,7 +162,7 @@ func timecodeFor(clock timecodeClock, position, frameIndex int64) h265.TimeCode 
 // The four-byte length is the one an hvcC with lengthSizeMinusOne=3 declares,
 // which is what internal/packager writes for this track and what internal/demux
 // writes for a live access unit — so a filled sample is framed exactly like an
-// ingested one, SEI included, and the sink cannot tell them apart (AD-1).
+// ingested one, SEI included, and the sink cannot tell them apart.
 //
 // What this is not: a copy the caller may write into. The returned slice is
 // fresh, but the bytes after the SEI were copied out of the cache and every

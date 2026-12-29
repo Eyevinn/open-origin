@@ -10,16 +10,15 @@ import (
 // A media playlist is a sliding window over *time*, not over a Configuration.
 //
 // Clipping it to the Configuration in force is what this file replaces, and the
-// argument for clipping was half right, which is why it survived two phases.
-// The right half: a Configuration that has produced nothing advertises nothing,
-// and empty is honest. The wrong half is the shape: a brand-new Configuration
-// has produced nothing yet, so for a moment the playlist renders as a valid,
-// live, *empty* one — EXT-X-MAP and no segments — and hls.js escalates an empty
-// level to networkError/levelEmptyError with fatal=true on a rendition with no
-// alternate (24-manual-verification-dash-periods.md). Clipping throws away the
-// tail of the previous Configuration that is still inside the window — the same
-// bytes internal/dash keeps in the older Period, and the same bytes the origin
-// happily serves.
+// argument for clipping was half right. The right half: a Configuration that
+// has produced nothing advertises nothing, and empty is honest. The wrong half
+// is the shape: a brand-new Configuration has produced nothing yet, so for a
+// moment the playlist renders as a valid, live, *empty* one — EXT-X-MAP and no
+// segments — and hls.js escalates an empty level to
+// networkError/levelEmptyError with fatal=true on a rendition with no
+// alternate. Clipping throws away the tail of the previous Configuration that
+// is still inside the window — the same bytes internal/dash keeps in the older
+// Period, and the same bytes the origin happily serves.
 //
 // HLS has the tag for it. EXT-X-MAP applies to the segments that follow it until
 // the next one, so two Configurations in one document is what that tag is for
@@ -89,10 +88,10 @@ func configurations(in api.ManifestInput, lock api.TimingLock, now time.Time) []
 // correctness.
 //
 // The suffix also ends at the last segmentDuration change, and here the two
-// documents differ (#533, decided 2026-09-30). A media sequence number is a grid
-// position, so a playlist listing two grids numbers the newer run as the older
-// one's continuation and renumbers it when the older run leaves, and a larger
-// retired d breaches EXT-X-TARGETDURATION: both RFC 8216 §6.2.2 MUSTs. So a
+// documents differ (#533). A media sequence number is a grid position, so a
+// playlist listing two grids numbers the newer run as the older one's
+// continuation and renumbers it when the older run leaves, and a larger retired
+// d breaches EXT-X-TARGETDURATION: both RFC 8216 §6.2.2 MUSTs. So a
 // Configuration on another d than its successor's leaves the playlist at the
 // handover, taking every older one with it, where an MPD keeps its Period for a
 // window. The cost is a joining client's depth after a d change.
@@ -118,7 +117,7 @@ func listable(chain []timing.ConfigSpan, track api.TrackID, oneGrid bool) []timi
 	// (soleTrack), but a programme's chain is cut at its To (overlapping), and
 	// a rendition added after To has no bytes in it to list: the answer is
 	// api.ErrNothingListed, never another Configuration's positions under an
-	// init it never had (review-1520-r2 B1).
+	// init it never had.
 	return chain[first:]
 }
 

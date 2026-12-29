@@ -127,10 +127,10 @@ func (s *Spill) Drop() {
 // it go (#2576, #2523). Release after Drop writes nothing and the tier stays dropped.
 //
 // It answers the held positions it could not write, which Put answered nil for
-// when it held them: refused as put refuses (Decision 14), or failed with the
-// error it also returns. The ring marks each missing once it lets it go
-// (#2523); the error is every other failure, a record's, or a read of the
-// volume's committed positions, which ErrUnreadVolume marks.
+// when it held them: refused as put refuses, or failed with the error it also
+// returns. The ring marks each missing once it lets it go (#2523); the error is
+// every other failure, a record's, or a read of the volume's committed
+// positions, which ErrUnreadVolume marks.
 func (s *Spill) Release() ([]Unwritten, error) {
 	s.hold.gate.Lock()
 	defer s.hold.gate.Unlock()
@@ -238,11 +238,11 @@ var ErrUnreadVolume = errors.New("store: the volume's committed positions did no
 
 // Seal holds the tier and commits every open pack, answering an error unless
 // each one committed within ctx: one the deadline cut short and one whose
-// footer failed both count. A refused pack does not (the user, 2026-12-10,
-// #2685): its positions are booked unwritten already and marked at this node's
-// last commit, so a full volume does not refuse a takeover. It is the running
-// node's seal before it tells a taker 'S' (#2264). On an error the tier stays
-// held, and the caller releases it to run on.
+// footer failed both count. A refused pack does not (#2685): its positions are
+// booked unwritten already and marked at this node's last commit, so a full
+// volume does not refuse a takeover. It is the running node's seal before it
+// tells a taker 'S' (#2264). On an error the tier stays held, and the caller
+// releases it to run on.
 func (s *Spill) Seal(ctx context.Context) error {
 	s.Hold()
 	sealed, attempted, err := s.commitOpenPacks(ctx)

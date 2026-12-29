@@ -253,8 +253,7 @@ func TestATenBitHEVCChannelIsUnprocessableRatherThanUnavailable(t *testing.T) {
 
 // TestAnAVCChannelHi264CannotReconstructIsUnprocessable is the same 422 over AVC
 // (#1157). The sequence parameter sets are x264's High 10 (which panics hi264)
-// and an MBAFF 1080i, from the 24h-trial self-review's measurement; the refusal
-// is taken on them alone, before any slice.
+// and an MBAFF 1080i; the refusal is taken on them alone, before any slice.
 func TestAnAVCChannelHi264CannotReconstructIsUnprocessable(t *testing.T) {
 	for _, c := range []struct {
 		what  string
@@ -287,10 +286,10 @@ func TestAnAVCChannelHi264CannotReconstructIsUnprocessable(t *testing.T) {
 	}
 }
 
-// TestAnHEVCChannelsLatestIDRIsServedAsAJPEG is the criterion the whole task
-// turns on, at the surface an operator actually uses: 200 and image/jpeg on an
-// HEVC channel. The node's deadline is on its clock and is not asserted here as a
-// wall-clock elapsed bound (#1433): that it fires is internal/preview's
+// TestAnHEVCChannelsLatestIDRIsServedAsAJPEG, at the surface an operator actually
+// uses: 200 and image/jpeg on an HEVC channel. The node's deadline is on its
+// clock and is not asserted here as a wall-clock elapsed bound (#1433): that it
+// fires is internal/preview's
 // TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited.
 func TestAnHEVCChannelsLatestIDRIsServedAsAJPEG(t *testing.T) {
 	cells := preview.NewCells()

@@ -596,8 +596,8 @@ func TestAStalledTrackIsNotAdvertisedPastWhatItProduced(t *testing.T) {
 }
 
 // TestAConfigurationThatHasProducedNothingAdvertisesNoneOfItsOwnPositions is
-// the case that actually froze hls.js in Phase 4's item 2, and it is now two
-// claims rather than one.
+// the case that actually froze hls.js, and it is now two claims rather than
+// one.
 //
 // A reconfiguration mints a ConfigID whose positions run from its anchor, and
 // the predictive window starts listing them as their nominal ends pass — so an
@@ -611,11 +611,10 @@ func TestAStalledTrackIsNotAdvertisedPastWhatItProduced(t *testing.T) {
 // was empty, because the playlist was clipped to the Configuration in force — and
 // an empty level is what hls.js escalates to networkError/levelEmptyError with
 // fatal=true on a rendition with no alternate, measured at 1 of 3 reconfiguration
-// boundaries (24-manual-verification-dash-periods.md). Empty was honest about the
-// new Configuration and wrong about the channel: the previous Configuration's
-// tail is still inside the window and the origin still serves it. So the new
-// Configuration advertises none of its own positions, and the document is not
-// empty.
+// boundaries. Empty was honest about the new Configuration and wrong about the
+// channel: the previous Configuration's tail is still inside the window and the
+// origin still serves it. So the new Configuration advertises none of its own
+// positions, and the document is not empty.
 func TestAConfigurationThatHasProducedNothingAdvertisesNoneOfItsOwnPositions(t *testing.T) {
 	origin, written := fixture(t)
 
@@ -689,14 +688,12 @@ func TestAConfigurationThatHasProducedNothingAdvertisesNoneOfItsOwnPositions(t *
 //
 // A segment that begins and is then refused by the archive is inside the watermark
 // — BeginSegment advanced it, and nothing retracts it — so that one position is
-// still listed bare until the deadline backstop marks it. That is the known gap
-// recorded in 17-manual-verification-players-phase-4.md, one segment wide, and
-// closing it means `abandon` recording a span, which is its own commit.
+// still listed bare until the deadline backstop marks it. That is a known gap, one
+// segment wide, and closing it means `abandon` recording a span.
 //
 // What must hold is that the refusal does not carry the watermark any *further*.
 // Everything after a refused position is still clamped, so the failure shape is one
-// bare segment rather than every position until real recovery — which is exactly
-// the difference 7101994 drew at the other end of an outage.
+// bare segment rather than every position until real recovery.
 func TestARefusalDoesNotCarryTheWatermarkPastItself(t *testing.T) {
 	segments := store.NewMemory(store.Options{})
 	events := timeline.New()
@@ -1487,10 +1484,10 @@ func listedHLSSheets(t *testing.T, origin *Origin, path string) []int64 {
 	return numbers
 }
 
-// TestASheetIsServedAsTheJPEGThatWasStored is #482's criterion 1, on both of
-// #481's grids: the URL's number is the sheet, and the sheet is stored under
-// its last tile's position, so a sheet the store holds is served whole, as
-// image/jpeg, with a media segment's caching.
+// TestASheetIsServedAsTheJPEGThatWasStored (#482), on both of #481's grids:
+// the URL's number is the sheet, and the sheet is stored under its last
+// tile's position, so a sheet the store holds is served whole, as image/jpeg,
+// with a media segment's caching.
 func TestASheetIsServedAsTheJPEGThatWasStored(t *testing.T) {
 	for _, grid := range []struct {
 		name string
@@ -1531,11 +1528,11 @@ func TestASheetIsServedAsTheJPEGThatWasStored(t *testing.T) {
 	}
 }
 
-// TestEachTrackKindAnswersOnlyItsOwnRoutes is #482's criterion 2, and the init
-// beside it. Every path below names bytes the store holds, so each 404 is the
-// route refusing the track's kind and not a miss: a thumbnail track's sheet as
-// .m4s would go out as video/mp4, its empty init would be a 200 with no body,
-// and a media segment would go out as image/jpeg.
+// TestEachTrackKindAnswersOnlyItsOwnRoutes (#482), and the init beside it.
+// Every path below names bytes the store holds, so each 404 is the route
+// refusing the track's kind and not a miss: a thumbnail track's sheet as .m4s
+// would go out as video/mp4, its empty init would be a 200 with no body, and a
+// media segment would go out as image/jpeg.
 func TestEachTrackKindAnswersOnlyItsOwnRoutes(t *testing.T) {
 	channel := sheetFixture(t, 2*time.Second, 3, 0)
 	sheet := channel.sheets[0]
@@ -1568,10 +1565,10 @@ func TestEachTrackKindAnswersOnlyItsOwnRoutes(t *testing.T) {
 	}
 }
 
-// TestASheetBehindTheWindowIsAMiss is #482's criterion 3. The origin applies no
-// floor of its own: the store's janitor evicts the thumbnail track's
-// partitions by grid position like any track's, and a sheet it evicted is the
-// same 404 an evicted media segment is (ADR-0012).
+// TestASheetBehindTheWindowIsAMiss (#482). The origin applies no floor of its
+// own: the store's janitor evicts the thumbnail track's partitions by grid
+// position like any track's, and a sheet it evicted is the same 404 an evicted
+// media segment is (ADR-0012).
 func TestASheetBehindTheWindowIsAMiss(t *testing.T) {
 	// 90 s of media under a 30 s window, as evictingFixture writes.
 	channel := sheetFixture(t, 2*time.Second, 3, evictionWindow)
@@ -1591,9 +1588,9 @@ func TestASheetBehindTheWindowIsAMiss(t *testing.T) {
 	}
 }
 
-// TestTheSheetRouteIsRegistered is #482's criterion 4: internal/testroutes
-// holds no list of routes, it walks a router, so the walk of the origin's own
-// is what lists the .jpg route, for both methods every origin route answers.
+// TestTheSheetRouteIsRegistered (#482): internal/testroutes holds no list of
+// routes, it walks a router, so the walk of the origin's own is what lists
+// the .jpg route, for both methods every origin route answers.
 func TestTheSheetRouteIsRegistered(t *testing.T) {
 	origin, _ := fixture(t)
 	routes, err := testroutes.Of(origin.handler)

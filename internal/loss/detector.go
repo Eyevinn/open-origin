@@ -45,12 +45,12 @@ type Policy struct {
 // It holds no lock, no timer and no goroutine, and it never reads a clock of
 // its own — every instant it knows arrives as an argument. One goroutine at a
 // time touches one Detector: for internal/channel that is the sink's consume
-// loop, where the injected clock's tick is already consumed for PKG-5 (AD-4);
-// for the arbiter it is whichever of the composite's 2N merge goroutines holds
-// arbiter.mu (internal/ingest/redundancy.go), which serialises them. That is what makes
-// every threshold here scriptable: there is no timer to fire early and no wall
-// clock to read, and a move of this machine that spent that property would have
-// cost more than it saved.
+// loop, where the injected clock's tick is already consumed for PKG-5; for the
+// arbiter it is whichever of the composite's 2N merge goroutines holds
+// arbiter.mu (internal/ingest/redundancy.go), which serialises them. That is
+// what makes every threshold here scriptable: there is no timer to fire early
+// and no wall clock to read, and a move of this machine that spent that
+// property would have cost more than it saved.
 type Detector[K comparable] struct {
 	policy Policy
 

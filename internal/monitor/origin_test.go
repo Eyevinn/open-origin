@@ -11,12 +11,11 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// The control port's /origin/ mount (operator console FR-5, #1511): the
-// delivery origin routed inside the control router, behind its guard and its
-// metrics middleware. Not internal/output's origin_test.go, which tests the
-// origin itself: internal/output imports this package, so these tests route to
-// a stub of its shape, and cmd/open-origin/originmetrics_test.go builds the real
-// one.
+// The control port's /origin/ mount (#1511): the delivery origin routed inside
+// the control router, behind its guard and its metrics middleware. Not
+// internal/output's origin_test.go, which tests the origin itself:
+// internal/output imports this package, so these tests route to a stub of its
+// shape, and cmd/open-origin/originmetrics_test.go builds the real one.
 
 // stubOrigin is the delivery origin's shape, not its content: a chi router with
 // the origin's own /channels/{channel} tree, answering GET and HEAD with a body
@@ -45,7 +44,7 @@ func stubOrigin() http.Handler {
 	return router
 }
 
-// TestTheOriginAnswersOnTheControlPortAsOnItsOwn is #1511's first criterion:
+// TestTheOriginAnswersOnTheControlPortAsOnItsOwn (#1511):
 // /origin/channels/{ch}/hls/index.m3u8 and its segments answer on the control
 // listener as on the public one, behind the control port's guard.
 func TestTheOriginAnswersOnTheControlPortAsOnItsOwn(t *testing.T) {

@@ -112,10 +112,10 @@ func TestAFilledAudioTrackBuildsTheLiveInit(t *testing.T) {
 	}
 }
 
-// TestAFilledAudioSegmentIsIndistinguishableFromALiveOne is the acceptance
-// criterion that matters most, and it is asserted on boxes rather than on
-// arithmetic: a filled segment and a live one at the same number carry the same
-// tfdt and the same number of samples.
+// TestAFilledAudioSegmentIsIndistinguishableFromALiveOne is the claim that
+// matters most, and it is asserted on boxes rather than on arithmetic: a filled
+// segment and a live one at the same number carry the same tfdt and the same
+// number of samples.
 //
 // Both sides go through the real internal/packager, and the live side arrives
 // the way live audio does — a 90 kHz source PTS mapped through an Interval
@@ -239,10 +239,11 @@ func TestEveryFilledFrameLandsInTheSegmentItWasAskedFor(t *testing.T) {
 	}
 }
 
-// TestSilenceIsAPureFunctionOfTheGrid is AD-3 for the audio leg, held down by a
-// golden per channel count. Regenerability is what the fixture asserts: a
-// catch-up view rendering this span next week, or a second node rendering it
-// now, must produce these bytes (ARC-3, HA-4).
+// TestSilenceIsAPureFunctionOfTheGrid: a slate reads no clock and keeps no
+// state, held down for the audio leg by a golden per channel count.
+// Regenerability is what the fixture asserts: a catch-up view rendering this
+// span next week, or a second node rendering it now, must produce these bytes
+// (ARC-3, HA-4).
 //
 // A second generator asked the same question is the closest a unit test gets to
 // that second node.
@@ -296,8 +297,8 @@ func TestASpanIsOneSilenceFrame(t *testing.T) {
 		return len(seen)
 	}
 
-	// Thirty segments is the sixty seconds the acceptance criterion names, and
-	// three hundred is ten minutes of dead air.
+	// Thirty segments is a sixty-second outage, and three hundred is ten minutes
+	// of dead air.
 	for _, segments := range []int64{1, 30, 300} {
 		if got := distinct(segments); got != 1 {
 			t.Errorf("a %d-segment span holds %d distinct frame buffers, want 1 — "+
@@ -306,8 +307,8 @@ func TestASpanIsOneSilenceFrame(t *testing.T) {
 	}
 }
 
-// TestTheFilledSamplesAreSilence is the acceptance criterion that the media is
-// what it claims to be, verified in-process rather than by ear.
+// TestTheFilledSamplesAreSilence holds that the media is what it claims to be,
+// verified in-process rather than by ear.
 //
 // It reads the samples back out of a packaged segment — so what is judged is
 // what a player would fetch, not what the generator returned — and then judges
@@ -420,8 +421,7 @@ func TestAnAudioTrackSlateCannotFillIsRefusedByName(t *testing.T) {
 
 // TestA441kHzTrackGetsNoSlate is TIME-4's 44.1 kHz note on the generator: the
 // track is accepted and counted in 48000, the timescale every audio track is
-// written in, and the slate refuses it rather than filling it (#738 option (b′),
-// recorded by decision 2026-11-18 in #2174).
+// written in, and the slate refuses it rather than filling it (#738, #2174).
 //
 // It is not the table's "a timescale that is not the sampling rate" case. That
 // one asks with a 48 kHz config at 240000; this is the target a 44.1 kHz channel
@@ -463,9 +463,9 @@ func TestA441kHzTrackGetsNoSlate(t *testing.T) {
 	}
 }
 
-// TestAVideoLossAndAnAudioLossAreIndependent is AD-5 on the generator: one
-// generator serves both legs of a Configuration, and filling one track neither
-// needs nor disturbs the other.
+// TestAVideoLossAndAnAudioLossAreIndependent holds that fill is decided per
+// track, on the generator: one generator serves both legs of a Configuration, and
+// filling one track neither needs nor disturbs the other.
 func TestAVideoLossAndAnAudioLossAreIndependent(t *testing.T) {
 	generator := New(Options{})
 	video, audio := liveTarget(), audioTarget(t, 2)
@@ -859,10 +859,10 @@ var _ api.OutputWriter = (*audioWriter)(nil)
 // so the record a cold start synthesises is byte-identical to the record the
 // real encoder will send.
 //
-// That is criterion three of #9 for audio, held at the only place it can be
-// held down cheaply: when the media arrives the sink compares epochs by bytes,
-// finds them equal, and adopts the track with no Configuration change and no new
-// init at all.
+// That is #9's rule for audio, held at the only place it can be held down
+// cheaply: when the media arrives the sink compares epochs by bytes, finds them
+// equal, and adopts the track with no Configuration change and no new init at
+// all.
 func TestASynthesisedAudioConfigurationIsTheLiveOne(t *testing.T) {
 	synthesised, err := SynthesiseAAC(int(timing.AudioTimescale), 2)
 	if err != nil {

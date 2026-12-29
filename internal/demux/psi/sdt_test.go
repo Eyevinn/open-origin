@@ -171,10 +171,11 @@ func TestAnSDTNamesEveryServiceInItsLoop(t *testing.T) {
 }
 
 // TestAServiceNameCarriesItsCharacterTableThroughTheParse is the join between
-// the two halves of this task: a name field is bytes until the section parser
-// hands it to the text decoder, and a parser that handed over the selector byte
-// as if it were text would produce a name with an invisible control character on
-// the front that no comparison against a configured name would ever match.
+// the section parser and the text decoder: a name field is bytes until the
+// section parser hands it to the text decoder, and a parser that handed over the
+// selector byte as if it were text would produce a name with an invisible
+// control character on the front that no comparison against a configured name
+// would ever match.
 func TestAServiceNameCarriesItsCharacterTableThroughTheParse(t *testing.T) {
 	// 0x0B selects ISO 8859-15, whose 0xA4 is the Euro sign.
 	section := sdtSection(tableIDSDTActual,
@@ -229,7 +230,7 @@ func TestAServiceWithNoNameIsNotAServiceWithABadName(t *testing.T) {
 // it is hostile in a quiet way: an SDT with no services at all is well-formed
 // DVB, and a parser that treated it as malformed would refuse a legal section —
 // leaving the previous section's service names in place as the current truth,
-// which is the staleness this task exists to make impossible.
+// which is the staleness this parser exists to make impossible.
 func TestAZeroServiceSDTIsEmptyRatherThanAnError(t *testing.T) {
 	parsed, err := ParseSDT(sdtSection(tableIDSDTActual), parsedAt)
 	if err != nil {
@@ -250,12 +251,12 @@ func TestAnSDTForAnotherTransportStreamSaysSo(t *testing.T) {
 	}
 }
 
-// TestATableThatIsNotAnSDTIsRefused is the table_id check the acceptance
-// criterion asks for, in the direction that matters here: PID 0x11 carries the
-// Bouquet Association Table (0x4A) and other DVB-SI tables alongside the SDT, so
-// "it arrived on 0x11" is not evidence that it is an SDT. Inventing a service
-// name out of a BAT is worse than inventing an elementary stream out of an SDT,
-// because a service name is what an operator is asked to trust.
+// TestATableThatIsNotAnSDTIsRefused is the table_id check, in the direction that
+// matters here: PID 0x11 carries the Bouquet Association Table (0x4A) and other
+// DVB-SI tables alongside the SDT, so "it arrived on 0x11" is not evidence that
+// it is an SDT. Inventing a service name out of a BAT is worse than inventing an
+// elementary stream out of an SDT, because a service name is what an operator is
+// asked to trust.
 func TestATableThatIsNotAnSDTIsRefused(t *testing.T) {
 	for name, section := range map[string][]byte{
 		"a PMT":                    validPMT,

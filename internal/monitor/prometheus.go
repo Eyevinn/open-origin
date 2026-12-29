@@ -129,7 +129,7 @@ func NewMetrics() *Metrics {
 	return m
 }
 
-// Registry exposes the registry so a later milestone's collectors register
+// Registry exposes the registry so that later collectors register
 // against the same one the /metrics route serves.
 func (m *Metrics) Registry() *prometheus.Registry { return m.registry }
 

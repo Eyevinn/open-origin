@@ -22,7 +22,7 @@ var ErrStagePanic = errors.New("hub: pipeline stage panicked")
 // received its input as a receive-only channel.
 //
 // That is NFR-4's "each chan MediaUnit has a single owner that closes it" turned
-// from a convention into a compile-time fact. M1 swaps implementations by
+// from a convention into a compile-time fact. A builder swaps implementations by
 // changing arguments; nothing in this file learns what a demuxer is.
 type (
 	// Source produces media and reports what happens to it. It owns both
@@ -49,8 +49,7 @@ type (
 
 // Pipeline is one wiring of a source and a sink. It runs once: supervision
 // rebuilds the whole chain rather than restarting a stage in place, because
-// restarting the middle of a chain needs resumption semantics for every stage,
-// and no milestone has media to resume yet.
+// restarting the middle of a chain needs resumption semantics for every stage.
 type Pipeline struct {
 	source Source
 	sink   Sink

@@ -483,7 +483,7 @@ def video_steps(rows):
 
 
 class JitterTest(unittest.TestCase):
-    """--jitter (#1255, criterion 1 and the byte-level half of criterion 3)."""
+    """--jitter (#1255)."""
 
     def test_jitter_steps_a_clean_25fps_capture_by_40_ms_give_or_take_2(self):
         data = capture("capture.ts")

@@ -15,9 +15,9 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The programme-schedule epic's lane (#1295, PRD programme-schedule SC-1): a
-// channel shows the same Programmes whichever ingest carries it, because its
-// schedule is the channel's and no input's (#1294).
+// The programme schedule's lane (#1295): a channel shows the same Programmes
+// whichever ingest carries it, because its schedule is the channel's and no
+// input's (#1294).
 //
 // Each cell writes its own two-programme XMLTV file, so each arm's rows are
 // compared with its own fixture: the boundary is an instant of that cell's run,
@@ -43,9 +43,9 @@ type programmeFixture struct {
 // It is written before the node starts, since the schedule is polled once per
 // 30 s and a file that appears after the first poll is read up to 30 s late
 // (schedule.PollInterval). The boundary is the write plus waitForLive's bound
-// plus one segment, rounded up to the whole second XMLTV carries (decision on
-// #1295): after LIVE whenever the start is within waitForLive's own patience,
-// and after the first segment completion that records the first Programme.
+// plus one segment, rounded up to the whole second XMLTV carries (#1295): after
+// LIVE whenever the start is within waitForLive's own patience, and after the
+// first segment completion that records the first Programme.
 func writeProgrammeFixture(t *testing.T) (string, programmeFixture) {
 	t.Helper()
 	written := time.Now().UTC()
@@ -132,10 +132,10 @@ func theProgrammesFollowTheFixture(t *testing.T, h *Harness, arm string, fx prog
 	}
 	t.Logf("%s: LIVE %s before the boundary", arm, fx.boundary.Sub(live))
 
-	// Criterion 2. /api/streams asks the schedule at the request's instant, so
-	// a response sent before the boundary may say either programme and one
-	// answered before it must say the first; the flip is the first response
-	// that says the second, held to one segment past the boundary.
+	// /api/streams asks the schedule at the request's instant, so a response sent
+	// before the boundary may say either programme and one answered before it must
+	// say the first; the flip is the first response that says the second, held to
+	// one segment past the boundary.
 	before := 0
 	var flipped time.Time
 	h.WaitFor(time.Until(fx.boundary)+matrixSegment, "programme.now to flip at the boundary",
@@ -185,13 +185,13 @@ func theProgrammesFollowTheFixture(t *testing.T, h *Harness, arm string, fx prog
 	t.Logf("%s: programme.now said %q in %d responses and flipped %s after the boundary",
 		arm, fx.before.Title, before, flip)
 
-	// Criterion 1. The second row is appended at the first segment completion
-	// at or past its From, so it is logged within one segment of it. The wait
-	// is a segment longer than that, so a late row is measured, not timed out.
-	// The rows are counted only once every track has completed a position after
-	// the second row was seen: a duplicate of it would be appended at a later
-	// completion, which the writer's Complete does before the packager counts
-	// it, so the wait lands off the producer and not off the wall clock.
+	// The second row is appended at the first segment completion at or past its
+	// From, so it is logged within one segment of it. The wait is a segment longer
+	// than that, so a late row is measured, not timed out. The rows are counted
+	// only once every track has completed a position after the second row was
+	// seen: a duplicate of it would be appended at a later completion, which the
+	// writer's Complete does before the packager counts it, so the wait lands off
+	// the producer and not off the wall clock.
 	h.WaitFor(time.Until(fx.boundary.Add(2*matrixSegment)), "the second Programme's row",
 		func() (bool, string, error) {
 			rows := recordsOfType(timelineRecords(t, h), "programme.entry")
@@ -314,8 +314,8 @@ func programmeBlock(t *testing.T, h *Harness) (now string, observed time.Time, s
 }
 
 // TestAnXMLTVFileRewrittenInPlaceIsReadAtTheNextPoll is DEMUX-12's re-read on
-// a node (#1649 criterion 1): the file the channel names is rewritten with a
-// new modification time and the same size, and within one poll of the rewrite
+// a node (#1649): the file the channel names is rewritten with a new
+// modification time and the same size, and within one poll of the rewrite
 // /api/streams says the new title is on and observed_at has moved to the read.
 // The size is kept so that the modification time is the one thing that says
 // the file changed (internal/schedule's stamp is both).
@@ -377,11 +377,11 @@ func TestAnXMLTVFileRewrittenInPlaceIsReadAtTheNextPoll(t *testing.T) {
 }
 
 // TestAnXMLTVFileHoldingOnlyAnotherChannelGivesNoScheduleAndOneWarning is
-// DEMUX-12's filter to the channel's own XMLTV id on a node (#1649 criterion
-// 2): a file whose only programme is another XMLTV channel's is read good and
-// gives the channel neither now nor next and no Programme row, and the node
-// says so in one WARN line, which a later poll of the unchanged file does not
-// repeat (#1422).
+// DEMUX-12's filter to the channel's own XMLTV id on a node (#1649): a file
+// whose only programme is another XMLTV channel's is read good and gives the
+// channel neither now nor next and no Programme row, and the node says so in
+// one WARN line, which a later poll of the unchanged file does not repeat
+// (#1422).
 func TestAnXMLTVFileHoldingOnlyAnotherChannelGivesNoScheduleAndOneWarning(t *testing.T) {
 	t.Parallel()
 	const foreign = "other.open-origin.test"
@@ -421,13 +421,13 @@ func TestAnXMLTVFileHoldingOnlyAnotherChannelGivesNoScheduleAndOneWarning(t *tes
 }
 
 // TestTheProgrammeBlockGoesStaleAfterTwiceItsRefreshAndNotBefore is MON-5 on
-// a node (#1649 criterion 3): a file nobody rewrites is fresh on /api/streams
-// until twice its declared refresh past its read, and stale after it.
+// a node (#1649): a file nobody rewrites is fresh on /api/streams until twice
+// its declared refresh past its read, and stale after it.
 //
-// The refresh is the lane's own (decision, user, 2026-11-11, #1648 (c)): the
-// smallest one with twice the refresh longer than one poll, so a converter
-// rewriting on time is never judged stale between two polls. In whole
-// seconds, the resolution observed_at is reported in: PollInterval/2 plus one.
+// The refresh is the lane's own (#1648): the smallest one with twice the
+// refresh longer than one poll, so a converter rewriting on time is never
+// judged stale between two polls. In whole seconds, the resolution observed_at
+// is reported in: PollInterval/2 plus one.
 func TestTheProgrammeBlockGoesStaleAfterTwiceItsRefreshAndNotBefore(t *testing.T) {
 	t.Parallel()
 	refresh := schedule.PollInterval/2 + time.Second

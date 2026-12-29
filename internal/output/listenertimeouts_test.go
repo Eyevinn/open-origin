@@ -12,9 +12,9 @@ import (
 )
 
 // The HTTP listeners' timeouts and bind host, from the document to the socket
-// (#284). The config audit (#270) replaced each with its zero value, or bound
-// every interface in place of the declared host, and every test stayed green:
-// the fixtures above set these fields and nothing read them back.
+// (#284). #270 replaced each with its zero value, or bound every interface in
+// place of the declared host, and every test stayed green: the fixtures above
+// set these fields and nothing read them back.
 
 // readHeaderTimeout is the Slowloris defence the schema calls a promise
 // (listeners.cue): a client that opens a connection and never finishes its

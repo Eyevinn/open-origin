@@ -17,7 +17,7 @@ import (
 )
 
 // With no schedule declared, the hourly default is on: at 14:20Z the 14:00
-// Programme is on and the 15:00 one is next (#1292 criterion 4).
+// Programme is on and the 15:00 one is next (#1292).
 func TestAChannelWithNoScheduleHasAnHourlyOne(t *testing.T) {
 	s := New("svt1", nil)
 	now, next := s.NowNext(utc("2026-10-22T14:20:00Z"))
@@ -80,9 +80,9 @@ func titleOn(t *testing.T, s *Schedule, polled, at time.Time) string {
 }
 
 // A rewritten file is picked up at the first poll after it, and not before; a
-// truncated or unparsable rewrite keeps the schedule last read (#1292
-// criterion 3). Each poll is one step of Run's loop, taken here by hand at
-// the instant Run's ticker would.
+// truncated or unparsable rewrite keeps the schedule last read (#1292). Each
+// poll is one step of Run's loop, taken here by hand at the instant Run's
+// ticker would.
 func TestARewrittenScheduleIsPickedUpWithinOnePollAndABrokenOneKeepsTheLast(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "svt1.xml")
 	s := New("svt1", xmltvSchedule(path))
@@ -124,8 +124,7 @@ func TestARewrittenScheduleIsPickedUpWithinOnePollAndABrokenOneKeepsTheLast(t *t
 
 // An XMLTV file that is empty or does not parse at its first read gives no
 // schedule, never the hourly default in its place, and is not observed, so
-// /api/streams serves no block for it (no fallback chain; #1404 criterion
-// 4).
+// /api/streams serves no block for it (no fallback chain; #1404).
 func TestABrokenFileBeforeAnyGoodReadGivesNoSchedule(t *testing.T) {
 	for name, body := range map[string]string{
 		"empty": "", "not XMLTV": "not XMLTV at all", "truncated": scheduleA[:len(scheduleA)/2],
@@ -147,7 +146,7 @@ func TestABrokenFileBeforeAnyGoodReadGivesNoSchedule(t *testing.T) {
 }
 
 // Past an XMLTV schedule's last entry there is no now and no next, never the
-// last title held over (#1292 criterion 5).
+// last title held over (#1292).
 func TestPastTheLastXMLTVEntryThereIsNoNowAndNoNext(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "svt1.xml")
 	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), scheduleA)
@@ -253,7 +252,7 @@ func TestATableHandsEveryReaderOneSchedulePerSource(t *testing.T) {
 // displace the instance the restarted channel's poll loop reads into, which
 // would leave every later reader on one nobody polls (#1402). For a channel the
 // table holds nothing for it answers a new schedule, and keeps it no more than
-// before (#1637 criterion 2).
+// before (#1637).
 func TestALookupNeverDisplacesTheChannelsSchedule(t *testing.T) {
 	schedules := NewSchedules(nil)
 	running := schedules.For("svt1", xmltvSchedule("/new.xml"))
@@ -322,7 +321,7 @@ func TestAFailedReadWarnsOncePerFileStamp(t *testing.T) {
 
 // A file that does not exist logs one WARN line naming the channel, the file
 // and the error, however many polls find it missing; once it appears it is read
-// at the next poll, and a later absence warns again (#1422 criterion 1).
+// at the next poll, and a later absence warns again (#1422).
 func TestAMissingFileWarnsOncePerAbsenceAndIsReadWhenItAppears(t *testing.T) {
 	var logged strings.Builder
 	path := filepath.Join(t.TempDir(), "svt1.xml")
@@ -375,8 +374,8 @@ func TestAMissingFileWarnsOncePerAbsenceAndIsReadWhenItAppears(t *testing.T) {
 
 // An XMLTV file that parses but holds no programme for its channel id, the
 // typo'd id the file never names, logs one WARN line naming the id once per
-// rewrite however many polls find it, and gives the channel no schedule (#1422
-// criterion 2).
+// rewrite however many polls find it, and gives the channel no schedule
+// (#1422).
 func TestAFileWithNoProgrammeForItsChannelWarnsOncePerStamp(t *testing.T) {
 	var logged strings.Builder
 	path := filepath.Join(t.TempDir(), "svt1.xml")
@@ -434,8 +433,8 @@ func TestObservedIsNeverAfterTheInstantAsked(t *testing.T) {
 // swaps: Lookup with the edited source is observed and answers now/next through
 // the window up to the follower's tick, where it answered a never-read schedule
 // and /api/streams, the age series and the origin's next went blank for up to
-// PollInterval (#1637 criterion 1). After the swap the readers are on the new
-// source's schedule once its first read lands, which its loop takes at once.
+// PollInterval (#1637). After the swap the readers are on the new source's
+// schedule once its first read lands, which its loop takes at once.
 func TestALiveScheduleEditKeepsTheReadersOnTheHeldScheduleUntilTheSwap(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "svt1.xml")
 	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), scheduleA)

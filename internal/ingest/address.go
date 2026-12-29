@@ -113,7 +113,7 @@ func shownURL(raw string) string {
 
 // endpoint is the address as /api/streams shows it: String(), except an
 // hls-pull master, which is its host alone, since an origin's token can ride in
-// its path (the user's #2538). The logs keep String()'s host and path.
+// its path (#2538). The logs keep String()'s host and path.
 func (a Address) endpoint() string {
 	if a.Transport != TransportHLSPull {
 		return a.String()
@@ -123,8 +123,8 @@ func (a Address) endpoint() string {
 
 // MastersAsHosts is text as /api/streams shows it: each of these hls-pull
 // masters, wherever text names it with its path, as an address or as a URI, is
-// its host alone, as endpoint shows it (the user's #2538 on #2538). A
-// channel's reason passes through it; the logs keep the path.
+// its host alone, as endpoint shows it (#2538). A channel's reason passes
+// through it; the logs keep the path.
 func MastersAsHosts(text string, masters ...string) string {
 	shown := make([]string, 0, len(masters))
 	for _, master := range masters {

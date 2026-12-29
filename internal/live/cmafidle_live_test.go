@@ -15,11 +15,11 @@ import (
 //
 // **The case.** One of a two-track encoder's tracks goes quiet past the door's
 // sourceIdleTimeout while the other goes on delivering: on a pulled ladder, one
-// rendition's late segment (the bridge spike, #1245). Before #1271 the door
-// reported the whole input gone on that one track's bound, so the branch rebound,
-// the fresh session refused every track's next fragment `no-init`, and the track
-// that never stopped filled too. The user's decision on #1246: an idle track
-// goes to filler alone, and the input is gone only when every track is idle.
+// rendition's late segment (#1245). Before #1271 the door reported the whole
+// input gone on that one track's bound, so the branch rebound, the fresh
+// session refused every track's next fragment `no-init`, and the track that
+// never stopped filled too. The rule is #1246's: an idle track goes to filler
+// alone, and the input is gone only when every track is idle.
 //
 // **The claim, by kind:** the track that kept delivering fills nothing, the
 // branch never reports the input gone, no fragment is refused for a missing

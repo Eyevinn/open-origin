@@ -2,8 +2,9 @@
 // selected by config (NFR-7, ADR-0013).
 //
 // The command set is deliberately small and honest: serve, validate and version. record
-// is absent until the recordings milestone gives it flags and semantics, because
-// a command that only says "not yet" is a claim about capability in --help.
+// is absent until recordings are built (ADR-0007) and give it flags and
+// semantics, because a command that only says "not yet" is a claim about
+// capability in --help.
 package main
 
 import (

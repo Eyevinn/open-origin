@@ -169,7 +169,7 @@ func TestEachInvariantKeyHasAStateThatBreaksItAlone(t *testing.T) {
 			w.emitted = []GridUnit{gu}
 		}},
 		// An override a break replaced before the last check is in force
-		// nowhere now (review-1928-r2 N1 on #1927).
+		// nowhere now (#1927).
 		{"E2 on a stale override", "E2", func(_ *testing.T, s *stage, w *watch) {
 			gu := next(s, w)
 			gu.Anchor.PTS++

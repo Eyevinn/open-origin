@@ -316,7 +316,7 @@ type ClassificationPolicy struct {
 	// an Interval on that keyframe, or jitter on it alone (#1254). Derived as 1,
 	// not operator-facing; 1 to the frames left in the GOP, and 0 is refused. A
 	// Configuration logged before the field existed carries 0, which
-	// TimingLockAt adopts as 1 (decision 25).
+	// TimingLockAt adopts as 1.
 	JudgeFrames int `json:"judgeFrames"`
 }
 
@@ -528,7 +528,7 @@ type ConfigurationOpened struct {
 	ChunkDuration time.Duration `json:"chunkDuration,omitempty"`
 
 	// ReferenceVideo is the video track the channel declared `reference: true`,
-	// the one whose IDR alone opens an Interval (TIME-8, decision 31). It is part
+	// the one whose IDR alone opens an Interval (TIME-8). It is part
 	// of the Configuration's identity: a resumption under a different reference
 	// is a new Configuration. Empty is a row whose channel declared none, an old
 	// row included, and means today's rule: the first video track the channel
@@ -1051,8 +1051,8 @@ func (e PDTMissing) At() time.Time { return e.Detected }
 
 func (e PDTMissing) isTimelineEvent() {}
 
-// Timeline is the event log's seam: an in-process sink at M0, a Postgres table
-// in Milestone HA, and — because the codec lives here rather than in each
+// Timeline is the event log's seam: an in-process sink today, a Postgres table
+// when HA is built, and — because the codec lives here rather than in each
 // backend — an adapter an external team can write against three columns.
 //
 // Writes go through a fenced session for the same reason segment writes do (see
@@ -1065,11 +1065,11 @@ func (e PDTMissing) isTimelineEvent() {}
 // term), HA-4 (publishing the Timing lock is appending; adopting it is
 // replaying), DRM-13 (the key-period history is as durability-critical as the
 // media), and the checkpoints ride the same seam as the log so an externalized
-// backend (Milestone HA) cannot supply the events and silently omit the
-// watermark — the failure internal/output/origin.go documents. Reading the
-// *events* back is the implementation's own surface — internal/timeline's
-// QueryChannel and WatchRecords carry each event's scope, which the frozen event
-// variants deliberately do not; those read verbs join this interface with the
+// backend (HA) cannot supply the events and silently omit the watermark — the
+// failure internal/output/origin.go documents. Reading the *events* back is the
+// implementation's own surface — internal/timeline's QueryChannel and
+// WatchRecords carry each event's scope, which the frozen event variants
+// deliberately do not; those read verbs join this interface with the
 // externalized backend that needs them (ARC-4).
 type Timeline interface {
 	// OpenAppend begins a fenced append session. It fails with ErrStaleTerm if

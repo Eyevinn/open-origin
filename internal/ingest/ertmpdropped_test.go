@@ -21,8 +21,8 @@ import (
 // announcement is dropped so the channel stays on air under the init it already
 // has, and the drop is the only trace of it on the SLI — the log line beside it
 // is said once per branch. No committed fixture sends an unreadable in-band
-// header, and the M3 close-out audit's probe A4 removed the first of these calls
-// with every test green.
+// header, so the first of these calls could be removed with every other test
+// green.
 //
 // A recording Reporter, the one srt_test.go's gap test reads, behind a branch
 // built the way Composite builds one, so the edge label is the one the channel

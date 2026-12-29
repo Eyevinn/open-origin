@@ -14,11 +14,11 @@ import (
 // programme_test.go asserts the other half, that a log which outlived the run
 // gets no second row.
 
-// TestANodeRestartListsTheProgrammeThatAiredBeforeIt is #2221's criterion 1:
-// a channel over a segdir records a Programme, stops, and a new process opens
-// it on the same directory with a fresh timeline and store, inside the next
-// Programme and inside the window. The earlier Programme is on the new log
-// once, read back from the journal, and the journal still holds it.
+// TestANodeRestartListsTheProgrammeThatAiredBeforeIt (#2221): a channel over a
+// segdir records a Programme, stops, and a new process opens it on the same
+// directory with a fresh timeline and store, inside the next Programme and
+// inside the window. The earlier Programme is on the new log once, read back
+// from the journal, and the journal still holds it.
 func TestANodeRestartListsTheProgrammeThatAiredBeforeIt(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

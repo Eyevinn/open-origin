@@ -9,8 +9,8 @@ import (
 )
 
 // Frontier is the clock an hls-program-date-time channel judges its positions
-// on: the origin's own live edge rather than the node's wall clock (the user's
-// (c) on #1342, ADR-0015 behaviour 1).
+// on: the origin's own live edge rather than the node's wall clock (#1342,
+// ADR-0015 behaviour 1).
 //
 // A position on that anchor is its PDT over d (#1314), so a backward PDT step of
 // k segments puts every later segment k·d later than its position says. Judged
@@ -32,17 +32,16 @@ import (
 // The cap is min(3·T, window − 2·d), T the playlist's EXT-X-TARGETDURATION: 3·T
 // is ADR-0015's idle bound, the longest the node waits on a silent origin, and
 // window − 2·d keeps the channel's newest segment inside the window a
-// wall-clock client may still fetch (the user's value, 2026-10-24). An origin
-// standing further behind than the cap is judged at the cap, and its segments
-// are late as they were before.
+// wall-clock client may still fetch. An origin standing further behind than the
+// cap is judged at the cap, and its segments are late as they were before.
 //
 // A track's edge stops counting once the wall clock is the cap plus 3·T past
 // it. The trigger is the playlist's edge against the shared wall clock and not
 // the instant this node first listed it, so two nodes holding the same newest
 // playlist fall back at the same instant, and so does a node restarted
-// mid-outage that loads the same stale playlist (B5 of the design's review).
-// With no track counting, the clock is the wall clock: every other transport's,
-// and this channel's before its first load.
+// mid-outage that loads the same stale playlist. With no track counting, the
+// clock is the wall clock: every other transport's, and this channel's before
+// its first load.
 //
 // A resumed channel catches up before it goes live (#2520): the stage build
 // sets where (Resume), each track's first join of a session starts there
@@ -351,11 +350,10 @@ func (f *Frontier) cap(target time.Duration) time.Duration {
 
 // Target is the largest T over the tracks listed so far, zero before the
 // first listing and on a nil Frontier: what a PDT channel's SegmentTimeline
-// document adds to its 2·d presentation delay (api.ManifestInput.PresentationDelay;
-// the user, 2026-10-31, in place of #1357's cap). It covers the follower's
-// reload pace, at most T/2 after an unchanged load, and T/2 more, which the
-// trial at T/2 alone showed a player needed. It is a bound from the playlists'
-// T, so it does not follow the lag.
+// document adds to its 2·d presentation delay (api.ManifestInput.PresentationDelay,
+// in place of #1357's cap). It covers the follower's reload pace, at most T/2 after
+// an unchanged load, and T/2 more, which a run at T/2 alone showed a player needed.
+// It is a bound from the playlists' T, so it does not follow the lag.
 func (f *Frontier) Target() time.Duration {
 	if f == nil {
 		return 0
@@ -392,7 +390,7 @@ func (f *Frontier) View() *FrontierView {
 }
 
 // FrontierView is the clock as one consumer reads it, bounded by the media that
-// consumer has itself been handed (B1 of the design's review).
+// consumer has itself been handed.
 //
 // The listings move the clock at the load that lists a segment, before the
 // segment is fetched, decoded and queued. A backward move is wanted that early:

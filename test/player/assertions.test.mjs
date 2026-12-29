@@ -269,7 +269,7 @@ test("evaluateAbrSettle fails immediately on a fatal error regardless of height"
 });
 
 // --- dvr-seek: must always resolve to passed or measured-not-passed,
-// never inconclusive-harness (29-plan-test-improvements.md Phase 5 §5.2).
+// never inconclusive-harness.
 
 test("evaluateDvrSeek passes when the seek lands on target and playback then resumes", () => {
   const before = snap({ fatalErrors: 0 });
@@ -777,8 +777,7 @@ test("evaluateAbrSettle without expectedHeight keeps its original any-rung-below
 // --- deriveCapBps ----------------------------------------------------------
 
 test("deriveCapBps picks a value strictly between the target rung and the next one up", () => {
-  // examples/abr-ladder.cue's declared bitrates (23-manual-verification-
-  // players-phase-6.md): 540p@1412k 720p@3274k 1080p@6310k.
+  // examples/abr-ladder.cue's declared bitrates: 540p@1412k 720p@3274k 1080p@6310k.
   const levels = [
     { height: 540, bitrate: 1412000 },
     { height: 720, bitrate: 3274000 },
@@ -1033,7 +1032,7 @@ test("evaluateReconfigurationRecovery passes once currentTime advances past the 
 // Mutation check: a boundary freeze -- currentTime not advancing for at
 // least freezeSeconds -- must still fail this replacement claim exactly the
 // way it failed the retired one. This is the shape
-// 23-manual-verification-players-phase-6.md records at a reconfiguration
+// measured at a reconfiguration
 // boundary (a 10-20s freeze) and is exactly what a weaker claim must not
 // paper over.
 // #224: the rung label is read from the manifest once, so across a
@@ -1172,10 +1171,9 @@ test("evaluateReconfigurationRecovery fails immediately on a fatal error regardl
 
 // --- killRenditionPreconditionVerdict ------------------------------------
 //
-// Coordinator-requested regression: a kill-rendition outcome whose pre-cut
+// A kill-rendition outcome whose pre-cut
 // rendition is not the cut leg must never come out "passed". This is the
-// gate 23-manual-verification-players-phase-6.md's own control case names:
-// cutting a leg nobody was using measures nothing.
+// control case: cutting a leg nobody was using measures nothing.
 
 test("killRenditionPreconditionVerdict never reports passed when the settle outcome itself is not passed", () => {
   const wrongRung = {
@@ -1650,8 +1648,8 @@ test("playbackFaultAcrossPress does not judge the first sample's frames against 
 });
 
 // A load with fewer than two samples has no frames judged, so it does not pass
-// (user, 2026-12-01, #2486 r5 N15): --observe reads a load started after its
-// window as press "none" on its first sample (2486-observe3: five of six loads).
+// (#2486): --observe reads a load started after its
+// window as press "none" on its first sample (five of six loads in one run).
 test("a node-restart load decided on fewer than two samples is blocked-not-failed, frames not judged; from two on, frames decide", () => {
   const none = { state: "none", decidedAt: 0 };
   const atStartUp = pressSnap(0, { at: 4, currentTime: 10.004 });
@@ -1661,7 +1659,7 @@ test("a node-restart load decided on fewer than two samples is blocked-not-faile
   // Frozen at the baseline on its one sample: neither failed (the start-up race) nor passed.
   const frozen = evaluateNodeRestart({ baseline: pressBaseline, samples: [atStartUp], press: none });
   assert.equal(frozen.verdict, "blocked-not-failed");
-  // Nor does a run pass with it beside a press handed over (the r5 reviewer's reproduction).
+  // Nor does a run pass with it beside a press handed over.
   const handed = evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11), press: { state: "handed-over", decidedAt: 2 } });
   assert.equal(handed.verdict, "passed");
   const run = observedRunVerdict([handed, frozen]);
@@ -1682,10 +1680,10 @@ test("playbackFaultAcrossPress stops judging frames once the player has ended", 
   assert.equal(playbackFaultAcrossPress(pressBaseline, samples), null);
 });
 
-// Option 1 (user, 2026-12-01, #2486 r6 N18): --observe on the live edge starts
+// #2486: --observe on the live edge starts
 // no load once its --soak-seconds window is over. A load not started is listed,
-// never a pass and never counted; the run is the loads that ran (2486-observe3's
-// shape: attempt 1's hls ran, its dash and attempts 2 and 3 were not started).
+// never a pass and never counted; the run is the loads that ran (here
+// attempt 1's hls ran, its dash and attempts 2 and 3 were not started).
 test("node-restart --observe on the live edge starts no load once its window is over, and the run is the loads that ran", () => {
   const observe = { observe: true, programme: null, soakDeadline: 1000 };
   assert.equal(loadNotStarted(observe, 999), null);
@@ -1759,7 +1757,7 @@ test("pressOutcomeBoundSeconds is the node's own bounds: five positions, the sea
   assert.equal(pressOutcomeBoundSeconds(2, 30), 80);
 });
 
-// B2 (user, 2026-11-27, #2486 option 1): an --observe run is graded on whether
+// #2486: an --observe run is graded on whether
 // it saw a press decided, not attempt by attempt alone.
 test("an --observe run that saw no press decided is blocked, no press seen; a run passes only with a press handed over and nothing stalled", () => {
   const watched = (state, extra = {}) => evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11, () => extra),
@@ -1777,7 +1775,7 @@ test("an --observe run that saw no press decided is blocked, no press seen; a ru
   // A refused press is a decided one; its attempt's own verdict stands.
   assert.equal(observedRunVerdict([watched("refused")]).decidedPresses, 1);
   assert.equal(observedRunVerdict([watched("refused")]).verdict, "blocked-not-failed");
-  // One press handed over and another refused is not a pass (user, 2026-11-30).
+  // One press handed over and another refused is not a pass.
   assert.equal(observedRunVerdict([watched("handed-over"), watched("refused")]).verdict, "blocked-not-failed");
   // A stall is the stall, press or none.
   const stalled = observedRunVerdict([watched("none", { stalled: 1 })]);
@@ -1785,7 +1783,7 @@ test("an --observe run that saw no press decided is blocked, no press seen; a ru
   assert.equal(observedRunVerdict([watched("handed-over", { stalled: 1 })]).verdict, "measured-not-passed");
 });
 
-// N9 (#2486 review r3): the run's verdict, as drive.mjs main reports and exits on it.
+// #2486: the run's verdict, as drive.mjs main reports and exits on it.
 test("an --observe run's verdict is observedRunVerdict's, and without --observe the attempts' combined verdict", () => {
   const watched = (state) => evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11, () => ({})),
     press: { state, decidedAt: 2, reason: "R" } });

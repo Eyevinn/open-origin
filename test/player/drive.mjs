@@ -445,8 +445,7 @@ async function callControl(controlBase, action, body = {}) {
 
 // resolveTargetHeight answers "which encoded height does this leg feed?" --
 // the fact kill-rendition's precondition and cap derivation both need, and
-// the fact 23-manual-verification-players-phase-6.md's own control case
-// shows is fatal to assume. The --control endpoint's GET /leg-map is the
+// the fact that is fatal to assume. The --control endpoint's GET /leg-map is the
 // authority: it started the encoder. Returns null -- never a guess -- when
 // it does not resolve.
 async function resolveTargetHeight(control, legName) {
@@ -957,8 +956,8 @@ async function runRecoveryScenario(page, control, ctx, {
 // runRecoveryScenario call, because its precondition is stronger than
 // "playback was stable": the leg about to be cut must actually be the
 // rendition in use, or the run measures the control case
-// (23-manual-verification-players-phase-6.md's own words: "a dead rendition
-// costs a player nothing unless it is the rendition in use") rather than
+// (a dead rendition costs a player nothing unless it is the rendition in
+// use) rather than
 // the scenario. Steps, in order, all recorded in the returned
 // `precondition` object per player:
 //
@@ -1102,8 +1101,8 @@ async function runKillRendition(page, control, ctx) {
   }
   const mutateSnapshotAll = await snapshotOf(page);
   const timeoutSeconds = 40;
-  // Wider than the other recovery scenarios' default: 23-manual-
-  // verification-players-phase-6.md records both players still frozen at
+  // Wider than the other recovery scenarios' default: both players were
+  // measured still frozen at
   // 34-49s of observation, with no sign of recovering on their own while the
   // leg stays down (unlike an encoder restart or a reconfiguration, which
   // are transient by construction). A short window here would call "still
@@ -1248,7 +1247,7 @@ async function runReconfiguration(page, control, ctx) {
 // Two claims about dash.js 4.7.4 and the node's image AdaptationSet, judged by
 // assertions.mjs (judgeThumbnail): at three points across the Period the player
 // is playing, provideThumbnail answers the tile the point's presentation time
-// owes, and the sheet it names is served (criterion 5). Then, across a
+// owes, and the sheet it names is served. Then, across a
 // reconfiguration, the share of the new Period's sheets it answers for, before
 // and after a reload (#992). That share before the reload is measured and
 // recorded, not graded; after the reload every sample is owed.
@@ -1473,8 +1472,8 @@ async function readDrainTimeout(node) {
 }
 
 // pressNode presses the console's Restart: POST /api/node/restart with
-// Content-Type: application/json, which a local node answers 202 with no token
-// (user, 2026-11-25). Anything else is the press refused, with its answer.
+// Content-Type: application/json, which a local node answers 202 with no token.
+// Anything else is the press refused, with its answer.
 async function pressNode(node) {
   const url = `${node.replace(/\/$/, "")}/api/node/restart`;
   try {
@@ -1673,7 +1672,7 @@ async function runOneLoad(browser, args, attempt, players) {
     // On viewer the one engine has the page's cap to itself, so a fixed
     // figure can sit above the whole ladder (2.2 Mbit/s over a 2041k top rung):
     // there the cap comes from the ladder once the baseline has read it
-    // (viewerCapBps; user, 2026-11-25).
+    // (viewerCapBps).
     // node-restart takes its cap from --cap-bps, for viewers that share one
     // measured link.
     const preNavCapBps = args.capBps ??

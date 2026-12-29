@@ -59,8 +59,8 @@ type TraceEvent struct {
 // configuration, and its clock.
 //
 // It is a struct rather than a parameter list because a builder signature that
-// grows an argument every milestone is one every stage implementation and
-// every test double has to be revisited for.
+// keeps growing arguments is one every stage implementation and every test
+// double has to be revisited for.
 type StageOptions struct {
 	// ID is the channel the stages belong to.
 	ID api.ChannelID
@@ -110,8 +110,8 @@ func (o StageOptions) OnDiscard(fn func(api.MediaUnit)) {
 type Stages func(o StageOptions) (Source, Sink)
 
 // ChannelOptions are one channel's dependencies. They are a struct rather than a
-// parameter list because a constructor that grows an argument every milestone
-// is one every call site has to be revisited for.
+// parameter list because a constructor that keeps growing arguments is one every
+// call site has to be revisited for.
 type ChannelOptions struct {
 	// ID is the channel this is, as the operator named it.
 	ID api.ChannelID

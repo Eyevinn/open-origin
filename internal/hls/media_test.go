@@ -307,12 +307,11 @@ func TestTheFirstSegmentIsDatedAndTheRestAreDerived(t *testing.T) {
 	}
 }
 
-// TestAMissingSpanRendersAsEXTXGAP is the fix for the failure
-// 12-manual-verification-players.md recorded: a dead rendition's playlist kept
-// advertising segments that 404, and with no EXT-X-GAP a client that reached one
-// had been told nothing, so both hls.js and dash.js retried it forever instead of
-// switching away. A gap is still listed, with the duration the grid says it
-// should have had, and flagged.
+// TestAMissingSpanRendersAsEXTXGAP is the fix for a failure measured in both
+// reference players: a dead rendition's playlist kept advertising segments that
+// 404, and with no EXT-X-GAP a client that reached one had been told nothing, so
+// both hls.js and dash.js retried it forever instead of switching away. A gap is
+// still listed, with the duration the grid says it should have had, and flagged.
 func TestAMissingSpanRendersAsEXTXGAP(t *testing.T) {
 	in := oneTrack(viewInstant6s, "v720")
 	// Two rows — open, then the closing amendment internal/packager appends
@@ -543,13 +542,12 @@ func TestAMediaPlaylistRefusesAWholeLadder(t *testing.T) {
 }
 
 // The packaged-through watermark. The three tests below are the whole of the
-// head-of-outage defect 17-manual-verification-players-phase-4.md recorded, and
-// the arithmetic they turn on is worth stating once. At d = 2 s and a view
-// instant six seconds in, position firstSegment+2 covers [4 s, 6 s): its nominal
-// end has just passed, so the predictive bound lists it — while its deadline, d·(N+1) plus
-// one d of grace, does not fall until 8 s. Those two seconds are the race, and
-// they are why the third test's view instant is the one it is rather than a round
-// number chosen for looks.
+// head-of-outage defect, and the arithmetic they turn on is worth stating once.
+// At d = 2 s and a view instant six seconds in, position firstSegment+2 covers [4
+// s, 6 s): its nominal end has just passed, so the predictive bound lists it —
+// while its deadline, d·(N+1) plus one d of grace, does not fall until 8 s. Those
+// two seconds are the race, and they are why the third test's view instant is the
+// one it is rather than a round number chosen for looks.
 
 // TestAWatermarkAtTheLiveEdgeSpendsNoLatency is the property the whole design
 // rests on: in healthy operation the watermark is at or past the newest position
@@ -569,11 +567,11 @@ func TestAWatermarkAtTheLiveEdgeSpendsNoLatency(t *testing.T) {
 	}
 }
 
-// TestAnOutageStillListsItsMarkedRun is the regression this change must not
-// make. EXT-X-GAP is what lets a client leave a dead rendition (Phase 3's item 3),
-// so trimming the window to the watermark must stop at a position a recorded span
-// accounts for rather than walking straight through it — otherwise closing the
-// head of an outage would silently reopen the failure the marking exists to fix.
+// TestAnOutageStillListsItsMarkedRun is the regression the watermark must not
+// make. EXT-X-GAP is what lets a client leave a dead rendition, so trimming the
+// window to the watermark must stop at a position a recorded span accounts for
+// rather than walking straight through it — otherwise closing the head of an
+// outage would silently reopen the failure the marking exists to fix.
 func TestAnOutageStillListsItsMarkedRun(t *testing.T) {
 	in := oneTrack(viewInstant10s, "v720")
 	in.PackagedThrough = map[api.TrackID]int64{"v720": firstSegment}

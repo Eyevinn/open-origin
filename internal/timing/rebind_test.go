@@ -42,13 +42,13 @@ func tornBurstFeed(audio bool, flagged api.TrackID, at int) []api.MediaUnit {
 	return units
 }
 
-// TestAContinuityBreakOnABurstDeliveredFeedOpensNoInterval is the review's
-// first probe of #476. A burst-delivered feed's units sit far ahead of their
-// arrival by design (TestABurstDeliveredFeedIsNotADiscontinuity), so a flagged
-// unit on one fails the anchor — and when the whole run it opened was judged
-// on the anchor, every unit after it failed too, corroborated, and re-anchored
-// a feed whose timeline never moved. On audio, which cannot break the anchor,
-// the track was re-mapped alone and landed seconds off its video.
+// TestAContinuityBreakOnABurstDeliveredFeedOpensNoInterval (#476): a
+// burst-delivered feed's units sit far ahead of their arrival by design
+// (TestABurstDeliveredFeedIsNotADiscontinuity), so a flagged unit on one fails
+// the anchor — and when the whole run it opened was judged on the anchor,
+// every unit after it failed too, corroborated, and re-anchored a feed whose
+// timeline never moved. On audio, which cannot break the anchor, the track was
+// re-mapped alone and landed seconds off its video.
 func TestAContinuityBreakOnABurstDeliveredFeedOpensNoInterval(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -88,14 +88,14 @@ func TestAContinuityBreakOnABurstDeliveredFeedOpensNoInterval(t *testing.T) {
 	}
 }
 
-// TestAReceiverCatchingUpAfterAStallOpensNoInterval is the review's second
-// probe of #476: a live input stalls for five seconds inside one session and
-// then catches up at ten times real time. The arrival-gap rule (#252) flags
-// the first unit after the stall, which is late by the whole stall, and the
-// units after it are late by less and less. Judged on its own unit, the stall
-// is concealed; judged on the anchor to the end of the run, the first
-// debounce of catch-up corroborated and re-anchored, and a later ordinary
-// continuity break re-anchored a second time.
+// TestAReceiverCatchingUpAfterAStallOpensNoInterval (#476): a live input
+// stalls for five seconds inside one session and then catches up at ten times
+// real time. The arrival-gap rule (#252) flags the first unit after the stall,
+// which is late by the whole stall, and the units after it are late by less
+// and less. Judged on its own unit, the stall is concealed; judged on the
+// anchor to the end of the run, the first debounce of catch-up corroborated
+// and re-anchored, and a later ordinary continuity break re-anchored a second
+// time.
 func TestAReceiverCatchingUpAfterAStallOpensNoInterval(t *testing.T) {
 	t.Parallel()
 	const stall = 5 * time.Second

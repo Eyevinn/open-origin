@@ -106,10 +106,9 @@ func startDeclared(t *testing.T) *starvedRun {
 	return startDeclaredOn(t, store.NewMemory(store.Options{}), events, func(*SinkOptions) {})
 }
 
-// TestADeclaringChannelIsOnAirWithinTenSecondsOfStart is GEN-5's first
-// criterion, measured rather than asserted: ready and serving conformant DASH
-// and HLS inside ten seconds of a start with no feed, and no start-deadline
-// failure by name.
+// TestADeclaringChannelIsOnAirWithinTenSecondsOfStart is GEN-5 measured rather
+// than asserted: ready and serving conformant DASH and HLS inside ten seconds
+// of a start with no feed, and no start-deadline failure by name.
 //
 // Three things are separately true and each of them fails on its own. The
 // channel is *ready*, which here means it opened a Configuration and reported
@@ -226,9 +225,9 @@ func restartInstantAfter(run *starvedRun) time.Time {
 	return run.clock.Now().Add(sinkSegment)
 }
 
-// TestTheDeclaredConfigurationIsTheSameOneAfterARestart is GEN-5's stability
-// criterion, and it is the one that makes a synthesised Configuration safe to
-// serve at all.
+// TestTheDeclaredConfigurationIsTheSameOneAfterARestart is the stability half
+// of GEN-5, and it is what makes a synthesised Configuration safe to serve at
+// all.
 //
 // A Configuration derived from a declaration is derived from a file that does
 // not change when the process does, so a restart has to land in the same
@@ -351,14 +350,14 @@ func TestARestartWithAnEditedDeclarationMintsANewConfiguration(t *testing.T) {
 	}
 }
 
-// TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange is
-// GEN-5's third criterion. The encoder finally starts, sends exactly the format
-// the channel declared, and nothing about the Configuration moves: one ConfigID,
-// one init, one Period.
+// TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange is GEN-5
+// once the encoder finally starts: it sends exactly the format the channel
+// declared, and nothing about the Configuration moves: one ConfigID, one init,
+// one Period.
 //
 // "Matching" is byte-identical parameter sets, which is what an init is built
-// from and therefore the only definition under which the criterion's own words
-// — the init segment is unchanged — can be true.
+// from and therefore the only definition under which the init segment is
+// unchanged.
 func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *testing.T) {
 	t.Parallel()
 	run := startDeclared(t)
@@ -393,12 +392,13 @@ func TestMediaMatchingTheDeclaredFormatIsAdoptedWithNoConfigurationChange(t *tes
 	}
 }
 
-// TestMediaInAnotherFormatIsACleanConfigurationBoundary is GEN-5's fourth
-// criterion, and the one that keeps the third honest. An encoder that sends
-// something other than what was declared is not a mistake to be papered over: it
-// is a Configuration boundary, and it has to be the ordinary one — a new
-// ConfigID, a new init stored under it, and a configuration row on the timeline
-// — rather than real media written under an init that does not describe it.
+// TestMediaInAnotherFormatIsACleanConfigurationBoundary is GEN-5 with an encoder
+// that sends another format, and it keeps the test above honest. An encoder that
+// sends something other than what was declared is not a mistake to be papered
+// over: it is a Configuration boundary, and it has to be the ordinary one — a
+// new ConfigID, a new init stored under it, and a configuration row on the
+// timeline — rather than real media written under an init that does not describe
+// it.
 func TestMediaInAnotherFormatIsACleanConfigurationBoundary(t *testing.T) {
 	t.Parallel()
 	run := startDeclared(t)
@@ -443,9 +443,9 @@ func TestMediaInAnotherFormatIsACleanConfigurationBoundary(t *testing.T) {
 	}
 }
 
-// TestAChannelThatDeclaredNothingStillFailsByName is the criterion that says
-// what has *not* changed, and it is deliberately the same channel as the tests
-// above with one field removed.
+// TestAChannelThatDeclaredNothingStillFailsByName says what GEN-5 does *not*
+// change, and it is deliberately the same channel as the tests above with one
+// field removed.
 //
 // The generator and the filler policy are still there, so what decides is the
 // declaration and nothing else: a channel relying on discovery is a channel
@@ -476,7 +476,7 @@ func TestAChannelThatDeclaredNothingStillFailsByName(t *testing.T) {
 }
 
 // TestAColdStartedChannelServesEveryPositionItAdvertisedFromTheFirstRow is the
-// same criterion read the way a client reads it: from before the first playlist
+// same rule read the way a client reads it: from before the first playlist
 // exists, fetching each row the instant it appears.
 //
 // A cold-started channel advertised its very first position and answered 404

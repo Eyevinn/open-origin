@@ -335,7 +335,7 @@ for (const name of ['loadstart', 'loadedmetadata', 'canplay', 'play', 'playing',
 }
 
 // autoplay tries with sound; a browser that refuses it (a link opened with no
-// click behind it) gets the same play muted (user, 2026-11-02). Sound comes
+// click behind it) gets the same play muted. Sound comes
 // back on a later play only where the page muted it, never the viewer: play
 // unmutes before each document. dash.js plays the element itself and calls
 // refused for the muted retry (attach, #1580).
@@ -396,7 +396,7 @@ function startWatching(r) {
   // A release on live's bar: the programme from its start, then the instant it
   // named, once the engine has read where the document's 0 is. The load, not
   // playing, says it is still this one: a refresh before canplay replaces playing
-  // with the same row fresh (review-1585-r2 N1).
+  // with the same row fresh (#1585).
   if (at) {
     const load = loads;
     video.addEventListener('canplay', () => {
@@ -771,7 +771,7 @@ $('track').onpointerup = (e) => {
 };
 
 // The player's own controls, drawn over the video in place of the browser's,
-// which cannot show the image track's tiles (user, 2026-11-04): the bar above
+// which cannot show the image track's tiles: the bar above
 // is the player's one bar, and the previews are on it in and out of full screen.
 const player = $('player');
 const ICONS = {
@@ -902,7 +902,7 @@ engineSelect.onchange = () => { if (route(location.hash)) { playingAt = ''; rend
 // The harness (#2395): test/player's harness object over this page's one
 // player, which drive.mjs --page viewer drives. Always defined; its probes, a
 // 64x36 canvas readback and an audio tap each second, start only on ?harness,
-// which drive.mjs sets (user, 2026-11-25), so a viewer's device pays for neither.
+// which drive.mjs sets, so a viewer's device pays for neither.
 // The probe is test/player's probe.mjs, which serve.py serves from there (#2420).
 const probe = new URLSearchParams(location.search).has('harness') ? startProbe(video) : () => ({});
 window.openOriginHarness = {

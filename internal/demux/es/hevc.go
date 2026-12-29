@@ -160,8 +160,8 @@ func (p *HEVC) epoch(vps, sps, pps [][]byte, mastering, light []byte) (*api.Para
 	// A change to any one set is a change, but a first epoch needs all three:
 	// an hvc1 sample entry cannot be written without a VPS, an SPS and a PPS.
 	// The two HDR records are held to the same rule the AVC epoch states, and
-	// with the same AD-5 consequence: a mastering display that changes
-	// mid-stream is a new Configuration.
+	// with the same consequence: a mastering display that changes mid-stream is
+	// a new Configuration.
 	next := struct {
 		vps, sps, pps    [][]byte
 		mastering, light []byte

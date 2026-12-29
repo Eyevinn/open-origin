@@ -73,7 +73,7 @@ var everyRendition = []binding{
 	{"v4000", "video0"}, {"v2000", "video1"}, {"v1000", "video2"}, {"a0", "audio0"}, {"a1", "audio1"},
 }
 
-// Criterion 1: against the fixture origin, the bridge POSTs every rendition at
+// Against the fixture origin, the bridge POSTs every rendition at
 // or under -max-bandwidth (every one when it is unset) and both audio
 // renditions, each under its declared track name, the header first.
 func TestTheBridgePostsEveryRenditionUnderTheCapUnderItsDeclaredTrackName(t *testing.T) {
@@ -152,11 +152,11 @@ func pullOne(t *testing.T, base *url.URL, master *m3u8.MasterPlaylist, clock *ti
 	return p, recorded
 }
 
-// Criterion 2: every POSTed segment's tfdt and sidx earliest time are the
-// source's plus PDT − tfdt/timescale, in the track's ticks. The origin's PDT
-// is stepped two segments (4 s) late on every segment, so the offset is 4 s:
-// 360000 ticks of video, 192000 of audio. Its audio PDTs are exact to their
-// nanosecond only, which is whole by the decision.
+// Every POSTed segment's tfdt and sidx earliest time are the source's plus
+// PDT − tfdt/timescale, in the track's ticks. The origin's PDT is stepped two
+// segments (4 s) late on every segment, so the offset is 4 s: 360000 ticks of
+// video, 192000 of audio. Its audio PDTs are exact to their nanosecond only,
+// which counts as whole.
 func TestEveryPostedSegmentIsShiftedOntoItsPDT(t *testing.T) {
 	f := noFaults
 	f.stepBy, f.stepAt = 2, 0
@@ -191,10 +191,11 @@ func TestEveryPostedSegmentIsShiftedOntoItsPDT(t *testing.T) {
 	}
 }
 
-// Criterion 2's second half, both ways. A PDT a fraction of a tick past the
-// text's resolution (5 µs late: 0.45 of a 90 kHz tick, 0.24 of a 48 kHz one)
-// skips that segment alone. A PDT a whole second late is whole ticks, so it is
-// shifted and posted, and its off-grid placement is the door's to refuse.
+// An offset that is not whole ticks, both ways. A PDT a fraction of a tick
+// past the text's resolution (5 µs late: 0.45 of a 90 kHz tick, 0.24 of a 48
+// kHz one) skips that segment alone. A PDT a whole second late is whole ticks,
+// so it is shifted and posted, and its off-grid placement is the door's to
+// refuse.
 func TestAnOffsetThatIsNotAWholeNumberOfTicksSkipsItsSegment(t *testing.T) {
 	clean, _ := testOrigin(t, noFaults)
 	for _, by := range []time.Duration{5 * time.Microsecond, time.Second} {
@@ -227,11 +228,11 @@ func TestAnOffsetThatIsNotAWholeNumberOfTicksSkipsItsSegment(t *testing.T) {
 	}
 }
 
-// The join and the reload cadence: at the newest listed segment (the user's
-// decision of 2026-10-21 on #1244, in place of RFC 8216 §6.3.3's three target
-// durations), then only what is new; the next load when the next segment
-// should have ended after one that posted (#1265), half a target duration
-// after one that found nothing (§6.3.4). The clock is 0.5 s into a segment.
+// The join and the reload cadence: at the newest listed segment (#1244, in
+// place of RFC 8216 §6.3.3's three target durations), then only what is new;
+// the next load when the next segment should have ended after one that posted
+// (#1265), half a target duration after one that found nothing (§6.3.4). The
+// clock is 0.5 s into a segment.
 func TestTheBridgeJoinsAtTheNewestListedSegmentAndFollows(t *testing.T) {
 	o, clock, base, master := served(t, noFaults)
 	r, _ := o.rendition("video0")
@@ -341,12 +342,12 @@ func longTarget(t *testing.T, o *origin, target int) *url.URL {
 	return base
 }
 
-// #1265's criteria 1 and 2: against a playlist whose target duration (3 s) is
-// longer than its segments (2 s), the bridge posts each segment within one
-// half-target retry of its listing, one segment per load, and does not slip by
-// a segment per load; a load that finds nothing is retried at half the target
-// duration. The origin lists each segment lag after it ends; the bridge sleeps
-// each wait step returns, on the same scripted clock.
+// #1265: against a playlist whose target duration (3 s) is longer than its
+// segments (2 s), the bridge posts each segment within one half-target retry
+// of its listing, one segment per load, and does not slip by a segment per
+// load; a load that finds nothing is retried at half the target duration. The
+// origin lists each segment lag after it ends; the bridge sleeps each wait
+// step returns, on the same scripted clock.
 func TestATargetLongerThanItsSegmentsDoesNotSlipTheBridge(t *testing.T) {
 	const target = 3 * time.Second
 	// No listing delay; one on the first half-target retry; and one past it,
@@ -377,8 +378,8 @@ func TestATargetLongerThanItsSegmentsDoesNotSlipTheBridge(t *testing.T) {
 				*clock = clock.Add(wait)
 				from := p.next
 				wait = p.step()
-				// Criterion 2: a load that found nothing, the next segment not
-				// listed yet, is retried at half the target duration, never sooner.
+				// A load that found nothing, the next segment not listed yet, is retried
+				// at half the target duration, never sooner.
 				if p.next == from && wait != target/2 {
 					t.Errorf("at %s a load that found nothing is retried in %v, want %v",
 						clock.Format("15:04:05.000"), wait, target/2)

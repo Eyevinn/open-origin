@@ -266,8 +266,8 @@ func ParsePAT(section []byte) (PAT, error) {
 // Descriptor is one entry of a descriptor loop: its tag, and its payload.
 //
 // The tag is what DEMUX-2 refines a stream type by — AC-3 on 0x6a, E-AC-3 on
-// 0x7a, teletext on 0x56, DVB subtitles on 0x59 — and for every codec M1
-// packages the tag alone is the whole signal. The payload used to be
+// 0x7a, teletext on 0x56, DVB subtitles on 0x59 — and for every codec this
+// build packages the tag alone is the whole signal. The payload used to be
 // deliberately absent, with a note that the first requirement needing one —
 // AC-4 arrives behind a registration descriptor's format identifier — should
 // add it. That requirement arrived: AV1 is announced as private PES behind a

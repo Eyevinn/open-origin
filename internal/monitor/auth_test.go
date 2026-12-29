@@ -96,7 +96,7 @@ func TestEveryControlRouteAnswersWithTheToken(t *testing.T) {
 // TestTheOperatorSurfaceMutatesNothingButTheConfigDryRun became when MON-9
 // landed, and it is the same property with one clause changed.
 //
-// Before M3 the property was "nothing on this listener mutates but the dry
+// The property used to be "nothing on this listener mutates but the dry
 // run", and the comment there said this list "is where its routes have to be
 // declared" when ADR-0011's transactional mutation path arrived. It has
 // arrived, so the list is declared — below, as data — and the property is now
@@ -130,8 +130,8 @@ func TestEveryNonGetControlRouteIsOneOfTheDeclaredMutations(t *testing.T) {
 		{Method: http.MethodPut, Pattern: "/api/config/templates/{id}"}:    "MON-9: stage one template",
 		{Method: http.MethodDelete, Pattern: "/api/config/templates/{id}"}: "MON-9: remove one template",
 
-		// The console's Restart (user, 2026-11-04; 2026-11-25, #2397): the node
-		// starts serve --takeover, which takes it over.
+		// The console's Restart (#2397): the node starts serve --takeover, which
+		// takes it over.
 		{Method: http.MethodPost, Pattern: "/api/node/restart"}: "the operator's restart: start the process that takes this node over",
 
 		// The delivery origin through the control port, for the console's
@@ -367,14 +367,13 @@ func TestNewAuthRefusesANonLoopbackBindWithNoToken(t *testing.T) {
 	}
 }
 
-// TestNewAuthRefusesANonLoopbackBindWithTLSAndNoToken is m3-node-at-scale's
-// "TLS never makes the token optional". TLS says who the server is and keeps
-// the bytes private; it says nothing about who the caller is, so a
-// TLS-terminated control plane with no token is an open control plane with a
-// certificate on it. NewAuth never reads the tls block, and that is the rule —
-// the loader leaves this refusal to NewAuth (checkListeners in
-// internal/config/load.go), so nothing else would catch a guard that learned
-// to trust TLS.
+// TestNewAuthRefusesANonLoopbackBindWithTLSAndNoToken holds that TLS never
+// makes the token optional. TLS says who the server is and keeps the bytes
+// private; it says nothing about who the caller is, so a TLS-terminated
+// control plane with no token is an open control plane with a certificate on
+// it. NewAuth never reads the tls block, and that is the rule — the loader
+// leaves this refusal to NewAuth (checkListeners in internal/config/load.go),
+// so nothing else would catch a guard that learned to trust TLS.
 func TestNewAuthRefusesANonLoopbackBindWithTLSAndNoToken(t *testing.T) {
 	for _, termination := range []*config.TLSConfig{
 		{Mode: config.TLSModeStatic, Cert: "/etc/open-origin/control.pem",

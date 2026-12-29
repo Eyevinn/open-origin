@@ -35,14 +35,13 @@ var xmltvTimes = []string{"20060102150405 -0700", "20060102150405"}
 // read fails the whole document, so a half-understood file never replaces a
 // good one; other channels' programmes are skipped unread.
 //
-// Three cases the DTD leaves open are decided here (#1292; accepted, user,
-// 2026-10-27, #1422, and stated in docs/user-guide.md): a
-// programme with no stop ends where the next one starts, and the last one with
-// none is dropped, since its end is unknown; of two with the same start, the
-// first in the file is kept, since both would carry one ProgrammeID; and of
-// several titles (one per lang), the first is the Programme's. Its sub-title,
-// desc, category and icon are taken by the same rule, the first of each
-// (2026-11-04).
+// Three cases the DTD leaves open are decided here (#1292, #1422, and stated
+// in docs/user-guide.md): a programme with no stop ends where the next one
+// starts, and the last one with none is dropped, since its end is unknown; of
+// two with the same start, the first in the file is kept, since both would
+// carry one ProgrammeID; and of several titles (one per lang), the first is
+// the Programme's. Its sub-title, desc, category and icon are taken by the
+// same rule, the first of each.
 func parseXMLTV(data []byte, xmltvChannel string, channel api.ChannelID) ([]api.ProgrammeEntry, error) {
 	var doc tv
 	if err := xml.Unmarshal(data, &doc); err != nil {

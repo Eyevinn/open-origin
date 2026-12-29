@@ -18,12 +18,12 @@ import (
 // The composite source: one ingest-and-demux branch per input, merged into the
 // single access-unit stream internal/hub already supervises.
 //
-// The fan-in is real — an M1 channel binds N single-program transport streams, each
+// The fan-in is real — a channel binds N single-program transport streams, each
 // with its own program information and its own parser state — but it is not the
 // hub's business. api.MediaUnit is the only currency on a hub edge and it is an
 // access unit; raw transport packets do not fit it, so a hub-level demux transform
 // would have to smuggle transport bytes through Payload. The demux belongs on the
-// source side of the merge, and internal/hub comes out of this phase unchanged.
+// source side of the merge, and internal/hub needs no change for it.
 //
 // Every edge has exactly one owner, which is what the receive-only channel types in
 // internal/hub exist to enforce one level up. A branch owns the access-unit channel
@@ -296,9 +296,8 @@ func Describe(o CompositeOptions, input InputSpec) (api.SourceInfo, error) {
 // Composite returns the channel's source: the merge of one api.IngestSource per
 // declared input.
 //
-// The signature is written out rather than named hub.Source, and the reason
-// stated here for two milestones was wrong — nothing in internal/hub's
-// non-test code imports this package, so there is no cycle to avoid. The real
+// The signature is written out rather than named hub.Source, and not to avoid a
+// cycle: nothing in internal/hub's non-test code imports this package. The
 // reason is the other direction: internal/channel is what assigns this to a
 // hub.Source (stages.go), Go's assignability rules make the two the same
 // function type at that call site, and naming hub.Source here would make this
@@ -412,9 +411,9 @@ func (o CompositeOptions) branches(arbitrating *atomic.Pointer[arbiter]) []Compo
 // withPDTOf is o as one input's branch is built with: its PDT is the input's
 // view of the channel's facts, which passes a fact on only while the input
 // carries the channel, so a hot standby's PDT step or missing PDT, for media
-// the channel never carried, is discarded as its units are (N3 of #1307,
-// #1249). Before the arbiter is built, and on a channel with no standby,
-// every input not declared a standby carries it.
+// the channel never carried, is discarded as its units are (#1307, #1249).
+// Before the arbiter is built, and on a channel with no standby, every input
+// not declared a standby carries it.
 //
 // Its Frontier is the input's view of the channel's on the same terms: a
 // standby's origin, which may stand at another lag, never sets the clock the
@@ -1146,7 +1145,7 @@ type serviceInformationSource interface {
 // channel or a callback the demux would have to be handed. A second edge from
 // the demux to monitoring would need its own lifetime, its own back-pressure
 // answer and its own test harness, and it would let a service name and the
-// channel state it describes be read at two different instants (AD-7).
+// channel state it describes be read at two different instants.
 func (b *branch) reportServiceInformation(source serviceInformationSource) {
 	if service, known := source.ServiceInfo(); known && service.At.After(b.reportedService) {
 		b.reportedService = service.At

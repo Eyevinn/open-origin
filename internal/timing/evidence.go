@@ -17,11 +17,11 @@ import (
 // positions off, holding its track in the pacer behind it when it landed ahead
 // (pacing.go's drainTrack).
 //
-// Symmetric, on every timeline this stage authors (bound amended from [0, d)
-// to (−d, d), user 2026-10-07): MPEG-TS forbids PTS < DTS, but CMAF-Ingest's
-// trun v1 and eRTMP's signed CompositionTime carry it legally for a reordered
-// picture, and the stage does not know the door. A backward flip by less than
-// a segment is placed up to one position off, the accepted edge.
+// Symmetric, (−d, d) and not [0, d), on every timeline this stage authors:
+// MPEG-TS forbids PTS < DTS, but CMAF-Ingest's trun v1 and eRTMP's signed
+// CompositionTime carry it legally for a reordered picture, and the stage does
+// not know the door. A backward flip by less than a segment is placed up to
+// one position off, the accepted edge.
 //
 // Judged before anomalous, so the unit neither becomes a step baseline nor
 // reaches the pacer. A unit with one timestamp has PTS equal to DTS (the demux
@@ -532,7 +532,7 @@ func (s *stage) offItsReference(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // (abandonedLead). The differences cancel both snaps' residues and the mux's
 // steady skew, leaving the move the reference made against its own clock: one
 // whose timestamps stepped ahead moves its siblings behind (#2124), one that came
-// back late after an outage moves them ahead (R9/R10, #2121).
+// back late after an outage moves them ahead (#2121).
 func (s *stage) aheadOfItsClock(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	lead, measured := s.abandonedLead[unit.TrackID]
 	own, reading := s.intervalDrift[s.reference]

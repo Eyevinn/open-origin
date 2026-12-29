@@ -64,11 +64,11 @@ func TestTheInitSegmentSaysWhatTIME2Requires(t *testing.T) {
 	if stsd.AvcX == nil {
 		t.Fatal("the video sample entry is not an AVC one")
 	}
-	// avc1, not avc3: M1 carries parameter sets out of band only (PKG-1), because
+	// avc1, not avc3: the default carriage is out of band (PKG-1), because
 	// unified output means one set of bytes has to satisfy Safari and
 	// mediastreamvalidator.
 	if got := stsd.AvcX.Type(); got != "avc1" {
-		t.Errorf("the sample entry is %s, want avc1 — M1 is out-of-band only (PKG-1)", got)
+		t.Errorf("the sample entry is %s, want avc1 — the default carriage is out of band (PKG-1)", got)
 	}
 	if got := len(stsd.AvcX.AvcC.SPSnalus); got != 1 {
 		t.Errorf("the avcC carries %d SPS records, want 1", got)
@@ -369,10 +369,10 @@ func ascAt44100(t *testing.T) []byte {
 }
 
 // TestACodecThatIsDetectedButNotPackagedIsRefusedByName is DEMUX-2's posture: the
-// stream-type table is broader than what M1 packages, so an AV1 track reaching the
-// packager is reported rather than approximated. AV1 is the specimen now that
-// HEVC is packaged — it is detected and named upstream and stays unpackaged per
-// ADR-0014 (P2/best-effort, out of M1's scope).
+// stream-type table is broader than what this package writes, so an AV1 track
+// reaching the packager is reported rather than approximated. AV1 is the specimen
+// now that HEVC is packaged — it is detected and named upstream and stays
+// unpackaged per ADR-0014 (P2/best-effort).
 func TestACodecThatIsDetectedButNotPackagedIsRefusedByName(t *testing.T) {
 	spec := videoSpec()
 	spec.ParamSets.Codec = api.CodecAV1
@@ -654,7 +654,7 @@ func TestASampleOutsideItsSegmentIsRefusedByName(t *testing.T) {
 	}
 }
 
-// TestASegmentClosesOnTheNextSegmentsFirstUnit: the only closer in this phase. The
+// TestASegmentClosesOnTheNextSegmentsFirstUnit: the ordinary closer. The
 // last segment stays open, and that is the honest state — nothing has told the
 // packager the stream ended, and completing it early would publish a segment short.
 func TestASegmentClosesOnTheNextSegmentsFirstUnit(t *testing.T) {
@@ -740,8 +740,8 @@ const (
 	fixtureAudioFrames = 390
 
 	// wholeSegments is how many segments of each track the fixture completes. The
-	// one after it is opened and left open, because the only closer in this phase is
-	// the next segment's first unit.
+	// one after it is opened and left open, because the only closer this fixture
+	// runs is the next segment's first unit.
 	wholeSegments = 4
 )
 
@@ -1166,7 +1166,7 @@ func (r *recordingReporter) SegmentMissed(track api.TrackID, seg int64) {
 // --- the archive refusing a unit -------------------------------------------
 
 // TestAnArchiveRefusalDropsTheSegmentRatherThanTheChannel is the regression test
-// for the Phase 2 manual verification (Test 4, the corrupted stream).
+// for a corrupted stream.
 //
 // A bitflip in a PES header moves a unit's PTS, the grid places it wherever that
 // timestamp says, and the store refuses it — either because the number regressed
@@ -1344,8 +1344,8 @@ func TestADeadRenditionStopsProducingWhileHealthyOnesKeepCompleting(t *testing.T
 // --- the deadline backstop --------------------------------------------------
 
 // TestCheckDeadlinesCompletesAStalledSegmentAndRecordsWhatFollowsIt is PKG-5:
-// the only closer before this phase was the next segment's first unit, so a
-// track that stalls mid-segment left it open forever. The deadline backstop
+// without it the only closer is the next segment's first unit, and a track
+// that stalls mid-segment leaves it open forever. The deadline backstop
 // closes it short, reports the miss, and records a span on the timeline — the
 // fact EXT-X-GAP and SegmentTimeline both render from.
 //
@@ -1575,8 +1575,7 @@ func TestCheckDeadlinesFiresOnlyForTheStalledTrack(t *testing.T) {
 // openSeg-only backstop fires exactly once and then never again, even though
 // the track never comes back. Every position after that is a listed segment
 // that 404s with no EXT-X-GAP and no SegmentTimeline break, which is what
-// left both hls.js and dash.js retrying a dead rendition forever
-// (12-manual-verification-players.md).
+// left both hls.js and dash.js retrying a dead rendition forever.
 //
 // This drives the sink's own ticker cadence directly: repeated
 // CheckDeadlines calls, one segment duration apart, simulating the track

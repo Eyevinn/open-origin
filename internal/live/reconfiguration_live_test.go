@@ -20,9 +20,8 @@ import (
 )
 
 // This file is the live resolution-change boundary scenario, and it is the one
-// that found the Period-truncation defect this codebase's Phase 4 closing
-// assessment describes: a Configuration's Period start snapped down by
-// ADR-0002's grid rule, combined with a 500ms chunk duration, let two
+// that found a Period-truncation defect: a Configuration's Period start snapped
+// down by ADR-0002's grid rule, combined with a 500ms chunk duration, let two
 // reconfigurations inside one 2s cell hand over at the same position and
 // silently drop a Period a dynamic MPD had already published. The pattern is
 // two directions at once: a resolution-change cycle run in both directions,
@@ -441,11 +440,11 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 
 // TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANew
 // is the resolution lane's change with the input lost between its two feeds
-// (#1648, criterion 3; decision (b) on #1648, 2026-11-11): the loss, the slate
-// served under the Configuration in force when the input went, then on resume a
-// Configuration of the new format. The resolution lane restarts its encoder at
-// once and never reads a slate. Sender: one ffmpeg lavfi process, three legs
-// over UDP (startFeedWithSizes), stopped and started at other sizes.
+// (#1648): the loss, the slate served under the Configuration in force when the
+// input went, then on resume a Configuration of the new format. The resolution
+// lane restarts its encoder at once and never reads a slate. Sender: one ffmpeg
+// lavfi process, three legs over UDP (startFeedWithSizes), stopped and started
+// at other sizes.
 func TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANew(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "reconfigure")
@@ -554,9 +553,9 @@ func TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANe
 }
 
 // assertPresentationTimeOffset is DEMUX-10's DASH signal at a Configuration
-// boundary (#1173, criterion 4), read off the Period the boundary minted. In
-// every media template of it @presentationTimeOffset is @startNumber·@duration,
-// and both restate Period@start in the template's timescale
+// boundary (#1173), read off the Period the boundary minted. In every media
+// template of it @presentationTimeOffset is @startNumber·@duration, and both
+// restate Period@start in the template's timescale
 // (internal/dash/reconfigure_test.go's relation). Then a segment of the new
 // Configuration, fetched: its tfdt, less the offset, lands (n − startNumber)·d
 // into the Period, the instant the grid puts position n at. A wrong offset

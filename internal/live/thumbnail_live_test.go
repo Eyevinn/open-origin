@@ -52,8 +52,8 @@ const (
 	thumbnailTrack     = thumbnailTileTrack + "-thumbs"
 )
 
-// thumbnailSheetSize is criterion 1's sheet: the harness's feed encodes the lo
-// leg at 320x180 (startFeed), which TileSize leaves as it is, three tiles wide.
+// thumbnailSheetWidth and thumbnailSheetHeight are the sheet's size: the harness's feed encodes the lo leg
+// at 320x180 (startFeed), which TileSize leaves as it is, three tiles wide.
 const thumbnailSheetWidth, thumbnailSheetHeight = 3 * 320, 180
 
 // sheetGeometry is what the image playlist says about the track: k grid
@@ -242,7 +242,7 @@ func fetchSheet(h *Harness, uri string) ([]byte, string, int, error) {
 	return body, response.Header.Get("Content-Type"), response.StatusCode, err
 }
 
-// requireSheetIsItsTiles fetches a listed sheet and holds it to criterion 1's
+// requireSheetIsItsTiles fetches a listed sheet and holds it to the sheet's
 // size and to the tiles its positions decode to.
 func requireSheetIsItsTiles(t *testing.T, h *Harness, d *tileDecoder, sheet Position, g sheetGeometry) []decodedTile {
 	t.Helper()
@@ -296,10 +296,9 @@ func describeTiles(tiles []decodedTile) string {
 	return strings.Join(parts, ", ")
 }
 
-// TestThumbnailSheetsAreServedWhereBothManifestsNameThem is criterion 1: every
-// sheet the image playlist lists is the URL both DASH documents resolve its
-// number to, is served as a 960x180 JPEG, and is the sheet its tile positions
-// decode to.
+// TestThumbnailSheetsAreServedWhereBothManifestsNameThem: every sheet the image
+// playlist lists is the URL both DASH documents resolve its number to, is
+// served as a 960x180 JPEG, and is the sheet its tile positions decode to.
 func TestThumbnailSheetsAreServedWhereBothManifestsNameThem(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "thumbnails")
@@ -515,11 +514,11 @@ func dashSheetURLs(t *testing.T, h *Harness, document string, g sheetGeometry) m
 	return urls
 }
 
-// TestThumbnailTilesOverAFillerSpanAreTheSlate is criterion 2: with every leg
-// cut, a sheet whose positions are all filled is the slate of each of its tile
-// positions, decoded per tile (#481: a filled position's tile is that position's
-// slate, and the default slate burns a clock into every IDR, so no one picture
-// stands for the span).
+// TestThumbnailTilesOverAFillerSpanAreTheSlate: with every leg cut, a sheet
+// whose positions are all filled is the slate of each of its tile positions,
+// decoded per tile (#481: a filled position's tile is that position's slate,
+// and the default slate burns a clock into every IDR, so no one picture stands
+// for the span).
 func TestThumbnailTilesOverAFillerSpanAreTheSlate(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "thumbnails")
@@ -613,9 +612,9 @@ func abs(v int) int {
 	return v
 }
 
-// TestThumbnailSheetsOutliveANodeRestartWithSegdir is criterion 4: with
-// node.segdir, a sheet written before a graceful restart is still listed and
-// served afterwards, the same bytes, and the stage goes on writing after it.
+// TestThumbnailSheetsOutliveANodeRestartWithSegdir: with node.segdir, a sheet
+// written before a graceful restart is still listed and served afterwards, the
+// same bytes, and the stage goes on writing after it.
 func TestThumbnailSheetsOutliveANodeRestartWithSegdir(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "thumbnails")
@@ -703,8 +702,8 @@ func ladderGrid() api.GridConfig {
 // before any damage arrives, so the damage is a fault in a running channel.
 const damagedFirstIDR = 15
 
-// TestACorruptedIDRCostsOneBlankTileAndNoMedia is criterion 3, and #481
-// criterion 4's media half.
+// TestACorruptedIDRCostsOneBlankTileAndNoMedia is the cost of an IDR that does
+// not decode (#481).
 //
 // The feed is an encode whose GOP is d, so each IDR heads one grid position,
 // and test/tsfeed's --damage-idr rots k consecutive ones: k consecutive

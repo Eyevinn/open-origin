@@ -28,14 +28,13 @@
 // test-path dependency for what a hundred lines of stdlib already does, with
 // less control over what the failure says.
 //
-// The third is the grid retro's d-change invariants (dchange.go, #760): one
-// Checker that internal/channel's unit matrix and internal/live's reload lane
-// both hold a channel's documents to, so the two cannot disagree about what a
-// violation is. It reads documents through dash-mpd and imports nothing from
-// this module either; its callers translate their own rows into its types. It
-// counts what it read of a retired Configuration's tail (#721), so a caller can
-// fail a run that never reached the case rather than pass one that checked less
-// (#816).
+// The third is the d-change invariants (dchange.go, #760): one Checker that
+// internal/channel's unit matrix and internal/live's reload lane both hold a
+// channel's documents to, so the two cannot disagree about what a violation is.
+// It reads documents through dash-mpd and imports nothing from this module
+// either; its callers translate their own rows into its types. It counts what
+// it read of a retired Configuration's tail (#721), so a caller can fail a run
+// that never reached the case rather than pass one that checked less (#816).
 //
 // The fourth is the wait for a schedule poll loop's first read (firstread.go,
 // #1434), which internal/channel, internal/monitor and internal/output each held
@@ -52,12 +51,11 @@
 // enough for a Unix socket's address, which cmd/open-origin, internal/ingest,
 // internal/store and internal/live each held a copy of.
 //
-// Governed by: OPS-3, NFR-13, NFR-7; the M1 test-improvements proposal
-// (28-proposal-test-improvements.md, Phase 9.1). OPS-3 is the soak gate this
-// helper is the cheap, every-test-run stand-in for: a leak that only shows up
-// after a multi-day soak is a leak nobody finds early, so every scenario test
-// that starts a stage checks the same property OPS-3 checks at scale. NFR-13
-// is why the check has to be careful rather than merely fast: a stage's
+// Governed by: OPS-3, NFR-13, NFR-7. OPS-3 is the soak gate this helper is the
+// cheap, every-test-run stand-in for: a leak that only shows up after a
+// multi-day soak is a leak nobody finds early, so every scenario test that
+// starts a stage checks the same property OPS-3 checks at scale. NFR-13 is why
+// the check has to be careful rather than merely fast: a stage's
 // graceful-drain path is exactly the moment a goroutine is still legitimately
 // unwinding after its channel closed, and mistaking that for a leak would
 // make this helper fail the drain behavior NFR-13 requires. NFR-7 is Wiring's:

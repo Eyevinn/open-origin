@@ -92,9 +92,9 @@ func programmePath(entry api.ProgrammeEntry, document string) string {
 	return "/channels/ch-a/programmes/" + entry.From.Format(time.RFC3339) + "/" + document
 }
 
-// TestTheProgrammeListNamesRecordedAiringAndNext is criteria 1 and 3's list
-// half: rows ending after the floor in From order with their state, playable
-// only from the floor on, then the schedule's next, never playable.
+// TestTheProgrammeListNamesRecordedAiringAndNext lists rows ending after the
+// floor in From order with their state, playable only from the floor on, then
+// the schedule's next, never playable.
 func TestTheProgrammeListNamesRecordedAiringAndNext(t *testing.T) {
 	origin := programmeOrigin(t, nil)
 
@@ -260,9 +260,9 @@ func TestTheProgrammeListFloorIsTheWindowNotTheStore(t *testing.T) {
 	}
 }
 
-// TestAProgrammeDocumentRendersOverTheProgrammesWindow is criterion 2 at the
-// input: the window the origin hands the renderer is the programme's
-// [From, To), rebased to zero, and the live document's is unchanged.
+// TestAProgrammeDocumentRendersOverTheProgrammesWindow looks at the input:
+// the window the origin hands the renderer is the programme's [From, To),
+// rebased to zero, and the live document's is unchanged.
 func TestAProgrammeDocumentRendersOverTheProgrammesWindow(t *testing.T) {
 	origin := programmeOrigin(t, nil)
 	nowMS := viewAt.UnixMilli()
@@ -289,10 +289,10 @@ func TestAProgrammeDocumentRendersOverTheProgrammesWindow(t *testing.T) {
 	}
 }
 
-// TestEveryProgrammeDocumentIsServedOverItsWindow is criterion 2 through the
-// routes: each of the four documents under the programme prefix answers 200,
-// and the media playlist lists nothing before the programme's From, which the
-// live one does.
+// TestEveryProgrammeDocumentIsServedOverItsWindow goes through the routes:
+// each of the four documents under the programme prefix answers 200, and the
+// media playlist lists nothing before the programme's From, which the live
+// one does.
 func TestEveryProgrammeDocumentIsServedOverItsWindow(t *testing.T) {
 	origin := programmeOrigin(t, nil)
 	at := "?nowMS=" + millis(viewAt)
@@ -380,10 +380,10 @@ func TestAHeldProgrammeDocumentAnswers404AtItsBound(t *testing.T) {
 	}
 }
 
-// TestAProgrammesLadderIsWhatEveryOverlappingConfigurationCarries is the
-// user's 2026-11-02 decision on #1503: cfg-2 adds v1080 at +6s, so a programme
-// across the change names a-main and v720 only, and its v1080 playlist is a
-// 404, while a programme inside cfg-2 and the live ladder name v1080.
+// TestAProgrammesLadderIsWhatEveryOverlappingConfigurationCarries (#1503):
+// cfg-2 adds v1080 at +6s, so a programme across the change names a-main and
+// v720 only, and its v1080 playlist is a 404, while a programme inside cfg-2
+// and the live ladder name v1080.
 func TestAProgrammesLadderIsWhatEveryOverlappingConfigurationCarries(t *testing.T) {
 	_, written := fixture(t)
 	addRendition(t, written, originEpoch.Add(6*time.Second), firstSegment+3, 3)
@@ -436,11 +436,10 @@ func TestAProgrammesLadderIsWhatEveryOverlappingConfigurationCarries(t *testing.
 	}
 }
 
-// TestAProgrammeDescribedByARetiredConfigurationStatesNoMeasurement is the
-// lead's 2026-11-02 decision on #1503 (review-1520-r3 N5): the node keeps no
-// measurement of a retired Configuration, so a programme that ended before
-// cfg-2 took over, described by cfg-1, is handed no measured bitrate, while a
-// programme cfg-2 describes is handed the live one.
+// TestAProgrammeDescribedByARetiredConfigurationStatesNoMeasurement (#1503):
+// the node keeps no measurement of a retired Configuration, so a programme
+// that ended before cfg-2 took over, described by cfg-1, is handed no
+// measured bitrate, while a programme cfg-2 describes is handed the live one.
 func TestAProgrammeDescribedByARetiredConfigurationStatesNoMeasurement(t *testing.T) {
 	origin, written := fixture(t)
 	addRendition(t, written, originEpoch.Add(6*time.Second), firstSegment+3, 3)
@@ -530,9 +529,9 @@ func addRendition(t *testing.T, written writtenChannel, at time.Time, from, segm
 	}
 }
 
-// TestAProgrammeWithNoDocumentIs404 is criterion 3's route half: unknown,
-// misspelt, not yet started and started-before-the-floor programmes answer
-// 404 on every document, and so does an undeclared channel.
+// TestAProgrammeWithNoDocumentIs404 walks the routes: unknown, misspelt, not
+// yet started and started-before-the-floor programmes answer 404 on every
+// document, and so does an undeclared channel.
 func TestAProgrammeWithNoDocumentIs404(t *testing.T) {
 	origin := programmeOrigin(t, nil)
 	at := "?nowMS=" + millis(viewAt)
@@ -567,10 +566,10 @@ func TestAProgrammeWithNoDocumentIs404(t *testing.T) {
 // DASH SegmentTemplate's initialization and media.
 var uriAttribute = regexp.MustCompile(`(?:URI|initialization|media)="([^"]+)"`)
 
-// TestAProgrammeDocumentsSegmentsResolveUnderItsPrefix is criterion 4: every
-// init and segment URI the programme's HLS media playlist and DASH manifest
-// name, resolved against the document's own URL, is a 200, with no ?nowMS, as
-// a player fetches it.
+// TestAProgrammeDocumentsSegmentsResolveUnderItsPrefix: every init and
+// segment URI the programme's HLS media playlist and DASH manifest name,
+// resolved against the document's own URL, is a 200, with no ?nowMS, as a
+// player fetches it.
 func TestAProgrammeDocumentsSegmentsResolveUnderItsPrefix(t *testing.T) {
 	origin := programmeOrigin(t, nil)
 

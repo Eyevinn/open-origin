@@ -239,9 +239,10 @@ func distinctInput() Input {
 			Port:         5002,
 			Interface:    "en0",
 			AllowSources: []string{"10.0.0.1"},
-			// The M3 leaves (#449), each away from its default. The transport
-			// is still rtp, which no loader would accept beside them; the hash
-			// is not the loader, and every leaf has to be visible to it at once.
+			// The contribution transports' leaves (#449), each away from its default.
+			// The transport is still rtp, which no loader would accept beside them;
+			// the hash is not the loader, and every leaf has to be visible to it at
+			// once.
 			Mode:          "caller",
 			Latency:       Duration(250 * time.Millisecond),
 			StreamID:      "ladder/hi",
@@ -364,8 +365,8 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 		"tracks[0].channels":   func(i *Input) { i.Tracks[0].Channels = 2 },
 		"an added track":       func(i *Input) { i.Tracks = append(i.Tracks, Track{Name: "a", Kind: "audio", Bandwidth: 1}) },
 
-		// The M3 leaves (#449). A reference is varied as a reference: another
-		// name, the other kind under the same name, and none.
+		// The contribution transports' leaves (#449). A reference is varied as a
+		// reference: another name, the other kind under the same name, and none.
 		"address.mode":                  func(i *Input) { i.Address.Mode = "listener" },
 		"address.latency":               func(i *Input) { i.Address.Latency = Duration(400 * time.Millisecond) },
 		"address.streamid":              func(i *Input) { i.Address.StreamID = "ladder/lo" },
@@ -464,7 +465,7 @@ func TestTheConfigHashIsStableAcrossCalls(t *testing.T) {
 	}
 }
 
-// TestTemplatesDoNotNestTemplates keeps M0's one-layer rule honest: a template
+// TestTemplatesDoNotNestTemplates keeps the one-layer rule honest: a template
 // that names a template would need a cycle check nobody has written.
 func TestTemplatesDoNotNestTemplates(t *testing.T) {
 	_, err := Load(FromBytes("config.cue", []byte(`
@@ -478,10 +479,10 @@ templates: {
 	}
 }
 
-// TestPeriodPolicyIsAVocabularyTheEffectiveDocumentShows is #1063's criterion 4:
-// periodPolicy is "configuration" unless written, "interval" when written, and
-// any other value is refused by the schema. The effective document /api/config
-// serves states the value in force either way, and the field is live.
+// TestPeriodPolicyIsAVocabularyTheEffectiveDocumentShows (#1063): periodPolicy
+// is "configuration" unless written, "interval" when written, and any other
+// value is refused by the schema. The effective document /api/config serves
+// states the value in force either way, and the field is live.
 func TestPeriodPolicyIsAVocabularyTheEffectiveDocumentShows(t *testing.T) {
 	for _, tc := range []struct{ name, doc, want string }{
 		{"unwritten", `channels: c: {}`, api.PeriodPerConfiguration},
@@ -546,10 +547,10 @@ func TestTheConfigHashCoversEveryScheduleLeaf(t *testing.T) {
 	}
 }
 
-// TestAScheduleEditIsAnUpdateAndNotARestart is #1423's criterion 1, unit half:
-// adding a schedule, moving any of its leaves, and removing it each move Hash,
-// so reconcile sees the edit and hands the channel the new configuration, and
-// none moves RestartHash, so the channel is not restarted for it.
+// TestAScheduleEditIsAnUpdateAndNotARestart (#1423): adding a schedule, moving
+// any of its leaves, and removing it each move Hash, so reconcile sees the
+// edit and hands the channel the new configuration, and none moves
+// RestartHash, so the channel is not restarted for it.
 func TestAScheduleEditIsAnUpdateAndNotARestart(t *testing.T) {
 	moved := distinctSchedule()
 	moved.XMLTV.File = "/var/lib/open-origin/epg/svt2.xml"

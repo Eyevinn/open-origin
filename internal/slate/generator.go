@@ -69,7 +69,7 @@ type Options struct {
 	// Logger is where the one thing this package has to say goes: an HEVC
 	// Configuration whose appearance had to be degraded to flat grey because the
 	// live parameter sets describe a picture hi265's pattern encoder cannot draw
-	// (AD-3, hevc.go's patternRefusal). It is the only field here that is not an
+	// (hevc.go's patternRefusal). It is the only field here that is not an
 	// operator's authored appearance, and it is a pointer with a nil meaning
 	// rather than a value for that reason.
 	//
@@ -97,7 +97,7 @@ func (o Options) log() *slog.Logger {
 // backend is one prepared codec's answer for one Configuration. It is an
 // interface with a single unexported method because the dispatch below is the
 // only thing that ever holds one: a slate backend is not a plug-in point —
-// api.SlateGenerator is, and that is where M3's hi265 and hiav1 and TRANS-2's
+// api.SlateGenerator is, and that is where hi265, hiav1 and TRANS-2's
 // subprocess fallback arrive. This is the seam between "which codec" and "how
 // many frames, and where", and it exists so the caching, the fingerprinting and
 // the empty-span rule are written once for video and audio rather than twice.
@@ -276,9 +276,9 @@ func (g *Generator) backendFor(target api.SlateTarget) (backend, error) {
 // everything else.
 //
 // The arms are peers rather than a video path with audio special cases, because
-// AD-5 makes the fill decisions per track: a channel whose video is live and
-// whose audio is filled asks only an audio arm, and one that has lost both asks
-// each of them once.
+// fill is decided per track: a channel whose video is live and whose audio is
+// filled asks only an audio arm, and one that has lost both asks each of them
+// once.
 //
 // The two audio arms are no longer symmetric, and the asymmetry is the
 // interesting thing about this switch now. prepareAAC says yes to any AAC-LC
@@ -305,13 +305,13 @@ func (g *Generator) prepare(target api.SlateTarget) (backend, error) {
 		// Two codecs reach here, and both are detected, named and refused rather
 		// than approximated. AV1 waits on hiav1, which still has no tagged
 		// release (GEN-9); AC-4 is detect-and-alarm
-		// this milestone by decision rather than by omission, with no encoder on
-		// any build host and no capture obtainable to hold a backend to. Either
-		// one is a new arm above and no change anywhere else. Nothing stands in
-		// for either meanwhile: the ffmpeg subprocess backend (TRANS-2) that was
-		// to be the fallback was deferred past M3 with AV1 slate, so it is not
-		// built (docs/runbook.md, "Transcode subprocess crash-loop"), and a
-		// track in either codec is not filled.
+		// on purpose rather than by omission, with no encoder on any build host
+		// and no capture obtainable to hold a backend to. Either one is a new
+		// arm above and no change anywhere else. Nothing stands in for either
+		// meanwhile: the ffmpeg subprocess backend (TRANS-2) that was to be the
+		// fallback is deferred with AV1 slate, so it is not built
+		// (docs/runbook.md, "Transcode subprocess crash-loop"), and a track in
+		// either codec is not filled.
 		//
 		// What does *not* reach here is a stream one of the arms above knows the
 		// codec of and cannot fill: an interlaced ladder, a picture whose

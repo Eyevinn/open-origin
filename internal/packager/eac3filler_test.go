@@ -14,13 +14,12 @@ import (
 // front of the conformance oracles, which had never seen one.
 //
 // It is the video filler's sibling (TestAnHEVCFillerSegmentIsAGolden) and it is
-// here for the reason #108 could not put it here: that task's record said a
-// committed artifact was impossible because `internal/packager` cannot import
-// `internal/slate` — an import cycle. **That was wrong.** The dependency is one
-// way outside tests: this package does not import internal/slate, and
-// internal/slate imports this one only from its own test files, so neither test
-// binary has a cycle in it. #101 had already demonstrated it next door. What was
-// owed was the work.
+// here although #108 called a committed artifact impossible, because
+// `internal/packager` cannot import `internal/slate` — an import cycle. **That
+// was wrong.** The dependency is one way outside tests: this package does not
+// import internal/slate, and internal/slate imports this one only from its own
+// test files, so neither test binary has a cycle in it. #101 had already
+// demonstrated it next door. What was owed was the work.
 //
 // The difference a committed reading makes is the whole point of it. #108
 // measured a filled E-AC-3 span against the digest-pinned GPAC image by hand and
@@ -85,8 +84,8 @@ func TestAnEAC3FillerSegmentIsAGolden(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	// The identity anchor a filler span has: internal/slate lays its units on
-	// grid positions directly (AD-3), so there is no encoder timeline to
-	// translate from.
+	// grid positions directly, so there is no encoder timeline to translate
+	// from.
 	anchor := timing.Anchor{PTS: 0, Timescale: spec.Timescale, At: timing.Epoch()}
 	for _, unit := range units {
 		if err := media.Push(timing.GridUnit{

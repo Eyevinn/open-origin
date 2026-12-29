@@ -31,11 +31,11 @@ import (
 // position its playlist had listed, and the new Period began before the end of
 // content a client may already have played.
 //
-// What the user decided on 2026-10-02 is the coarser grid only, and the rows
-// hold the other side of it too: a successor takes over no later than the
-// decision implies, so it drops none of its own media beyond that, and a finer
-// grid keeps the behaviour it had (4 s to 2 s loses the old run's drained
-// partial cell, which nothing had listed).
+// The rule is for the coarser grid only, and the rows hold the other side of it
+// too: a successor takes over no later than the rule implies, so it drops none
+// of its own media beyond that, and a finer grid keeps the behaviour it had (a
+// 4 s to 2 s change loses the old run's drained partial cell, which nothing had
+// listed).
 func TestASegmentDurationChangeAcrossARestartWritesNearTheRestart(t *testing.T) {
 	t.Parallel()
 	for _, change := range []struct{ d1, d2, restart time.Duration }{

@@ -26,11 +26,11 @@ import (
 // is held by its package's handoff_test.go, and the same through serve by
 // cmd/open-origin's.
 
-// TestADatagramSocketPassedIsReadOnceByTheOldReaderThenTheNew is #2263's
-// criterion 1 and 3: an input's socket and the channel's anchor cross the
-// hand-off socket; listen in the new process takes the passed socket rather
-// than binding; and with one reader at a time (rule e), every datagram is read
-// exactly once, those queued before the old reader stopped included.
+// TestADatagramSocketPassedIsReadOnceByTheOldReaderThenTheNew (#2263): an
+// input's socket and the channel's anchor cross the hand-off socket; listen in
+// the new process takes the passed socket rather than binding; and with one
+// reader at a time (ADR-0017 rule (e)), every datagram is read exactly once,
+// those queued before the old reader stopped included.
 func TestADatagramSocketPassedIsReadOnceByTheOldReaderThenTheNew(t *testing.T) {
 	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	old, err := listen(t.Context(), address)
@@ -187,12 +187,12 @@ func waitFor(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// TestOneProcessReadsEachSocketThroughATakeover is #2264's criterion 1 at the
-// read, under rule b: the running node goes on reading after it passed its
-// sockets and forwards every datagram it reads; the taker reads only those,
-// in order, until the running node stopped reading (End), and the socket
-// after them. So one process reads the socket at a time, and every datagram
-// is the taker's once, none lost between the two and none read twice.
+// TestOneProcessReadsEachSocketThroughATakeover is one reader at a time at the
+// read, under ADR-0017 rule (b) (#2264): the running node goes on reading after
+// it passed its sockets and forwards every datagram it reads; the taker reads
+// only those, in order, until the running node stopped reading (End), and the
+// socket after them. So one process reads the socket at a time, and every
+// datagram is the taker's once, none lost between the two and none read twice.
 func TestOneProcessReadsEachSocketThroughATakeover(t *testing.T) {
 	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	key := address.String()
@@ -364,13 +364,12 @@ func TestARefusedTakerNeverReadsItsSocket(t *testing.T) {
 	}
 }
 
-// TestATakerThatStopsReadingHasTheTakeoverTakenBack is #2314's criterion:
-// with the taker's reads stopped, the running node's udp reader reads on,
-// forwarding what it can and never waiting; the first frame the hand-off
-// connection cannot take at once ends the forwarding and decides the gate
-// against the takeover, and the taker, reading the connection's end before a
-// seal, never reads its socket. Both ends asked for sockbuf.UDP per forwarded
-// socket (decision 2).
+// TestATakerThatStopsReadingHasTheTakeoverTakenBack (#2314): with the taker's
+// reads stopped, the running node's udp reader reads on, forwarding what it can
+// and never waiting; the first frame the hand-off connection cannot take at
+// once ends the forwarding and decides the gate against the takeover, and the
+// taker, reading the connection's end before a seal, never reads its socket.
+// Both ends asked for sockbuf.UDP per forwarded socket.
 func TestATakerThatStopsReadingHasTheTakeoverTakenBack(t *testing.T) {
 	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	key := address.String()
@@ -483,8 +482,8 @@ func stallAfterTheSeal(t *testing.T, h *handoff.Handoff, running *datagramSocket
 	return read
 }
 
-// The lines a stall after the seal tells (#2665 (2), the user 2026-12-10): as
-// the reads pause, and as they end or resume.
+// The lines a stall after the seal tells (#2665): as the reads pause, and as
+// they end or resume.
 const (
 	pausedLine  = `level=WARN msg="the process taking this node over stopped reading what this node forwards after the seal`
 	endedLine   = `level=WARN msg="this node's udp socket reads, paused since a stall after the seal, end here`
@@ -500,12 +499,12 @@ func pauseLogged(h *handoff.Handoff) *safeBuffer {
 	return logs
 }
 
-// TestAStallBetweenTheSealAndTheAnswerPausesTheReadsUntilTheTakerAnswers is
-// #2314's decision for a stall between 'S' and 'A': the
-// running node stops reading and keeps the connection open, so what arrives
-// waits in the socket's own buffer; once the taker answers and reads, End
-// sends what the node read and could not send ahead of its 'E', and the taker
-// has every datagram the node read, the rest still in the socket for it.
+// TestAStallBetweenTheSealAndTheAnswerPausesTheReadsUntilTheTakerAnswers
+// (#2314): on a stall between 'S' and 'A' the running node stops reading and
+// keeps the connection open, so what arrives waits in the socket's own buffer;
+// once the taker answers and reads, End sends what the node read and could not
+// send ahead of its 'E', and the taker has every datagram the node read, the
+// rest still in the socket for it.
 func TestAStallBetweenTheSealAndTheAnswerPausesTheReadsUntilTheTakerAnswers(t *testing.T) {
 	address := Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	key := address.String()

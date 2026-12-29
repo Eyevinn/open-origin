@@ -40,8 +40,8 @@ import (
 // per-subject last-real-unit stamp, the transport latch, the run of real media
 // and the four predicates over them — and its package doc is where the two
 // clauses, the heartbeat's role and the fence a broken run leaves behind are
-// argued. It moved there because m3-contribution AD-3's arbiter reaches the
-// same verdict per input that this file reaches per track, and internal/ingest
+// argued. It moved there because the redundancy arbiter reaches the same
+// verdict per input that this file reaches per track, and internal/ingest
 // cannot import this package (internal/channel imports internal/ingest, see
 // stages.go). The same refusal of "two independent notions of not producing"
 // that this header aims at presence is what forbids a second copy of the rule
@@ -87,23 +87,23 @@ import (
 // first path used to exist only in this file's tests, and the sentence above
 // used to describe an intention.
 //
-// Which outages actually take the first path is a property of the transport, and
-// on M1's two it is a narrower set than "the encoder died". UDP and RTP are
+// Which outages actually take the first path is a property of the transport,
+// and on UDP and RTP it is a narrower set than "the encoder died". Both are
 // connectionless: the socket stays bound and silent when the sender goes away,
 // no read fails, and internal/ingest emits SourceLost only where a read or a
 // bind does. So the common outage on those transports is the second path, and
 // what the first one carries there is bind failures, read failures, and the
-// rebind that follows each. It becomes the ordinary path for the
-// connection-oriented transports M3 brings, where a closed connection is an
-// immediate signal rather than an absence.
+// rebind that follows each. It is the ordinary path for the connection-oriented
+// transports, where a closed connection is an immediate signal rather than an
+// absence.
 //
 // # Recovery is never declared on one unit
 //
 // The rule is internal/loss's and its reasons are argued there. Its one
 // channel-level consequence: the hysteresis window is applied in both
 // directions from the last transition, per track and not per channel, because
-// AD-5 makes every decision here per track — audio-gone/video-fine fills audio,
-// and video's untouched fill state is why.
+// every decision here is per track — audio-gone/video-fine fills audio, and
+// video's untouched fill state is why.
 //
 // That is not the second notion of "not producing" the head of this file
 // refuses. presence measures production, and on a filled track production is
@@ -161,10 +161,10 @@ type fillerPolicy struct {
 	// GOPPolicy is GEN-8's, and it is here rather than beside the detector's
 	// own state because the channel document says it in the same block. Nothing
 	// in this file reads it: corrupt-GOP handling is decided at segment
-	// completion and never consults the detector (AD-7), so the value travels
-	// through to internal/packager and fill.go's Conceal and is inert here. The
-	// empty string is "short", the packager's zero PolicyShort; the schema's
-	// default is pad, and a declared channel states it.
+	// completion and never consults the detector, so the value travels through
+	// to internal/packager and fill.go's Conceal and is inert here. The empty
+	// string is "short", the packager's zero PolicyShort; the schema's default
+	// is pad, and a declared channel states it.
 	GOPPolicy string
 
 	// Poll is how often the sink evaluates the detector, which is how far apart
@@ -208,8 +208,8 @@ type fill struct {
 func (f fill) Filled(track api.TrackID) bool { return f.Tracks[track] }
 
 // fillState is the channel-level word for a per-track fill decision, and it is
-// the whole of AD-5: FILLER when the generator feeds every declared track,
-// DEGRADED when it feeds some of them, LIVE when it feeds none.
+// one rule: FILLER when the generator feeds every declared track, DEGRADED when
+// it feeds some of them, LIVE when it feeds none.
 //
 // It takes two counts rather than the maps, because both callers — this file's
 // detector and presence's reassess — already have the loop they count in, and
@@ -233,7 +233,7 @@ func fillState(declared, filled int) api.ChannelState {
 // It holds no lock and starts no goroutine — the machine's property, and this
 // wrapper adds nothing that would spend it. Like presence, exactly one goroutine
 // touches it: the sink's consume loop, which is where the injected clock's tick
-// is already consumed for PKG-5 (AD-4).
+// is already consumed for PKG-5.
 type lossDetector struct {
 	core   *loss.Detector[api.TrackID]
 	policy fillerPolicy
@@ -296,9 +296,8 @@ func (d *lossDetector) observe(event api.SourceEvent, tracks ...api.TrackID) {
 // verdict's transitions, and the fill a lapsed silence takes moves no verdict
 // (fillSkipped records no transition), so a silence inside the debounce of the
 // last transition is filled whether or not a tick found it down there (#2270,
-// and #2300, the user's decision of 2026-11-23, which reverses #2230's option
-// a). fillSilence reads it between two ticks. The edge it advances is the one
-// saw advances it to next.
+// #2300). fillSilence reads it between two ticks. The edge it advances is the
+// one saw advances it to next.
 func (d *lossDetector) lapsed(track api.TrackID, at time.Time, starved bool) bool {
 	d.core.Advance(at)
 	return d.core.Down(track, starved)

@@ -120,12 +120,12 @@ func TestTheDamagedCaptureCarriesAllThreeDamageClasses(t *testing.T) {
 		" per-track damage is what this fixture is for")
 }
 
-// TestAHoleInsideAPositionIsAWarning is #2267's second decision: a position the
-// packager cuts short at a hole drops the rest of its media, and the drops are a
-// counter and the shortfall an INFO segment.concealed row, so nothing in the log
-// at WARN said a picture was lost. The capture's two holes inside a position are
-// two WARNs, one each, naming the track and the position; the third damaged
-// position, where the stream simply stops, is no hole and no WARN.
+// TestAHoleInsideAPositionIsAWarning (#2267): a position the packager cuts short
+// at a hole drops the rest of its media, and the drops are a counter and the
+// shortfall an INFO segment.concealed row, so nothing in the log at WARN said a
+// picture was lost. The capture's two holes inside a position are two WARNs, one
+// each, naming the track and the position; the third damaged position, where the
+// stream simply stops, is no hole and no WARN.
 func TestAHoleInsideAPositionIsAWarning(t *testing.T) {
 	var logged bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&logged, &slog.HandlerOptions{Level: slog.LevelWarn}))
@@ -146,8 +146,8 @@ func TestAHoleInsideAPositionIsAWarning(t *testing.T) {
 	}
 }
 
-// TestNoPolicyPublishesAFrameFromAfterAHole is the "no corrupt segment is ever
-// published" criterion, asserted where it can actually be checked.
+// TestNoPolicyPublishesAFrameFromAfterAHole is the rule that no corrupt
+// segment is ever published, asserted where it can actually be checked.
 //
 // A frame that follows a hole in its own GOP references a picture the hole took
 // away. Nothing about it is visible in a box — its duration is exact, its
@@ -294,7 +294,7 @@ func TestEveryUnitADamagedPositionDropsIsCounted(t *testing.T) {
 // the segment be under its nominal duration".
 //
 // The grid is the other half and it is asserted in the same test, because the
-// two together are the whole criterion: every damaged position is still
+// two together are the whole rule: every damaged position is still
 // published, still numbered where it belongs, and the position after it is
 // unaffected. A policy that dropped the position instead would satisfy "no
 // corrupt segment" and fail this.
@@ -435,7 +435,7 @@ func TestSpliceCoversTheRemainderFromTheGeneratorStartingOnAnIDR(t *testing.T) {
 }
 
 // TestEveryPolicyPublishesAnInternallyConsistentSegment is the in-process half
-// of the conformance criterion.
+// of the conformance check.
 //
 // GPAC and mediastreamvalidator are what actually settle "every segment emitted
 // under every policy passes", and they run outside `go test` — `make
@@ -580,8 +580,7 @@ func TestAHealthyReorderedPositionIsNeverJudgedShort(t *testing.T) {
 // contract under PKG-6, not a healthy reordered stream.
 
 // TestTheDeadlineBackstopPublishesADamagedPositionOnTime is the grid-never-blocks
-// criterion for the one position no later unit closes: the truncated trailing
-// GOP.
+// rule for the one position no later unit closes: the truncated trailing GOP.
 //
 // Nothing arrives after it, so the ordinary closer — the next position's first
 // unit — never comes, and what publishes it is PKG-5's existing backstop. The
@@ -1488,7 +1487,7 @@ func TestSpliceLaysALostHeadsSlateFromMediaReanchoredInsideItsPosition(t *testin
 // whole frames reach it. On the 100,000 draw's two shapes, a slate opened at
 // d·N and a late one whose run ends 4,504 ticks short, the last frame
 // stretches to it. Closed by the deadline, with no next unit in hand, the
-// slate ends at d·(N+1) and the hole stays, as the decision says.
+// slate ends at d·(N+1) and the hole stays.
 func TestSpliceEndsALostHeadsSlateWhereTheNextPositionsMediaStarts(t *testing.T) {
 	ladder := func(phase time.Duration, legs []timingshapes.Leg, at int, step int64, order ...api.TrackID) timingshapes.Feed {
 		return timingshapes.Feed{
@@ -3023,7 +3022,7 @@ func dieMidPosition(t *testing.T) []api.MediaUnit {
 	return units
 }
 
-// TestACoveringPolicyCoversAPositionItsInputDiedInside is #89's criterion, and
+// TestACoveringPolicyCoversAPositionItsInputDiedInside is #89, and
 // the reason `pad` is the default rather than `short`.
 //
 // The wall-clock grid puts position N at [d·N, d·(N+1)) and the next position's

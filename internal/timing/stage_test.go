@@ -157,9 +157,9 @@ func TestTheFrameRateIsLockedOnlyWhenTwoStepsAgree(t *testing.T) {
 // Against this fixture the PTS reading locks 25/2: 12.5 fps for a 25 fps feed,
 // which is exactly what Apple's mediastreamvalidator reported as a MUST-fix against
 // examples/abr-ladder.cue — FRAME-RATE=12.5 declared against 21.552 measured. The
-// live Phase 5 logs recorded the other arm of the same defect, 25/3, where two 3Δ
-// steps happened to agree. Decode timestamps advance by one frame duration per
-// frame whatever the reordering does, so the second step agrees with the first.
+// live logs recorded the other arm of the same defect, 25/3, where two 3Δ steps
+// happened to agree. Decode timestamps advance by one frame duration per frame
+// whatever the reordering does, so the second step agrees with the first.
 func TestPictureReorderingDoesNotChangeTheLockedFrameRate(t *testing.T) {
 	t.Parallel()
 	units := reorderedVideoUnits(200, 50)

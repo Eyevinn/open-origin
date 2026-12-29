@@ -23,27 +23,26 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// player_live_test.go composes the Phase 4 live harness with test/player's
-// pinned Chrome driver (drive.mjs, see test/player/README.md): it starts a
-// real "ladder" channel with newHarness, serves it and test/player's page
-// through serve.py on a loopback origin of its own, the players reading the
-// harness's public listener straight ("Why no proxy" in README.md),
-// answers drive.mjs's --control protocol against this harness's own
-// cutLeg/restoreLeg, stopFeed/restartFeed and startFeedWithSizes, runs
-// drive.mjs as a child process, and persists its JSON result next to origin
-// metrics through h.persistReport.
+// player_live_test.go composes the live harness with test/player's pinned
+// Chrome driver (drive.mjs, see test/player/README.md): it starts a real
+// "ladder" channel with newHarness, serves it and test/player's page through
+// serve.py on a loopback origin of its own, the players reading the harness's
+// public listener straight ("Why no proxy" in README.md), answers drive.mjs's
+// --control protocol against this harness's own cutLeg/restoreLeg,
+// stopFeed/restartFeed and startFeedWithSizes, runs drive.mjs as a child
+// process, and persists its JSON result next to origin metrics through
+// h.persistReport.
 //
 // Not part of default `make live`. Two reasons, both deliberate:
 //
-//  1. `make live`'s default set is the ~250s Phase 4 phase gate. A
-//     race-shaped browser scenario repeats 3x, each attempt polling both
-//     players against per-attempt timeouts of 20-45s (assertions.mjs), so
-//     the two scenarios below alone cost several more minutes -- real
-//     evidence, but not evidence the phase gate needs on every run.
-//  2. The plan gives player runs their own cadence and target (`make
-//     live-player`, PLAYER_REPEAT etc.) -- the same separation
-//     `live-diagnose` already draws between a known-finding reproduction and
-//     the green default set.
+//  1. `make live`'s default set is a gate of about 250s. A race-shaped browser
+//     scenario repeats 3x, each attempt polling both players against
+//     per-attempt timeouts of 20-45s (assertions.mjs), so the two scenarios
+//     below alone cost several more minutes -- real evidence, but not evidence
+//     that gate needs on every run.
+//  2. Player runs have their own cadence and target (`make live-player`,
+//     PLAYER_REPEAT etc.) -- the same separation `live-diagnose` already draws
+//     between a known-finding reproduction and the green default set.
 //
 // So every TestPlayers* test below skips unless LIVE_PLAYER=1, which `make
 // live-player` sets, and, defensively, skips with the exact install command
@@ -240,12 +239,12 @@ func (pc *playerControl) handleStopEncoder(w http.ResponseWriter, r *http.Reques
 // rather than a literal restartFeed() call. restartFeed() -> startFeed()
 // hardcodes the harness's original default sizes (see harness_live_test.go),
 // which is indistinguishable from this for every scenario that never calls
-// reconfigure-encoder first -- both of Phase 5's committed encoder-restart
-// runs do -- but would silently discard a prior reconfigure-encoder's sizes
-// for any scenario that combines the two. Using the sizes this control
-// server itself last set is correct in both cases and is what makes GET
-// /leg-map's answer stay true after a reconfigure-encoder call, which
-// README.md's own "GET /leg-map exists because..." section requires.
+// reconfigure-encoder first -- both committed encoder-restart runs do -- but
+// would silently discard a prior reconfigure-encoder's sizes for any scenario
+// that combines the two. Using the sizes this control server itself last set is
+// correct in both cases and is what makes GET /leg-map's answer stay true after
+// a reconfigure-encoder call, which README.md's own "GET /leg-map exists
+// because..." section requires.
 func (pc *playerControl) handleRestartEncoder(w http.ResponseWriter, r *http.Request) {
 	pc.mu.Lock()
 	pc.h.startFeedWithSizes(pc.hiSize, pc.midSize, pc.loSize)
@@ -629,12 +628,11 @@ func TestPlayersSettleAndSwitchWithoutNewStalls(t *testing.T) {
 }
 
 // TestPlayersDvrSeekRetiresInconclusiveHarness drives dvr-seek through the
-// composed lane -- the plan's own words for what this scenario owes:
-// "using player.seek() plus observed requests must retire the
-// inconclusive-harness state one way or the other." dvr-seek needs no
-// --control (it is not in assertions.mjs's CONTROL_SCENARIOS), so this only
-// needs the harness and the page, matching
-// TestPlayersSettleAndSwitchWithoutNewStalls's shape.
+// composed lane: player.seek() plus observed requests must retire the
+// inconclusive-harness state one way or the other. dvr-seek needs no --control
+// (it is not in assertions.mjs's CONTROL_SCENARIOS), so this only needs the
+// harness and the page, matching TestPlayersSettleAndSwitchWithoutNewStalls's
+// shape.
 func TestPlayersDvrSeekRetiresInconclusiveHarness(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
@@ -707,14 +705,14 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 	}
 }
 
-// TestPlayersStayContinuousAcrossAFillerSpan is M2's player criterion, and it
-// reuses encoder-restart rather than adding a scenario because encoder-restart
-// already *is* this outage on a channel with filler configured: the driver stops
-// the encoder, waits six seconds, and restarts it, and the filler template's
-// loss timeout is 2·d = 4 s. Since GEN-4 the ladder template fills that outage
-// too; this one carries video and audio on inputs of their own, the always-on
-// channel's shape, and the player is asked the same question of either channel's
-// filler span — did playback continue, without a
+// TestPlayersStayContinuousAcrossAFillerSpan is the filler lane's player half,
+// and it reuses encoder-restart rather than adding a scenario because
+// encoder-restart already *is* this outage on a channel with filler configured:
+// the driver stops the encoder, waits six seconds, and restarts it, and the
+// filler template's loss timeout is 2·d = 4 s. Since GEN-4 the ladder template
+// fills that outage too; this one carries video and audio on inputs of their
+// own, the always-on channel's shape, and the player is asked the same question
+// of either channel's filler span — did playback continue, without a
 // re-initialisation, an error event, or a manual seek.
 //
 // The channel reaching FILLER is asserted afterwards and not assumed. Six
@@ -768,9 +766,9 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 // TestPlayersAnswerThumbnailsBesideTheLadder is PKG-12's player half (#485): on
 // a ladder whose multivariant playlist carries an EXT-X-IMAGE-STREAM-INF and
 // whose MPD carries an image AdaptationSet, the existing hls.js and dash.js
-// scenarios still pass (#484 criterion 4), and dash.js answers thumbnails with
-// the right tile at three points of the window and across a reconfiguration
-// (criterion 5, #992's measurement; drive.mjs's thumbnails scenario).
+// scenarios still pass (#484), and dash.js answers thumbnails with the right
+// tile at three points of the window and across a reconfiguration (#992's
+// measurement; drive.mjs's thumbnails scenario).
 //
 // The players load after the first sheet exists (#992): a Period whose image
 // set dash.js has not seen when it first reads the Period gets no thumbnails
@@ -868,17 +866,15 @@ func requireTheConfiguredWindow(t *testing.T, h *Harness) {
 }
 
 // TestPlayersKillRenditionAgainstTheKnownFinding is a diagnostic, not a
-// committed pass/fail gate: 23-manual-verification-players-phase-6.md
-// records FAIL for kill-rendition on both players (the ladder's lo leg
-// stayed dead and both players froze), which is why the plan's ledger
-// expects kill-rendition's verdict to still be measured-not-passed. It
-// skips unless LIVE_PLAYER_DIAGNOSE=1 -- the same shape as
-// TestReproducesOpenEveryPositionMarkedFinding above -- specifically
-// because, run against this session's harness and ladder, the precondition
-// settles and the recovery evaluator now reports passed instead, which
-// --expect-verdict makes this test fail loudly on rather than silently
-// accept: a superseded finding is news, and Phase 7 §7.1 owns updating the
-// ledger, not this test quietly agreeing with it.
+// committed pass/fail gate. Measured by hand, kill-rendition failed on both
+// players (the ladder's lo leg stayed dead and both players froze), which is
+// why its verdict is expected to still be measured-not-passed. It skips unless
+// LIVE_PLAYER_DIAGNOSE=1 -- the same shape as
+// TestReproducesOpenEveryPositionMarkedFinding above -- specifically because,
+// run against this harness and ladder, the precondition settles and the
+// recovery evaluator now reports passed instead, which --expect-verdict makes
+// this test fail loudly on rather than silently accept: a superseded finding is
+// news, and this test does not quietly agree with it.
 func TestPlayersKillRenditionAgainstTheKnownFinding(t *testing.T) {
 	t.Parallel()
 	if os.Getenv("LIVE_PLAYER_DIAGNOSE") != "1" {
@@ -902,9 +898,9 @@ func TestPlayersKillRenditionAgainstTheKnownFinding(t *testing.T) {
 
 	dir := h.persistReport("player-kill-rendition-diagnostic", map[string]any{"driver": run})
 	if run.Overall == "measured-not-passed" {
-		t.Logf("kill-rendition measured measured-not-passed, matching the ledger; evidence in %s", dir)
+		t.Logf("kill-rendition measured measured-not-passed, as expected; evidence in %s", dir)
 		h.Close()
 		return
 	}
-	t.Fatalf("kill-rendition measured %q, not the ledger's measured-not-passed -- this is the live contradiction Phase 7 §7.1 owns to resolve, not a mystery failure; evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
+	t.Fatalf("kill-rendition measured %q, not the expected measured-not-passed: the recorded verdict and this run disagree; evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
 }

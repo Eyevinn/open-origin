@@ -24,15 +24,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The series route (operator console FR-6, MON-16, #1510) against a fake
-// Prometheus behind a path prefix: the template each name sends, the step and
-// rate range it derives from the span and the scrape interval the samples
-// show, the points it answers and the gaps it leaves, and the sentence each
-// refusal answers. The all-series golden is also the body trends.test.mjs
-// draws.
+// The series route (MON-16, #1510) against a fake Prometheus behind a path
+// prefix: the template each name sends, the step and rate range it derives
+// from the span and the scrape interval the samples show, the points it
+// answers and the gaps it leaves, and the sentence each refusal answers. The
+// all-series golden is also the body trends.test.mjs draws.
 
-// everySeries names every series the route answers, in the order of #1550's
-// visual spec §8.
+// everySeries names every series the route answers, in #1550's order.
 const everySeries = "name=freshness&name=produced&name=missed&name=filled&name=refused&name=missing" +
 	"&name=bitrate&name=datagrams&name=jitter&name=muxdelayp95&name=reordered&name=srtlatency&name=srtrtt&name=oneway&name=pullfailures&name=pullhedges&name=active" +
 	"&name=reanchors&name=avdrift&name=trackoffset&name=unanchorable&name=implausible&name=clockskew" +
@@ -318,7 +316,7 @@ func TestTheSeriesRouteSendsEachNameItsTemplate(t *testing.T) {
 
 // TestEverySeriesTemplateNamesAMetricTheRegistryExports: a template whose
 // metric was renamed answers no point, and the console hides a sparkline or a
-// chart with none (#1550 sitting), so the trend would vanish with nothing red.
+// chart with none (#1550), so the trend would vanish with nothing red.
 // As alerts_test.go holds the alert rules, every metric a channel or node
 // template names, as its metric or inside its shape, is one the registry
 // exports.
@@ -573,7 +571,7 @@ func TestTheSeriesAnswerOutlivesAShortWriteTimeout(t *testing.T) {
 // answer is a sentence the console prints where the charts would be, and every
 // call is bounded at 5 s whatever the client. An unreachable, slow or young
 // Prometheus is a 200 carrying the sentence, so the control listener counts no
-// 5xx for it and an open console does not raise A21 (D1, #1602).
+// 5xx for it and an open console does not raise A21 (#1602).
 func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 	get := func(t *testing.T, handler http.Handler, ctx context.Context) *httptest.ResponseRecorder {
 		t.Helper()
@@ -671,10 +669,10 @@ func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 	t.Run("every call is bounded", func(t *testing.T) {
 		fake := newFakePrometheus(t)
 		decodeSeries(t, get(t, serving(t, fake.server.URL+"/prom", fake.client()), context.Background()))
-		// The bound is user decision #1510's 5 s, written out here and not taken
-		// from prometheusTimeout: a constant moved to 6 s or 3 s agrees with
-		// itself. The deadline is set when the request starts, so a call's is
-		// ahead by a little under the whole 5 s, never by 4 s or less.
+		// The bound is #1510's 5 s, written out here and not taken from
+		// prometheusTimeout: a constant moved to 6 s or 3 s agrees with itself. The
+		// deadline is set when the request starts, so a call's is ahead by a little
+		// under the whole 5 s, never by 4 s or less.
 		for _, ahead := range fake.deadlines {
 			if ahead <= 4*time.Second || ahead > 5*time.Second {
 				t.Errorf("a call's deadline is %s ahead, want in (4s, 5s]", ahead)

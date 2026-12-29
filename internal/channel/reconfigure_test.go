@@ -16,16 +16,16 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A paramset change is a boundary at once: M1 carries parameter sets out of
+// A paramset change is a boundary at once: parameter sets are carried out of
 // band only (PKG-1), so a track that states a new SPS/PPS or
 // AudioSpecificConfig is stating a fact rather than evidence to corroborate.
 // That departs from ADR-0008's Debounce, which asks for a reconfiguration to be
 // corroborated before it is a boundary. The departure is accepted, not owed
 // work (REQUIREMENTS.md's DEMUX-10 note, ADR-0008's 2026-10-16 note; #1065).
-// These tests drive that fact straight through the real Sink, with a
-// hand-built unit stream rather than the committed capture — the capture
-// carries one Configuration by construction, and a resolution change needs a
-// second one nobody recorded.
+// These tests drive that fact straight through the real Sink, with a hand-built
+// unit stream rather than the committed capture — the capture carries one
+// Configuration by construction, and a resolution change needs a second one
+// nobody recorded.
 //
 // internal/dash, internal/hls, and internal/output's reconfigure_test.go (same
 // basename) test the same boundary further downstream: internal/dash proves the
@@ -147,10 +147,10 @@ func runReconfigureChangingAt(t *testing.T, changeAt int) trunkRun {
 	return trunkRun{sink: sink, segments: segments, events: events}
 }
 
-// TestAParamsetChangeMintsANewConfiguration is the paramset-change half of
-// Phase 4's channel-level criterion: a new ConfigID, a new init, and a new
-// DASH Period — which on this log is a second ConfigurationOpened row rather
-// than a moved one, since the log is append-only (HA-4).
+// TestAParamsetChangeMintsANewConfiguration is the paramset-change half of the
+// rule: a new ConfigID, a new init, and a new DASH Period — which on this log
+// is a second ConfigurationOpened row rather than a moved one, since the log is
+// append-only (HA-4).
 func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
 	t.Parallel()
 	run := runReconfigure(t)

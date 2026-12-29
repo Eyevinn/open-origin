@@ -14,8 +14,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// FR-6's negative, as a test: the reorder window belongs to the one transport
-// that numbers its packets, and no other reader gets a second one.
+// One window, as a test: the reorder window belongs to the one transport that
+// numbers its packets, and no other reader gets a second one.
 //
 // It is asserted two ways because either alone is weak. The type assertion says
 // a UDP reader is not the kind of thing that has a window; the caller count says

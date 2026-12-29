@@ -14,10 +14,10 @@ import (
 )
 
 // FuzzHLSPlaylist is ING-12's native target for hls-pull's playlist parser
-// (#1248, criterion 4): any bytes, read as a media playlist under a segment
-// bound and as a master, must come back parsed or refused by name, never as a
-// panic past guard, and a media playlist over the bound is refused before
-// hls-m3u8 reads it.
+// (#1248): any bytes, read as a media playlist under a segment bound and as a
+// master, must come back parsed or refused by name, never as a panic past
+// guard, and a media playlist over the bound is refused before hls-m3u8 reads
+// it.
 func FuzzHLSPlaylist(f *testing.F) {
 	f.Add([]byte("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXT-X-MEDIA-SEQUENCE:7\n#EXT-X-MAP:URI=\"init.mp4\"\n" +
 		"#EXT-X-PROGRAM-DATE-TIME:2026-10-22T06:40:00.000Z\n#EXTINF:3.2,\n7.m4s\n"))
@@ -57,11 +57,11 @@ func FuzzHLSPlaylist(f *testing.F) {
 
 // FuzzHLSPullPlace is the PDT arithmetic's native target, which ADR-0015
 // promises beside FuzzHLSPlaylist (#1335). It holds place to the stateless rule
-// (behaviour 2, the user's decision of 2026-10-23 on #1314), not to a copy of
-// its code: for any PDT, printed resolution, timescale and d, a segment is
-// either refused pdt-off-grid, or placed so that its first unit starts at the
-// PDT within R (the printed resolution plus one tick) and, on video, on a whole
-// d. The oracle is exact rational arithmetic with a half-tick band around each
+// (ADR-0015 behaviour 2, #1314), not to a copy of its code: for any PDT,
+// printed resolution, timescale and d, a segment is either refused
+// pdt-off-grid, or placed so that its first unit starts at the PDT within R
+// (the printed resolution plus one tick) and, on video, on a whole d. The
+// oracle is exact rational arithmetic with a half-tick band around each
 // boundary, where the code's rounding to whole ticks may fall either side: a
 // PDT clearly on the grid must be placed and one clearly off it refused.
 func FuzzHLSPullPlace(f *testing.F) {
@@ -81,8 +81,8 @@ func FuzzHLSPullPlace(f *testing.F) {
 	f.Add(int64(base), uint32(22000), uint8(6), uint8(0), true, uint16(3199), int64(0))
 	// 1 µs is 0.09 tick off a whole one: exactly the printed resolution, so placed.
 	f.Add(int64(base), uint32(1000), uint8(6), uint8(0), false, uint16(3199), int64(0))
-	// 10 µs off the grid at five digits (#1341 r2's N6): the seed that holds the
-	// oracle's band edges on the committed corpus, not only under fuzzing.
+	// 10 µs off the grid at five digits (#1341): the seed that holds the oracle's
+	// band edges on the committed corpus, not only under fuzzing.
 	f.Add(int64(base+3), uint32(199990000), uint8(5), uint8(0), true, uint16(3199), int64(0))
 	timescales := []int64{90000, 48000, 44100}
 	f.Fuzz(func(t *testing.T, sec int64, nano uint32, digits, pick uint8, video bool, ms uint16, tfdt int64) {

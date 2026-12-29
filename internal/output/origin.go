@@ -67,13 +67,12 @@ import (
 // The time route is the one exception, and it is a deliberate cost rather than an
 // oversight. dash/timeline.mpd addresses by $Time$ because $Number$ under a
 // SegmentTimeline requires a client to read S@n and dash.js does not, so the
-// timeline document was unplayable by the reference DASH client
-// (17-manual-verification-players-phase-4.md). It resolves to the same store key
-// and streams through the same code path — the bytes cannot differ — but a segment
-// fetched by both a $Number$ and a $Time$ client occupies two CDN entries. The
-// shared-URL property therefore holds across protocols that address the same way,
-// not across all five documents. Closing that back up means retiring one of the two
-// DASH addressing modes, which is a Phase 6 decision beside the DASH-IF gate.
+// timeline document was unplayable by the reference DASH client. It resolves to the
+// same store key and streams through the same code path — the bytes cannot differ —
+// but a segment fetched by both a $Number$ and a $Time$ client occupies two CDN
+// entries. The shared-URL property therefore holds across protocols that address
+// the same way, not across all five documents. Closing that back up means retiring
+// one of the two DASH addressing modes.
 
 // protocolHLSMedia is the registry key internal/hls registers a per-track media
 // playlist under, restated here because the route table is the only thing on this
@@ -745,9 +744,9 @@ func gzipped(body []byte) ([]byte, error) {
 // dead channel every target duration, so every request is a WARN nobody can
 // read past, while a channel that stays dead across a shift has to be in that
 // shift's log too. The rate is per channel and not per node because the
-// failure is per channel — the sitting that found #222 had one channel
-// answering 500 and another projecting fine on the same node, and a line that
-// named only the first would have been silent about the second.
+// failure is per channel — #222 had one channel answering 500 and another
+// projecting fine on the same node, and a line that named only the first
+// would have been silent about the second.
 //
 // The clock is the origin's, so a test pins it the way it pins view time.
 func (o *Origin) manifestFailed(
@@ -954,7 +953,7 @@ func closedFrom(grid api.GridConfig, packaged, ruled map[api.TrackID]int64, now 
 // a Configuration a previous process retired has no floor here even if its
 // packs are still on the volume. That is unreachable in standalone, where no
 // document lists one because the in-process log that named it died with that
-// process, and it is Milestone HA's concern: a durable log keeps it, and its
+// process, and it is HA's concern: a durable log keeps it, and its
 // retired Period then falls back to the window, as every Configuration did
 // before #723. TestAFloorIsOnlyClaimedForANamespaceThisRunHolds pins that.
 func (o *Origin) retainedByConfig(
@@ -1091,9 +1090,8 @@ func (o *Origin) serveMedia(w http.ResponseWriter, r *http.Request) {
 // fetched by both a $Number$ client and a $Time$ client occupies two CDN
 // entries, so the shared-URL property OUT-1 claims holds within a document and
 // across protocols addressing the same way, rather than across all four
-// documents. That is the price of dash.js reading the timeline at all
-// (17-manual-verification-players-phase-4.md), and it is stated here because
-// the route table is where a reader would look for it.
+// documents. That is the price of dash.js reading the timeline at all, and it
+// is stated here because the route table is where a reader would look for it.
 //
 // The mapping is exact rather than approximate. Every segment starts at N·d on
 // the grid, and the timeline states its @t in the grid's own timescale for every
@@ -1212,18 +1210,18 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 // To, when the programme has not ended and nothing is about to change. Past the
 // bound holdEndRefusal waits for nothing.
 //
-// manifest.mpd stays dynamic until To + 2·d (internal/dash's static, #1587
-// option B), and a client following it refetches within its
-// @minimumUpdatePeriod, whose longest is d (internal/dash's updatePeriod). grid
-// is the timing lock's in force when the request arrives (api.TimingLockAt at
-// its view instant), the grid a document rendered at that instant takes both
-// of its d's from (projectedInput's lock.Grid), not the path's own
-// Configuration's, which a Configuration changing d near To would make differ.
-// One that opens during the hold is not seen. A refusal answered
-// sooner can be dash.js 5.2.1's final retry of the position past To while its
-// document is still dynamic: it blacklists the one BaseURL for good, the
-// track's request is lost with no end to complete it at, and endOfStream is
-// never signalled, so `ended` never fires (#1899's report).
+// manifest.mpd stays dynamic until To + 2·d (internal/dash's static, #1587),
+// and a client following it refetches within its @minimumUpdatePeriod, whose
+// longest is d (internal/dash's updatePeriod). grid is the timing lock's in
+// force when the request arrives (api.TimingLockAt at its view instant), the
+// grid a document rendered at that instant takes both of its d's from
+// (projectedInput's lock.Grid), not the path's own Configuration's, which a
+// Configuration changing d near To would make differ. One that opens during the
+// hold is not seen. A refusal answered sooner can be dash.js 5.2.1's final
+// retry of the position past To while its document is still dynamic: it
+// blacklists the one BaseURL for good, the track's request is lost with no end
+// to complete it at, and endOfStream is never signalled, so `ended` never fires
+// (#1899's report).
 func endRefusedFrom(r *http.Request, grid api.GridConfig, to, now time.Time) time.Time {
 	until := to.Add(3 * timing.SegmentDuration(grid))
 	if monitor.ViewTimePinned(r) || now.Before(to) {
@@ -1307,13 +1305,13 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 	shorten := derived == iframe.KindIFrame
 	reader, _, err := o.store.Read(ref, seg)
 	if err != nil {
-		// Only a store that never held the position regenerates (#746 (a)). A
-		// filled position is refused by every durable tier (AD-6), so a pack
-		// that does not read back may have held real media at this position:
-		// slate there could be wrong and is cached for an hour, where a 404 is
-		// only a miss. ErrAbandoned is the interface's other never-completed
-		// answer; store.Memory.Read returns it from neither tier today (only
-		// segment.ReadAt does, after the 200).
+		// Only a store that never held the position regenerates (#746). A
+		// filled position is refused by every durable tier, so a pack that does not
+		// read back may have held real media at this position: slate there could be
+		// wrong and is cached for an hour, where a 404 is only a miss. ErrAbandoned
+		// is the interface's other never-completed answer; store.Memory.Read
+		// returns it from neither tier today (only segment.ReadAt does, after the
+		// 200).
 		if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrAbandoned) {
 			if body, filled := o.regenerate(ref, seg); filled {
 				// A position inside a past filler span: nothing stored it (ARC-2)

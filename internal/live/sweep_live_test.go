@@ -143,7 +143,7 @@ func TestAFeederDoesNotOutliveTheRunThatStartedItHoweverTheRunEnds(t *testing.T)
 // A process that exits on its own, as the drain probe and buildThePoster's go
 // build do, is never passed to stopProcess. Its PID is free once it is reaped,
 // so a sweep or the watchdog still holding it would signal whatever group
-// takes that number next (#2155, review 1).
+// takes that number next (#2155).
 func TestAProcessThatExitsOnItsOwnIsNoLongerTracked(t *testing.T) {
 	t.Parallel()
 	p := startProcess(t, "a process that exits on its own", "true")

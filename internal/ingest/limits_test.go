@@ -417,13 +417,11 @@ func TestALimiterWithoutAClockIsRefused(t *testing.T) {
 	}
 }
 
-// The limiter has no caller in this build, and that is a criterion rather than
-// an accident: three door tasks share one implementation instead of writing
-// three. This is the assertion that keeps somebody from wiring it half-way here
-// and leaving the other two doors to guess.
-func TestTheDoorLimiterHasNoCallerYet(t *testing.T) {
+// The three doors share one limiter instead of each writing its own, and it
+// bounds a door whether or not a reporter is attached.
+func TestTheDoorLimiterBoundsWithoutAReporter(t *testing.T) {
 	// A nil reporter is legal, which is what a door that is bound and not yet
-	// monitored will pass — and it is the shape #163 wires.
+	// monitored passes (#163).
 	limiter, err := NewLimiter("rtmp", Limits{Connections: 1}, timing.NewScriptedClock(epoch), nil)
 	if err != nil {
 		t.Fatalf("NewLimiter: %v", err)

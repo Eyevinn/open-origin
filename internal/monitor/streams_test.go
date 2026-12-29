@@ -21,8 +21,8 @@ import (
 // The channel states below are scripted rather than produced by a running hub.
 // That is the point of ChannelStates being an interface: an /api/streams body is
 // a pure function of a snapshot, so its golden needs no pipeline, no goroutines,
-// and no clock — and a state this milestone cannot reach yet (rejected, failed)
-// can still have its rendering pinned before something starts producing it.
+// and no clock — and a state that takes work to reach in a running hub
+// (rejected, failed) has its rendering pinned as cheaply as any other.
 
 var stateEpoch = time.Date(2026, time.August, 14, 11, 2, 3, 0, time.UTC)
 
@@ -84,11 +84,11 @@ func TestStreamsReportsAChannelThatIsNotRunning(t *testing.T) {
 		},
 	})
 
-	// ch-a is the M2 shape this whole task exists for: lifecycle running,
-	// state FILLER, segments landing on the grid on time, and not healthy —
-	// slate for a dead input is a channel doing the right thing and not a
-	// channel to send viewers to. The two channels that never started carry no
-	// freshness at all rather than a zero.
+	// ch-a is the shape this test exists for: lifecycle running, state FILLER,
+	// segments landing on the grid on time, and not healthy — slate for a dead
+	// input is a channel doing the right thing and not a channel to send viewers
+	// to. The two channels that never started carry no freshness at all rather
+	// than a zero.
 	producing(deps, "ch-a", ChannelFiller, map[api.TrackID]time.Duration{
 		"v1080": 900 * time.Millisecond,
 	})
@@ -150,13 +150,12 @@ func TestStreamsCarriesTheFirstReadFailureAfterTheToken(t *testing.T) {
 	}
 }
 
-// TestStreamsShowsAPulledMasterAsItsHostInAReason is the user's #2538 on
-// #2538: /api/streams' reason shows an hls-pull master as its host alone, as the
-// endpoint does, since an origin's token can ride in its path. The reasons are
-// the stages' own words: the start-deadline defect a failed channel carries
-// (channel/defect.go), and a first read's refusal of the master
-// (ingest/hlspull.go), whose master a 64-rune cut no longer reaches. Another
-// transport's address is shown as it was.
+// TestStreamsShowsAPulledMasterAsItsHostInAReason (#2538): /api/streams' reason
+// shows an hls-pull master as its host alone, as the endpoint does, since an
+// origin's token can ride in its path. The reasons are the stages' own words:
+// the start-deadline defect a failed channel carries (channel/defect.go), and a
+// first read's refusal of the master (ingest/hlspull.go), whose master a 64-rune
+// cut no longer reaches. Another transport's address is shown as it was.
 func TestStreamsShowsAPulledMasterAsItsHostInAReason(t *testing.T) {
 	const pathToken = "a-path-token"
 	master := "https://origin.example/live/" + pathToken + "/master.m3u8"
@@ -281,11 +280,11 @@ func TestStreamsCarriesTheBudgetBehindAnOverBudgetRefusal(t *testing.T) {
 	}
 }
 
-// TestStreamsNamesEveryDeclaredInputAndWhatItIsOn is #166's gap: for two
-// milestones the inputs block was built from the arrival readings, so it listed
-// the datagram transports and nothing else — an eRTMP or CMAF-Ingest input, live
-// and producing, appeared nowhere on this body at all, and no input on any
-// transport said which door or routing key it was on.
+// TestStreamsNamesEveryDeclaredInputAndWhatItIsOn is #166's gap: the inputs
+// block was once built from the arrival readings, so it listed the datagram
+// transports and nothing else — an eRTMP or CMAF-Ingest input, live and
+// producing, appeared nowhere on this body at all, and no input on any transport
+// said which door or routing key it was on.
 //
 // The three rows below are the three cases that fixes: a metered input, an
 // unmetered one, and one on the door that can carry a timeline (ING-14). The
@@ -456,9 +455,9 @@ func TestStreamsSaysWhichInputCarriesTheChannel(t *testing.T) {
 	}
 }
 
-// TestAReapplyWithNoStandbyLeavesNoCarryingReading is the stale reading #2474's
-// review found: a udp active with an SRT standby is carried by the udp leg, and
-// a reapply declares no standby (both legs active, or the SRT leg alone). That
+// TestAReapplyWithNoStandbyLeavesNoCarryingReading is the stale reading of
+// #2474: a udp active with an SRT standby is carried by the udp leg, and a
+// reapply declares no standby (both legs active, or the SRT leg alone). That
 // stage builds no arbiter, so nothing reports again; a reading kept across the
 // reopen would say the SRT leg does not carry, and the Restart confirm would
 // leave out a channel whose SRT sender reconnects.
@@ -529,7 +528,7 @@ func TestStreamsCarriesEveryFactTheChannelPageShows(t *testing.T) {
 }
 
 // TestAnArrivalReadingIsStaleJustPastItsChannelsDerivedBound pins
-// rateStaleAfter at two settings of its source (#2677 row 1): a quarter of the
+// rateStaleAfter at two settings of its source (#2677): a quarter of the
 // channel's lossTimeout, never under two 1 s meter windows. At the default
 // lossTimeout of 2·d = 4 s that is the floor, 2 s; at a written 12 s it is 3 s.
 // Both are written out rather than read from rateStaleAfter, which a moved
@@ -590,7 +589,7 @@ channels: "long": inputs: main: {
 }
 
 // TestTheStaleFloorIsTwoOfTheMetersOwnWindows ties rateStaleAfter's floor to
-// the meter it judges (#2677 row 1): read against ingest.RateWindow, so a meter
+// the meter it judges (#2677): read against ingest.RateWindow, so a meter
 // whose window moved moves the floor with it, and a floor of one window, the
 // one that flaps, is red.
 func TestTheStaleFloorIsTwoOfTheMetersOwnWindows(t *testing.T) {

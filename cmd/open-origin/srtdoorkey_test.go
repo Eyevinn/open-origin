@@ -28,12 +28,13 @@ import (
 
 // TestADocumentsSRTDoorKeyRefusesAnUnencryptedDial is `listeners.srt.passphraseRef`
 // from the document to the handshake, through srtDoor — the function serve.go
-// binds the door with — and not through a door built by hand. The M3 close-out
-// audit's probe A3b handed that door an empty key and every test in `make check`
-// stayed green: internal/ingest's own refusal test builds its door with the key
-// already in its options, and TestEverySRTInputsPassphraseIsResolvedOnceAtBindAndKeyedByItsRoute
-// reads the per-input keys and not the door's. Only the default `srt` live lane,
-// whose ffmpeg dials encrypted, would have seen it.
+// binds the door with — and not through a door built by hand. With that door
+// handed an empty key, every other test in `make check` stayed green:
+// internal/ingest's own refusal test builds its door with the key already in
+// its options, and
+// TestEverySRTInputsPassphraseIsResolvedOnceAtBindAndKeyedByItsRoute reads the
+// per-input keys and not the door's. Only the default `srt` live lane, whose
+// ffmpeg dials encrypted, would have seen it.
 //
 // Without the key, a node whose operator declared one admits any peer that can
 // reach the port and knows a streamid, and says nothing about it.
@@ -168,12 +169,12 @@ var generationArrivals = []string{"SIGHUP", "control API"}
 // listener input declares a passphraseRef, added once the node is running, is
 // served that key.
 //
-// The door here declares no key of its own, which is the case the review named
-// as the dangerous one. Before the fix the per-input keys were resolved once, at
-// bind, for the channels the node started with; the added input's route was
-// missing from them, keyFor fell back to the door's key, and with the door having
-// none the encryption check was skipped — an unencrypted peer that knew the
-// streamid was admitted to a channel whose document requires a key.
+// The door here declares no key of its own, which is the dangerous case. Before
+// the fix the per-input keys were resolved once, at bind, for the channels the
+// node started with; the added input's route was missing from them, keyFor fell
+// back to the door's key, and with the door having none the encryption check
+// was skipped — an unencrypted peer that knew the streamid was admitted to a
+// channel whose document requires a key.
 func TestAnSRTInputAddedAfterStartupIsServedItsOwnKey(t *testing.T) {
 	const key = "the-late-inputs-own-pre-shared-key"
 	for _, arrival := range generationArrivals {

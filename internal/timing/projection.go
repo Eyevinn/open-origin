@@ -44,11 +44,11 @@ const OpenBound = int64(math.MaxInt64)
 // A push channel's instant is the wall clock less the age of the oldest
 // datagram still waiting in an input's socket queue, and the wall clock once
 // nothing waits (internal/ingest's Arrivals, #2265). Its renderers are not
-// handed it, by the user's decision of 2026-11-21, so a push channel's
-// documents do not change. That is a limit: while a reader is paused with a
-// missing span already open, MissingSegments extends the span on the view
-// instant, up to the pause ahead of what the backstop has ruled, and media or a
-// fill landing in that reach takes the mark back as #21's did.
+// handed it, so a push channel's documents do not change. That is a limit:
+// while a reader is paused with a missing span already open, MissingSegments
+// extends the span on the view instant, up to the pause ahead of what the
+// backstop has ruled, and media or a fill landing in that reach takes the mark
+// back as #21's did.
 const DeadlineGraceSegments = int64(2)
 
 // ConfigSpan is one Configuration's place in a rendered document: the run of
@@ -592,8 +592,8 @@ func RetentionFloor(in api.ManifestInput, span ConfigSpan, track api.TrackID) (i
 // of this track and Configuration inside it: the floor of a run that is listed
 // unbroken, as a thumbnail track's sheets are, and so can spend a span only by
 // starting above it. A resume states one below the sheets the image track holds
-// (#481, review-995 B2), and nothing else records a span on an image track.
-// Read from the events, for MissingSegments' reason (ARC-3).
+// (#481), and nothing else records a span on an image track. Read from the
+// events, for MissingSegments' reason (ARC-3).
 func HeldFrom(in api.ManifestInput, span ConfigSpan, track api.TrackID, run SegmentRun) int64 {
 	first := run.First
 	for _, missing := range missingSpans(in, span.ConfigID, span.Grid, track, run.Last) {
@@ -634,10 +634,9 @@ func NominalAudioBandwidth(channels int) int {
 }
 
 // ThumbnailCadence is k, the grid positions one thumbnail tile stands for:
-// max(1, round(10 s / d)) (#477 O2, decided 2026-09-30). 2 s gives 5, 3.2 s
-// gives 3 and 6 s gives 2. A tile is a position's first picture (PKG-6), so
-// the cadence is a whole number of positions, and rounding keeps it about 10 s
-// on every legal grid.
+// max(1, round(10 s / d)) (#477). 2 s gives 5, 3.2 s gives 3 and 6 s gives 2.
+// A tile is a position's first picture (PKG-6), so the cadence is a whole
+// number of positions, and rounding keeps it about 10 s on every legal grid.
 func ThumbnailCadence(grid api.GridConfig) int64 {
 	if grid.Timescale <= 0 || grid.SegmentDuration <= 0 {
 		return 1
@@ -647,7 +646,7 @@ func ThumbnailCadence(grid api.GridConfig) int64 {
 }
 
 // SheetTiles is how many tiles one thumbnail sheet holds, left to right (3x1,
-// #477 PRD F1, decided 2026-09-30). internal/preview composes by it.
+// #477). internal/preview composes by it.
 const SheetTiles = 3
 
 // SheetSpan is 3k, the grid positions one thumbnail sheet stands for: SheetTiles
@@ -660,7 +659,7 @@ func SheetSpan(grid api.GridConfig) int64 {
 // under: its last tile's, s·3k + 2k for k positions a tile (ThumbnailCadence).
 // The URL and $Number$ name the sheet; the store, the writer's watermark (O7),
 // its partitions and its retention floor count in grid positions like every
-// other track's (#481, V1). The stage writes by it and the origin reads by it;
+// other track's (#481). The stage writes by it and the origin reads by it;
 // SheetsIn is the same key read the other way.
 func SheetPosition(grid api.GridConfig, sheet int64) int64 {
 	k := ThumbnailCadence(grid)

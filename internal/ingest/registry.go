@@ -21,10 +21,10 @@ import (
 // rule SupportedAnchorSource states for anchors, and it is what keeps a
 // half-landed feature from looking like a working one.
 //
-// What makes it a registry rather than a list is the next three tasks. Each
-// transport adds one file, that file's init() registers its constructor, and
-// nothing shared is edited — so SRT, eRTMP and CMAF-Ingest can land in any
-// order, in parallel, without three tasks queueing on one `case` arm. A
+// What makes it a registry rather than a list is how a transport is added. Each
+// one adds one file, that file's init() registers its constructor, and nothing
+// shared is edited — so SRT, eRTMP and CMAF-Ingest could land in any order, in
+// parallel, without three changes queueing on one `case` arm. A
 // config.SupportedTransports slice beside SupportedAnchorSource was the
 // alternative and is exactly the shared line this exists to avoid; it would also
 // let a document declare a transport this build has no constructor for, which is

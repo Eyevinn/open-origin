@@ -183,7 +183,7 @@ func TestAPMTNumberedOutsideThePATIsStillAdopted(t *testing.T) {
 // build that cannot package a codec still says what it found, and it says so by
 // the absence of a parser rather than by a separate check. MPEG-2 video is the
 // specimen now that HEVC has a parser — it is named in the stream-type table
-// and stays unpackaged for good (the PRD's out-of-scope list).
+// and stays unpackaged for good.
 func TestADetectedCodecWithNoParserIsRecordedAsUnsupported(t *testing.T) {
 	log := &recordingHandler{}
 	session, err := New(Options{
@@ -220,9 +220,9 @@ func TestADetectedCodecWithNoParserIsRecordedAsUnsupported(t *testing.T) {
 // posture, for the two codecs that carry no stream type of their own: AV1 rides
 // private PES behind a registration descriptor's "AV01" (its TS carriage spec
 // makes that mandatory), and AC-4 behind either an "AC-4" registration or the
-// DVB extension descriptor's 0x15 tag extension. The PRD requires both
-// detected, named, and alarmed — a track mapped onto one must alarm with the
-// codec's name, never with "stream type 0x06".
+// DVB extension descriptor's 0x15 tag extension. Both have to be detected,
+// named, and alarmed — a track mapped onto one must alarm with the codec's
+// name, never with "stream type 0x06".
 func TestAV1AndAC4AreDetectedNamedAndAlarmed(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -546,8 +546,8 @@ func FuzzSessionFeed(f *testing.F) {
 	})
 }
 
-// TestACorruptPMTIsNotANewTruth is the regression test for the Phase 2 manual
-// verification (Test 4, the corrupted stream).
+// TestACorruptPMTIsNotANewTruth is the regression test for a corrupted
+// stream.
 //
 // A bitflip in a PMT section used to be adopted as a new PID map, because the
 // version field was the only freshness signal and a corrupt section announces

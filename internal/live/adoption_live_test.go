@@ -40,13 +40,12 @@ import (
 // gone from both documents exactly one window later. **Inband is the treatment**:
 // the same feed, the same splice, and zero of the first four.
 //
-// What this lane cannot do is assert the configIDs off `/api/streams`, which is
-// what 161.md's criterion asks for: that endpoint carries a channel's
-// `config_hash` — the hash of the *configuration document* — and no
-// Configuration namespace at all. The namespace is observable where a client
-// observes it, in the paths both documents address segments and inits under, and
-// that is where this lane reads it (the same reading
-// reconfiguration_live_test.go's configPathPattern takes).
+// What this lane cannot do is assert the configIDs off `/api/streams`: that
+// endpoint carries a channel's `config_hash` — the hash of the *configuration
+// document* — and no Configuration namespace at all. The namespace is
+// observable where a client observes it, in the paths both documents address
+// segments and inits under, and that is where this lane reads it (the same
+// reading reconfiguration_live_test.go's configPathPattern takes).
 
 const (
 	// adoptionFirstBitrate and adoptionSecondBitrate are the two encodes'
@@ -120,20 +119,19 @@ var (
 )
 
 // TestABitrateOnlyParameterSetChangeIsAbsorbedUnderTheDefaultCarriage is the
-// out-of-band reading, and it is not the reading 161.md asked for. The criterion
-// wanted one new configID, one EXT-X-DISCONTINUITY, a shortened update cadence
-// and a retirement — the cost this build used to charge. It charges none of it
-// any more, and that is the task's own doing: the init-defining field comparison
-// replaces the raw-byte one *under both carriages* (generation.go's
-// describesTheSameInit), so a re-emitted parameter set whose only difference is
-// the bitrate in the SPS VUI is absorbed whichever carriage the channel declares.
+// out-of-band reading. The build used to charge such a change one new configID,
+// one EXT-X-DISCONTINUITY, a shortened update cadence and a retirement. It
+// charges none of it any more: the init-defining field comparison replaces the
+// raw-byte one *under both carriages* (generation.go's describesTheSameInit),
+// so a re-emitted parameter set whose only difference is the bitrate in the SPS
+// VUI is absorbed whichever carriage the channel declares.
 //
-// The two criteria cannot both hold and the tree has chosen. This lane records
-// the choice as a measurement rather than asserting a number the node no longer
-// produces, and the code comment above describesTheSameInit already names the
-// consequence as "the sharp edge of this change": under out-of-band carriage the
-// init holds the previous encoder's records verbatim while describing the stream
-// correctly in every field a decoder configures from.
+// This lane records that as a measurement rather than asserting a number the
+// node no longer produces, and the code comment above describesTheSameInit
+// already names the consequence as "the sharp edge of this change": under
+// out-of-band carriage the init holds the previous encoder's records verbatim
+// while describing the stream correctly in every field a decoder configures
+// from.
 func TestABitrateOnlyParameterSetChangeIsAbsorbedUnderTheDefaultCarriage(t *testing.T) {
 	adoptionLane(t, "adoption", adoptionExpectation{
 		sampleEntry: "avc1", absorbedAdoptions: 1, unchangedTracks: []string{"a-main"}})
@@ -155,7 +153,8 @@ func TestABitrateOnlyParameterSetChangeIsAbsorbedUnderInbandCarriage(t *testing.
 }
 
 // TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater is the
-// other half of 161.md's lane criterion, reached the only way it still can be.
+// other half: the cost of a change that does open a Configuration, reached the
+// only way it still can be.
 //
 // A bitrate-only change is absorbed now, so it cannot produce a boundary to
 // measure a Period, an announcement or a retirement against. A *resolution*
@@ -185,9 +184,9 @@ func TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater(t *
 }
 
 // The three init-defining changes DEMUX-10 names beside the frame size, each on
-// the init-defining lane's recipe with one thing moved (#1648, criterion 1).
-// Sender: ffmpeg encodes spliced by test/tsfeed over UDP, as on the lanes above;
-// a mid-stream change cannot come out of one ffmpeg process.
+// the init-defining lane's recipe with one thing moved (#1648). Sender: ffmpeg
+// encodes spliced by test/tsfeed over UDP, as on the lanes above; a mid-stream
+// change cannot come out of one ffmpeg process.
 
 // TestACodecChangeOnARunningChannelOpensANewConfiguration splices libx264 to
 // libx265 at the same size, rate and bitrate. The PMT keeps its version and
@@ -434,9 +433,9 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	dir := h.persistReport("adoption-"+template, evidence)
 	t.Logf("adoption lane evidence in %s (%d samples)", dir, len(evidence.Samples))
 
-	// DEMUX-10's clean switch costs no filler (#1173, criterion 2): the feed
-	// never stopped, so no position from the splice to one window past it may
-	// be slate. Read before the feeder's plan elapses, which is filled.
+	// DEMUX-10's clean switch costs no filler (#1173): the feed never stopped, so
+	// no position from the splice to one window past it may be slate. Read before
+	// the feeder's plan elapses, which is filled.
 	if after := adoptionFilled(t, h); !maps.Equal(after, filledAtSplice) {
 		t.Errorf("%s: open_origin_segments_filled_total moved across the splice, %v at it and %v one window"+
 			" past it; a continuous feed's switch fills nothing", template, filledAtSplice, after)
@@ -487,13 +486,12 @@ func adoptionFilled(t *testing.T, h *Harness) map[string]float64 {
 	return filled
 }
 
-// assertDiscontinuitySequenceBumped is DEMUX-10's "+ bump sequence" (#1173,
-// criterion 3) on the closing sample, which is one window and five segments
-// past the splice: the boundary segment has left the window, so its
-// EXT-X-DISCONTINUITY has gone with it and EXT-X-DISCONTINUITY-SEQUENCE has
-// taken it over (internal/hls's discontinuitySeq). The peak reading in
-// assertAdoptionReading sums the two, so a tag dropped without the bump would
-// pass there and fails here.
+// assertDiscontinuitySequenceBumped is DEMUX-10's "+ bump sequence" (#1173) on
+// the closing sample, which is one window and five segments past the splice:
+// the boundary segment has left the window, so its EXT-X-DISCONTINUITY has gone
+// with it and EXT-X-DISCONTINUITY-SEQUENCE has taken it over (internal/hls's
+// discontinuitySeq). The peak reading in assertAdoptionReading sums the two, so
+// a tag dropped without the bump would pass there and fails here.
 func assertDiscontinuitySequenceBumped(t *testing.T, template string, evidence adoptionEvidence) {
 	t.Helper()
 
@@ -526,7 +524,7 @@ func assertDiscontinuitySequenceBumped(t *testing.T, template string, evidence a
 }
 
 // assertEpochAcrossTheAdoption is TIME-1 on the lane that opens a
-// Configuration (#980 row 1): every MPD sampled before and after the handover
+// Configuration (#980): every MPD sampled before and after the handover
 // counts its grid from the epoch, so the new Configuration's Period@start and
 // segment numbers place its media at the instants the old one's did.
 func assertEpochAcrossTheAdoption(t *testing.T, template string, evidence adoptionEvidence) {
@@ -608,13 +606,13 @@ func assertAdoptionReading(
 			template, gainedPeriods, opening.Periods, boolCount(want.newPeriod))
 	}
 
-	// 3b. And the span over which the MPD carried both of them, which is the
-	//     criterion's "gone from both manifests exactly one window later" read
-	//     as a duration rather than as two instants. It is the reading #172
-	//     made unobservable: with the new Configuration handing over one
-	//     position after the channel began, its predecessor's Period had left
-	//     the window before its successor's appeared and the document went from
-	//     one Period to one Period without ever carrying two.
+	// 3b. And the span over which the MPD carried both of them, which is "gone
+	//     from both manifests exactly one window later" read as a duration rather
+	//     than as two instants. It is the reading #172 made unobservable: with the
+	//     new Configuration handing over one position after the channel began, its
+	//     predecessor's Period had left the window before its successor's appeared
+	//     and the document went from one Period to one Period without ever
+	//     carrying two.
 	if want.retirement {
 		var first, last time.Time
 		for _, sample := range evidence.Samples {
@@ -771,7 +769,7 @@ func assertAdoptionReading(
 // document *first carried* that Period is when the lane sampled it. The
 // difference is the lag.
 //
-// Both of this lane's remaining criteria depend on it being small. The retired
+// Both of this lane's remaining readings depend on it being small. The retired
 // Period is only in a document beside its successor while the window is longer
 // than the lag, and @minimumUpdatePeriod is only ever observed shortened while
 // the view instant is within adoptionRefreshes positions of the takeover.
@@ -817,8 +815,9 @@ func reportHandoverLag(t *testing.T, template string, evidence adoptionEvidence)
 	return 0
 }
 
-// assertAnnouncedCadence is criterion 4 on its own, because it is the one
-// reading that is about a *span* rather than about a count at an instant.
+// assertAnnouncedCadence is the announced update cadence on its own, because it
+// is the one reading that is about a *span* rather than about a count at an
+// instant.
 //
 // The mechanism is a count of refreshes: the shortened cadence holds for
 // adoptionRefreshes grid positions either side of the takeover. Only the "after"
@@ -1439,15 +1438,15 @@ func writeStamp(p []byte, v uint64) {
 	p[4] = byte(v<<1) | 1
 }
 
-// TestACMAFIngestHeaderChangeOpensANewConfigurationWithNoFillerGap is #1648's
-// criterion 2, on the decision of 2026-11-11 (a). Sender: cmafposter
-// (synthetic), the committed fixture, whose video track posts a second CMAF
-// header mid-session: the same capture re-encoded at 640x360, built here, with
-// its decode times carried on from where the first had reached
-// (-switch-fixture). The door opens an epoch on parameter sets that differ, so
-// the claim is a newest Period at the new size under a new Configuration, the
-// first of its video positions directly after the old one's last, and no
-// segment filled on either track across the change.
+// TestACMAFIngestHeaderChangeOpensANewConfigurationWithNoFillerGap is #1648
+// over the CMAF-Ingest door. Sender: cmafposter (synthetic), the committed
+// fixture, whose video track posts a second CMAF header mid-session: the same
+// capture re-encoded at 640x360, built here, with its decode times carried on
+// from where the first had reached (-switch-fixture). The door opens an epoch
+// on parameter sets that differ, so the claim is a newest Period at the new
+// size under a new Configuration, the first of its video positions directly
+// after the old one's last, and no segment filled on either track across the
+// change.
 func TestACMAFIngestHeaderChangeOpensANewConfigurationWithNoFillerGap(t *testing.T) {
 	t.Parallel()
 	second := t.TempDir()

@@ -5,9 +5,9 @@
 package schema
 
 #Readiness: {
-	// policy is which reading of "ready" this node answers under. It is PRD
-	// assumption A-1, and it is configurable because the assumption is about a
-	// deployment and not about a packager.
+	// policy is which reading of "ready" this node answers under. It is
+	// configurable because the right reading depends on the deployment and not
+	// on the packager.
 	//
 	// node is the default and the one A-1 argues for: a node with any channel
 	// live and on the grid is a node worth sending traffic to. The literal

@@ -10,12 +10,11 @@ import (
 
 // Arrivals is the clock a push channel judges its positions on while input
 // waits to be read: the wall clock less the age of the oldest datagram still in
-// a socket's queue, and the wall clock once nothing waits (#2265, the user's
-// rule of 2026-11-18). A pause in reading left media queued while the backstop
-// counted from the wall clock, and gave up the positions that media was for.
-// Judged on this clock they wait for it, and a sender that goes silent leaves
-// nothing queued, so its positions fall due at the same instant as on the wall
-// clock.
+// a socket's queue, and the wall clock once nothing waits (#2265). A pause in
+// reading left media queued while the backstop counted from the wall clock, and
+// gave up the positions that media was for. Judged on this clock they wait for
+// it, and a sender that goes silent leaves nothing queued, so its positions
+// fall due at the same instant as on the wall clock.
 //
 // The clock runs at most window − 2·d behind the wall clock, the second term of
 // Frontier's cap and for its reason: the channel's newest segment stays inside

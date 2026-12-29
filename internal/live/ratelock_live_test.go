@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-// The 29.97 fps lock over Enhanced RTMP (ING-5, TIME-3, FR-2) — one of the
-// epic's two cross-task assertions, and the one that could not live in either
-// task it belongs to.
+// The 29.97 fps lock over Enhanced RTMP (ING-5, TIME-3): the door and the rate
+// fit asserted together.
 //
 // #157 landed the door, at 25 fps for a reason its own header states: at 1000
 // ticks a second a 25 fps publisher steps exactly 40 ticks a frame and 1000/40
@@ -23,17 +22,16 @@ import (
 // timestamps cannot state their own rate. Neither could assert the pair, which
 // is this test.
 //
-// **What the PRD said, and what the tree said instead.** The PRD's problem
-// statement has such a stream "cannot lock a frame rate under today's rule",
-// and that is not what the old rule did — it is worse. A real
-// millisecond-quantised 29.97 fps sequence is `round(k·1001/30)`, whose steps
-// run 33, 34, 33, 33, 34, 33, 34, 33, 33, 34: **two consecutive steps do
-// agree**, on 33, at the second step of the run. `maxRateSteps` was eight and
-// the rule was "two agreeing steps, whatever rate they name", so the channel
-// locked `RateFromStep(1000, 33)` = 1000/33 ≈ 30.303 fps — on the second step,
-// before any patience bound was reached — and went on air on a grid one frame
-// duration out, silently and for the life of the anchor. A stream that could
-// not lock at all would have been the better failure: it is visible.
+// **What the old rule did.** It did not leave such a stream unable to lock a
+// frame rate — it was worse. A real millisecond-quantised 29.97 fps sequence is
+// `round(k·1001/30)`, whose steps run 33, 34, 33, 33, 34, 33, 34, 33, 33, 34:
+// **two consecutive steps do agree**, on 33, at the second step of the run.
+// `maxRateSteps` was eight and the rule was "two agreeing steps, whatever rate
+// they name", so the channel locked `RateFromStep(1000, 33)` = 1000/33 ≈ 30.303
+// fps — on the second step, before any patience bound was reached — and went on
+// air on a grid one frame duration out, silently and for the life of the
+// anchor. A stream that could not lock at all would have been the better
+// failure: it is visible.
 //
 // **What closes it.** The exact-step path now requires the rate the step names
 // to *be* a broadcast rate (`isBroadcastRate`), so 1000/33 no longer satisfies

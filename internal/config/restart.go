@@ -49,7 +49,7 @@ var reloadedFields = map[string]bool{
 	// the reload leaves running unchanged.
 	"node.restart": true,
 
-	// Inert until Milestone HA: what it changes is what the node says about
+	// Inert until HA is built: what it changes is what the node says about
 	// itself, and /api/streams reads ha_profile off the current generation.
 	"node.postgres": true,
 }

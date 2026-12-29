@@ -181,7 +181,7 @@ func TestA48kHzAudioTrackConvertsIntoTheDeliveredTimescaleExactly(t *testing.T) 
 
 // A conversion that leaves a residue is recorded so it can be said once, and
 // the sample is still delivered: the residue is the one an MPEG-2 transport
-// stream has imposed on this pipeline since M1.
+// stream has always imposed on this pipeline.
 func TestAnInexactConversionIsRecordedAndTheSampleStillArrives(t *testing.T) {
 	track := &cmafTrack{id: "a-main"}
 	body := encodeInit(t, testAACInit(t, 44100))

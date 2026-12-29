@@ -171,8 +171,8 @@ export function advancedSeconds(fromSnapshot, toSnapshot) {
 // resource contention (a loaded composed harness) than a lightly loaded
 // standalone check. Before this, an uncaught exception here crashed the
 // whole attempt with no JSON at all, which could not distinguish "dash.js
-// broke" from "hls.js broke" from "the harness itself broke" -- exactly the
-// property this phase exists to establish. Now it becomes a per-player
+// broke" from "hls.js broke" from "the harness itself broke" -- exactly what
+// a verdict has to tell apart. Now it becomes a per-player
 // blocked-not-failed verdict instead: the other player is unaffected and is
 // still evaluated on its own merits.
 export function classifyPageError(err) {
@@ -498,9 +498,8 @@ export function deriveCapBps(levels, targetHeight) {
 // whose own verdict was "passed" -- a wrong rung, a fatal error, or an
 // exhausted timeout all become blocked-not-failed here, never "passed",
 // because the mutation this scenario exists to measure has not even started
-// yet (23-manual-verification-players-phase-6.md's own control case: "a
-// dead rendition costs a player nothing unless it is the rendition in
-// use" -- a kill-rendition run that never established that precondition is
+// yet (the control case: a dead rendition costs a player nothing unless
+// it is the rendition in use, and a kill-rendition run that never established that precondition is
 // that control case, not the scenario).
 export function killRenditionPreconditionVerdict(settleOutcome, { leg, targetHeight } = {}) {
   if (settleOutcome && settleOutcome.verdict === "passed") {
@@ -684,16 +683,15 @@ export function evaluateRungStable({ baseline, samples, player, stabilizeSeconds
 // false claim true.
 //
 // heightsFromSizes/evaluateReconfigurationRecovery replace it with the
-// claim §5.2 of the plan actually states for scenario completion --
-// "advancing currentTime, expected level/quality, and unchanged
-// fatal/stall counters" -- read for reconfiguration as: currentTime
+// claim that completes a scenario -- advancing currentTime, expected
+// level/quality, and unchanged fatal/stall counters -- read for reconfiguration as: currentTime
 // advances through and past the boundary; fatal/stall counters are
 // unchanged against the post-startup baseline; the player ends on a height
 // that belongs to the *newly encoded* ladder, not a stale one; and it
 // issued a fragment request after the boundary, so it demonstrably fetched
 // the new init/segments rather than coasting on what was already buffered.
 // That is still a real gate -- it is exactly the shape
-// 23-manual-verification-players-phase-6.md records failing at a
+// measured failing at a
 // reconfiguration boundary (a 10-20s freeze, buffering ahead while frozen,
 // then a jump across the hole) -- it just no longer asserts a rank the
 // system was never going to preserve.
@@ -1102,7 +1100,7 @@ export function tileMidpoints(from, to, cadenceSeconds) {
 }
 
 // judgeThumbnail holds one provideThumbnail answer to the tile its presentation
-// time owes, within one cadence either way (#485 criterion 5), and to the sheet
+// time owes, within one cadence either way (#485), and to the sheet
 // being served.
 export function judgeThumbnail({ time, thumbnail, fetched }, { cadenceSeconds, tiles }) {
   const expectedTile = Math.floor(time / cadenceSeconds + 1e-9);
@@ -1128,7 +1126,7 @@ export function judgeThumbnail({ time, thumbnail, fetched }, { cadenceSeconds, t
   };
 }
 
-// evaluateThumbnailPoints is criterion 5's verdict over the points sampled in
+// evaluateThumbnailPoints is the verdict over the thumbnail points sampled in
 // the window: passed when there are as many as it asks for and each is judged
 // right.
 export function evaluateThumbnailPoints({ judged, required = 3 }) {
@@ -1222,7 +1220,7 @@ export function pickProgramme(list, kind, nowMs, segmentSeconds = SEGMENT_DURATI
 
 // programmeOf is the pick a player is judged against. Its length is what the
 // documents state: from the start of the position holding From, which an
-// off-grid From keeps, to To (decisions, user, 2026-11-02, #1577); the grid is
+// off-grid From keeps, to To (#1577); the grid is
 // epoch-anchored (ADR-0002), and on an on-grid From it is To − From.
 function programmeOf(p, d) {
   const startMs = Math.floor(p.fromMs / d) * d;
@@ -1309,8 +1307,8 @@ export function evaluateProgrammeEnded({
     if (Math.abs(endedAt.currentTime - length) > segmentSeconds / 2) {
       return failed(`ended at ${endedAt.currentTime}s, not within half a segment of the programme's ${length}s`);
     }
-    // No track's media runs past the programme's stated end (decision, user,
-    // 2026-11-02, #1532), and endOfStream raises the element's duration to the
+    // No track's media runs past the programme's stated end
+    // (#1532), and endOfStream raises the element's duration to the
     // furthest media buffered, so an ended duration past the length is media
     // past To: the last audio frame's phase (up to 16 ms on a 2 s grid) or a
     // position past it. Media past the end is what traps dash.js 5.2.1 paused
@@ -1344,8 +1342,8 @@ export function evaluateProgrammeEnded({
 // node-restart (#2400) presses POST /api/node/restart on the node's control
 // listener mid-playback, or, with --observe, watches a press something else
 // makes (rig.py press, #2401), and judges the player across it. The pass rule is
-// #2400's, and it has no threshold: every count is zero or rising (user,
-// 2026-11-25). From the start-up baseline on, no new `waiting`, `stalled` or
+// #2400's, and it has no threshold: every count is zero or rising.
+// From the start-up baseline on, no new `waiting`, `stalled` or
 // `error` event and no fatal error, `framesPresented` rising from each of the
 // driver's samples to the next until the player ends, and no slate (README.md, "Driving it without a
 // human": the probe's fields). The start-up `waiting` dash.js fires is in the
@@ -1399,7 +1397,7 @@ export function playbackFaultAcrossPress(baseline, samples) {
 // also play to its end as evaluateProgrammeEnded holds it.
 //
 // A pass needs frames judged, so a load that would pass on fewer than two
-// samples is blocked-not-failed (user, 2026-12-01, #2486): a load the driver
+// samples is blocked-not-failed (#2486): a load the driver
 // starts after --observe's window reads press "none" on its first sample. A
 // fault, which is judged against the baseline, still fails on one sample.
 export function evaluateNodeRestart(args) {
@@ -1454,15 +1452,15 @@ function judgeNodeRestart({ baseline, samples, press, programme = null, segmentS
 }
 
 // observedRunVerdict is a node-restart --observe run's verdict over every
-// attempt's outcome on every player (user, 2026-11-27, #2486 B2 option 1): a
+// attempt's outcome on every player (#2486): a
 // run in which no attempt saw a press decided, handed over or refused, measured
 // nothing across a press, so it is blocked-not-failed, "no press seen", and
 // exits non-zero; one that saw at least one keeps the attempts' combined
 // verdict, which passes only if a press was handed over, none was refused (a
 // refused attempt is blocked-not-failed) and nothing stalled: a refused press
 // keeps its attempt blocked-not-failed; a run passes only when every decided
-// press was handed over and nothing stalled (user, 2026-11-30, a run with one
-// press handed over and another refused included). A stall is reported as the
+// press was handed over and nothing stalled (a run with one
+// press handed over and another refused does not). A stall is reported as the
 // stall, whether or not a press was seen.
 export function observedRunVerdict(outcomes) {
   const overall = combineVerdicts(outcomes.map((o) => o?.verdict));
@@ -1480,7 +1478,7 @@ export function runVerdict(attempts, players, observe) {
   return { overall: observed ? observed.verdict : combineVerdicts(outcomes.map((o) => o.verdict)), observed };
 }
 
-// A load not started (user, 2026-12-01, #2486 option 1): node-restart --observe
+// A load not started (#2486): node-restart --observe
 // on the live edge starts no load once its --soak-seconds window is over, since
 // a load whose first sample falls after it watches nothing. Such a load is
 // listed in its attempt's notStarted, never in its outcome, so it is never a

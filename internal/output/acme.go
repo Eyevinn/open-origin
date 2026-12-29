@@ -42,7 +42,7 @@ const acmeObtainTimeout = 2 * time.Minute
 //
 // certmagic's types stop here (NFR-10). What leaves this function is a
 // *tls.Config and a func(), which is exactly what the static branch produces —
-// one code path, three configurations (AD-2): bind wraps the same net.Listen in
+// one code path, three configurations: bind wraps the same net.Listen in
 // the same tls.NewListener whichever branch built the value.
 //
 // The exchange is synchronous and a failure fails the bind, releasing the port.

@@ -77,11 +77,11 @@ func TestANodeRestartOverTheTimelineDatabaseMarksItsOutageMissing(t *testing.T) 
 	}
 }
 
-// TestASegdirWrittenBeforeTheDatabaseResumesThroughItsRecord is #2259's third
-// criterion: a volume a binary without the database wrote has packs and a
-// .configuration and no timeline.db, so the first start over it opens an empty
-// database, and resumes the Configuration off the record with its window
-// rebuilt from the packs, exactly as before the database.
+// TestASegdirWrittenBeforeTheDatabaseResumesThroughItsRecord (#2259): a volume
+// a binary without the database wrote has packs and a .configuration and no
+// timeline.db, so the first start over it opens an empty database, and resumes
+// the Configuration off the record with its window rebuilt from the packs,
+// exactly as before the database.
 func TestASegdirWrittenBeforeTheDatabaseResumesThroughItsRecord(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -194,11 +194,10 @@ func TestAMintOverTheTimelineDatabaseMarksTheRetiredConfigurationsTail(t *testin
 // packaged (#2269's gate, TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart).
 // Over the timeline database the restart must do what it does without one:
 // the store refuses nothing (#923's A7), and every position the first run
-// stored keeps the bytes it was served with (OUT-8, the user's decision of
-// 2026-11-22 on #2271). The returning feed's units at a held position are
-// dropped and counted on the sink edge as a below-handover drop (the user's
-// decision of 2026-11-23), and each track's first new position is the one
-// above the newest it holds, so nothing between is listed without bytes.
+// stored keeps the bytes it was served with (OUT-8, #2271). The returning
+// feed's units at a held position are dropped and counted on the sink edge as a
+// below-handover drop, and each track's first new position is the one above the
+// newest it holds, so nothing between is listed without bytes.
 func TestANodeRestartInsideTheLastCellTreatsItsMediaAsANodeWithoutTheDatabaseDoes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -444,15 +443,15 @@ func TestARestartWhoseFeedBlipsInsideItsHeldCellsStillBracketsASpan(t *testing.T
 	}
 }
 
-// TestARestartAfterTheDatabaseStoppedTakingRowsMarksEveryOutageMissing is the
-// user's decision of 2026-11-21 over three runs on one segdir. The second run's
-// first write fails (another connection holds the file's write lock past the
-// busy timeout), so the file keeps only the first run's rows while the second
-// run goes on in memory and on the volume. A third start that replayed that
-// prefix would list the outage between the first two runs as media that 404s:
-// no row marks it, and the volume's packs say only how far the second run got.
-// The file is set aside instead, and the third run resumes from the packs and
-// .configuration, so both outages are closed missing spans.
+// TestARestartAfterTheDatabaseStoppedTakingRowsMarksEveryOutageMissing is three
+// runs on one segdir. The second run's first write fails (another connection
+// holds the file's write lock past the busy timeout), so the file keeps only
+// the first run's rows while the second run goes on in memory and on the
+// volume. A third start that replayed that prefix would list the outage between
+// the first two runs as media that 404s: no row marks it, and the volume's
+// packs say only how far the second run got. The file is set aside instead, and
+// the third run resumes from the packs and .configuration, so both outages are
+// closed missing spans.
 func TestARestartAfterTheDatabaseStoppedTakingRowsMarksEveryOutageMissing(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -540,7 +539,7 @@ func segmentDigests(t *testing.T, run trunkRun, track api.TrackID, positions []i
 // served, and it is in no pack. The restart's returning feed lands in that very
 // cell (hls-pull rejoins at the origin's newest segment). The position is lost:
 // marked missing and never packaged again, since only a position never served
-// is packaged (the user's decision of 2026-11-22, #2271).
+// is packaged (#2271).
 func TestASIGKILLLosesThePositionItWasBuildingRatherThanPackagingItAgain(t *testing.T) {
 	t.Parallel()
 	dir, killed := t.TempDir(), t.TempDir()
@@ -689,15 +688,15 @@ func TestASIGKILLWithNoSurvivingLogLosesThePositionItWasBuilding(t *testing.T) {
 }
 
 // TestADrainThatOverranLosesThePositionItWasBuildingWhateverTheTeardownOrder is
-// the same rule over a SIGTERM whose channels phase ran out of time (#2318, the
-// user's decision of 2026-11-24 on #2315: a position the stop could not finish
-// is a gap, never served half-built). The graceful request is raised, the
-// boundary is out of reach, and the deadline cancels the channel mid-cell. Its
-// teardown then runs to the end with the timeline still open, which is the order
-// serve loses when the channel's goroutine wins the race against the deferred
-// events.Close(). Nothing seals the packs, since the drain seals only after a
-// stop that finished. The next process must find what a SIGKILL leaves: the cell
-// in no pack and its Interval open, so it holds that cell as missing.
+// the same rule over a SIGTERM whose channels phase ran out of time (#2318,
+// #2315: a position the stop could not finish is a gap, never served
+// half-built). The graceful request is raised, the boundary is out of reach,
+// and the deadline cancels the channel mid-cell. Its teardown then runs to the
+// end with the timeline still open, which is the order serve loses when the
+// channel's goroutine wins the race against the deferred events.Close().
+// Nothing seals the packs, since the drain seals only after a stop that
+// finished. The next process must find what a SIGKILL leaves: the cell in no
+// pack and its Interval open, so it holds that cell as missing.
 func TestADrainThatOverranLosesThePositionItWasBuildingWhateverTheTeardownOrder(t *testing.T) {
 	t.Parallel()
 	dir, retired := t.TempDir(), t.TempDir()

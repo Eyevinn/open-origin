@@ -169,7 +169,7 @@ func successor(t *testing.T, segments *store.Memory, events *timeline.InProcess,
 // process has written or swept, so a Configuration a previous process retired
 // has no floor, and its Period falls back to the window as every Configuration
 // did before #723. In standalone no document lists one, because the log that
-// named it died with that process; a durable log (Milestone HA) keeps it, and
+// named it died with that process; a durable log (HA) keeps it, and
 // this is what such a node renders until the store answers for a namespace it
 // did not start.
 func TestAFloorIsOnlyClaimedForANamespaceThisRunHolds(t *testing.T) {

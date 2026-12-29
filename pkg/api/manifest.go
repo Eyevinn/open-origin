@@ -186,7 +186,7 @@ type ManifestInput struct {
 	// reads rather than derives. The log stays append-only and small, HA-4 still
 	// holds because both nodes read one published number, and ARC-3 still holds
 	// because this is an argument to the renderer and not a store lookup inside
-	// it. The rejected alternatives all spend something the milestone promises:
+	// it. The rejected alternatives all spend something this design promises:
 	// dropping the window's upper bound by one d costs every client a segment of
 	// latency always, shortening the grace shrinks the race without closing it
 	// and buys false marks, and a row per segment is 43,200 a day per track at
@@ -241,13 +241,13 @@ type ManifestInput struct {
 	// node can serve. The two came apart the moment segments started living
 	// somewhere other than RAM: a spill volume that fills refuses whichever
 	// pack is open, so a partition's worth of positions stops being reachable
-	// once the hot tail passes them while the manifest goes on listing them
-	// (see internal/store's Decision 14). Measured on a real feed, a quota at
-	// 20% of the projected window put 30 of 59 advertised positions on bare
-	// 404s in steady state, with the channel running, the quota honoured to the
-	// byte, every refusal counted, and not one warning in the log. Those are
-	// the same bare 404s inside the window that PackagedThrough exists to close
-	// at the head of it, arriving at the tail by a different road.
+	// once the hot tail passes them while the manifest goes on listing them.
+	// Measured on a real feed, a quota at 20% of the projected window put 30 of
+	// 59 advertised positions on bare 404s in steady state, with the channel
+	// running, the quota honoured to the byte, every refusal counted, and not
+	// one warning in the log. Those are the same bare 404s inside the window
+	// that PackagedThrough exists to close at the head of it, arriving at the
+	// tail by a different road.
 	//
 	// It is a floor and not a length, so a renderer intersects rather than
 	// replaces: the advertised span is the operator's window narrowed by what

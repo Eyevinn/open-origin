@@ -47,12 +47,13 @@ func TestHealthzStaysUpWhileDraining(t *testing.T) {
 	}
 }
 
-// TestReadyzRefusesANodeWithNothingToServe reverses M0's answer, deliberately.
-// A node with no channels was trivially ready then, on the reasoning that
-// nothing could fail to run; readiness is whether to send this node traffic, and
-// there is no traffic it can serve (MON-14). The whole set of readiness
-// assertions lives in readiness_test.go — this one stays here because it is the
-// answer /readyz gives before any channel exists to have a policy applied to it.
+// TestReadyzRefusesANodeWithNothingToServe reverses an earlier answer,
+// deliberately. A node with no channels was trivially ready then, on the
+// reasoning that nothing could fail to run; readiness is whether to send this
+// node traffic, and there is no traffic it can serve (MON-14). The whole set of
+// readiness assertions lives in readiness_test.go — this one stays here because
+// it is the answer /readyz gives before any channel exists to have a policy
+// applied to it.
 func TestReadyzRefusesANodeWithNothingToServe(t *testing.T) {
 	handler, _ := control(t, config.Load, nil)
 
@@ -238,7 +239,7 @@ func pulledNews(extra string) []byte {
 `)
 }
 
-// TestTheDryRunAppliesAHeldFirstRead is M1 of #1635: with a first read of 3.2 s
+// TestTheDryRunAppliesAHeldFirstRead (#1635): with a first read of 3.2 s
 // held, a candidate the transaction's load refuses for it is refused by the dry
 // run too, with the same sentences, because the dry run loads through
 // Options.DryRunLoad and not through config.Load.
@@ -271,11 +272,10 @@ func TestTheDryRunAppliesAHeldFirstRead(t *testing.T) {
 	}
 }
 
-// TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks is M2 of #1635 (the user's
-// CC-Q3 (a) and the 2026-11-09 decision): with no read held, a channel whose d
-// is the source's is valid, with one warning at its segmentDuration naming the
-// fields whose rules skip an unresolved d, and a channel whose d is written
-// gets none.
+// TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks (#1635): with no read
+// held, a channel whose d is the source's is valid, with one warning at its
+// segmentDuration naming the fields whose rules skip an unresolved d, and a
+// channel whose d is written gets none.
 func TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks(t *testing.T) {
 	handler, _ := control(t, config.Load, nil)
 
@@ -288,8 +288,8 @@ func TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks(t *testing.T) {
 	if warning.Path != "channels.news.segmentDuration" {
 		t.Errorf("the warning is at %q, want channels.news.segmentDuration", warning.Path)
 	}
-	// The rules the user's decision names, among the ones the loader skips, and
-	// the node's readiness bound, which reads every channel's d (#1731).
+	// Rules the loader skips while d is unresolved, and the node's readiness
+	// bound, which reads every channel's d (#1731).
 	for _, field := range []string{"presentationDelay", "hlsWindow", "window", "chunkDuration",
 		"readiness.freshnessBound"} {
 		if !strings.Contains(warning.Msg, field) {

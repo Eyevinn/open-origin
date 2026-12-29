@@ -93,15 +93,13 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 		"the retiring run skipped its seal by design, so the restarted node finding footerless packs is the outcome this lane asserts")
 	// The overrun abandons the position it was building and leaves the newest
 	// Interval open, so the restarted node holds that position and lists it as
-	// a gap (the user's decisions of 2026-11-23 on #2293 and of 2026-11-24 on
-	// #2315, which extends it to this SIGTERM overrun; #2318; asserted as (d)
-	// below). When the restart lands inside a held position, the returning
-	// feed's units for it are dropped and counted on sink, once per restart
-	// (the user's decision of 2026-11-23 on #2271): media for a position
-	// already lost, not more of it. The count stays unbounded here because (d)
-	// bounds the positions it is the media of. The retiring node's own sink
-	// count for the units it abandoned (#2318) is not swept: the sweep scrapes
-	// the node running at teardown.
+	// a gap (#2293, and #2315, which extends it to this SIGTERM overrun; #2318;
+	// asserted as (d) below). When the restart lands inside a held position, the
+	// returning feed's units for it are dropped and counted on sink, once per
+	// restart (#2271): media for a position already lost, not more of it. The
+	// count stays unbounded here because (d) bounds the positions it is the media
+	// of. The retiring node's own sink count for the units it abandoned (#2318) is
+	// not swept: the sweep scrapes the node running at teardown.
 	h.expectsDiscards("sink", "the restarted run rejoins the feed inside a position the overrun "+
 		"could not finish, which is held and listed as a gap, so the feed's units there are dropped (#2271, #2293)")
 	waitForLive(t, h, "v1080", "a-main")
@@ -363,13 +361,12 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	}
 
 	// (d) The position the overrun could not finish is a gap, never served
-	// half-built (the user's decisions of 2026-11-23 on #2293 and 2026-11-24 on
-	// #2315; #2318). That position is the one every track was writing at the
-	// signal, which the deadline cut mid-write. The aim above put every track
-	// inside one position at the cut, and the retiring node's own bytes name it:
-	// the position after the last one in the v1080 pack the start recovered.
-	// The store appends a segment only once it completes, the aim read that
-	// pack as the newest open one with no track moving after, and (b) holds
+	// half-built (#2293, #2315, #2318). That position is the one every track was
+	// writing at the signal, which the deadline cut mid-write. The aim above put
+	// every track inside one position at the cut, and the retiring node's own
+	// bytes name it: the position after the last one in the v1080 pack the start
+	// recovered. The store appends a segment only once it completes, the aim read
+	// that pack as the newest open one with no track moving after, and (b) holds
 	// that no pack grew or appeared after the aim, so it ends with the position
 	// before the one being written: a retiring node that concluded that
 	// position short is red there, not green here. The name owes nothing to the

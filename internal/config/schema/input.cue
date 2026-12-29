@@ -12,8 +12,8 @@ package schema
 #Input: {
 	address: #Address
 
-	// role is which half of a hot/standby pair this input is (ING-13,
-	// m3-contribution AD-5). An "active" input carries the channel; a "standby"
+	// role is which half of a hot/standby pair this input is (ING-13).
+	// An "active" input carries the channel; a "standby"
 	// is connected, demuxed and metered continuously and its units are
 	// discarded until the arbiter switches to it, so a failover is a decision
 	// and not a connection setup.
@@ -56,8 +56,7 @@ package schema
 // **Every transport here has a reader in this build.** SRT, Enhanced RTMP,
 // CMAF-Ingest and hls-pull were declarable before theirs existed and were
 // refused at load, by name, until each registered one — the same rule the
-// anchor-source hierarchy has followed since M1, and what made those tasks
-// Go-only. All six register a constructor now (each transport's own file in
+// anchor-source hierarchy follows. All six register a constructor now (each transport's own file in
 // internal/ingest); hls-pull's is #1248's.
 #Address: {
 	// A transport-stream feed over plain UDP or RTP, unicast or multicast

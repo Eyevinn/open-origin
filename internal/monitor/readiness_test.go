@@ -104,9 +104,8 @@ func TestReadyzUnderEachPolicy(t *testing.T) {
 			node:     http.StatusOK, strict: http.StatusOK, freshness: http.StatusOK,
 		},
 		{
-			// The node this task exists for. One live channel among slates is
-			// worth traffic; a node whose channels are not interchangeable says
-			// strict and gets the other answer.
+			// One live channel among slates is worth traffic; a node whose channels are
+			// not interchangeable says strict and gets the other answer.
 			name:     "one live channel beside a slate",
 			channels: []onGrid{live, filler},
 			node:     http.StatusOK, strict: http.StatusServiceUnavailable, freshness: http.StatusOK,

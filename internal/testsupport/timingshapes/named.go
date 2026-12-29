@@ -9,10 +9,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Named are the shapes the oracle runs every law over by name: each fixing
-// task's row, ported from the builder its own test file uses (the row itself
-// stays there, as that task's proof), and the oracle's own. A shape's Name
-// starts with the tag the oracle's named-row table lists it under.
+// Named are the shapes the oracle runs every law over by name: each fix's row,
+// ported from the builder its own test file uses (the row itself stays there,
+// as that fix's proof), and the oracle's own. A shape's Name starts with the
+// tag the oracle's named-row table lists it under.
 //
 // The ports synthesise the rows' inputs, they do not copy them byte for byte:
 // arrivals count from Epoch, audio arrives at its own instant, and a restart's
@@ -81,7 +81,7 @@ func Named() []Feed {
 	}
 	feeds = append(feeds, early, late, perFrame)
 
-	// Holes on the lattice (#1257, decision 19), of one frame to a whole GOP.
+	// Holes on the lattice (#1257), of one frame to a whole GOP.
 	for _, hole := range [][2]int{{199, 200}, {190, 200}, {151, 152}, {160, 186}, {151, 200}} {
 		f := base(fmt.Sprintf("hole on the lattice, frames %d to %d", hole[0], hole[1]-1), 500, 50)
 		f.Hole = [2]int{hole[0], hole[1] - hole[0]}
@@ -89,8 +89,8 @@ func Named() []Feed {
 	}
 
 	// A shift up to half a frame that persists, against jitter on one IDR
-	// alone (#1257, decisions 11 and 13), and keyframes late on their own,
-	// past half a frame, two of every three (#1389's R2-B1).
+	// alone (#1257), and keyframes late on their own, past half a frame, two of
+	// every three (#1389).
 	for _, step := range []int64{-1800, -900, 900, 1800} {
 		for _, at := range []int{150, 125} {
 			f := base(fmt.Sprintf("sub-half-frame step %+d from frame %d", step, at), 500, 50)
@@ -113,7 +113,7 @@ func Named() []Feed {
 	}
 	feeds = append(feeds, lateAlone)
 
-	// A leg constantly 10 ms off the map (#1257, decision 11).
+	// A leg constantly 10 ms off the map (#1257).
 	offMap := base("a leg constantly 10 ms off the map", 500, 50)
 	offMap.Audio, offMap.Legs = false, []Leg{{ID: V1080}, {ID: V540, Skew: 900}}
 	feeds = append(feeds, offMap)
@@ -274,7 +274,7 @@ func Named() []Feed {
 	feeds = append(feeds, msFeed("OBS 59.94 fps on a millisecond clock, truncated, GOP 90",
 		api.Rational{Num: 60000, Den: 1001}, 90, 1, 40*90))
 	// The camera: a steady rate 615 ppm off its declared 30 fps, 24 s, inside
-	// half a frame of its lattice throughout (decisions 22 and 27).
+	// half a frame of its lattice throughout.
 	camera := Feed{
 		Name: "camera +615 ppm against a declared 30 fps", Family: "named", Source: MPEGTS,
 		Rate: api.Rational{Num: 30, Den: 1}, Declared: true, PPM: 615, GOP: 30, Segment: 2 * time.Second,
@@ -379,8 +379,7 @@ func Named() []Feed {
 	// not re-anchored, so the IDR at frame 168, jittered early by exactly half
 	// a 3,750-tick frame on the stepped lattice, lands more than half a frame
 	// early on the map the stage keeps: the cut places it in position 6 and
-	// position 7 is lost. Law 4 holds it as decision 18's misread (user
-	// 2026-11-16 on #1936).
+	// position 7 is lost. Law 4 allows it, as law 1a allows a misread (#1936).
 	feeds = append(feeds, Feed{
 		Name: "#1936 step -23 from frame 122 at 24 on a rounded millisecond clock, IDR 168 -1875", Family: "named",
 		Source: MPEGTS, Rate: api.Rational{Num: 24, Den: 1}, Declared: true, GOP: 24, Segment: time.Second,

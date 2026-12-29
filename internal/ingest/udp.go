@@ -302,11 +302,11 @@ func (b *branch) warnUnstamped(raw syscall.RawConn) {
 
 // reportReceiveBuffer exports the receive buffer the kernel read back for this
 // input's socket, bound or inherited, and says once per input and never per
-// redial that it holds less than sockbuf.UDP (the user, 2026-11-18, on
-// #2266). The gauge and the line carry the raw read-back, as the SRT door's
-// line does; only the comparison halves it, on Linux alone, which reports
-// double what it took (socket(7)) where darwin reports what it took. Zero is a
-// read-back this build does not make.
+// redial that it holds less than sockbuf.UDP (#2266). The gauge and the line
+// carry the raw read-back, as the SRT door's line does; only the comparison
+// halves it, on Linux alone, which reports double what it took (socket(7))
+// where darwin reports what it took. Zero is a read-back this build does not
+// make.
 func (b *branch) reportReceiveBuffer(granted int) {
 	if granted == 0 {
 		return
@@ -533,12 +533,12 @@ func (s *datagramSocket) Close() error {
 // udpReader is ING-1's producer: plain UDP, unicast or multicast, and nothing
 // between the socket and the demuxer.
 //
-// It holds no reorder window, and FR-6 makes that a property rather than an
-// omission: plain UDP carries no sequence number, so there is nothing to reorder
-// by and nothing to count — the demuxer's continuity counters are the only
-// evidence of loss and they are one layer down. A window here would be a
-// map, a clone per datagram and a recovery latency bought for a transport that
-// cannot tell an out-of-order datagram from an in-order one.
+// It holds no reorder window, and that is a property rather than an omission:
+// plain UDP carries no sequence number, so there is nothing to reorder by and
+// nothing to count — the demuxer's continuity counters are the only evidence of
+// loss and they are one layer down. A window here would be a map, a clone per
+// datagram and a recovery latency bought for a transport that cannot tell an
+// out-of-order datagram from an in-order one.
 type udpReader struct{ *datagramSocket }
 
 func (r udpReader) ReadDatagram(ctx context.Context) ([]byte, time.Time, error) {

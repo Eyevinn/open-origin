@@ -37,8 +37,8 @@ const previewChannelParameter = "channel"
 //     Two different reasons reach it, and the body says which: AV1, which gets no
 //     in-process decoder at all (ADR-0014, hiav1 is generator-only), and an HEVC
 //     stream above 8-bit 4:2:0, which hi265's intra decoder reconstructs no other
-//     way. HEVC itself stopped being refused here in M3. A retry changes nothing in
-//     either case, which is what separates this from the 503 above.
+//     way. HEVC itself is not refused here. A retry changes nothing in either case,
+//     which is what separates this from the 503 above.
 //
 // There is no placeholder image on any of those paths. A grey rectangle captioned
 // "no signal" is exactly the picture an operator would mistake for the channel

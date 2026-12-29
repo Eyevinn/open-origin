@@ -80,7 +80,7 @@ func sequenceOf(t *testing.T, segment *m3u8.MediaSegment) int64 {
 	return sequence
 }
 
-// Criterion 1: a master of N video renditions and two audio renditions in one
+// A master of N video renditions and two audio renditions in one
 // group, and media playlists that slide by one segment per segment duration
 // with PDT on every segment.
 func TestTheOriginServesAMasterAndMediaPlaylistsThatSlideOneSegmentPerSegment(t *testing.T) {
@@ -203,9 +203,9 @@ func sidxEarliest(t *testing.T, body []byte) uint64 {
 	return v
 }
 
-// Criterion 2: every served segment is `styp sidx moof mdat` on every loop,
-// its tfdt and sidx carried forward across the fixture's loop, its samples the
-// fixture's own.
+// Every served segment is `styp sidx moof mdat` on every loop, its tfdt and
+// sidx carried forward across the fixture's loop, its samples the fixture's
+// own.
 func TestServedSegmentsKeepTheirShapeAndCarryDecodeTimesAcrossTheLoop(t *testing.T) {
 	o, _ := testOrigin(t, noFaults)
 	for _, name := range []string{"video0", "audio0"} {
@@ -238,11 +238,11 @@ func TestServedSegmentsKeepTheirShapeAndCarryDecodeTimesAcrossTheLoop(t *testing
 	}
 }
 
-// Criterion 2: PDT is the epoch time of the segment's shifted tfdt, so the PDT
-// offset is zero. On video it is exact and every segment starts on the epoch's
-// 2 s grid. On audio, whose 96256-tick segments start between nanoseconds, it is
-// exact to the PDT text's nanosecond: the offset is a whole number of ticks
-// (zero) within that resolution, which is #1244's decision.
+// PDT is the epoch time of the segment's shifted tfdt, so the PDT offset is
+// zero. On video it is exact and every segment starts on the epoch's 2 s grid.
+// On audio, whose 96256-tick segments start between nanoseconds, it is exact to
+// the PDT text's nanosecond: the offset is a whole number of ticks (zero) within
+// that resolution (#1244).
 func TestPDTIsTheShiftedDecodeTimeOnTheEpoch(t *testing.T) {
 	o, _ := testOrigin(t, noFaults)
 	for _, name := range []string{"video0", "audio0"} {

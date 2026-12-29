@@ -40,13 +40,13 @@
 // it.
 //
 // What "frozen" protects is the shape, not the spelling. NFR-11's fear is a
-// happy-path interface calcified in M0 that M5 through M7 are then forced to
+// happy-path interface calcified early that later work is then forced to
 // break, so the discipline it asks for is designing against the full
-// downstream load — not never touching a declaration again. The milestone
-// failure it names is a frozen type that stops covering the load its trace
-// cites: a field that no longer expresses what a downstream milestone needs, a
-// shape a later consumer has to work around. That is a failure whatever it
-// does to the identifier, and a rename is not one whatever it does to git.
+// downstream load — not never touching a declaration again. The failure it
+// names is a frozen type that stops covering the load its trace cites: a field
+// that no longer expresses what a downstream feature needs, a shape a later
+// consumer has to work around. That is a failure whatever it does to the
+// identifier, and a rename is not one whatever it does to git.
 //
 // The marker does not hold the shape by itself, so the shape is pinned too:
 // every frozen type's name, its fields with their types, its interface methods
@@ -68,7 +68,7 @@
 //	Designed against: ARC-1 (tiered store), ...
 //
 // under the same "Designed against:" rule as a frozen one. It is the posture
-// NFR-11 allows for a type a later milestone may still reshape, and it sits
+// NFR-11 allows for a type later work may still reshape, and it sits
 // outside the pin by construction: signatures.golden holds frozen types only,
 // so a provisional type changes, or is renamed, without regenerating it.
 // Freezing it changes the marker and regenerates the pin in the same

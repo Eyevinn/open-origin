@@ -162,9 +162,9 @@ func (h *Harness) startPressRTPSender() *Process {
 // hls-pull (pressHandsTheNodeOverOnHLSPull): the goal for it is identical
 // bytes in steady state.
 //
-// udp-rtp (pressHandsTheNodeOverOnUDPAndRTP): recorded until the milestone #7
-// close-out, now judged as hls-pull is on gaps and discontinuities, and a
-// refused press fails it (#2794).
+// udp-rtp (pressHandsTheNodeOverOnUDPAndRTP): at first only recorded, now
+// judged as hls-pull is on gaps and discontinuities, and a refused press fails
+// it (#2794).
 //
 // Each logs its gate's time to agreement, or to refusal, against its bound.
 func TestAPressHandsTheNodeOverAndEveryChannelServesOn(t *testing.T) {
@@ -411,9 +411,9 @@ func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 		"one rtp input, so it asks 4 MiB of hand-off send buffer for each, 16 MiB, past what a default macOS "+
 		"or Linux host grants a socket (#2314)")
 	// A taker that stops reading after the seal pauses this node's udp reads:
-	// one WARN as they pause, and one as they end at the hand-over (#2665 (2),
-	// the user 2026-12-10). What arrives meanwhile waits in the sockets'
-	// buffers, so the pause is no gap, which the lane judges below.
+	// one WARN as they pause, and one as they end at the hand-over (#2665). What
+	// arrives meanwhile waits in the sockets' buffers, so the pause is no gap,
+	// which the lane judges below.
 	for _, pause := range []string{
 		"the process taking this node over stopped reading what this node forwards after the seal",
 		"paused since a stall after the seal",
@@ -546,8 +546,8 @@ func pressJoinsColdAndCutsNoPosition(t *testing.T, arm matrixArm, sender string)
 
 // logGateTime logs how long the running node's same-cut gate took, from the
 // line it logs as the taker reaches the hand-off socket to its first line on
-// the gate's outcome: a track it passed on, or the refusal. The lead's record
-// of #2400 reads it beside the bound, five positions of d (#2469).
+// the gate's outcome: a track it passed on, or the refusal. It is read beside
+// the bound, five positions of d (#2400, #2469).
 func logGateTime(t *testing.T, log string, d time.Duration) {
 	t.Helper()
 	started, ok := lineInstant(log, "passed this node's listening sockets and anchors to the process taking it over")

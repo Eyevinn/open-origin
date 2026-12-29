@@ -12,21 +12,21 @@ import (
 // Concern: a declared reference video that is not the first declared (#1664,
 // TIME-8's note), on a real two-rendition feed.
 
-// TestADeclaredReferenceNotFirstAnchorsTheChannel is #1664's criterion 1 on the
-// two-encoder ladder: lo's v540, the second video the channel declares (inputs
-// in name order), is marked `reference: true`. One ffmpeg writes both legs
-// frame by frame together (startLadderEncoder), so the legs' first keyframes
-// arrive within a segment of each other and the channel anchors on the
-// reference's, whichever comes first. hi is stamped 10 ms late, inside the band
-// (a frame late), so its keyframes still open their positions on lo's map.
+// TestADeclaredReferenceNotFirstAnchorsTheChannel is #1664 on the two-encoder
+// ladder: lo's v540, the second video the channel declares (inputs in name
+// order), is marked `reference: true`. One ffmpeg writes both legs frame by
+// frame together (startLadderEncoder), so the legs' first keyframes arrive
+// within a segment of each other and the channel anchors on the reference's,
+// whichever comes first. hi is stamped 10 ms late, inside the band (a frame
+// late), so its keyframes still open their positions on lo's map.
 //
-// The row states v540 (criterion 3), and every Interval the channel opens is
-// anchored on one of lo's keyframes, none on hi's, which sit 10 ms off them:
-// only the reference opens an Interval (decision 31). Under today's rule, the
-// field ignored, v1080 is the reference: the anchor sits on hi's keyframes, and
-// lo, 10 ms early on that map, is placed at the anchor (#1451's early-sibling
-// case, fixed for the anchor by #1938), so the anchors' instants, not a lost
-// GOP, tell the two apart. No jitter and no step, so the teardown sweep holds the channel to no
+// The row states v540, and every Interval the channel opens is anchored on one
+// of lo's keyframes, none on hi's, which sit 10 ms off them: only the reference
+// opens an Interval. Under today's rule, the field ignored, v1080 is the
+// reference: the anchor sits on hi's keyframes, and lo, 10 ms early on that
+// map, is placed at the anchor (#1451's early-sibling case, fixed for the
+// anchor by #1938), so the anchors' instants, not a lost GOP, tell the two
+// apart. No jitter and no step, so the teardown sweep holds the channel to no
 // re-anchor, nothing refused, filled or dropped on either leg.
 func TestADeclaredReferenceNotFirstAnchorsTheChannel(t *testing.T) {
 	t.Parallel()
@@ -90,7 +90,7 @@ func TestADeclaredReferenceNotFirstAnchorsTheChannel(t *testing.T) {
 		}
 		if off < -tick || off > tick {
 			t.Errorf("an Interval opened at %s anchored %.1f ms off lo's keyframes, want within 1 ms: only the "+
-				"declared reference, v540, opens an Interval (decision 31)", interval.Logged.Format(time.RFC3339Nano),
+				"declared reference, v540, opens an Interval", interval.Logged.Format(time.RFC3339Nano),
 				float64(off)/tick)
 		}
 	}

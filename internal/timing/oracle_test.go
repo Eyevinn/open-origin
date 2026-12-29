@@ -17,28 +17,27 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The timing oracle (#1254, task #1256; PRD F10): laws 1a, 1b, 2, 4, 5 and 6
-// over the stage, each judged on what leaves newStage and forward for fuzzed
-// shapes drawn from a logged seed, for every named shape, and, under the make
-// switch, for every shape of the cut rule's bound. Laws 3 and 7 are
-// internal/packager's identity_test.go, law 8 internal/hls's extinf_law_test.go.
-// Laws 1a and 4, which count lost positions, returned with #1480. Laws 9 and
-// 10, a reference restarting alone and a ladder restarting together (#2113,
-// #2115), judge the named shapes alone (namedLaws): Fuzz draws no restart.
+// The timing oracle (#1254, #1256): laws 1a, 1b, 2, 4, 5 and 6 over the stage,
+// each judged on what leaves newStage and forward for fuzzed shapes drawn from a
+// logged seed, for every named shape, and, under the make switch, for every
+// shape of the cut rule's bound. Laws 3 and 7 are internal/packager's
+// identity_test.go, law 8 internal/hls's extinf_law_test.go. Laws 1a and 4,
+// which count lost positions, returned with #1480. Laws 9 and 10, a reference
+// restarting alone and a ladder restarting together (#2113, #2115), judge the
+// named shapes alone (namedLaws): Fuzz draws no restart.
 //
-// `make test` draws 1,000 shapes per law (the decision of 2026-10-21);
-// `make test ORACLE_SHAPES=100000` draws 100,000 per law and also enumerates
-// the bound's 122,353 shapes (decision 23). ORACLE_SEED replays a draw. A law
-// states its domain as a predicate on the shape's inputs, never on the run's
-// outcome. Laws 1a, 1b, 4 and 5, which judge loss and sync, hold on what the
-// input contract covers; laws 2 and 6 and monotonic, which judge the output's
-// form, hold on every input (user, 2026-10-28 and 2026-10-29 on #1256, which
-// replaced decision 24's "no skipped row"). The defects the oracle found
-// inside a domain are the expected-red list, timingshapes.ExpectedRed, each
-// class tied to its open issue and held to exactly what it breaks; nothing is
-// skipped. Every law draws its budget twice (oracleVectors): on the
-// arrival-time stage, and on the inherited timeline the CMAF-Ingest tfdt and
-// hls-pull PDT doors deliver (#1681), where invariant C4 is judged as a law.
+// `make test` draws 1,000 shapes per law; `make test ORACLE_SHAPES=100000`
+// draws 100,000 per law and also enumerates the bound's 122,353 shapes.
+// ORACLE_SEED replays a draw. A law states its domain as a predicate on the
+// shape's inputs, never on the run's outcome. Laws 1a, 1b, 4 and 5, which
+// judge loss and sync, hold on what the input contract covers; laws 2 and 6
+// and monotonic, which judge the output's form, hold on every input (#1256).
+// The defects the oracle found inside a domain are the expected-red list,
+// timingshapes.ExpectedRed, each class tied to its open issue and held to
+// exactly what it breaks; nothing is skipped. Every law draws its budget twice
+// (oracleVectors): on the arrival-time stage, and on the inherited timeline
+// the CMAF-Ingest tfdt and hls-pull PDT doors deliver (#1681), where invariant
+// C4 is judged as a law.
 
 // oracleBudget is the shapes per law and the seed (timingshapes.Budget).
 func oracleBudget(t *testing.T) (shapes int, seed int64) {
@@ -53,10 +52,10 @@ func oracleBudget(t *testing.T) (shapes int, seed int64) {
 // oracleExhaustive is the make switch: 100,000 shapes per law and the bound.
 func oracleExhaustive(shapes int) bool { return shapes >= timingshapes.Exhaustive }
 
-// TestTheBoundIsEnumeratedOnlyUnderTheMakeSwitch is #1650 (TC-F10): with
-// ORACLE_SHAPES as `make test` passes it unset, the bound is not enumerated,
-// and with the value the Makefile documents for its switch, it is. The test
-// recipe must pass the variable through, or no value reaches go test.
+// TestTheBoundIsEnumeratedOnlyUnderTheMakeSwitch is #1650: with ORACLE_SHAPES
+// as `make test` passes it unset, the bound is not enumerated, and with the
+// value the Makefile documents for its switch, it is. The test recipe must
+// pass the variable through, or no value reaches go test.
 func TestTheBoundIsEnumeratedOnlyUnderTheMakeSwitch(t *testing.T) {
 	makefile, err := os.ReadFile("../../Makefile")
 	if err != nil {
@@ -197,16 +196,18 @@ func (r oracleRun) referenceIDRs() []timingshapes.Unit {
 	return out
 }
 
-// misreadsLost is decision 18's qualifier on law 1a: a later IDR more than
-// half a frame early against the jitter the last jump was anchored on may lose
-// its own position, nothing else. The jump's anchoring IDR is the reference IDR
+// misreadsLost is law 1a's allowance for a misread: a later IDR more than half
+// a frame early against the jitter the last jump was anchored on may lose its
+// own position, nothing else. The jump's anchoring IDR is the reference IDR
 // whose own unit, or the frame after it, carries an Interval's Boundary. An
 // IDR's own position is the one its frame is the first slot of, counted in
 // d's frames from that anchoring IDR, one past where the misread placed it; an
 // IDR inside a position has none (#2049). It is, per track, how many of the
 // positions positionsLost counts are a misread IDR's own: a count of every
 // misread instead forgave, on #1451's ladders, a loss no misread caused (a
-// step's second position, #2041, or #1451's own).
+// step's second position, #2041, or #1451's own). The violations' text calls
+// the allowance "decision 18", and the expected-red digests are taken over
+// that text.
 func (r oracleRun) misreadsLost() map[api.TrackID]int {
 	ref := r.feed.Reference()
 	opened, placedIn := map[int]bool{}, map[int]int64{}
@@ -259,9 +260,9 @@ func (r oracleRun) tracks() []api.TrackID {
 	return out
 }
 
-// A law is a claim the epic makes, the shapes it ranges over (a predicate on
-// the shape's inputs) and its judgement of one run: every violation it found,
-// none when it held.
+// A law is a claim about what the stage puts out, the shapes it ranges over (a
+// predicate on the shape's inputs) and its judgement of one run: every violation
+// it found, none when it held.
 type oracleLaw struct {
 	name, claim, source string
 	families            []string
@@ -270,8 +271,8 @@ type oracleLaw struct {
 }
 
 // inContract is where the loss and sync laws' domains start, 1a, 1b, 4 and 5
-// here (user, 2026-10-28 and 2026-10-29 on #1256): what the input contract
-// covers, timingshapes.Feed.Outside saying why a feed is not.
+// here (#1256): what the input contract covers, timingshapes.Feed.Outside saying
+// why a feed is not.
 func inContract(f timingshapes.Feed) bool { return f.Outside() == "" }
 
 // anyInput is the domain of the laws that hold on every input: 2 and 6 here,
@@ -335,9 +336,8 @@ func steps(f timingshapes.Feed, track api.TrackID) bool {
 // a track that took it, which law 4 allows on top of its Intervals': the
 // positions are the encoder's own and nothing re-anchors on them (TIME-3,
 // ING-14), so each d the timeline skips is a gap the filler covers (ADR-0015
-// behaviour 1; the user's decision of 2026-10-23 on #1249, kept by #1314),
-// sent no media, as a hole that takes an IDR is. FuzzInherited steps by whole
-// d.
+// behaviour 1; #1249, #1314), sent no media, as a hole that takes an IDR is.
+// FuzzInherited steps by whole d.
 func skippedAhead(f timingshapes.Feed, track api.TrackID) int {
 	d, _ := f.SegmentTicks(f.Source)
 	if f.Inherited == "" || f.Step <= 0 || !steps(f, track) {
@@ -350,14 +350,14 @@ func skippedAhead(f timingshapes.Feed, track api.TrackID) int {
 // timeline, a track its input left behind the reference rendition, which
 // stepped back when the reference did not, or did not step when the reference
 // stepped forward. That ladder is from several encoders, which TIME-8 aligns
-// on the reference rendition only (the user's decision of 2026-10-28 on
-// #1260; #1452), so a track behind it has no position the stage owes it at the
-// reference's end. A track ahead of it is judged (#1771): one the reference
-// stepped back from is allowed nothing of its own, a cost that stays
-// unmeasured. On a forward step, a track that stepped alone or stayed put is
-// outside the band by a whole d, so law 4 never judges either: no in-contract
-// shape in 300000 FuzzInherited draws was one (#2003).
-// Laws 2, 6, monotonic and C4 keep every track: their domain is every input.
+// on the reference rendition only (#1260; #1452), so a track behind it has no
+// position the stage owes it at the reference's end. A track ahead of it is
+// judged (#1771): one the reference stepped back from is allowed nothing of
+// its own, a cost that stays unmeasured. On a forward step, a track that
+// stepped alone or stayed put is outside the band by a whole d, so law 4 never
+// judges either: no in-contract shape in 300000 FuzzInherited draws was one
+// (#2003). Laws 2, 6, monotonic and C4 keep every track: their domain is every
+// input.
 func behindReference(f timingshapes.Feed, track api.TrackID) bool {
 	stepped := steps(f, track)
 	return f.Inherited != "" && stepped != steps(f, f.Reference()) && stepped == (f.Step < 0)
@@ -425,9 +425,9 @@ func abs(v float64) float64 {
 // frame (timingshapes.Feed.Units), so each is counted to sentEnd, the position
 // the reference's last sent frame maps to, or to its own last where that is
 // later; a track that stops being placed before it, the reference too, loses
-// the rest (#1480; review-1471-r3 B1, review-1701-r1 B1). Not the channel's
-// last: an encoder restart re-maps the audio past the video's end (#1446's
-// accepted limit), which no video track's media reaches.
+// the rest (#1480). Not the channel's last: an encoder restart re-maps the
+// audio past the video's end (#1446's accepted limit), which no video track's
+// media reaches.
 func (r oracleRun) positionsLost() map[api.TrackID][]int64 {
 	channelFirst, channelLast := int64(math.MaxInt64), int64(math.MinInt64)
 	for _, gu := range r.placed {
@@ -468,8 +468,8 @@ func (r oracleRun) positionsLost() map[api.TrackID][]int64 {
 // Interval, or the one the reference was first placed on where none opened;
 // false when no reference unit was placed. Not the anchor on the reference's
 // last placed unit: a reference that stops before a re-anchor reaches it left
-// that one behind, and after a step back it maps the end short (review-1701-r2
-// N6). Not the last unit of any track's: #1446's re-mapped audio has its own.
+// that one behind, and after a step back it maps the end short. Not the last
+// unit of any track's: #1446's re-mapped audio has its own.
 func (r oracleRun) sentEnd() (int64, bool) {
 	ref := r.feed.Reference()
 	var at *GridUnit
@@ -520,7 +520,7 @@ func lostBeyond(r oracleRun, bound func(api.TrackID) int, why string) []string {
 }
 
 // lipSync is law 5's bound: 20 ms (ADR-0012's note), or half a frame where
-// that is longer (decision 28: normOf moves video up to half a frame).
+// that is longer (normOf moves video up to half a frame).
 func lipSync(f timingshapes.Feed) time.Duration {
 	half := time.Duration(f.Rate.Den) * time.Second / time.Duration(2*f.Rate.Num)
 	return max(20*time.Millisecond, half)
@@ -535,7 +535,7 @@ var oracleLaws = []oracleLaw{
 	{
 		name:     "1b",
 		claim:    "jitter on an IDR alone, its next frame back on the lattice, never re-anchors",
-		source:   "decisions 11 and 17; #1257 criterion 4",
+		source:   "contract C1; TIME-8; #1257",
 		families: []string{"jitter", timingshapes.AnchorJitter},
 		applies:  idrAlone,
 		holds: func(_ *testing.T, r oracleRun) []string {
@@ -556,7 +556,7 @@ var oracleLaws = []oracleLaw{
 	{
 		name:     "5",
 		claim:    "no track's map sits more than 20 ms (or half a frame) off the audio",
-		source:   "ADR-0012's note; decision 28",
+		source:   "ADR-0012's note; contract C11",
 		families: []string{"jitter", "step", "hole", "ladder", "lead"},
 		// An encoder restart re-maps the audio past the bound until the
 		// next re-anchor: #1446's accepted limit (user guide, Known limits).
@@ -590,7 +590,7 @@ var oracleLaws = []oracleLaw{
 	{
 		name:     "1a",
 		claim:    "a feed whose frames are all within half a frame of the lattice loses no position, less the jitter a previous jump was anchored on",
-		source:   "decisions 10, 17 and 18; TIME-8; #1103",
+		source:   "contract C1; TIME-8; #1103",
 		families: []string{"jitter", "hole", "ladder", "lead"},
 		applies:  withinHalfFrame,
 		holds: func(_ *testing.T, r oracleRun) []string {
@@ -602,7 +602,7 @@ var oracleLaws = []oracleLaw{
 		name: "4",
 		claim: "per track and per Interval, a re-anchor costs at most one position for a step under a frame, " +
 			"and for a step of a frame or more at most two of video and one of audio",
-		source:   "ADR-0008's 2026-10-19 correction and its 2026-10-28 addendum; #1384; #1408's row; decision 18 (#2029)",
+		source:   "ADR-0008's 2026-10-19 correction and its 2026-10-28 addendum; #1384; #1408's row; #2029",
 		families: timingshapes.Families,
 		applies:  func(f timingshapes.Feed) bool { return inContract(f) && f.DividesD() && !holeHasIDR(f) },
 		holds: func(_ *testing.T, r oracleRun) []string {
@@ -611,8 +611,8 @@ var oracleLaws = []oracleLaw{
 			if skippedAhead(r.feed, r.feed.Reference()) > 0 {
 				why += " and the positions the inherited timeline skipped"
 			}
-			// Decision 18's misreads, as law 1a allows them (user, 2026-11-15 on
-			// #2029): a misread opens no Interval, so no re-anchor is exempted (#2049).
+			// The misreads law 1a allows are allowed here too (#2029): a misread
+			// opens no Interval, so no re-anchor is exempted (#2049).
 			forgiven := r.misreadsLost()
 			if len(forgiven) > 0 {
 				why += " and decision 18"
@@ -762,30 +762,30 @@ var c4 = oracleLaw{
 
 // law1c is law 1b's claim for the frames after the anchoring IDR rather than
 // the IDR: one or two of them jittered, the IDR on its slot, never re-anchors,
-// at every broadcast rate (review-1819-r1 B1 on #1793). The slot is taken in
-// observeRate, which an inherited timeline never runs. Not on a millisecond
-// clock, whose cut puts no IDR on its slot, as law 1b's domain is not.
+// at every broadcast rate (#1793). The slot is taken in observeRate, which an
+// inherited timeline never runs. Not on a millisecond clock, whose cut puts no
+// IDR on its slot, as law 1b's domain is not.
 var law1c = oracleLaw{
 	name:     "1c",
 	claim:    "jitter on the frames after an anchoring IDR on its slot never re-anchors",
-	source:   "the user's 2026-11-10 decision on #1793 (the map is frame 0's grid slot); decisions 11 and 17",
+	source:   "#1793 (the map is frame 0's grid slot); contract C1; TIME-8",
 	families: []string{timingshapes.FollowerJitter},
 	applies:  func(f timingshapes.Feed) bool { return inContract(f) && f.DividesD() && f.Clock <= 1 },
 	holds:    oracleLaws[0].holds,
 }
 
 // restartsBehind is whether f's encoder restarts behind where it left: from
-// frame At its timestamps begin again before the last frame's. The user's
-// option D on #2113 judges a reference's siblings by it.
+// frame At its timestamps begin again before the last frame's. Law 9 judges a
+// reference's siblings by it (#2113).
 func restartsBehind(f timingshapes.Feed) bool {
 	return f.Restart != nil && float64(f.Restart.Offset) < float64(f.Restart.At-1)*f.FrameTicks()
 }
 
 // leavesItsSiblings is whether f's restart moves the reference's timeline off
 // its siblings': behind where it left (restartsBehind), or forward of where it
-// left by more than DriftTolerance, which the user's option A on #2124 reads as
-// the reference stepping ahead of its own clock. A forward step within
-// DriftTolerance leaves a sibling within the band.
+// left by more than DriftTolerance, which is the reference stepping ahead of
+// its own clock (#2124). A forward step within DriftTolerance leaves a sibling
+// within the band.
 func leavesItsSiblings(f timingshapes.Feed) bool {
 	if f.Restart == nil || restartsBehind(f) {
 		return f.Restart != nil
@@ -825,7 +825,7 @@ func (r oracleRun) refused() map[api.TrackID]int {
 var law9 = oracleLaw{
 	name:   "9",
 	claim:  "a sibling its reference's restart alone strands, behind or ahead, is refused on A26 with one WARN, never placed",
-	source: "the user's option D on #2113 and option A on #2124; ADR-0012; #1262; #2042",
+	source: "#2113; #2124; ADR-0012; #1262; #2042",
 	applies: func(f timingshapes.Feed) bool {
 		return leavesItsSiblings(f) && f.Restarts(f.Reference()) &&
 			slices.ContainsFunc(f.Legs, func(leg timingshapes.Leg) bool { return !f.Restarts(leg.ID) })
@@ -886,11 +886,11 @@ var law10 = oracleLaw{
 var namedLaws = []oracleLaw{law9, law10}
 
 // oracleVectors are the option vectors every law is judged under, each on its
-// own draw of the same size (the lead's decision of 2026-11-09 on #1681): the
-// arrival-time stage, and the inherited timeline of CMAF-Ingest's tfdt and
-// hls-pull's PDT (timingshapes.FuzzInherited), where C4 is judged too. An
-// inherited law's name, and its expected-red key, ends " inherited". Law 1c is
-// the arrival vector's alone, drawn last so that no other law's seed moves.
+// own draw of the same size (#1681): the arrival-time stage, and the inherited
+// timeline of CMAF-Ingest's tfdt and hls-pull's PDT
+// (timingshapes.FuzzInherited), where C4 is judged too. An inherited law's
+// name, and its expected-red key, ends " inherited". Law 1c is the arrival
+// vector's alone, drawn last so that no other law's seed moves.
 var oracleVectors = []struct {
 	suffix string
 	fuzz   func(*rand.Rand, string) timingshapes.Feed
@@ -989,11 +989,9 @@ func readBound(t *testing.T, f timingshapes.Feed) boundRun {
 	return b
 }
 
-// boundClaim is one of the bounded check's claims that is still a law or a
-// criterion (decision 23): law1-never-reanchors went with decision 17 and
-// hole-step with decision 19. no-loss is law 1a as first written and
-// law4-one-position law 4 as first written, both counted for the table run.sh
-// prints and not judged; law-1a, decision 18's qualifier with it, and law-4,
+// boundClaim is one claim the bounded check counts. no-loss is law 1a as first
+// written and law4-one-position law 4 as first written, both counted for the
+// printed table and not judged; law-1a, with its misread allowance, and law-4,
 // ADR-0008's #1156 wording (#1256), are (#1480).
 type boundClaim struct {
 	name, source string
@@ -1007,15 +1005,15 @@ func smallStep(f timingshapes.Feed) bool {
 }
 
 var boundClaims = []boundClaim{
-	{"no-loss", "#1257 criterion 1; decision 10; law 1a as first written", false,
+	{"no-loss", "#1257; law 1a as first written", false,
 		func(f timingshapes.Feed) bool { return f.Family == "jitter" },
 		func(b boundRun) bool { return b.lost == 0 }},
-	{"law-1a", "decisions 17 and 18", true,
+	{"law-1a", "law 1a", true,
 		func(f timingshapes.Feed) bool { return f.Family == "jitter" },
 		func(b boundRun) bool { return b.lost <= b.misreadsLost()[b.feed.Reference()] }},
-	{"idr-alone", "#1257 criterion 4; decision 11; law 1b", true, idrAlone,
+	{"idr-alone", "#1257; law 1b", true, idrAlone,
 		func(b boundRun) bool { return len(b.boundaries) == 0 }},
-	{"jump-on-own-idr", "#1257 criterion 4; decisions 11 and 13", false,
+	{"jump-on-own-idr", "#1257; contract C1", false,
 		func(f timingshapes.Feed) bool {
 			_, followed := f.Legs[0].Jitter[f.StepIDR()+f.GOP+1]
 			return smallStep(f) && !followed
@@ -1023,10 +1021,10 @@ var boundClaims = []boundClaim{
 		func(b boundRun) bool {
 			return len(b.boundaries) == 1 && b.boundaries[0] == b.feed.StepIDR() && b.lost == 0
 		}},
-	{"large-step-reanchors", "#1257; decisions 7, 19 and 20", true,
+	{"large-step-reanchors", "#1257; contract C3", true,
 		func(f timingshapes.Feed) bool { return f.Family == "step" && !smallStep(f) },
 		func(b boundRun) bool { return len(b.boundaries) >= 1 }},
-	{"hole-gap", "#1257 criterion 6; decision 19", false,
+	{"hole-gap", "#1257; contract C7", false,
 		func(f timingshapes.Feed) bool { return f.Family == "hole" },
 		func(b boundRun) bool { return len(b.boundaries) == 0 && b.lost == 0 }},
 	{"law4-one-position", "law 4 as first written", false,
@@ -1044,8 +1042,7 @@ var boundClaims = []boundClaim{
 }
 
 // testOracleBound enumerates the cut rule's bound, 122,353 shapes, and prints
-// its table in run.sh's form, so the counts can be held against
-// `formal/run.sh --ref <head> --no-experiment` at the same head.
+// how many shapes each claim ranged over and how many broke it.
 func testOracleBound(t *testing.T) {
 	started := time.Now()
 	tallies := make([]timingshapes.Tally, len(boundClaims))
@@ -1084,13 +1081,13 @@ func testOracleBound(t *testing.T) {
 	}
 }
 
-// oracleNamedRows are the rows each fixing task proved itself with, gathered by
-// reference (decision 24): the row stays in its own file as that task's proof,
-// and its shape, ported into timingshapes.Named under the tag listed here, runs
-// through every law whose domain holds it. #1109's row is #1465's, audio ahead
-// at start; the rest of #1109 stays a known limit in both directions (#1465), so
-// the fuzzed "lead" family more than d + DriftTolerance ahead or DriftTolerance
-// behind is outside the loss and sync laws' domains (timingshapes.Feed.Outside).
+// oracleNamedRows are the rows each fix proved itself with, gathered by
+// reference: the row stays in its own file as that fix's proof, and its shape,
+// ported into timingshapes.Named under the tag listed here, runs through every
+// law whose domain holds it. #1109's row is #1465's, audio ahead at start; the
+// rest of #1109 stays a known limit in both directions (#1465), so the fuzzed
+// "lead" family more than d + DriftTolerance ahead or DriftTolerance behind is
+// outside the loss and sync laws' domains (timingshapes.Feed.Outside).
 var oracleNamedRows = []struct{ issue, test, file, shape string }{
 	{"#1102", "TestATornReturnsAudioResumesAtTheVideosPosition", "stranded_test.go", "#1102"},
 	{"#1121", "TestAReanchorsOwnIDRIsNotTheClosedIntervalsTail", "stranded_test.go", "#1121"},
@@ -1121,8 +1118,8 @@ var oracleNamedRows = []struct{ issue, test, file, shape string }{
 		"#2113 the ladder restarting together"},
 }
 
-// TestOracleNamedRowsAreGathered is criterion 3's table check: every listed
-// test is defined in its file, and its shape is among the named shapes.
+// TestOracleNamedRowsAreGathered: every listed test is defined in its file, and
+// its shape is among the named shapes.
 func TestOracleNamedRowsAreGathered(t *testing.T) {
 	t.Parallel()
 	named := timingshapes.Named()

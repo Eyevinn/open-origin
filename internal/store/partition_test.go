@@ -17,9 +17,9 @@ func fixedRetention(ret Retention) func(api.ChannelID) Retention {
 	return func(api.ChannelID) Retention { return ret }
 }
 
-// TestPartitionDurationAndK is the d table Decision 4 is pinned against: the
-// 10s floor binds through d = 2s, 5·d takes over beyond it, and K is always
-// an exact integer — the property that keeps partition = floor(N/K)
+// TestPartitionDurationAndK is the d table the partition rule is pinned
+// against: the 10s floor binds through d = 2s, 5·d takes over beyond it, and K
+// is always an exact integer — the property that keeps partition = floor(N/K)
 // grid-aligned by construction.
 func TestPartitionDurationAndK(t *testing.T) {
 	cases := []struct {
@@ -45,8 +45,8 @@ func TestPartitionDurationAndK(t *testing.T) {
 				t.Errorf("partitionSize(%s) = %d, want %d", tc.d, k, tc.wantK)
 			}
 			// K·d must never undershoot the nominal size: an undershoot would
-			// mean a partition that is smaller than Decision 4's floor, not
-			// merely rounded up to grid-align.
+			// mean a partition that is smaller than the floor, not merely
+			// rounded up to grid-align.
 			if effective := time.Duration(k) * tc.d; effective < tc.wantNominal {
 				t.Errorf("K·d = %s is smaller than the nominal %s", effective, tc.wantNominal)
 			}
@@ -136,11 +136,11 @@ func TestAPartitionRollDropsTheWholeUnitNeverASegment(t *testing.T) {
 	}
 }
 
-// TestTheInFlightPartitionIsNeverDroppedHoweverSmallWindowIs is Decision 9's
-// own test: window is driven down to a single segment's worth, the arithmetic
-// minimum, and the partition holding the segment currently being written must
-// still be there — because the janitor reads trackState.highest (advanced on
-// open), never the packaged-through watermark (advanced on completion).
+// TestTheInFlightPartitionIsNeverDroppedHoweverSmallWindowIs: window is driven
+// down to a single segment's worth, the arithmetic minimum, and the partition
+// holding the segment currently being written must still be there — because the
+// janitor reads trackState.highest (advanced on open), never the
+// packaged-through watermark (advanced on completion).
 func TestTheInFlightPartitionIsNeverDroppedHoweverSmallWindowIs(t *testing.T) {
 	const d = 2 * time.Second
 	retained := Retention{Window: d, SegmentDuration: d} // the smallest positive window

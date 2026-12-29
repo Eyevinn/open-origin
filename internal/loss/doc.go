@@ -11,8 +11,7 @@
 // line. It reads no clock — every instant arrives as an argument — starts no
 // goroutine and holds no lock.
 //
-// Governed by: GEN-7, ING-13, MEDIA-2, NFR-5, NFR-11; m3-contribution AD-3,
-// AD-5; ADR-0002.
+// Governed by: GEN-7, ING-13, MEDIA-2, NFR-5, NFR-11; ADR-0002.
 //
 // Vocabulary (CONTEXT.md): "subject" is this package's word for whatever the
 // verdict is about — a track for internal/channel, an input for the arbiter —

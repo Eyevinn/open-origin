@@ -13,11 +13,11 @@ import (
 // than on the size of the machine running them.
 var visibleMemory = memoryTheProcessCanSee
 
-// memoryTheProcessCanSee is the memory this process can use (#2677 row 13):
-// the cgroup's memory.max where one is set, else physical memory, and the
-// smaller of the two where both are read, so a container is judged by its
-// limit and a cgroup above the machine by the machine. Zero when neither can
-// be read, which judges nothing.
+// memoryTheProcessCanSee is the memory this process can use (#2677): the
+// cgroup's memory.max where one is set, else physical memory, and the smaller
+// of the two where both are read, so a container is judged by its limit and a
+// cgroup above the machine by the machine. Zero when neither can be read, which
+// judges nothing.
 func memoryTheProcessCanSee() int64 {
 	return smallerKnown(physicalMemory(), cgroupMemoryLimit(os.ReadFile))
 }

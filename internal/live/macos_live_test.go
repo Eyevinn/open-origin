@@ -39,7 +39,7 @@ import (
 // that same running feed and origin, following internal/live/player_live_test.go's
 // own pattern (harness + serve.py child + loopback control server + driver
 // child), because a harness started in one process cannot hand its children
-// to another (the plan is explicit about this).
+// to another.
 //
 // NEVER invoke `make live`, `make live-player`, `make live-player-diagnose`,
 // `make check`, or `make build` from inside this file while the harness is up:
@@ -62,8 +62,8 @@ import (
 // test/player/README.md's "Known library defect" section documents as what
 // actually triggers dash.js's startup null-dereference. The four
 // control-dependent scenarios already have dedicated evidence via `make
-// live-player`/`make live-player-diagnose` (Phase 5), so macos-check does not
-// duplicate them. macos-soak is intentionally different: it starts the existing
+// live-player`/`make live-player-diagnose`, so macos-check does not duplicate
+// them. macos-soak is intentionally different: it starts the existing
 // encoder-restart scenario before the long validator, keeps real Chrome+hls.js
 // attempts running for the full soak window, and grades every induced restart's
 // recovery. That is soak evidence, not a second copy of the quick scenario matrix.
@@ -137,9 +137,8 @@ type macosStep struct {
 // *reject* route for 224.0.0/4 on this host's active interface. Multicast
 // route availability is a property of the host's network stack (VPN
 // configuration in particular), not of open-origin or this test suite, so it
-// is re-measured every run rather than assumed from that one session's
-// finding -- a different Mac, or this one after a network change, may not
-// reproduce it.
+// is re-measured every run rather than assumed from that one measurement -- a
+// different Mac, or this one after a network change, may not reproduce it.
 var multicastEgressFailureSignatures = []string{
 	"No route to host",
 	"Can't assign requested address",
@@ -166,11 +165,11 @@ func outboundLocalAddr() (string, error) {
 // throwaway testsrc2, not the full CUE-templated harness -- newHarness's
 // own WaitFor calls t.Fatalf on a startup timeout, which would abort this
 // entire composed test rather than reporting one blocked-not-failed step)
-// and reads what actually happened. Per the plan: never a silent skip,
-// never a reported pass -- a probe that neither reproduces a known failure
-// signature nor demonstrates real delivery is reported
-// inconclusive-harness, not passed, because sendto() succeeding proves less
-// than the full scenario (packet delivery, not just local acceptance).
+// and reads what actually happened. It is never a silent skip, never a reported
+// pass -- a probe that neither reproduces a known failure signature nor
+// demonstrates real delivery is reported inconclusive-harness, not passed,
+// because sendto() succeeding proves less than the full scenario (packet
+// delivery, not just local acceptance).
 func probeDarwinMulticastEgress(t *testing.T, timeout time.Duration) macosStep {
 	t.Helper()
 	localAddr := os.Getenv("LIVE_MULTICAST_LOCALADDR")
@@ -244,9 +243,9 @@ func probeDarwinMulticastEgress(t *testing.T, timeout time.Duration) macosStep {
 // Makefile:conformance already pipes the validator's JSON through
 // test/conformance/msvverdict.py and fails the recipe on msvverdict.py's
 // own exit code, not mediastreamvalidator's. Reading that propagated exit
-// status is "reading the verdict", not the trap the task warns against --
-// the trap is trusting mediastreamvalidator's *own* raw exit status
-// directly, which this target already does not do.
+// status is "reading the verdict", not the trap -- the trap is trusting
+// mediastreamvalidator's *own* raw exit status directly, which this target
+// already does not do.
 func runConformance(t *testing.T, h *Harness, reportDir string, timeoutSeconds int) macosStep {
 	t.Helper()
 	repo := repoRoot(t)
@@ -1075,8 +1074,7 @@ func sortedKeys(m map[string]string) []string {
 // renderMacOSReportMarkdown is the reader-facing half of the dated report.
 // Its "Overall" banner and per-step verdict column are what makes an
 // all-green report visually distinguishable from one with two blocked
-// steps at a glance -- the plan's own requirement -- without hiding any
-// step behind a conditional omission.
+// steps at a glance, without hiding any step behind a conditional omission.
 func allStepsPassed(steps []macosStep) bool {
 	for _, s := range steps {
 		if s.Verdict != verdictPassed {

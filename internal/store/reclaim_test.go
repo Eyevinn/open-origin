@@ -316,9 +316,9 @@ func TestACommittedPackSurvivesTheSweepAndReadsBackByteIdentically(t *testing.T)
 // TestAFooterlessPackIsUnlinkedEvenUnderAConfiguredChannel is the other half of
 // the same pass, and the half the first version already had right. A pack with
 // no footer is a crash mid-partition: Get finds no magic and answers
-// ErrNotFound, so no client can ever be served a byte of it, and Decision 13
-// says the answer is an unlink rather than a repair pass. Keeping the channel's
-// committed media must not turn into keeping its debris.
+// ErrNotFound, so no client can ever be served a byte of it, and the answer is
+// an unlink rather than a repair pass. Keeping the channel's committed media
+// must not turn into keeping its debris.
 func TestAFooterlessPackIsUnlinkedEvenUnderAConfiguredChannel(t *testing.T) {
 	dir := t.TempDir()
 	committed := seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 4)
@@ -767,10 +767,10 @@ func TestASegDirWithNoMarkerIsAdoptedRatherThanEmptied(t *testing.T) {
 }
 
 // TestAReclamationThatCannotUnlinkIsLoudAndKeepsTheNodeStarting: a disk problem
-// costs depth, never liveness (Decision 14), so the sweep returns what it did
-// alongside the error rather than only the error — but it must never be silent,
-// because a silent failure here is the quota understating the volume for the
-// life of the process.
+// costs depth, never liveness, so the sweep returns what it did alongside the
+// error rather than only the error — but it must never be silent, because a
+// silent failure here is the quota understating the volume for the life of the
+// process.
 func TestAReclamationThatCannotUnlinkIsLoudAndKeepsTheNodeStarting(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("running as root: a directory mode cannot make an unlink fail")
@@ -1030,7 +1030,7 @@ func TestTheCommittedPositionsOfANamespaceComeOffThePacksOwnIndexes(t *testing.T
 }
 
 // TestARunResumingIntoAKeptPartitionWritesABesidePackAndLeavesTheKeptOneWhole
-// is #119's Decision 2, and it is the one the truncate made impossible.
+// is #119's rule, and it is the one the truncate made impossible.
 //
 // A node killed mid-partition is restarted seconds later into the same
 // partition. createLocked used to open the very path the sweep had just kept,

@@ -15,9 +15,9 @@ import (
 const captureAudioPID = 257
 
 // TestThePCRPIDsIndicatorMarksTheNextUnitOfEveryDeclaredTrack is DEMUX-10's
-// signalled detector (#980 row 5, #1124): the discontinuity_indicator on the
-// PCR PID, where ISO/IEC 13818-1 §2.4.3.5 gives it its time-base meaning, is
-// latched from whichever of that PID's packets carries it and raises
+// signalled detector (#980, #1124): the discontinuity_indicator on the PCR PID,
+// where ISO/IEC 13818-1 §2.4.3.5 gives it its time-base meaning, is latched
+// from whichever of that PID's packets carries it and raises
 // MediaUnit.Discontinuity and SignalledDiscontinuity on the next unit every
 // declared track opens. A time base is the program's, not one PID's, so the
 // audio's next unit is on the new timeline as surely as the video's.

@@ -35,12 +35,12 @@ import (
 // capture-hevc-hdr10.ts carries the whole HDR shape: PQ, the mastering display
 // and the content light level in SEI, 10 bits. But it is 9/16/9, primaries equal
 // to matrix, so a node writing its matrix where its primaries belong — in the
-// VUI reader (probe C3) or in the CICP writer (C4) — serves this capture
-// correctly by accident, and it is limited range, so a lost range flag (C2) is
-// invisible too. capture-hevc-full-range.ts is 1/13/6 at full range, three
-// different code points, and it is the channel on which each of those three
-// mutations turns this lane red (test/live/colour.cue.tmpl; measured through the
-// live gate for #366, one throwaway commit per probe).
+// VUI reader or in the CICP writer — serves this capture correctly by accident,
+// and it is limited range, so a lost range flag is invisible too.
+// capture-hevc-full-range.ts is 1/13/6 at full range, three different code
+// points, and it is the channel on which each of those three mutations turns
+// this lane red (test/live/colour.cue.tmpl; measured through the live gate for
+// #366, one throwaway commit per mutation).
 //
 // # Senders
 //
@@ -59,14 +59,14 @@ import (
 // measures starts after the demux, and a transport stream reaches the demux the
 // same way on every transport that carries one (srt_live_test.go's byte-identity
 // lane is the evidence for SRT). eRTMP and CMAF-Ingest share no code with the
-// demux (AD-2), so each is an arm of its own, fed the HDR capture (#381). Over
-// both of them the parameter sets arrive out of band, in the FLV sequence
-// header's hvcC or the CMAF header's, and ffmpeg's -c copy sends the mastering
-// display and the content light level only as SEI inside the IRAP access units.
-// Its CMAF header carries colr and no mdcv or clli, and its FLV colorInfo
-// metadata carries the colour triplet and no HDR half (measured on ffmpeg
-// 9.0.1). So these two arms go red on a door that does not lift that SEI into
-// the epoch, and the UDP arm cannot.
+// demux, so each is an arm of its own, fed the HDR capture (#381). Over both of
+// them the parameter sets arrive out of band, in the FLV sequence header's hvcC
+// or the CMAF header's, and ffmpeg's -c copy sends the mastering display and
+// the content light level only as SEI inside the IRAP access units. Its CMAF
+// header carries colr and no mdcv or clli, and its FLV colorInfo metadata
+// carries the colour triplet and no HDR half (measured on ffmpeg 9.0.1). So
+// these two arms go red on a door that does not lift that SEI into the epoch,
+// and the UDP arm cannot.
 //
 // On those doors ffmpeg is the only sender (#273's accepted limits), and
 // senderCannot names every other one with its reason.

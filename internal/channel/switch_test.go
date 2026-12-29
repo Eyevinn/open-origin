@@ -15,19 +15,17 @@ import (
 // event needs no consumer here either (ING-13, TIME-8).
 //
 // It is #157's republish measurement asked about a different event, and it is
-// asked the same way on purpose: the task file for #162 said "SourceSwitched
-// primes the stage so the break is reached without canBreakAnchor refusing it",
-// and the epic's own correction turned that into a measurement first. The
-// finding is the same. Two encoders feeding one channel are two clocks, so the
-// standby's media genuinely leaves the anchor in force — which is precisely the
-// evidence internal/timing's classify and Sink.reanchor exist to read. The
-// switch therefore re-anchors through the generic place → reanchor path with
-// exactly one new Interval, with the events delivered and with them withheld,
-// and no flag is primed in sourceSaid.
+// asked the same way on purpose: that SourceSwitched must prime the stage so
+// the break is reached without canBreakAnchor refusing it (#162) is measured
+// first and not assumed. The finding is the same. Two encoders feeding one
+// channel are two clocks, so the standby's media genuinely leaves the anchor in
+// force — which is precisely the evidence internal/timing's classify and
+// Sink.reanchor exist to read. The switch therefore re-anchors through the
+// generic place → reanchor path with exactly one new Interval, with the events
+// delivered and with them withheld, and no flag is primed in sourceSaid.
 //
-// So there is no `case api.SourceSwitched` in this package, and the one line in
-// internal/timing's hold/canBreakAnchor that this task was authorised to add is
-// not added: nothing required it. What the event is for is the Detail naming
+// So there is no `case api.SourceSwitched` in this package, and no line for it in
+// internal/timing's hold/canBreakAnchor: nothing requires one. What the event is for is the Detail naming
 // both inputs and the log line — the operational narrative — and
 // internal/ingest's arbiter is what writes both.
 //
@@ -56,9 +54,8 @@ import (
 // reopening under a running encoder returns PTS that continues the anchor in
 // force and the timeline carries no interval.opened at all.
 //
-// This package cannot assert it, because the CMAF-Ingest anchor is task #159's
-// and reaching it needs the inherited-timeline stage that #159 owns. Task #164
-// asserts it; this comment is the expectation it asserts against, and the
+// This package cannot assert it, because reaching the CMAF-Ingest anchor needs
+// the inherited-timeline stage (#159). #164 asserts it; this comment is the expectation it asserts against, and the
 // reason the two halves are not the same test: one is about a clock that
 // differs and one is about a clock that does not.
 
@@ -149,8 +146,8 @@ func runSwitch(t *testing.T, deliver bool) (trunkRun, *countingReanchors) {
 	return trunkRun{sink: sink, segments: segments, events: events}, report
 }
 
-// TestASwitchToAStandbyWithItsOwnClockReAnchorsOnce is the criterion, all five
-// halves of it, measured with the events delivered.
+// TestASwitchToAStandbyWithItsOwnClockReAnchorsOnce is the whole rule, all five
+// parts of it, measured with the events delivered.
 func TestASwitchToAStandbyWithItsOwnClockReAnchorsOnce(t *testing.T) {
 	t.Parallel()
 	run, report := runSwitch(t, true)
@@ -184,8 +181,8 @@ func TestASwitchToAStandbyWithItsOwnClockReAnchorsOnce(t *testing.T) {
 	// The reason is on the *closing* row and not on the opening one:
 	// api.IntervalOpened carries ConfigID, IntervalID, Anchor and Opened and no
 	// reason at all, because the cause belongs to the boundary and the boundary
-	// is what closes. The task file asked for it on interval.opened; this is the
-	// correction, and it is the same row #156's SRT restore lane read live
+	// is what closes. So it is asserted here and not on interval.opened, and it
+	// is the same row #156's SRT restore lane read live
 	// (reason="anchor-broken", 14 ms after the re-accept).
 	if got := closed[first].Reason; got != api.IntervalAnchorBroken {
 		t.Errorf("Interval %d closed with reason %q, want %q: a switch is a broken anchor",
@@ -225,8 +222,8 @@ func TestASwitchToAStandbyWithItsOwnClockReAnchorsOnce(t *testing.T) {
 	// **No number overlap.** The store's cursor is monotonic per Configuration,
 	// so a standby placed back where its own timestamps pointed would have every
 	// segment after the switch refused for the life of the channel — which is
-	// the zero-refusals half of the live lane's criterion, measured here at unit
-	// level.
+	// the zero-refusals half of what the live lane asserts, measured here at
+	// unit level.
 	for _, track := range []api.TrackID{"v720", "a-main"} {
 		produced := storedSegmentsUnderConfig(t, run.segments, 1, track)
 		if len(produced) < 2 {

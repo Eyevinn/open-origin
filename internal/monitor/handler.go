@@ -160,7 +160,7 @@ type Options struct {
 	// Health is the packager-health store the media stages report through
 	// (MON-11). Readiness reads its snapshot rather than taking a signal of its
 	// own: everything /readyz needs is already reported here, and a second tap
-	// would be a second answer to the same question (AD-2).
+	// would be a second answer to the same question.
 	Health *Health
 
 	// Preview is MON-4's hardened decoder, behind /preview.jpg. Nil answers 404
@@ -430,7 +430,7 @@ func NewControlHandler(o Options) *ControlPlane {
 			//
 			// Each handler is a body decode and a call to one transaction
 			// (transaction.go). None of them stages, writes or reconciles
-			// anything itself (AD-5).
+			// anything itself.
 			//
 			// {id} is a path parameter and never a metric label: channel ids are
 			// operator free text and MON-12 bounds every series. The control
@@ -660,12 +660,12 @@ type evaluatedField struct {
 
 // getEvaluated answers, for the console's editor, what each field of a member
 // that is declared as an expression evaluates to as the node runs it now
-// (#1547, #1550's visual spec §10): the member's declared text, as getDeclared
-// reads it, and the value at the same path in the effective configuration. A
-// field with no value there, an optional one left unset, is not listed. It
-// refuses as getDeclared does, and answers the same ETag, so the editor can
-// tell that both reads saw one generation. It takes what Declared takes, the
-// action, and reads the section from it.
+// (#1547, #1550): the member's declared text, as getDeclared reads it, and the
+// value at the same path in the effective configuration. A field with no value
+// there, an optional one left unset, is not listed. It refuses as getDeclared
+// does, and answers the same ETag, so the editor can tell that both reads saw
+// one generation. It takes what Declared takes, the action, and reads the
+// section from it.
 func (h *controlHandler) getEvaluated(action TransactionAction) http.HandlerFunc {
 	section := "channels"
 	if action == PutTemplate {

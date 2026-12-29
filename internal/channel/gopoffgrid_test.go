@@ -13,9 +13,9 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// These rows are #1258's proof of TIME-9's decided case (REQUIREMENTS.md, the note
-// of 2026-10-14 kept 2026-10-27): an encoder whose keyframe interval does not divide
-// d is refused by name, at once, and one whose interval does is not.
+// These rows are #1258's proof of TIME-9's decided case (REQUIREMENTS.md): an
+// encoder whose keyframe interval does not divide d is refused by name, at once,
+// and one whose interval does is not.
 //
 // ladder_test.go already pins the refusal's two halves on the ladder: a 2 s cadence
 // into a 3 s grid (TestAMisalignedGOPFailsTheChannelNamingBothNumbers) and a 1.92 s
@@ -69,7 +69,7 @@ func drainGOP(t *testing.T, units []fixtureUnit) ([]int64, error) {
 	return published, err
 }
 
-// assertGOPRefused is criterion 1's reason: a permanent defect, so the supervisor
+// assertGOPRefused checks the reason: a permanent defect, so the supervisor
 // fails the channel at once without a restart (internal/hub/supervise.go), whose
 // words name the track and both numbers.
 func assertGOPRefused(t *testing.T, err error, gop string) {
@@ -87,7 +87,8 @@ func assertGOPRefused(t *testing.T, err error, gop string) {
 	}
 }
 
-// TestAThreeSecondGOPIntoATwoSecondGridIsRefusedOnItsThirdKeyframe is criterion 1.
+// TestAThreeSecondGOPIntoATwoSecondGridIsRefusedOnItsThirdKeyframe is the refusal
+// itself.
 //
 // The keyframes land at 0, 3, 6, 9 … s against boundaries at 0, 2, 4, 6 …, so the
 // positions at 2, 6, 10 … s have none to open on. The stage locks a cadence when two
@@ -130,9 +131,9 @@ func TestAThreeSecondGOPIntoATwoSecondGridIsRefusedOnItsThirdKeyframe(t *testing
 	}
 }
 
-// TestAGOPRefusalIsCountedOnceOnItsTrack is #1640's criterion 1: the refusal is
-// counted on open_origin_units_unanchorable_total{reason="gop-off-grid"}, once, on
-// the channel and track it names, and a cadence that divides d counts nothing.
+// TestAGOPRefusalIsCountedOnceOnItsTrack (#1640): the refusal is counted on
+// open_origin_units_unanchorable_total{reason="gop-off-grid"}, once, on the
+// channel and track it names, and a cadence that divides d counts nothing.
 func TestAGOPRefusalIsCountedOnceOnItsTrack(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
@@ -167,10 +168,10 @@ func TestAGOPRefusalIsCountedOnceOnItsTrack(t *testing.T) {
 	}
 }
 
-// TestGOPsThatDivideTheGridAreAccepted is criterion 2's accept arm at startup: a
-// 1 s and a 2 s cadence into the 2 s grid run the whole feed and publish.
-// TestAMidRunCadenceThatStillDividesDRuns is the 1 s case arriving mid-run; this is
-// the channel starting on it.
+// TestGOPsThatDivideTheGridAreAccepted is the accept arm at startup: a 1 s and a
+// 2 s cadence into the 2 s grid run the whole feed and publish.
+// TestAMidRunCadenceThatStillDividesDRuns is the 1 s case arriving mid-run; this
+// is the channel starting on it.
 func TestGOPsThatDivideTheGridAreAccepted(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
@@ -189,11 +190,12 @@ func TestGOPsThatDivideTheGridAreAccepted(t *testing.T) {
 	}
 }
 
-// TestAnIrregularSceneCutBetweenCadenceKeyframesChangesNothing is criterion 2's
-// first scene-cut case. The 2 s cadence locks on frame 100; from there each GOP
+// TestAnIrregularSceneCutBetweenCadenceKeyframesChangesNothing is the first
+// scene-cut case. The 2 s cadence locks on frame 100; from there each GOP
 // carries one extra keyframe at an offset that moves GOP to GOP, so no two
-// consecutive keyframe steps agree (13, 37, 29, 21, 41, 9, 7, 43 …) and nothing new is
-// locked. The run publishes exactly the positions the plain 2 s feed does.
+// consecutive keyframe steps agree (13, 37, 29, 21, 41, 9, 7, 43 …) and nothing
+// new is locked. The run publishes exactly the positions the plain 2 s feed
+// does.
 //
 // Fixture claim: scene-cut-irregular.
 func TestAnIrregularSceneCutBetweenCadenceKeyframesChangesNothing(t *testing.T) {
@@ -229,17 +231,17 @@ func TestAnIrregularSceneCutBetweenCadenceKeyframesChangesNothing(t *testing.T) 
 	}
 }
 
-// TestARegularPairOfSceneCutsIsTheShorterCadenceAndIsRefused is criterion 2's
-// second scene-cut case, and the row says which case it pins: the refusal.
+// TestARegularPairOfSceneCutsIsTheShorterCadenceAndIsRefused is the second
+// scene-cut case, and the row says which case it pins: the refusal.
 //
 // Two scene cuts 0.8 s apart inside one 2 s GOP (frames 120 and 140, after the 2 s
 // cadence locked on frame 100) make two consecutive keyframe steps of 20 frames.
 // Two agreeing steps are what locks a cadence, so the stage reads a cadence change
 // to 0.8 s, and 0.8 s does not divide 2 s. align.go's GOPDividesSegment doc accepts
 // this: the measured cadence is judged, not the configured -g, and a feed with a
-// regular mid-GOP keyframe genuinely has the shorter cadence. Decision 2's "scene
-// cuts never trigger it" holds for irregular cuts (the row above), not for a
-// regular pair.
+// regular mid-GOP keyframe genuinely has the shorter cadence. The rule "scene cuts
+// never trigger it" holds for irregular cuts (the row above), not for a regular
+// pair.
 //
 // Fixture claim: scene-cut-regular-pair.
 func TestARegularPairOfSceneCutsIsTheShorterCadenceAndIsRefused(t *testing.T) {

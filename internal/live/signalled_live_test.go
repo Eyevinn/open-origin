@@ -55,22 +55,21 @@ channels: %s: {
 }
 `
 
-// TestASignalledSpliceReanchors is criterion 5 of #1062: a TS feed whose
-// encoder signals a 100 ms splice with the discontinuity_indicator re-anchors
-// once, open_origin_reanchors_total +1 and one EXT-X-DISCONTINUITY in each
-// playlist. Before #1062 it was concealed: the indicator was ORed with the
-// loss signals the stage must not re-anchor a small step on.
+// TestASignalledSpliceReanchors is #1062: a TS feed whose encoder signals a 100
+// ms splice with the discontinuity_indicator re-anchors once,
+// open_origin_reanchors_total +1 and one EXT-X-DISCONTINUITY in each playlist.
+// Before #1062 it was concealed: the indicator was ORed with the loss signals
+// the stage must not re-anchor a small step on.
 //
 // The same splice with nothing on the wire saying so re-anchored nothing under
-// #1062's criterion 5 as first written, and every video position after it was
-// lost at the packager: concealed, the step put each IDR 100 ms past its
-// position's boundary. Since #1073 and #1077 it
-// re-anchored at the first IDR of the first position that opened off a sync
-// frame, at the cost of that position. Since the cut rule (#1257, #1254
-// decision 20) the step's own IDR, which opens its position more than half a
-// frame late, is judged and re-anchors on itself, so no position is lost and
-// the packager drops no video, signalled or not. The unsignalled arm stays LIVE
-// throughout (#1114).
+// #1062 as first written, and every video position after it was lost at the
+// packager: concealed, the step put each IDR 100 ms past its position's
+// boundary. Since #1073 and #1077 it re-anchored at the first IDR of the first
+// position that opened off a sync frame, at the cost of that position. Since
+// the cut rule (#1257, #1254) the step's own IDR, which opens its position more
+// than half a frame late, is judged and re-anchors on itself, so no position is
+// lost and the packager drops no video, signalled or not. The unsignalled arm
+// stays LIVE throughout (#1114).
 //
 // The indicator rides on the video PID, which is the PCR PID an ffmpeg mux
 // writes, and since #1124 the node latches it from that PID onto every declared
@@ -126,16 +125,15 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 					"GOP between it and the next IDR, with the audio no Interval can place, is discarded")
 			} else {
 				h.expectsReanchorDiscards(boundedByEvents, "the unsignalled step re-anchors on its own IDR, more "+
-					"than half a frame late (#1257 decision 20), and the stepped audio the new anchor maps below "+
-					"its boundary is discarded where the replaced anchor would carry it inside the new Interval "+
-					"(decision 33)")
+					"than half a frame late (#1257), and the stepped audio the new anchor maps below "+
+					"its boundary is discarded where the replaced anchor would carry it inside the new "+
+					"Interval")
 				// Audio only: the stepped audio the replaced anchor still maps
-				// below the new boundary is carried a step late (decision 33),
-				// after a hole in the closed position's audio, and the packager
-				// truncates that position at the hole (3 a-main units by one
-				// read). The lane holds video at 0 below.
+				// below the new boundary is carried a step late, after a hole in the closed
+				// position's audio, and the packager truncates that position at the hole (3
+				// a-main units by one read). The lane holds video at 0 below.
 				h.expectsDiscards("packager", "the stepped audio carried by the replaced anchor lands a step "+
-					"late in the closed position, after a hole, and the packager drops it there (decision 33)")
+					"late in the closed position, after a hole, and the packager drops it there")
 			}
 			args := []string{filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 				"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
@@ -220,11 +218,11 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 				return series, value
 			}
 			// The signalled splice re-anchors where it is (#1062), and so, since
-			// the cut rule, does the unsignalled step, on its own IDR (#1257
-			// decision 20): no position opens off its boundary on the old anchor
-			// and the packager drops no video. Before the cut rule the
-			// unsignalled step cost the misplaced IDR's position, about 52 v1080
-			// units. The unsignalled arm's audio is declared above.
+			// the cut rule, does the unsignalled step, on its own IDR (#1257): no
+			// position opens off its boundary on the old anchor and the packager drops
+			// no video. Before the cut rule the unsignalled step cost the misplaced
+			// IDR's position, about 52 v1080 units. The unsignalled arm's audio is
+			// declared above.
 			tracks := []string{"v1080"}
 			if arm.signalled {
 				tracks = append(tracks, "a-main")

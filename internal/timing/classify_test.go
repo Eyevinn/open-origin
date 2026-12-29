@@ -241,9 +241,8 @@ func TestAParamsetEpochShortCircuitsDebounce(t *testing.T) {
 }
 
 // TestTheCarriageDecidesWhetherAnEpochIsDefinitive is the gate, both ways, on
-// one held run. It is the whole of what this task changed in classify: the same
-// units and the same evidence reach two different verdicts because of one bool
-// the Configuration published (PKG-1).
+// one held run: the same units and the same evidence reach two different
+// verdicts because of one bool the Configuration published (PKG-1).
 //
 // Out-of-band is asserted first and it is the default: the sets are in the
 // init, so the epoch is the boundary and nothing about the run's timing can

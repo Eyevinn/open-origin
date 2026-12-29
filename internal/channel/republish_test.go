@@ -17,20 +17,19 @@ import (
 // Under `republish: "replace"` an Enhanced RTMP door closes the incumbent and
 // hands the channel to the second publisher, so the branch reports
 // SourceConnected → SourceLost → SourceRepublished → SourceReconnected and the
-// media that follows is a *different encoder's clock*. #157's criterion is what
-// the channel then does with it: exactly one new Interval, the same ConfigID, no
-// segment number reused, availabilityStartTime unmoved, and
-// open_origin_reanchors_total advanced by one.
+// media that follows is a *different encoder's clock*. What the channel then
+// does with it (#157) is exactly one new Interval, the same ConfigID, no segment
+// number reused, availabilityStartTime unmoved, and open_origin_reanchors_total
+// advanced by one.
 //
-// **The finding this file records is that nothing had to be built for that.**
-// The four events are delivered here, through the same channel a running node
-// delivers them on, and the outcome is the outcome restartUnits already
-// produces with no events at all: the anchoring stage sees the timestamps leave
-// the anchor in force, sets GridUnit.Boundary, and Sink.place re-anchors on it
-// (sink.go's `if placed.Boundary`). A republished publisher's clock genuinely
-// differs, which is exactly the evidence that path exists to read — so
-// SourceRepublished is a *report* of something the media itself already proves,
-// not a trigger for it.
+// **Nothing had to be built for that.** The four events are delivered here,
+// through the same channel a running node delivers them on, and the outcome is
+// the outcome restartUnits already produces with no events at all: the
+// anchoring stage sees the timestamps leave the anchor in force, sets
+// GridUnit.Boundary, and Sink.place re-anchors on it (sink.go's `if
+// placed.Boundary`). A republished publisher's clock genuinely differs, which
+// is exactly the evidence that path exists to read — so SourceRepublished is a
+// *report* of something the media itself already proves, not a trigger for it.
 //
 // That is why there is no `case api.SourceRepublished` anywhere in this package,
 // and why loss.go in particular must not grow one:
@@ -69,10 +68,9 @@ import (
 //     republish than for a restart — both are a discontinuity within one grid.
 //  2. IntervalAnchorBroken already covers more than one cause under one reason —
 //     its doc enumerates "an encoder restart, a PCR break" (a PTS wrap was a
-//     third until #1061 made it a continuation). A republish is another
-//     instance of that cause, not a new reason. (That
-//     enumeration would read better with a republish in it; pkg/api is frozen
-//     and out of this task's scope, so it is left for #164's docs sweep.)
+//     third until #1061 made it a continuation). A republish is another instance
+//     of that cause, not a new reason. (That enumeration would read better with
+//     a republish in it; pkg/api is frozen, so it is left for #164.)
 //  3. A new reason would have to be *told* to the sink, because the media alone
 //     cannot say which cause broke the anchor — which is exactly the priming
 //     flag this measurement showed is unnecessary. It would trade a
@@ -167,8 +165,8 @@ func runRepublishOf(t *testing.T, restartAt int, units []api.MediaUnit) (trunkRu
 	return trunkRun{sink: sink, segments: segments, events: events}, report
 }
 
-// TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent is #157's channel-side
-// criterion, all five halves of it, measured with the events delivered.
+// TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent is #157 on the
+// channel's side, all five halves of it, measured with the events delivered.
 func TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent(t *testing.T) {
 	t.Parallel()
 	run, report := runRepublish(t)
@@ -288,10 +286,10 @@ func assertAReplaceRepublishReAnchors(t *testing.T, run trunkRun, report *counti
 // ConfigID and the same re-anchor count.
 //
 // It is the test that would have to change if a consumer were ever added, which
-// is what makes it the right place to record why there is not one. A future task
-// that primes a re-anchor from SourceRepublished will find this failing, and the
-// failure is the question it has to answer: what did the event add that the
-// clock did not?
+// is what makes it the right place to record why there is not one. A future
+// change that primes a re-anchor from SourceRepublished will find this failing,
+// and the failure is the question it has to answer: what did the event add that
+// the clock did not?
 func TestTheRepublishEventChangesNothingTheMediaDoesNotSay(t *testing.T) {
 	t.Parallel()
 	withEvents, told := runRepublish(t)

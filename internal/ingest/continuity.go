@@ -9,8 +9,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// continuity is how a switch between two legs on one clock continues the
-// trunk by DTS (#763, #742 item 1's option c).
+// continuity is how a switch between two legs on one clock continues the trunk
+// by DTS (#763, #742).
 //
 // # Why a switch needs it
 //
@@ -50,10 +50,10 @@ import (
 // A takeover by a leg whose sets differ from the trunk's on any track opens a
 // Configuration, on any switch. It replays nothing: a held unit would open the
 // Configuration on media from before the switch, in a position the one being
-// left may already have concealed and published (#855's gate, on #762's locked
-// pair). Its repeats are skipped, but a video track's random-access unit is
-// never one: the Configuration has to start on it whatever its DTS (#719), so a
-// video track's skipping stops there (#855's third review).
+// left may already have concealed and published (#855, on #762's locked pair).
+// Its repeats are skipped, but a video track's random-access unit is never one:
+// the Configuration has to start on it whatever its DTS (#719), so a video
+// track's skipping stops there (#855).
 //
 // # What a takeover still discards is counted
 //
@@ -69,7 +69,7 @@ import (
 // the leg held while the trunk carried the same media is a duplicate, and is
 // counted on no series (merge's doc comment).
 //
-// # Same clock, and the risk the user accepted
+// # Same clock, and the accepted risk
 //
 // Nothing is judged ahead of the takeover: the two rules above are DTS
 // equality alone, between a unit the leg holds or sends and one the trunk
@@ -78,11 +78,10 @@ import (
 // is involved, and a leg whose DTS never equal the trunk's has neither a copy of
 // its last unit nor a repeat: it is forwarded as it comes, and re-anchored
 // downstream as it always was. Legs whose DTS match exactly are continued
-// whether or not they share an encoder: two encoders
-// genlocked to one timeline are continued rather than re-anchored (risk 1 of
-// #742's decision, accepted by the user on 2026-10-06), and so are two
-// encoders that stamp DTS by frame count from one start and were started less
-// than a window apart.
+// whether or not they share an encoder: two encoders genlocked to one timeline
+// are continued rather than re-anchored (the risk accepted in #742), and so are
+// two encoders that stamp DTS by frame count from one start and were started
+// less than a window apart.
 //
 // # When the key is not a key, it is counted
 //

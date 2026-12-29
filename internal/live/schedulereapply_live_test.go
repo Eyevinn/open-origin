@@ -27,8 +27,7 @@ import (
 // hour, so each has an id of its own and the hourly default's: a row the sink
 // records for one is a row no other source could have put there.
 
-// TestAScheduleEditAppliesWithoutARestart is #1423's criteria 1 and 2 on a
-// running node.
+// TestAScheduleEditAppliesWithoutARestart is #1423 on a running node.
 func TestAScheduleEditAppliesWithoutARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "ladder")

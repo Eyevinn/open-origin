@@ -143,7 +143,7 @@ func (o *Origin) regenerate(ref api.TrackRef, seg int64) ([]byte, bool) {
 		// A thumbnail track never gets here: filledPosition refused it, since a
 		// sheet is never regenerated (ADR-0010).
 	case iframe.KindIFrame:
-		// One sample, which is what an I-frame track's segment is (AD-3). The
+		// One sample, which is what an I-frame track's segment is. The
 		// generator was asked for a position and answered with one — every frame
 		// of two seconds of slate — because it generates for a track and knows
 		// nothing about this one being derived. Handing all of it to the
@@ -207,7 +207,7 @@ func chunkAt(events []api.TimelineEvent, configID api.ConfigID, end time.Time) t
 // track: only a track the span's rows name is regenerated, so under partial loss
 // the live track's unwritten positions stay 404 instead of turning into slate in
 // the middle of live picture. An I-frame track is named by its parent, which is
-// the track its slate was derived from (AD-3).
+// the track its slate was derived from.
 //
 // On an hls-program-date-time channel, ruled is what its backstop ruled and
 // packaged its watermark (#1343), and the newest position the log can say was

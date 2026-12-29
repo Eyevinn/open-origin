@@ -119,7 +119,8 @@ func TestASlateOnlySpanBuildsTheLiveInit(t *testing.T) {
 	}
 }
 
-// TestSlateIsAPureFunctionOfItsArguments is AD-3, held down by a golden.
+// TestSlateIsAPureFunctionOfItsArguments: a slate reads no clock and keeps no
+// state, held down by a golden.
 //
 // The fixture records every unit's grid position, framing flags and payload
 // digest, so a change to one frame's bytes is a one-line diff naming the frame
@@ -150,8 +151,8 @@ func TestSlateIsAPureFunctionOfItsArguments(t *testing.T) {
 	}
 }
 
-// TestTheOverlayClockIsTheParameterAndNothingElse is the other half of AD-3: the
-// only thing that may change the picture is the value the caller passed.
+// TestTheOverlayClockIsTheParameterAndNothingElse is the other half of that purity:
+// the only thing that may change the picture is the value the caller passed.
 func TestTheOverlayClockIsTheParameterAndNothingElse(t *testing.T) {
 	target := liveTarget()
 	generator := New(Options{})
@@ -223,7 +224,7 @@ func TestASpanReusesOneSegmentOfFrames(t *testing.T) {
 	if got := distinct(1); got != framesPerSegment {
 		t.Errorf("one segment holds %d distinct frame buffers, want %d", got, framesPerSegment)
 	}
-	// Thirty segments is the sixty seconds the acceptance criterion names.
+	// Thirty segments is a sixty-second outage.
 	if got := distinct(30); got != framesPerSegment {
 		t.Errorf("a 60 s span holds %d distinct frame buffers, want the same %d one segment holds",
 			got, framesPerSegment)

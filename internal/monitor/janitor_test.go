@@ -226,7 +226,7 @@ func TestSpillSeriesAreANoOpForAnUnknownChannel(t *testing.T) {
 
 // TestTheStoresPerTrackSeriesWithholdADerivedTrack: the five methods above are
 // the store's per-track families, and the store is name-blind — an I-frame track
-// writes partitions and packs under its own keys like any other (AD-3), so a
+// writes partitions and packs under its own keys like any other, so a
 // derived track reaches every one of them. MON-12 is why that is not allowed to
 // show: PKG-12's second mechanism mints one derived track per video rendition,
 // so a family that took them would double the video side of its cardinality on

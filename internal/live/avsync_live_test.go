@@ -71,8 +71,8 @@ type avsyncRow struct {
 // avsync44100 is what a 44.1 kHz track makes the node say, and neither is
 // what this lane is about.
 var avsync44100 = []quietDeclaration{
-	{match: "slate: no filler for this track", reason: "44.1 kHz AAC has no slate, decided on #738 " +
-		"((b′), not (c)); this lane reads positions published after LIVE"},
+	{match: "slate: no filler for this track", reason: "44.1 kHz AAC has no slate (#738); " +
+		"this lane reads positions published after LIVE"},
 	{match: "do not convert exactly into the delivered timescale", reason: "1024 samples at 44.1 kHz " +
 		"are not a whole number of 90 kHz ticks; the residue is below a tick, far inside the bound"},
 }

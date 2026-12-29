@@ -47,13 +47,14 @@ func positionsIn(from, to int64) []int64 {
 }
 
 // TestARefusedPositionIsMarkedMissingWhenTheRingLetsItGo is #2523: a position
-// the volume refused is answered "written" to the ring (Decision 14), so once
-// the ring lets it go nothing serves it. This process's floor stops listing it
+// the volume refused is answered "written" to the ring, so once the ring lets
+// it go nothing serves it. This process's floor stops listing it
 // (TestARefusedPackRaisesTheFloorAboveThePacksBelowIt), but the floor is this
-// process's memory: the next one, a restart or a takeover's taker, has none over
-// the hole, serves the packs around it and nothing in it. The session hands the
-// positions over as the ring lets them go, and not before, since until then the
-// ring serves them (#2523), for its writer to log as a closed missing span.
+// process's memory: the next one, a restart or a takeover's taker, has none
+// over the hole, serves the packs around it and nothing in it. The session
+// hands the positions over as the ring lets them go, and not before, since
+// until then the ring serves them (#2523), for its writer to log as a closed
+// missing span.
 func TestARefusedPositionIsMarkedMissingWhenTheRingLetsItGo(t *testing.T) {
 	// Partitions 0 and 1 commit, the quota refuses 2 to 5, and the ring keeps
 	// the hot tail, 4 and 5, so 2 and 3 have left it. The window keeps

@@ -15,14 +15,14 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// TestAResumedPDTCatchUpPastTheWindowIsNotRefusedAsNotWallclock is #2731's
-// review B1. A resumed hls-program-date-time channel (d = 3.2 s, window 60 s,
-// so a backstop of 19) whose origin lists 40 segments one segment behind the
-// wall clock starts its catch-up the window behind the listed edge (#2520),
-// which puts that first segment more than 19 positions behind the wall. The
-// wall-clock bound is measured on the clock the channel judges positions on,
-// held by the catch-up, so every segment the catch-up fetches is offered. On
-// the wall clock it was refused tfdt-not-wallclock and the position lost.
+// TestAResumedPDTCatchUpPastTheWindowIsNotRefusedAsNotWallclock (#2731): a
+// resumed hls-program-date-time channel (d = 3.2 s, window 60 s, so a backstop
+// of 19) whose origin lists 40 segments one segment behind the wall clock
+// starts its catch-up the window behind the listed edge (#2520), which puts
+// that first segment more than 19 positions behind the wall. The wall-clock
+// bound is measured on the clock the channel judges positions on, held by the
+// catch-up, so every segment the catch-up fetches is offered. On the wall clock
+// it was refused tfdt-not-wallclock and the position lost.
 func TestAResumedPDTCatchUpPastTheWindowIsNotRefusedAsNotWallclock(t *testing.T) {
 	const newest = 600_000_000
 	const window = 60 * time.Second
@@ -57,12 +57,12 @@ func TestAResumedPDTCatchUpPastTheWindowIsNotRefusedAsNotWallclock(t *testing.T)
 	}
 }
 
-// TestAnHLSPullSegmentLongerThanTheDoorsCeilingIsTaken is #2731's review B2
-// and B6. hls-pull reads segments through the CMAF-Ingest door's box reader,
-// but no sourceIdleTimeout caps an origin's EXTINF, so the tracks dialHLSPull
-// builds keep the uncapped sample bound: a segment of one moof of 1875
-// samples, which is 10 s of E-AC-3, is delivered whole, where the door's 1500 at
-// its default refuses it. The session is dialled as a channel dials it.
+// TestAnHLSPullSegmentLongerThanTheDoorsCeilingIsTaken (#2731): hls-pull reads
+// segments through the CMAF-Ingest door's box reader, but no sourceIdleTimeout
+// caps an origin's EXTINF, so the tracks dialHLSPull builds keep the uncapped
+// sample bound: a segment of one moof of 1875 samples, which is 10 s of E-AC-3,
+// is delivered whole, where the door's 1500 at its default refuses it. The
+// session is dialled as a channel dials it.
 func TestAnHLSPullSegmentLongerThanTheDoorsCeilingIsTaken(t *testing.T) {
 	origin := newPullOrigin(t)
 	origin.samples = 1875
@@ -102,15 +102,14 @@ func (r refusedOn) DoorRefused(_, reason string) {
 	}
 }
 
-// TestAnHLSPullBoundBeforeTheTargetIsItsOwnWhateverACMAFDoorDeclares is #2677's
-// group D: before the playlist's target duration is known, hls-pull bounds a
-// request by its own 8 s and calls a track idle after three of them, with no
-// CMAF-Ingest door, with one declaring a shorter sourceIdleTimeout and with one
-// declaring a longer. The door's bound is the door's: an hls-pull input is not
-// behind it.
+// TestAnHLSPullBoundBeforeTheTargetIsItsOwnWhateverACMAFDoorDeclares (#2677):
+// before the playlist's target duration is known, hls-pull bounds a request by
+// its own 8 s and calls a track idle after three of them, with no CMAF-Ingest
+// door, with one declaring a shorter sourceIdleTimeout and with one declaring a
+// longer. The door's bound is the door's: an hls-pull input is not behind it.
 func TestAnHLSPullBoundBeforeTheTargetIsItsOwnWhateverACMAFDoorDeclares(t *testing.T) {
 	if pullRequestBound != 8*time.Second { // the runbook's idle row prints 3 × 8 s
-		t.Fatalf("pullRequestBound is %v; decision 9 and #2677 keep it at 8 s", pullRequestBound)
+		t.Fatalf("pullRequestBound is %v; #2677 keeps it at 8 s", pullRequestBound)
 	}
 	for _, declared := range []time.Duration{0, 2 * time.Second, 30 * time.Second} {
 		t.Run(fmt.Sprintf("door %v", declared), func(t *testing.T) {

@@ -12,14 +12,10 @@
 //	  -c:v libx264 -g 50 -keyint_min 50 -sc_threshold 0 -c:a aac -b:a 128k \
 //	  -f mpegts "udp://127.0.0.1:5000?pkt_size=1316"
 //
-// **Every value here is now acted on.** The block was declared and validated
-// before the detector existed — the bargain examples/ha-profile.cue still makes
-// for the HA profile — and GEN-7's detector and GEN-4's switchover have since
-// landed behind it, so a config repository written for the always-on channel did
-// not have to be rewritten. Two limits are worth knowing before trusting it in
-// production: filler covers AVC video and AAC audio only (HEVC and AV1 are M3),
-// and a closed socket is not yet honoured any faster than silence is, so loss
-// always waits out lossTimeout. See docs/user-guide.md section 6.
+// Two limits are worth knowing before trusting it in production. Filler covers
+// AVC and HEVC video, AAC audio, and two AC-3 and E-AC-3 shapes
+// (docs/user-guide.md, section 6). And UDP has no disconnect, so on this feed a
+// loss always waits out lossTimeout; an SRT disconnect opens filler sooner.
 //
 // Nothing here is required. `examples/single-track.cue` declares no filler block
 // at all and gets the defaults, which are the values a broadcast channel wants:

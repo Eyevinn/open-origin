@@ -35,10 +35,10 @@ const (
 	// RefusedInitUnpackageable is a codec this build packages, arriving with a
 	// decoder configuration this build cannot turn into an init segment: one
 	// carrying no parameter set at all, or one whose values internal/paramsets
-	// refuses — an AudioSpecificConfig outside the audio M1 packages
-	// (channel_configuration 0 or above stereo, HE-AAC, a sampling frequency
-	// that does not fit an mp4a sample entry), or a codec string or coded size
-	// it will not answer for.
+	// refuses — an AudioSpecificConfig outside the audio this build packages
+	// (channel_configuration 0 or above stereo, HE-AAC, a sampling frequency that
+	// does not fit an mp4a sample entry), or a codec string or coded size it will
+	// not answer for.
 	//
 	// It is a separate reason from RefusedUnsupportedCodec because it is a
 	// different fact about the peer and a different fix: that one is a codec

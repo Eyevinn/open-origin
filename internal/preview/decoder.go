@@ -414,7 +414,7 @@ func (d *Decoder) Status(channel api.ChannelID) error {
 //   - Skip-on-error is the caller's, and it holds by construction: Image never
 //     retries, and the thumbnail stage asks once per position, so a malformed
 //     IDR costs one decode and one blank tile.
-//   - It moves none of the open_origin_preview_* series (decided on #479). Those
+//   - It moves none of the open_origin_preview_* series (#479). Those
 //     keep meaning `/preview.jpg`, as their help text says; tile failures are
 //     counted by the thumbnail stage under the same Reason values.
 //

@@ -31,7 +31,7 @@ import (
 // segment; audio segments of two fragments of 94 AAC frames, 4.010667 s a
 // segment. Each track lists segment n once its last sample has ended, its PDT
 // the segment's start on base, so audio's newest listed trails video's by
-// (n+1)·10.67 ms (#2528's debug record, §Premise).
+// (n+1)·10.67 ms (#2528).
 type posterOrigin struct {
 	t           *testing.T
 	clock       *timing.ScriptedClock
@@ -224,15 +224,14 @@ func positionAt(placed []timing.GridUnit, at int64) int64 {
 	return -1
 }
 
-// TestArrivalTimeAudioWaitsForItsSessionsFirstVideo is #2528's B: on the
+// TestArrivalTimeAudioWaitsForItsSessionsFirstVideo (#2528): on the
 // arrival-time anchor an audio follower joins its playlist only once its
 // session has offered a video unit, as #2354 has it wait on the PDT anchor. The
-// join is the one the debug record's lane faulted at: 40.104 s past the
-// poster's base, the video's first segment answered 5 ms after the audio's.
-// Joined at once, each audio track fetched its newest and, 3 ms later, the next
-// one listed, 752 units of two tracks before any video, and the anchoring
-// stage, holding at most DefaultMaxHeld units a channel, stopped the channel
-// for good.
+// join is the one a live lane faulted at: 40.104 s past the poster's base, the
+// video's first segment answered 5 ms after the audio's. Joined at once, each
+// audio track fetched its newest and, 3 ms later, the next one listed, 752
+// units of two tracks before any video, and the anchoring stage, holding at
+// most DefaultMaxHeld units a channel, stopped the channel for good.
 func TestArrivalTimeAudioWaitsForItsSessionsFirstVideo(t *testing.T) {
 	units := pullPoster(t, 40104*time.Millisecond, 3*time.Second, nil, false)
 	audio := 0
@@ -251,16 +250,15 @@ func TestArrivalTimeAudioWaitsForItsSessionsFirstVideo(t *testing.T) {
 	}
 }
 
-// TestArrivalTimeAudioStartsAtItsVideosPosition is #2528 (user, 2026-12-03:
-// "both start together as the base"): the audio that waited for its video is
-// woken by the video's first unit and joins its newest then, so on every join
-// phase and in either load order a media instant is placed at one grid position
-// on every track: 2 s into the video's first position, so the audio starts
-// with it, and 26 s in, so it stays with it. The phases are review r1's of
-// #2531 (B2), where the audio, joined at its newest at its next poll, started a
-// position late in 5 of 10, and review r3's 40.050 s (B4), where, joined at
-// its first load's newest, it was placed a position behind its video
-// throughout; the video-first order is review r2's (B3).
+// TestArrivalTimeAudioStartsAtItsVideosPosition is #2528, audio and video
+// starting together: the audio that waited for its video is woken by the
+// video's first unit and joins its newest then, so on every join phase and in
+// either load order a media instant is placed at one grid position on every
+// track: 2 s into the video's first position, so the audio starts with it, and
+// 26 s in, so it stays with it. The phases are those of #2531 where the audio,
+// joined at its newest at its next poll, started a position late in 5 of 10,
+// and 40.050 s, where, joined at its first load's newest, it was placed a
+// position behind its video throughout. Both load orders are run.
 func TestArrivalTimeAudioStartsAtItsVideosPosition(t *testing.T) {
 	for _, videoFirst := range []bool{false, true} {
 		for _, phase := range []time.Duration{40050, 40104, 40300, 40800, 41200, 41600, 42000, 42500, 43000, 43500,

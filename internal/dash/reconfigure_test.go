@@ -24,8 +24,7 @@ import (
 // appending none of them — because `<Period id="cfg-1" start="PT0S">` had been
 // deleted and `<Period id="cfg-2" start="PT0S">` put at the same start with
 // availabilityStartTime unmoved, which is not a legal update of a dynamic MPD.
-// hls.js passed the same boundary 3 of 3 on the same channel
-// (23-manual-verification-players-phase-6.md).
+// hls.js passed the same boundary 3 of 3 on the same channel.
 //
 // internal/channel's reconfigure_test.go (same basename) proves the layer under
 // this one: that the Sink itself opens a new Configuration on a paramset change.

@@ -2,10 +2,10 @@ package channel
 
 import "testing"
 
-// TestARepublishMidGOPReAnchorsAsOneOnAGOPBoundaryDoes is #157's criterion over
-// the handover `republish: "replace"` actually produces. The door closes the
-// incumbent the instant the second publisher arrives, which is wherever the
-// incumbent's encoder happens to be in its GOP — and restartUnits, the fixture
+// TestARepublishMidGOPReAnchorsAsOneOnAGOPBoundaryDoes is #157 over the handover
+// `republish: "replace"` actually produces. The door closes the incumbent the
+// instant the second publisher arrives, which is wherever the incumbent's encoder
+// happens to be in its GOP — and restartUnits, the fixture
 // TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent drains, hands over at
 // frame 100, which is both a GOP boundary and a grid boundary. So the incumbent
 // here is cut 25 frames into a 50-frame GOP and half way through a grid position,

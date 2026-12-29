@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // test/player/console.mjs — drive real Chrome through the operator console a
-// node serves on its control port (internal/monitor/ui, epic #1506) and check
+// node serves on its control port (internal/monitor/ui, #1506) and check
 // what each view shows (#1513, redesigned in #1550). internal/live's
 // TestPlayersDriveTheOperatorConsole starts the node, its Prometheus and the
 // cut, then runs this once.
@@ -381,7 +381,7 @@ async function main() {
 
     await check("HLS plays live", page, () => plays(page));
     // Watch longer than the HLS window, so a bar read off the element's
-    // seekable range would span more than the window (#1535 review B1).
+    // seekable range would span more than the window (#1535).
     const watch = (args.hlsWindow + 2 * args.segment) * 1000 - (Date.now() - mounted);
     if (watch > 0) await page.waitForTimeout(watch);
     await seekChecks(page, "HLS", args.hlsWindow, "the HLS window");
@@ -423,7 +423,7 @@ async function main() {
       return sound;
     });
 
-    // The dock (#1550 sitting 2): with the player's place scrolled under the
+    // The dock (#1550): with the player's place scrolled under the
     // sticky header, half the header's height from the top, the same video
     // docks in a corner and plays on; scrolled back, it returns to its place.
     const screen = '[data-slot="player"] .screen';

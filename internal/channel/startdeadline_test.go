@@ -40,9 +40,9 @@ func silentSink(t *testing.T) (*Sink, *timing.ScriptedClock, chan api.MediaUnit)
 	return NewSink(options), clock, make(chan api.MediaUnit)
 }
 
-// TestAChannelWhereNothingArrivesReachesItsStartVerdict is the residual Phase 3
-// carried and Phase 4 was assigned: the strict policy has to reject the channel by
-// name even though there is no media to measure the grace against.
+// TestAChannelWhereNothingArrivesReachesItsStartVerdict: the strict policy has
+// to reject the channel by name even though there is no media to measure the
+// grace against.
 func TestAChannelWhereNothingArrivesReachesItsStartVerdict(t *testing.T) {
 	t.Parallel()
 	sink, clock, in := silentSink(t)

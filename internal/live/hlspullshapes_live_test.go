@@ -9,9 +9,9 @@ import (
 	"time"
 )
 
-// The lanes of #2446 (coverage gap 13 of #2390): three origin shapes the
-// feed-trial fixes were proved on only against Go httptest origins, here on
-// the poster's HLS origin (-master-redirect, -pdt-every, -segment-fragments).
+// The lanes of #2446 (#2390): three origin shapes whose fixes were proved only
+// against Go httptest origins, here on the poster's HLS origin
+// (-master-redirect, -pdt-every, -segment-fragments).
 
 // pullCounts are a channel's per-track positions produced and lost (filled or
 // missed), read after LIVE so a cold start's own fills are not counted.

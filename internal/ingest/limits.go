@@ -13,11 +13,10 @@ import (
 
 // The shared door limiter (ING-12).
 //
-// One implementation for three doors. It shipped here with no caller at all,
-// which was deliberate: SRT, Enhanced RTMP and CMAF-Ingest landed in three
-// parallel tasks, and three tasks each writing a limiter is three limiters with
-// three sets of bounds, three counters and three off-by-ones. #163 wired it, and
-// each door now constructs one of these — srt.go, ertmp.go and cmafingest.go.
+// One implementation for three doors: SRT, Enhanced RTMP and CMAF-Ingest each
+// writing a limiter is three limiters with three sets of bounds, three counters
+// and three off-by-ones. Each door constructs one of these (#163) — srt.go,
+// ertmp.go and cmafingest.go.
 //
 // It bounds three things, because the three costs a hostile source can impose on
 // a contribution door are different and only one of them is bandwidth:
@@ -138,12 +137,12 @@ type Limits struct {
 	// longest segmentDuration. Since #492 the door picks a source's budget
 	// after routing, so it could key a burst per route; it keeps one because
 	// one per door is simple, and because a longer burst lets a compliant
-	// encoder ride out a network pause: replaying a 2 s channel's encoder
-	// through a 3 s pause (#731 item 2), the smallest bytesPerSecond that
-	// never cut it over the replay was 0.81x its stream rate on a 6 s burst
-	// and 1.70x on its own 2 s. That is a short window's margin, not a
-	// setting: the average is the rate either way. The edge is a reload: the settle step's shrink clamps every budget
-	// at once (take), so an encoder catching up after a pause just then is
+	// encoder ride out a network pause: replaying a 2 s channel's encoder through
+	// a 3 s pause (#731), the smallest bytesPerSecond that never cut it over the
+	// replay was 0.81x its stream rate on a 6 s burst and 1.70x on its own 2 s.
+	// That is a short window's margin, not a setting: the average is the rate
+	// either way. The edge is a reload: the settle step's shrink clamps every
+	// budget at once (take), so an encoder catching up after a pause just then is
 	// held to the smaller bucket.
 	Burst *Burst
 }

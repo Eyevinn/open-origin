@@ -252,8 +252,8 @@ func viewOf(entry api.ProgrammeEntry, state string, playable bool) programmeView
 // when it is nil, so a programme path's request reads the log once.
 //
 // It holds media alone. dash.js 5.2.1 can end a stream one segment early
-// (#1532's 1532-debug.md): the last append reopens the MediaSource, and media
-// past the stated duration then has it seek back half a second and pause.
+// (#1532): the last append reopens the MediaSource, and media past the stated
+// duration then has it seek back half a second and pause.
 func (o *Origin) programmeEnd(
 	r *http.Request, ref api.TrackRef, events []api.TimelineEvent,
 ) (end int64, ticks uint64, holdUntil time.Time, ok bool) {

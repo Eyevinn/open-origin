@@ -30,8 +30,8 @@ import (
 // timeline onto the epoch grid with no arrival instant in it. A change that
 // gives the bypass an arrival fallback this feed reaches fails the second
 // assertion. A change that reports something other than the stage's switch
-// fails the first (probe B2 of the M3 close-out audit). Either change makes
-// A25 reachable, and the section 8 row goes with it.
+// fails the first. Either change makes A25 reachable, and the section 8 row
+// goes with it.
 func TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero(t *testing.T) {
 	t.Parallel()
 	feed := reconnectedFeed(readFixture(t), 6)
@@ -41,8 +41,8 @@ func TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero(t *testing.T) {
 		inherited bool
 	}{
 		{config.AnchorCMAFIngestTfdt, true},
-		// #1249's criterion 6: a pulled segment's position is its PDT over d,
-		// the same inherited path (ADR-0015, "Determinism").
+		// #1249: a pulled segment's position is its PDT over d, the same
+		// inherited path (ADR-0015, "Determinism").
 		{config.AnchorHLSProgramDateTime, true},
 		// The control: the same feed on the fallback anchor, which is what shows
 		// the assertions below can tell the two apart.

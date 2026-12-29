@@ -8,9 +8,9 @@ import (
 )
 
 // TestAFillableOutageMissesAtMostOnePositionPerTrack is the premise runbook
-// A6's forgiveness rests on (#984 gap 10, decided on #1033): on a channel the
-// generator can fill, an ordinary outage moves
-// open_origin_segments_missed_deadline_total by at most one per track.
+// A6's forgiveness rests on (#984, #1033): on a channel the generator can fill,
+// an ordinary outage moves open_origin_segments_missed_deadline_total by at
+// most one per track.
 //
 // The one is the position the loss landed in. It holds real media, and it is
 // the backstop's only when its deadline, two positions past its end

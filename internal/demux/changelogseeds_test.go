@@ -10,14 +10,13 @@ import (
 	"testing"
 )
 
-// TestTheFuzzTargetsSeedEveryMp4ffChangelogShape pins, by name, the seeds
-// m3-codecs-hdr FR-10 put into the fuzzers: "changelog shapes seeded into the
-// fuzzers". The mp4ff v0.56.0 changelog bounded four allocations in malformed
-// parameter sets, and the bump (#100) carried mp4ff's own regression vector for
-// each into the three targets that read parameter sets off a transport stream:
-// the two elementary-stream targets in internal/demux/es and FuzzSessionFeed
-// here. Each is an inline f.Add, so dropping one leaves every test green and
-// the corpus a shape short. It is the check
+// TestTheFuzzTargetsSeedEveryMp4ffChangelogShape pins, by name, the seeds that put
+// the mp4ff changelog's shapes into the fuzzers. The mp4ff v0.56.0 changelog
+// bounded four allocations in malformed parameter sets, and the bump (#100)
+// carried mp4ff's own regression vector for each into the three targets that read
+// parameter sets off a transport stream: the two elementary-stream targets in
+// internal/demux/es and FuzzSessionFeed here. Each is an inline f.Add, so dropping
+// one leaves every test green and the corpus a shape short. It is the check
 // internal/ingest's TestTheFragmentCorpusCarriesEveryAllocationShapeTheBumpBounded
 // is for the CMAF-Ingest corpus, over inline seeds rather than corpus files.
 //

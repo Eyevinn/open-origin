@@ -51,8 +51,8 @@ type IngestSource interface {
 //
 // Designed against: MEDIA-2 (the runtime event taxonomy, which is why a
 // republish and a source switch are kinds here rather than fields on
-// SourceEvent — a consumer that switches on this value keeps compiling, and
-// the two that were added for M3's contribution transports cost nothing to a
+// SourceEvent — a consumer that switches on this value keeps compiling, and the
+// two that were added for the contribution transports cost nothing to a
 // consumer that ignores them), ING-8 (the events channel's payload), ING-13
 // (input redundancy is observable only if the switch is an event the channel
 // can see), MON-11 (channel state changes are driven by these).

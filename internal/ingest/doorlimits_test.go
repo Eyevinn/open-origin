@@ -189,9 +189,8 @@ func TestTheRefusalCountersTransportLabelIsClosedAndCarriesNoIdentity(t *testing
 
 	// The doors that have a limiter, and therefore the only transports that
 	// can report one of its three reasons. udp and rtp are inputs a node dials
-	// or joins rather than doors a source connects to, so they admit nobody
-	// and appear in no refusal — asserted rather than assumed, because the
-	// task file's own premise listed them.
+	// or joins rather than doors a source connects to, so they admit nobody and
+	// appear in no refusal — asserted rather than assumed.
 	doors := []string{TransportSRT, TransportERTMP, TransportCMAFIngest}
 	for _, transport := range []string{TransportUDP, TransportRTP} {
 		if slices.Contains(doors, transport) {

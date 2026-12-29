@@ -248,9 +248,9 @@ func TestAnSRTPeerIsEndedAtReadTimeoutOnlyOnceItStopsDelivering(t *testing.T) {
 }
 
 // A door that writes no readTimeout ends a peer that stopped delivering at the
-// lossTimeout of the channel its route admits it to (#2677 row 11), so a live
-// stack with no payload is cut when its channel declares the input lost. The
-// header bound is a minute, so only the route's read bound can end it.
+// lossTimeout of the channel its route admits it to (#2677), so a live stack
+// with no payload is cut when its channel declares the input lost. The header
+// bound is a minute, so only the route's read bound can end it.
 func TestAnSRTPeerIsEndedAtItsChannelsLossTimeoutWhenTheDoorWritesNoReadTimeout(t *testing.T) {
 	events, peer := srtDeadlineSource(t, time.Minute, nil, srtDeadlineBound)
 	if _, err := peer.Write(nullPayload()); err != nil {
@@ -264,7 +264,7 @@ func TestAnSRTPeerIsEndedAtItsChannelsLossTimeoutWhenTheDoorWritesNoReadTimeout(
 }
 
 // A door that writes "0s" keeps the payload clock off whatever its channels'
-// lossTimeout: the override wins over the route's bound (#2677 row 11).
+// lossTimeout: the override wins over the route's bound (#2677).
 func TestAnSRTDoorsZeroReadTimeoutOverridesItsChannelsLossTimeout(t *testing.T) {
 	events, peer := srtDeadlineSource(t, time.Minute, new(time.Duration), srtDeadlineBound)
 	if _, err := peer.Write(nullPayload()); err != nil {

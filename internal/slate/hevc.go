@@ -50,9 +50,9 @@ type hevcBackend struct {
 
 	// grey says the appearance was degraded to a flat mid-grey IDR with no
 	// overlay, because the live parameter sets describe a picture hi265's
-	// pattern encoder cannot render (AD-3). The capability is unaffected: a grey
-	// slate on the grid, sharing the live init, is a filled position, and #24's
-	// rule is that a track claims FILLER only when it can deliver one.
+	// pattern encoder cannot render. The capability is unaffected: a grey slate
+	// on the grid, sharing the live init, is a filled position, and #24's rule
+	// is that a track claims FILLER only when it can deliver one.
 	grey bool
 
 	framesPerSegment int64
@@ -151,7 +151,7 @@ func prepareHEVC(o Options, target api.SlateTarget) (*hevcBackend, error) {
 	}
 
 	if why := patternRefusal(sps); why != "" {
-		// AD-3: the appearance degrades, the capability does not. One line per
+		// The appearance degrades, the capability does not. One line per
 		// Configuration, because this is a property of the stream rather than of
 		// the outage — an operator looking at flat grey where they configured
 		// bars has one sentence saying which field of the sequence parameter set
@@ -222,10 +222,11 @@ func supportedHEVC(sps *hevc.SPS, pps *hevc.PPS) error {
 }
 
 // patternRefusal reports why hi265's pattern encoder cannot draw this stream's
-// picture, or "" when it can. It is the AD-3 boundary: everything named here
-// costs the bars, the operator's colour and the overlay, and costs nothing else,
-// because the grey IDR is exact at any depth and any chroma format by
-// construction — DC prediction on a uniform surface leaves no residual to code.
+// picture, or "" when it can. It is the boundary between appearance and
+// capability: everything named here costs the bars, the operator's colour and
+// the overlay, and costs nothing else, because the grey IDR is exact at any
+// depth and any chroma format by construction — DC prediction on a uniform
+// surface leaves no residual to code.
 //
 // It reads as a list of the ways a real encoder differs from hi265's own
 // generator, and that is what it is. The two that every default x265 stream

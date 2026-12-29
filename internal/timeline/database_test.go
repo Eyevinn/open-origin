@@ -138,9 +138,9 @@ func openFile(t *testing.T, path string) *InProcess {
 	return log
 }
 
-// TestALogWrittenClosedAndReopenedProjectsWhatTheInProcessSinkDoes is #2259's
-// first criterion: a restarted process projects the log the previous one left,
-// row for row, with the Interval floor and the fence carried across.
+// TestALogWrittenClosedAndReopenedProjectsWhatTheInProcessSinkDoes (#2259): a
+// restarted process projects the log the previous one left, row for row, with
+// the Interval floor and the fence carried across.
 func TestALogWrittenClosedAndReopenedProjectsWhatTheInProcessSinkDoes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), ".state", "timeline.db")
 
@@ -176,9 +176,9 @@ func TestALogWrittenClosedAndReopenedProjectsWhatTheInProcessSinkDoes(t *testing
 	}
 }
 
-// TestTheHeadReadsTheVersionOneFixtureUnchanged is #2259's second criterion,
-// HA-10: a file a version-1 binary wrote projects, under this one, the rows that
-// binary was fed. A schema change that cannot read it fails here.
+// TestTheHeadReadsTheVersionOneFixtureUnchanged (#2259, HA-10): a file a
+// version-1 binary wrote projects, under this one, the rows that binary was fed.
+// A schema change that cannot read it fails here.
 func TestTheHeadReadsTheVersionOneFixtureUnchanged(t *testing.T) {
 	readsFixture(t, fixtureV1, *writeV1Fixture, fixtureRows)
 }
@@ -412,11 +412,11 @@ func TestASetAsideMovesTheFileItsWalAndItsShmTogether(t *testing.T) {
 	}
 }
 
-// TestAFileThatStoppedTakingRowsIsSetAsideAtTheNextStart is the user's decision
-// of 2026-11-21: a write that fails marks the file untrusted, since what the run
-// goes on serving is no longer in it, and the next Open moves the file, its
-// -wal and its -shm aside as timeline.db.broken-<time> and starts from an empty
-// log, so the channels resume from their packs and .configuration.
+// TestAFileThatStoppedTakingRowsIsSetAsideAtTheNextStart: a write that fails
+// marks the file untrusted, since what the run goes on serving is no longer in
+// it, and the next Open moves the file, its -wal and its -shm aside as
+// timeline.db.broken-<time> and starts from an empty log, so the channels resume
+// from their packs and .configuration.
 func TestAFileThatStoppedTakingRowsIsSetAsideAtTheNextStart(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".state")
 	path := filepath.Join(dir, "timeline.db")
@@ -483,11 +483,11 @@ func TestTwoSetAsidesInOneSecondKeepBothFiles(t *testing.T) {
 	}
 }
 
-// TestAWriteThatFailsWhereNothingCanBeReadStillReturns is review r3's B3: an
-// insert fails and .state/ is no longer a directory, so the marker, the rename
-// and every Lstat beside the file fail with something other than "not there".
-// The append must still return, since it holds the lock every append and every
-// QueryChannel takes; a name that cannot be read is not a name that is taken.
+// TestAWriteThatFailsWhereNothingCanBeReadStillReturns: an insert fails and
+// .state/ is no longer a directory, so the marker, the rename and every Lstat
+// beside the file fail with something other than "not there". The append must
+// still return, since it holds the lock every append and every QueryChannel
+// takes; a name that cannot be read is not a name that is taken.
 func TestAWriteThatFailsWhereNothingCanBeReadStillReturns(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".state")
 	// Not openFile: its cleanup Close takes the lock a stuck append holds, so a

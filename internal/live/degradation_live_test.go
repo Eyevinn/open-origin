@@ -10,9 +10,8 @@ import (
 )
 
 // This file's one scenario proves a rendition can fail and come back without
-// the channel itself restarting — Phase 4's degradation scenario over
-// cutLeg, which cuts one leg's tap while the shared
-// encoder's timeline keeps running underneath it.
+// the channel itself restarting. It runs over cutLeg, which cuts one leg's tap
+// while the shared encoder's timeline keeps running underneath it.
 
 // TestKillingOneRenditionDegradesAndRecoversWithoutRestart asserts the full
 // LIVE -> DEGRADED -> LIVE cycle as product facts rather than a process exit

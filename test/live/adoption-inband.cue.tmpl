@@ -24,7 +24,7 @@
 // the decoder configuration; the sets ride in every sync sample instead. So an
 // encoder re-emitting SPS/PPS on a bitrate adjustment — which is exactly what
 // this lane's spliced feed is — costs no new Configuration when nothing
-// init-defining changed (m3-contribution AD-8, ADR-0004).
+// init-defining changed (ADR-0004).
 //
 // The window is 20 s, and it was 60 s between the first out-of-band run and
 // #172. A Configuration that inherits its anchor — which is every one a splice

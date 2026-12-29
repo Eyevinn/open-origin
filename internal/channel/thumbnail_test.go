@@ -31,7 +31,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The thumbnail stage's criteria (#481). The assembly is driven through handle,
+// The thumbnail stage's rules (#481). The assembly is driven through handle,
 // one position at a time and on the test's goroutine, so "not before" and
 // "exactly once" are statements about a sequence rather than about a race; the
 // queue is driven through tap with the stage's own goroutine running; and the
@@ -212,9 +212,9 @@ func tileGreys(t *testing.T, body []byte) [preview.SheetTiles]uint8 {
 // near is whether two greys are the same after a JPEG round trip.
 func near(a, b uint8) bool { return a+4 >= b && b+4 >= a }
 
-// TestASheetHoldsTheDecodesOfItsThreeTilePositions is criterion 1: on a 2 s
-// grid sheet 0 holds positions 0, 5 and 10, on a 3.2 s grid 0, 3 and 6, and it
-// is stored under its last tile's position.
+// TestASheetHoldsTheDecodesOfItsThreeTilePositions: on a 2 s grid sheet 0 holds
+// positions 0, 5 and 10, on a 3.2 s grid 0, 3 and 6, and it is stored under its
+// last tile's position.
 func TestASheetHoldsTheDecodesOfItsThreeTilePositions(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -247,10 +247,10 @@ func TestASheetHoldsTheDecodesOfItsThreeTilePositions(t *testing.T) {
 	}
 }
 
-// TestASheetIsWrittenOnceWhenItsLastTilesPositionIsPackaged is criterion 2,
-// and V5 beside it: a sheet is written by the position that packages its last
-// tile and by no earlier one, never twice, and when that position is never
-// packaged it is written by the next one, with that tile blank and uncounted.
+// TestASheetIsWrittenOnceWhenItsLastTilesPositionIsPackaged: a sheet is written
+// by the position that packages its last tile and by no earlier one, never
+// twice, and when that position is never packaged it is written by the next
+// one, with that tile blank and uncounted.
 func TestASheetIsWrittenOnceWhenItsLastTilesPositionIsPackaged(t *testing.T) {
 	t.Parallel()
 	t.Run("in order", func(t *testing.T) {
@@ -297,12 +297,12 @@ func TestASheetIsWrittenOnceWhenItsLastTilesPositionIsPackaged(t *testing.T) {
 	})
 }
 
-// TestAFailedDecodeIsOneBlankTileCountedOnce is criterion 4's unit half: a
-// decoder that refuses one IDR costs that tile and one count under its reason,
-// and the sheet is still written. The media half is structural: the stage
-// writes only its own track, after deliver has pushed. Each of preview's
-// reasons is its own row, since A22 pages on a tile's panic by reason="panic"
-// (#996) and a budget refusal is not a malformed IDR (#1004).
+// TestAFailedDecodeIsOneBlankTileCountedOnce: a decoder that refuses one IDR
+// costs that tile and one count under its reason, and the sheet is still
+// written. That no media is touched is structural: the stage writes only its
+// own track, after deliver has pushed. Each of preview's reasons is its own
+// row, since A22 pages on a tile's panic by reason="panic" (#996) and a budget
+// refusal is not a malformed IDR (#1004).
 func TestAFailedDecodeIsOneBlankTileCountedOnce(t *testing.T) {
 	t.Parallel()
 	for _, failed := range []preview.Reason{
@@ -450,9 +450,9 @@ func TestATilesDecodePanicIsLoggedOnce(t *testing.T) {
 	}
 }
 
-// TestABlockedDecoderNeverDelaysDeliver is criterion 5: with the decoder's
-// permit held, the tap still returns at once for every position, and each tile
-// the queue has no room for is counted under queue.
+// TestABlockedDecoderNeverDelaysDeliver: with the decoder's permit held, the
+// tap still returns at once for every position, and each tile the queue has no
+// room for is counted under queue.
 func TestABlockedDecoderNeverDelaysDeliver(t *testing.T) {
 	t.Parallel()
 	decoder := &greyDecoder{block: make(chan struct{}), entered: make(chan struct{})}
@@ -500,10 +500,10 @@ func TestABlockedDecoderNeverDelaysDeliver(t *testing.T) {
 	}
 }
 
-// TestASheetInsideAGapIsWrittenBlank is V5 applied per tile (review-995 N4):
-// a jump past whole sheets writes each of them, all blank and uncounted, at
-// the first later packaged position, because the renderers list an image
-// track's sheets by its watermark alone and a skipped one would 404.
+// TestASheetInsideAGapIsWrittenBlank: a jump past whole sheets writes each of
+// them, all blank and uncounted, at the first later packaged position, because
+// the renderers list an image track's sheets by its watermark alone and a
+// skipped one would 404.
 func TestASheetInsideAGapIsWrittenBlank(t *testing.T) {
 	t.Parallel()
 	stage, sheets, counts := stageOn(2*time.Second, &greyDecoder{})
@@ -528,9 +528,9 @@ func TestASheetInsideAGapIsWrittenBlank(t *testing.T) {
 	}
 }
 
-// TestAJumpWritesNoSheetTheWindowHasPassed is review-995 N4's bound: a jump of
-// hours writes the gap's sheets from the live window's floor, not from where
-// the tile track left off, since no document lists a sheet below the window.
+// TestAJumpWritesNoSheetTheWindowHasPassed: a jump of hours writes the gap's
+// sheets from the live window's floor, not from where the tile track left off,
+// since no document lists a sheet below the window.
 func TestAJumpWritesNoSheetTheWindowHasPassed(t *testing.T) {
 	t.Parallel()
 	stage, sheets, _ := stageOn(2*time.Second, &greyDecoder{})
@@ -614,10 +614,10 @@ func TestAJumpWritesEverySheetTheLiveWindowLists(t *testing.T) {
 	}
 }
 
-// TestAStageWritesFromItsRunsFirstPosition is the other half of B2's floor: a
-// renderer lists a resumed image track from this run's first position on, so a
-// tile track that is first delivered a sheet later still has the sheet before
-// written, blank, rather than listed and 404.
+// TestAStageWritesFromItsRunsFirstPosition is the other half of the resumed
+// track's floor: a renderer lists a resumed image track from this run's first
+// position on, so a tile track that is first delivered a sheet later still has
+// the sheet before written, blank, rather than listed and 404.
 func TestAStageWritesFromItsRunsFirstPosition(t *testing.T) {
 	t.Parallel()
 	stage, sheets, _ := stageOn(2*time.Second, &greyDecoder{})
@@ -639,10 +639,10 @@ func TestAStageWritesFromItsRunsFirstPosition(t *testing.T) {
 	}
 }
 
-// TestATilePositionThatDoesNotOpenOnAnIDRIsCounted is review-995 N5: a tile
-// position whose first packaged unit is not a random access point is a blank
-// tile counted as no_idr, once, and its sheet is still written on time. A
-// position that is not a tile's is not counted, whatever opens it.
+// TestATilePositionThatDoesNotOpenOnAnIDRIsCounted: a tile position whose first
+// packaged unit is not a random access point is a blank tile counted as no_idr,
+// once, and its sheet is still written on time. A position that is not a tile's
+// is not counted, whatever opens it.
 func TestATilePositionThatDoesNotOpenOnAnIDRIsCounted(t *testing.T) {
 	t.Parallel()
 	decoder := &greyDecoder{}
@@ -675,12 +675,12 @@ func TestATilePositionThatDoesNotOpenOnAnIDRIsCounted(t *testing.T) {
 	}
 }
 
-// TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile is criteria 6
-// and 8 at the declaration, with V3's zeros: the image track is the smallest
-// AVC or HEVC rendition's, carries its sets and no bytes; a channel without
-// thumbnails declares none and reports nothing; and one whose video is AV1
-// declares none, says so in one line, and still reports every reason at zero;
-// so does one whose tile track's picture the decode budget refuses (#1158).
+// TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile: the image track
+// is the smallest AVC or HEVC rendition's, carries its sets and no bytes; a
+// channel without thumbnails declares none and reports nothing; and one whose
+// video is AV1 declares none, says so in one line, and still reports every
+// reason at zero; so does one whose tile track's picture the decode budget
+// refuses (#1158).
 func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 	t.Parallel()
 	avc := func(width, height int) api.ParamSets {
@@ -753,7 +753,7 @@ func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 				}
 			}
 			// Named here and not read off thumbnailFailureReasons, so a reason
-			// dropped from that list is a red row (review-995 N5).
+			// dropped from that list is a red row.
 			for _, reason := range []string{"budget", "panic", "decode", "unsupported", "queue", "no_idr"} {
 				if n, present := counts.of(reason); present != tc.zeros || n != 0 {
 					t.Errorf("reason %q present=%t at %d, want present=%t at 0", reason, present, n, tc.zeros)
@@ -803,7 +803,7 @@ type heldStore struct {
 	heldPositions
 }
 
-// mediaFrom60 is the tile track's positions on the criterion-7 volume, 60
+// mediaFrom60 is the tile track's positions on the resume tests' volume, 60
 // through through.
 func mediaFrom60(through int64) []int64 {
 	var positions []int64
@@ -868,19 +868,18 @@ func sheetsOfAGracefulStop(t *testing.T) []int64 {
 	return positions
 }
 
-// TestARestartResumesTheImageTracksWatermark is criterion 7 over Resumption,
-// on review-995 r3's probe: a volume holding media from 60 and the sheets at
-// 85 and 100, k = 5. A resume inherits the newest sheet below live as the
-// image track's watermark and states one hole on it, up to just above the
-// sheet at 70, the one key with media under it and no sheet. So the sheets the
-// volume holds stay listed however long the restart took: a key in the
-// downtime has no media under it, and the stage writes it blank
-// (TestAResumedStageWritesItsDowntimeBlank). A graceful stop leaves no key
-// with media and no sheet, because the close writes the sheet whose key it
-// delivered. A crash that loses that sheet does, and the floor then moves
-// above it: the earlier sheets go unlisted, never 404 (accepted, for #486).
-// A key with no sheet below the newest held one floors the same way, since
-// the stage never writes below that sheet.
+// TestARestartResumesTheImageTracksWatermark runs over Resumption: a volume
+// holding media from 60 and the sheets at 85 and 100, k = 5. A resume inherits
+// the newest sheet below live as the image track's watermark and states one
+// hole on it, up to just above the sheet at 70, the one key with media under it
+// and no sheet. So the sheets the volume holds stay listed however long the
+// restart took: a key in the downtime has no media under it, and the stage
+// writes it blank (TestAResumedStageWritesItsDowntimeBlank). A graceful stop
+// leaves no key with media and no sheet, because the close writes the sheet
+// whose key it delivered. A crash that loses that sheet does, and the floor
+// then moves above it: the earlier sheets go unlisted, never 404 (accepted, for
+// #486). A key with no sheet below the newest held one floors the same way,
+// since the stage never writes below that sheet.
 func TestARestartResumesTheImageTracksWatermark(t *testing.T) {
 	t.Parallel()
 	graceful := sheetsOfAGracefulStop(t)
@@ -898,7 +897,7 @@ func TestARestartResumesTheImageTracksWatermark(t *testing.T) {
 		{"a crash that lost the sheet at 115", mediaFrom60(115), []int64{85, 100}, 118, 100, 116},
 		// No media at 85 and no sheet there, below the held sheet at 100: the
 		// stage never goes back below 100, so 85 would be listed and 404 if
-		// only media under a key made it missing (review-995 r4 N1).
+		// only media under a key made it missing.
 		{"no media and no sheet at 85, below the sheet at 100",
 			slices.DeleteFunc(mediaFrom60(109), func(p int64) bool { return p == 85 }), []int64{100}, 110, 100, 86},
 	} {
@@ -915,12 +914,12 @@ func TestARestartResumesTheImageTracksWatermark(t *testing.T) {
 	}
 }
 
-// TestAResumedStageWritesItsDowntimeBlank is the stage's half of review-995
-// B3: it starts above the image track's hole and its newest inherited sheet,
-// so a key in the restart's downtime, with no media under it, is written
-// blank before this run's first sheet, and no sheet the volume holds or one
-// over inherited media is written. After a crash that lost the sheet at 115,
-// whose media is on the volume, the stage starts above it.
+// TestAResumedStageWritesItsDowntimeBlank is the stage's half of that rule: it
+// starts above the image track's hole and its newest inherited sheet, so a key
+// in the restart's downtime, with no media under it, is written blank before
+// this run's first sheet, and no sheet the volume holds or one over inherited
+// media is written. After a crash that lost the sheet at 115, whose media is on
+// the volume, the stage starts above it.
 func TestAResumedStageWritesItsDowntimeBlank(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -953,11 +952,11 @@ func TestAResumedStageWritesItsDowntimeBlank(t *testing.T) {
 	}
 }
 
-// TestAStageClosedAfterAKeyPositionWritesItsSheet is review-995 B3's second
-// cause: a close right after the tile track delivered a sheet's key position,
-// with the decode holding the permit, still writes that sheet, from the tiles
-// decoded so far and the rest blank, without decoding anything more; and it
-// writes no sheet whose key was not delivered.
+// TestAStageClosedAfterAKeyPositionWritesItsSheet is the other way a key could
+// be left with media and no sheet: a close right after the tile track delivered
+// a sheet's key position, with the decode holding the permit, still writes that
+// sheet, from the tiles decoded so far and the rest blank, without decoding
+// anything more; and it writes no sheet whose key was not delivered.
 func TestAStageClosedAfterAKeyPositionWritesItsSheet(t *testing.T) {
 	t.Parallel()
 	decoder := &greyDecoder{block: make(chan struct{}), entered: make(chan struct{})}
@@ -988,11 +987,10 @@ func TestAStageClosedAfterAKeyPositionWritesItsSheet(t *testing.T) {
 	}
 }
 
-// TestAStageClosedMidSheetKeepsTheTilesItDecoded is #481's B3 decision (b) with
-// tiles in it: a close while the decode of a sheet's last tile holds the permit
-// writes that sheet from the two tiles already decoded, as pictures, and the
-// third blank, so the last sheet of a Configuration is not written all black
-// (#1004).
+// TestAStageClosedMidSheetKeepsTheTilesItDecoded is that close with tiles in
+// it: a close while the decode of a sheet's last tile holds the permit writes
+// that sheet from the two tiles already decoded, as pictures, and the third
+// blank, so the last sheet of a Configuration is not written all black (#1004).
 func TestAStageClosedMidSheetKeepsTheTilesItDecoded(t *testing.T) {
 	t.Parallel()
 	decoder := &greyDecoder{block: make(chan struct{}), blockFrom: 10, entered: make(chan struct{})}
@@ -1028,14 +1026,14 @@ func TestAStageClosedMidSheetKeepsTheTilesItDecoded(t *testing.T) {
 	}
 }
 
-// TestAResumedImageWatermarkIsTheSeedOrAHeldSheet is criterion 7's other row: a
+// TestAResumedImageWatermarkIsTheSeedOrAHeldSheet is the resume's other row: a
 // channel that ran without thumbnails and restarts with them resumes its
 // Configuration over a volume holding media and no sheet. The window reaches
 // back to the media (#119), and the image track's watermark must name the
 // writer's seed, adoptedFrom − 1, or a sheet the store holds, or both renderers
-// would list sheets that were never written (review-995 B1). Here the media
-// ends before the downtime's key at 610, which the stage writes blank
-// (review-995 B3), so the watermark is that sheet.
+// would list sheets that were never written. Here the media ends before the
+// downtime's key at 610, which the stage writes blank, so the watermark is that
+// sheet.
 func TestAResumedImageWatermarkIsTheSeedOrAHeldSheet(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1083,14 +1081,14 @@ func TestAResumedImageWatermarkIsTheSeedOrAHeldSheet(t *testing.T) {
 	}
 }
 
-// TestAResumedImageTrackListsOnlyTheSheetsItHolds is review-995's B2 and B3
-// through the origin: a run without thumbnails, sealed, and a restart 46 s on
-// with them, run until its tiles cross a sheet's key. Every sheet a document
-// addresses is then fetched: the image track lists the sheets it holds and
-// none it does not (#481), on both DASH documents and the HLS image playlist.
-// Where the first run's media covers a sheet's key, that sheet is under the
-// resume's hole and unlisted; where only the downtime does, the stage writes
-// it blank and lists it.
+// TestAResumedImageTrackListsOnlyTheSheetsItHolds is the same rule through the
+// origin: a run without thumbnails, sealed, and a restart 46 s on with them,
+// run until its tiles cross a sheet's key. Every sheet a document addresses is
+// then fetched: the image track lists the sheets it holds and none it does not
+// (#481), on both DASH documents and the HLS image playlist. Where the first
+// run's media covers a sheet's key, that sheet is under the resume's hole and
+// unlisted; where only the downtime does, the stage writes it blank and lists
+// it.
 func TestAResumedImageTrackListsOnlyTheSheetsItHolds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1110,9 +1108,9 @@ func TestAResumedImageTrackListsOnlyTheSheetsItHolds(t *testing.T) {
 			const image = "v720-thumbs"
 			events := newEvents(t)
 			restarted := sinkEpoch.Add(46 * time.Second)
-			// The input ends right after this run's sheet key: the stage writes on its
-			// own goroutine, and the close writes the sheet it was still assembling
-			// (review-995 B3), so nothing here waits for it.
+			// The input ends right after this run's sheet key: the stage writes on
+			// its own goroutine, and the close writes the sheet it was still
+			// assembling, so nothing here waits for it.
 			second := editedTrunkRun(t, resumedStore(t, dir), events, restarted,
 				func(o *SinkOptions) { o.Thumbnails = &greyDecoder{} })
 
@@ -1283,11 +1281,11 @@ func (c *countingDecoder) times(payload []byte) int {
 	return c.decoded[string(payload)]
 }
 
-// TestAFilledSheetIsTheSlateItDeliveredAndIsArchived is criterion 3 and V2 and
-// V4 on a running sink: a sheet whose positions were all filled is the
-// composition of each position's own delivered slate IDR, each decoded once,
-// and it reaches the volume's committed packs, where no filled media position
-// goes (ARC-2), because the image track is never marked filler.
+// TestAFilledSheetIsTheSlateItDeliveredAndIsArchived runs on a running sink: a
+// sheet whose positions were all filled is the composition of each position's
+// own delivered slate IDR, each decoded once, and it reaches the volume's
+// committed packs, where no filled media position goes (ARC-2), because the
+// image track is never marked filler.
 func TestAFilledSheetIsTheSlateItDeliveredAndIsArchived(t *testing.T) {
 	t.Parallel()
 	segments, spill := spillingStore(t, t.TempDir())

@@ -146,11 +146,11 @@ func reasonOf(t *testing.T, err error) Reason {
 
 // --- Property 1: at most one decode per channel -----------------------------
 
-// TestOneChannelsDecodeNeverRefusesAnothers is #1604's decision: the permit is
-// per channel, so a decode that hangs on one channel's bytes leaves every other
-// channel's preview decoding inside its own deadline, where a node-wide permit
-// would refuse each of them as `budget` and count it against them. That a
-// channel's tile and preview still exclude each other is
+// TestOneChannelsDecodeNeverRefusesAnothers (#1604): the permit is per channel,
+// so a decode that hangs on one channel's bytes leaves every other channel's
+// preview decoding inside its own deadline, where a node-wide permit would
+// refuse each of them as `budget` and count it against them. That a channel's
+// tile and preview still exclude each other is
 // TestImageTakesTheSamePermitAsJPEG; two `/preview.jpg` callers of one channel
 // are already one decode by the tried mark
 // (TestASecondCallerForOneChannelIsRefusedRatherThanHandedNothing).
@@ -612,8 +612,8 @@ func TestOnlyTheFirstIDRInAnAccessUnitIsDecoded(t *testing.T) {
 // own bound: a crafted sample of four-byte prefixes is cheap to write and not
 // free to walk, and the slice that holds the result is this package's
 // allocation, not hi264's. It pins maxAccessUnitNALUs at two settings of each
-// of its sources (#2677 row 6): HEVC's 600 slice segments and 99 non-VCL units
-// at either budget, and AVC's one slice per macroblock of MaxPixels and 291
+// of its sources (#2677): HEVC's 600 slice segments and 99 non-VCL units at
+// either budget, and AVC's one slice per macroblock of MaxPixels and 291
 // non-VCL units, 35107 at the default 4096x2176 and 8451 at 1920x1088. The
 // numbers are written out rather than read from maxAccessUnitNALUs, which a
 // moved derivation would agree with.

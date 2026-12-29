@@ -1,5 +1,5 @@
 // The inherited anchor needs a declared format, because the grid is built from
-// frameRate before the first fragment arrives (ING-14, m3-contribution AD-6).
+// frameRate before the first fragment arrives (ING-14).
 //
 // On this anchor the position of a fragment is its own tfdt over d, so nothing
 // estimates a frame rate from the stream — and a grid needs one. The rate has

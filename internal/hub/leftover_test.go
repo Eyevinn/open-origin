@@ -15,13 +15,13 @@ import (
 )
 
 // A stop the reapply's deadline cut stays on the hub's books as a leftover
-// (#771, #751 item 1), and a leftover never forgets a channel reinstalled under
-// its id. cmd/open-origin's leftover_test.go (same basename) proves the
+// (#771, #751), and a leftover never forgets a channel reinstalled under its
+// id. cmd/open-origin's leftover_test.go (same basename) proves the
 // transaction-level half: the edit is answered through a real http.Server, its
 // plan naming the stop that did not finish.
 
-// TestAStopTheReapplysDeadlineCutStaysOnTheBooks is #771, the hub-level probe of
-// #751 item 1 inverted.
+// TestAStopTheReapplysDeadlineCutStaysOnTheBooks is #771, the hub-level half of
+// #751: the stop stays on the books.
 //
 // A channel's write blocked on a stalled volume cannot hear a stop until the
 // write returns. The stand-in here is ch-a's first sink, which ignores both stop
@@ -166,13 +166,13 @@ func TestAStopTheReapplysDeadlineCutStaysOnTheBooks(t *testing.T) {
 	}
 }
 
-// TestALeftoverDoesNotForgetTheChannelReinstalledUnderItsID is #771's review
-// finding. A removed channel's leftover forgets the id when its pipeline ends,
-// and that runs outside the control plane's lock: a reapply that adds the
-// channel back can install and start it at any moment. If the look ("is the id
-// back?") and the Forget are apart, a reapply landing between them has its new
-// channel's health, preview cell and store namespaces erased. The hook puts that
-// reapply at the last moment the code leaves open before the Forget.
+// TestALeftoverDoesNotForgetTheChannelReinstalledUnderItsID (#771): a removed
+// channel's leftover forgets the id when its pipeline ends, and that runs
+// outside the control plane's lock: a reapply that adds the channel back can
+// install and start it at any moment. If the look ("is the id back?") and the
+// Forget are apart, a reapply landing between them has its new channel's health,
+// preview cell and store namespaces erased. The hook puts that reapply at the
+// last moment the code leaves open before the Forget.
 func TestALeftoverDoesNotForgetTheChannelReinstalledUnderItsID(t *testing.T) {
 	stall := make(chan struct{})
 	var builds atomic.Int32
@@ -258,14 +258,14 @@ func (s *lineSignal) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestARestartsReplacementWaitsForTheLeftoverOrOneDrainDeadline is #971 item 1.
-// A restart whose stop the reapply's deadline cut used to install and start its
+// TestARestartsReplacementWaitsForTheLeftoverOrOneDrainDeadline (#971): a
+// restart whose stop the reapply's deadline cut used to install and start its
 // replacement at once, beside the old pipeline still running. Every standalone
-// writer holds term 0, so the old one's IntervalClosed row was appended after the
-// replacement had read the timeline, and the replacement's Period started before
-// positions the old one had listed (#611, #724). The replacement now starts when
-// the leftover ends, or one drain deadline later if it has not, and then as it
-// always did.
+// writer holds term 0, so the old one's IntervalClosed row was appended after
+// the replacement had read the timeline, and the replacement's Period started
+// before positions the old one had listed (#611, #724). The replacement now
+// starts when the leftover ends, or one drain deadline later if it has not, and
+// then as it always did.
 func TestARestartsReplacementWaitsForTheLeftoverOrOneDrainDeadline(t *testing.T) {
 	for _, arm := range []string{"the leftover ends", "the bound passes"} {
 		t.Run(arm, func(t *testing.T) {

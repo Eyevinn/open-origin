@@ -62,7 +62,7 @@ func TestStreamsCarriesServiceAndProgrammeInformation(t *testing.T) {
 //
 // A present-and-empty block is worse than no block: it says the multiplex was
 // asked and answered with nothing, when in truth it was never heard from. That
-// is the same distinction heartbeat_age_ms has drawn since M0, and it is the one
+// is the same distinction heartbeat_age_ms draws, and it is the one
 // an operator uses to tell "this stream carries no SI" from "this stream's SI
 // says the service has no name".
 func TestAChannelCarryingNoSDTHasNoServiceKeyAtAll(t *testing.T) {
@@ -124,10 +124,10 @@ func TestAServiceIsStaleJustPastThirtySecondsAndNotBefore(t *testing.T) {
 	}
 }
 
-// TestTheHourlyDefaultIsNowAndNextWithNoEIT is #1294's criterion 1: a channel
-// that declares no schedule serves the hourly default's now and next, read off
-// nothing its inputs carry — here an SDT and no EIT at all. The default reads
-// nothing, so it is observed at the snapshot's own instant and is never stale.
+// TestTheHourlyDefaultIsNowAndNextWithNoEIT (#1294): a channel that declares
+// no schedule serves the hourly default's now and next, read off nothing its
+// inputs carry — here an SDT and no EIT at all. The default reads nothing, so
+// it is observed at the snapshot's own instant and is never stale.
 func TestTheHourlyDefaultIsNowAndNextWithNoEIT(t *testing.T) {
 	handler, deps := control(t, declaring(map[api.ChannelID]string{"svt1": ""}), scripted{running("svt1")})
 	announcing(deps, "svt1", 1, "SVT1 HD", "Sveriges Television", time.Second)
@@ -144,10 +144,10 @@ func TestTheHourlyDefaultIsNowAndNextWithNoEIT(t *testing.T) {
 	}
 }
 
-// TestPastTheSchedulesLastEntryTheBlockHasNoNowAndNoNext is criterion 3: a file
-// whose last programme has ended has nothing on air and nothing next, and says
-// so with a block that has an observed_at and neither entry, never the last
-// title held over.
+// TestPastTheSchedulesLastEntryTheBlockHasNoNowAndNoNext: a file whose last
+// programme has ended has nothing on air and nothing next, and says so with a
+// block that has an observed_at and neither entry, never the last title held
+// over.
 func TestPastTheSchedulesLastEntryTheBlockHasNoNowAndNoNext(t *testing.T) {
 	handler, _ := control(t, declaring(map[api.ChannelID]string{
 		"svt1": xmltvSchedule(t, "15m", xmltvEntry{"Rapport", nodeNow.Add(-time.Hour), nodeNow.Add(-time.Minute)}),
@@ -159,8 +159,8 @@ func TestPastTheSchedulesLastEntryTheBlockHasNoNowAndNoNext(t *testing.T) {
 	}
 }
 
-// TestAScheduleReadOlderThanTwiceItsRefreshIsStale is criterion 4: a file the
-// node last read good more than 2 × refresh ago is served stale, and
+// TestAScheduleReadOlderThanTwiceItsRefreshIsStale: a file the node last read
+// good more than 2 × refresh ago is served stale, and
 // open_origin_schedule_age_seconds says how old it is. One missed rewrite is
 // not stale; the bound is exclusive, as goneStale's is. The hourly default is
 // 0 and never stale, and an XMLTV file never read good has neither a block
@@ -209,9 +209,9 @@ func TestAScheduleReadOlderThanTwiceItsRefreshIsStale(t *testing.T) {
 	}
 }
 
-// TestABrokenScheduleKeepsNowAndNextWhileItsAgeRisesToStale is SC-4 as one
-// scenario (#1404 criterion 5): the file is read good, then rewritten broken;
-// the failed read keeps now and next on /api/streams while the clock moves on,
+// TestABrokenScheduleKeepsNowAndNextWhileItsAgeRisesToStale is one scenario
+// (#1404): the file is read good, then rewritten broken; the failed read keeps
+// now and next on /api/streams while the clock moves on,
 // open_origin_schedule_age_seconds rises from the good read, and past twice
 // refresh the same block turns stale, still serving the last good read.
 func TestABrokenScheduleKeepsNowAndNextWhileItsAgeRisesToStale(t *testing.T) {

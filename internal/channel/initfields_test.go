@@ -70,11 +70,11 @@ var (
 	// -pix_fmt yuv420p, plus
 	//   -x264-params "colorprim=bt709:transfer=bt709:colormatrix=bt709:fullrange=on"
 	//
-	// The same 27-byte SPS m3-codecs-hdr produced for exactly this reason, and
-	// the only fixture in this tree whose colour description is present.
-	// Full range as well as BT.709, deliberately: video_full_range_flag lives
-	// one bit in front of colour_description_present_flag, so a reader that
-	// lost its place in the VUI would get the range wrong too.
+	// A 27-byte SPS produced for exactly this reason, and the only fixture in
+	// this tree whose colour description is present. Full range as well as
+	// BT.709, deliberately: video_full_range_flag lives one bit in front of
+	// colour_description_present_flag, so a reader that lost its place in the
+	// VUI would get the range wrong too.
 	fieldsBT709SPS = []byte{
 		0x67, 0x42, 0xC0, 0x0D, 0xDA, 0x05, 0x07, 0xEC, 0x05, 0xB8, 0x08, 0x08,
 		0x0A, 0x00, 0x00, 0x03, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x64, 0x1E,
@@ -299,8 +299,7 @@ func TestABitrateChangeThatAltersNoInitDefiningFieldIsAbsorbed(t *testing.T) {
 	}
 }
 
-// TestRecordsNoReaderCanParseFallBackToTheByteComparison is the fail-safe half,
-// and it is the shape of every defect the m3-codecs-hdr verification found:
+// TestRecordsNoReaderCanParseFallBackToTheByteComparison is the fail-safe half:
 // "unreadable" must mean "identical only if byte-equal", never "identical
 // because nothing could be compared".
 func TestRecordsNoReaderCanParseFallBackToTheByteComparison(t *testing.T) {
@@ -457,7 +456,7 @@ func fixtureAudioSets() api.ParamSets {
 
 // TestTheOutcomeCountedIsTheVerdictReached closes MON-12's vocabulary on the
 // series #160 landed: the three outcomes are the three things a channel can do
-// about a format change, and this asserts the two this task adds are counted
+// about a format change, and this asserts that each is counted
 // where the verdict is reached rather than inferred downstream.
 //
 // The negative half matters as much as the positive one. Every sync sample of

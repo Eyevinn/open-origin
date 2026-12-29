@@ -32,8 +32,8 @@ import (
 // admitted**; the refusal counter advanced by the connect count; RSS, goroutines
 // and open file descriptors are flat; and the teardown sweep is clean.
 //
-// Three things about the shape are worth stating, because each of them was a
-// trap in the task's own analysis.
+// Three things about the shape are worth stating, because each of them is a
+// trap.
 //
 // **The connects are paced, not blasted.** The RSS bound is a settled-quarter
 // against last-quarter comparison (growthSeries, probe_test.go) and the sampler
@@ -57,10 +57,9 @@ import (
 // segments' continuity on the legitimate feed, and the node's own admitted-source
 // accounting — rather than the absence of a line.
 
-// hostileConnects is the default connect count per lane, which is AD-9's
-// number. It is a knob because a developer bringing the lane up wants a hundred
-// and not ten thousand, and because the window below has to be long enough for
-// whatever it is set to.
+// hostileConnects is the default connect count per lane. It is a knob because a
+// developer bringing the lane up wants a hundred and not ten thousand, and
+// because the window below has to be long enough for whatever it is set to.
 const hostileConnects = 10000
 
 // hostileWindowSeconds is how long a lane paces its connects over.
@@ -221,12 +220,12 @@ func TestTenThousandWrongKeyPublishesNeverReachTheRTMPChannel(t *testing.T) {
 // CMAF-Ingest door's lane.
 //
 // Oversize and not unauthenticated, because cmaf-ingest.cue.tmpl declares
-// `auth: mode: "none"` — the lane the epic shipped runs the door open, so an
-// unauthenticated POST there is not hostile, it is the ordinary case. The
-// hostile shape that fixture does admit of is a body over the per-fragment
-// budget, which is the other half of what AD-9 names and the one a door on a
-// public interface actually meets. The authenticated shape is asserted in
-// internal/ingest, where the credential can be set without a second fixture.
+// `auth: mode: "none"` — that lane runs the door open, so an unauthenticated
+// POST there is not hostile, it is the ordinary case. The hostile shape that
+// fixture does admit of is a body over the per-fragment budget, which is the
+// one a door on a public interface actually meets. The authenticated shape is
+// asserted in internal/ingest, where the credential can be set without a second
+// fixture.
 func TestTenThousandOversizePostsNeverReachTheCMAFIngestChannel(t *testing.T) {
 	runHostileLane(t, hostileLane{
 		template: "cmaf-ingest",
@@ -399,7 +398,7 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 		time.Sleep(remaining)
 	}
 
-	// --- the verdict, in the order the criterion words it -------------------
+	// --- the verdict, in the order the header gives it ----------------------
 
 	afterBody, _ := h.metrics()
 	after := ParseMetrics(afterBody)
@@ -798,16 +797,15 @@ type admissionEvidence struct {
 	// Live is the channel's LIVE indicator, and the lane asserts on it at every
 	// instant it reads.
 	//
-	// **It was weakened to FILLER-or-STOPPED for one task and is back**, and
-	// both halves of that are a measurement rather than a preference. The
-	// CMAF-Ingest lane's channel oscillated LIVE ↔ DEGRADED about once a second
-	// with `track_missing` toggling, while its input stayed connected, both
-	// tracks stayed fresh and production continued — 322 state changes over a
-	// four-minute run at 10 000 hostile connects, and 263 over the same window
-	// at 20, against 1 apiece on the SRT and RTMP lanes. That made the flapping
-	// this door's steady state rather than the hostile load's doing, so the
-	// assertion stood down to what could still be read: the legitimate publisher
-	// was never *displaced*.
+	// **It was once weakened to FILLER-or-STOPPED and is back**, and both halves
+	// of that are a measurement rather than a preference. The CMAF-Ingest lane's
+	// channel oscillated LIVE ↔ DEGRADED about once a second with `track_missing`
+	// toggling, while its input stayed connected, both tracks stayed fresh and
+	// production continued — 322 state changes over a four-minute run at 10 000
+	// hostile connects, and 263 over the same window at 20, against 1 apiece on
+	// the SRT and RTMP lanes. That made the flapping this door's steady state
+	// rather than the hostile load's doing, so the assertion stood down to what
+	// could still be read: the legitimate publisher was never *displaced*.
 	//
 	// #175 is what it was. A CMAF-Ingest track arrives a whole segment at a
 	// time, and neither of presence.go's two clauses had ever been shown that

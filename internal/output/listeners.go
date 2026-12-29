@@ -34,10 +34,10 @@ var ErrDrainDeadline = errors.New("output: drain deadline expired with requests 
 // which is a visible act at the composition root, not a one-line mistake inside
 // a handler package.
 //
-// At M0 the public handler has no routes at all. Binding it anyway is what makes
-// the negative test possible from the first commit, and it means operators'
-// probes, deployment manifests, and CDN origin configuration work unchanged when
-// delivery routes arrive.
+// The public port is bound whatever routes its handler has. That is what makes
+// the negative test possible, and it means operators' probes, deployment
+// manifests, and CDN origin configuration work unchanged as delivery routes are
+// added.
 //
 // The contribution doors are the node-level ingest listeners listeners.rtmp and
 // listeners.cmafIngest declare. They are bound here because the socket and its
@@ -136,13 +136,13 @@ type AcceptLoop func(net.Listener) error
 // once it is inside. listeners.cmafIngest is the HTTP shape — one handler, the
 // termination for free — and listeners.rtmp is the TCP shape, one accept loop.
 //
-// Either engine may be nil, and both nil is what this epic ships: a document may
-// declare a door for a transport no constructor has registered for, and such a
-// door is bound anyway. Binding it is what makes a port conflict a startup
-// failure rather than a surprise arriving with the first encoder, and what lets
-// an operator see in the start line that the door they configured is the one
-// that is not answering; what tells them *why* is the composition root, which
-// logs once per door that no transport has registered for it.
+// Either engine may be nil, and both may be: a document may declare a door for a
+// transport no constructor has registered for, and such a door is bound anyway.
+// Binding it is what makes a port conflict a startup failure rather than a
+// surprise arriving with the first encoder, and what lets an operator see in the
+// start line that the door they configured is the one that is not answering;
+// what tells them *why* is the composition root, which logs once per door that
+// no transport has registered for it.
 //
 // Serving nothing on the bound port is deliberate rather than lazy. An
 // http.Server built with a nil Handler serves http.DefaultServeMux — a route set

@@ -135,10 +135,10 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	warnIfHAConfigured(logger, cfg)
 	warnExposed(logger, unfilteredInputs(cfg), plaintextDoors(cfg), unboundedDoors(cfg))
 	// Before the sweep, which a running node's packs must not meet (ADR-0017
-	// rule (a)): a plain start on a segdir a running node holds is refused (user,
-	// #2262), since only serve --takeover takes a running node's role. And
-	// before the hand-off, which closes the running node's SRT door: a
-	// takeover that cannot hold the segdir leaves that node whole.
+	// rule (a)): a plain start on a segdir a running node holds is refused
+	// (#2262), since only serve --takeover takes a running node's role. And before
+	// the hand-off, which closes the running node's SRT door: a takeover that
+	// cannot hold the segdir leaves that node whole.
 	releaseSegDir, err := holdSegDir(cfg, flags.takeover, logger)
 	if err != nil {
 		return err
@@ -190,28 +190,28 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// an input cuts that one (monitor.Health.Open), and a reapply that removes
 	// or rejects the channel drops them all through hub.Options.Forget below
 	// (#572). Until then a channel's series stay, so a stopped track's freshness
-	// climbs rather than vanishing. Built before the store below, which is new
-	// with Phase 5's janitor: the store's own eviction series (ring fill,
-	// evictions, time-shift depth) report through this same object rather than a
-	// per-channel handle — see the doc comment on monitor.Health.
+	// climbs rather than vanishing. Built before the store below: the store's own
+	// eviction series (ring fill, evictions, time-shift depth) report through this
+	// same object rather than a per-channel handle — see the doc comment on
+	// monitor.Health.
 	health := monitor.NewHealth(clock)
 	metrics.RegisterHealth(health)
 
 	// The write chain's two sinks, constructed here for the same reason the
 	// clock is: the composition root owns every dependency, so a package that
-	// reached for its own store would be one a test could not substitute. At M0
-	// they are the hot tier and the log, in memory and, with segdir, in the
-	// timeline's database (openTimeline); Milestone HA swaps the second for
-	// Postgres without this line growing a branch.
+	// reached for its own store would be one a test could not substitute. They are
+	// the hot tier and the log, in memory and, with segdir, in the timeline's
+	// database (openTimeline); a log in Postgres would take the second's place
+	// without this line growing a branch.
 	//
-	// Retention is a live lookup rather than a captured value (Decision 10),
-	// exactly the shape channelWindow already takes for the same knob's other
-	// half: a SIGHUP that only changes window must resize the ring on the next
-	// partition roll without the channel restarting.
+	// Retention is a live lookup rather than a captured value, exactly the shape
+	// channelWindow already takes for the same knob's other half: a SIGHUP that
+	// only changes window must resize the ring on the next partition roll without
+	// the channel restarting.
 	//
 	// The disk tier goes in as WriteThrough and nothing else: the store
 	// recognizes a *store.Spill behind that one field, so read-back and pack
-	// eviction come with it and there is no second field to forget (Decision 12).
+	// eviction come with it and there is no second field to forget.
 	retention := channelRetention(configs)
 	spill, err := openSpill(cfg, retention, health)
 	if err != nil {
@@ -577,9 +577,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	}
 	// A read that resolves a channel re-applies the generation the node runs,
 	// read again from memory and never from disk, under the lock a transaction
-	// holds (the user's B7 on #1248). The method value holds the supervisor as
-	// it is built here, which is all a re-apply reads (apply), so the two fields
-	// the start's end sets below race with no read.
+	// holds (#1248). The method value holds the supervisor as it is built here,
+	// which is all a re-apply reads (apply), so the two fields the start's end
+	// sets below race with no read.
 	reapplyHeld := supervisor.reapplyHeld
 	beginReads := func() {
 		if running {
@@ -1007,8 +1007,8 @@ func startLoad(flags *serveFlags, load func(...config.Source) (*config.Config, e
 // onRunningTier is a chain loaded for the disk tier this process opened at start
 // from node, which a reload does not reopen: an unset window defaults from that
 // tier and not from the node.segdir the chain's file names, so a reload that adds
-// a segdir leaves a defaulted window at "60s" until the restart (#1523,
-// decision). Every load after the start's goes through it.
+// a segdir leaves a defaulted window at "60s" until the restart (#1523). Every
+// load after the start's goes through it.
 func onRunningTier(sources []config.Source, node config.NodeConfig) []config.Source {
 	return append(sources, config.RunningTier(node.Spills()))
 }
@@ -1016,7 +1016,7 @@ func onRunningTier(sources []config.Source, node config.NodeConfig) []config.Sou
 // reapplyHeld is reload on the chain the running generation was loaded from,
 // held in memory (firstReads.held), when a first read resolves a channel: the
 // config file is not read again and the writable document is not replaced, so
-// an edit nobody has applied does not land with it (the user's B7 on #1248).
+// an edit nobody has applied does not land with it (#1248).
 func (s supervision) reapplyHeld(func(*config.Document, error)) (warnings []config.FieldError, restart []string) {
 	return s.apply(s.firstReads.held(), nil, nil)
 }
@@ -1178,11 +1178,10 @@ func reconcileGeneration(
 	defer cancel()
 
 	plan := channels.Reconcile(ctx, next)
-	// Rebuilt and updated are counted apart, because Phase 5's whole claim is
-	// that they are different events: an operator turning window wants to read
-	// "0 rebuilt, 1 updated" and know the channel did not go off air. One
-	// "changed" count over both would make the property invisible in the one
-	// line most reapplies are read from.
+	// Rebuilt and updated are counted apart, because they are different events: an
+	// operator turning window wants to read "0 rebuilt, 1 updated" and know the
+	// channel did not go off air. One "changed" count over both would make the
+	// property invisible in the one line most reapplies are read from.
 	var rebuilt, updated, untouched int
 	var unfinished []string
 	for _, step := range plan {
@@ -1466,19 +1465,19 @@ type openPackSealer interface {
 // stopping is the point, not a gap in it.
 //
 // **It never fails the drain.** A volume that will not take a footer costs
-// seekable depth on the next start and nothing else — Decision 14's trade, the
-// same one the tier makes when it refuses a pack while running — so this logs
-// and returns, and the phase and error the drain reports are the listeners' and
-// the channels' alone. A drain that exited non-zero over a pack footer would
-// make a full disk look like a crash to a supervisor.
+// seekable depth on the next start and nothing else — the same trade the tier
+// makes when it refuses a pack while running — so this logs and returns, and
+// the phase and error the drain reports are the listeners' and the channels'
+// alone. A drain that exited non-zero over a pack footer would make a full disk
+// look like a crash to a supervisor.
 //
 // **Its bound is its own, not what the phases before it left** (#2359). The
 // channels phase may spend up to one segment duration finishing each channel's
 // position (NFR-13), so a seal on the drain's leftover had 77 ms of a 5 s
 // deadline on a node whose d was 6 s, and sealed 5 of its 15 packs. The bound is
 // the tier's SealBound: the slowest of each track's latest commit times the
-// packs to commit, never below drainTimeout (the user, 2026-11-25, #2359,
-// #2409), and both lines say what it was derived from.
+// packs to commit, never below drainTimeout (#2359, #2409), and both lines say
+// what it was derived from.
 func (s supervision) sealOpenPacks(drainTimeout time.Duration) {
 	sealer, local := s.spill.(openPackSealer)
 	if !local {
@@ -1687,7 +1686,7 @@ func warnExposed(logger *slog.Logger, exposures ...[]exposure) {
 // unfilteredInputs is every unicast udp or rtp input bound off loopback with no
 // allowSources (#826 (c)). A unicast port takes a datagram from anyone who can
 // reach it, and a second sender puts the channel on slate or puts its own
-// picture on it (#732 item 4, #737). A multicast group is left out: it is
+// picture on it (#732, #737). A multicast group is left out: it is
 // reached by joining.
 //
 // It runs at startup and again on every reapply, beside the window warning and
@@ -1742,10 +1741,10 @@ func plaintextDoors(cfg *config.Config) []exposure {
 }
 
 // unboundedDoors is every contribution door bound off loopback with no
-// attemptsPerMinute (#774, decided on #732 (c)): one address may present keys
-// as fast as the door answers them, so nothing but the key's own randomness
-// stands between a guesser and the channel. Door limits are read at bind, so it
-// runs at startup only, beside plaintextDoors.
+// attemptsPerMinute (#774, #732): one address may present keys as fast as the
+// door answers them, so nothing but the key's own randomness stands between a
+// guesser and the channel. Door limits are read at bind, so it runs at startup
+// only, beside plaintextDoors.
 func unboundedDoors(cfg *config.Config) []exposure {
 	var out []exposure
 	unbounded := func(name string, door config.IngestDoorConfig, tries string) {
@@ -1804,12 +1803,12 @@ func openSpill(cfg *config.Config, retention func(api.ChannelID) store.Retention
 }
 
 // segDirReclaimer is the narrow slice of the disk tier this composition root
-// needs at startup — Decision 6's convention applied one level up, and the same
-// discovery store.NewMemory makes for its durable tier (Decision 12). The tier
-// arrives here as a store.WriteThrough because that is what openSpill hands
-// back, and only a tier with a directory of its own has anything to sweep; a
-// RAM-only node's nil WriteThrough fails the assertion and this whole path says
-// nothing.
+// needs at startup: the consumer declares its own narrow interface, as each
+// stage does its Reporter, and finds it by assertion, as store.NewMemory finds
+// its durable tier. The tier arrives here as a store.WriteThrough because that
+// is what openSpill hands back, and only a tier with a directory of its own has
+// anything to sweep; a RAM-only node's nil WriteThrough fails the assertion and
+// this whole path says nothing.
 type segDirReclaimer interface {
 	ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) (store.Reclamation, error)
 }
@@ -1818,8 +1817,7 @@ type segDirReclaimer interface {
 // on the spill volume, before anything writes to it: the previous run's
 // committed packs go on this tier's books and go on serving, and its
 // footer-less packs and the trees of channels that have left the configuration
-// are unlinked. It is Decision 14's parked second half, and it lives here rather
-// than in the tier for exactly the reason that decision gives: startup's posture
+// are unlinked. It lives here rather than in the tier because startup's posture
 // toward segdir is a statement about the *node's* volume, next to the two
 // warnings above that are the same kind of statement, while the tier serves one
 // channel's configuration and has no business deciding what a process start
@@ -1853,13 +1851,13 @@ type segDirReclaimer interface {
 // condition the next reader has to disprove.
 //
 // Failure never stops the node. A disk problem costs seekable depth and never
-// liveness (Decision 14), so a sweep that could not finish is logged and the
-// process goes on to bind its listeners — but it is logged at Error, because
-// the thing it failed to prevent is precisely the invisible one.
+// liveness, so a sweep that could not finish is logged and the process goes on
+// to bind its listeners — but it is logged at Error, because the thing it
+// failed to prevent is precisely the invisible one.
 //
 // It gets log lines and one series, the segments recovered from footerless
-// packs (open_origin_spill_segments_recovered_total, the user's, #2261), which the
-// tier reports itself through store.RecoveryReporter rather than through this
+// packs (open_origin_spill_segments_recovered_total, #2261), which the tier
+// reports itself through store.RecoveryReporter rather than through this
 // function. store.Reporter is per-track by construction — every method takes an
 // api.TrackRef — whereas a sweep is about a directory, across channels, before
 // any track exists, so that series is the node's and the interface is a
@@ -1983,7 +1981,7 @@ func warnIfTheWindowDoesNotFit(logger *slog.Logger, node config.NodeConfig, cfg 
 	return warnIfTheRAMCannotHoldTheWindows(logger, cfg, visibleMemory())
 }
 
-// warnIfTheRAMCannotHoldTheWindows is the RAM-only half (#2677 row 13): every
+// warnIfTheRAMCannotHoldTheWindows is the RAM-only half (#2677): every
 // channel's window lands in this one process's RAM, so their projections are
 // summed and compared against the memory the process can see, the quota
 // warning's rule with the machine as the quota. Past it, each channel that
@@ -2044,23 +2042,17 @@ func windowFit(running config.NodeConfig) func(*config.Config) []config.FieldErr
 // more valuable of the two.
 //
 // A quota below what the window needs does not fail, does not error, and does
-// not stop the channel — Decision 14 makes sure of that. What it does is refuse
-// packs, so the positions in them stop being reachable once the hot tail passes
-// them *while the manifest still advertises them*: bare 404s inside the window,
-// which is exactly the defect the packaged-through watermark exists to prevent,
-// arriving by a different road. Measured on a live channel with a quota at 20%
-// of the projected window: 30 of 59 advertised positions 404, in steady state,
-// with every signal green and open_origin_spill_packs_refused_total the only
-// evidence.
+// not stop the channel: a disk problem costs seekable depth and never liveness.
+// What it does is refuse packs, so the positions in them stop being reachable
+// once the hot tail passes them. Each is then marked missing, so the manifests
+// show a gap where the media was, and a viewer cannot seek as far back as
+// window says.
 //
-// So this warning is the whole mitigation M1 ships, and it is worth being clear
-// about what it is not: the real fix is the advertised depth following the tier's
-// actual depth rather than window, which is Phase 6. Until then the PRD's
-// one-knob promise has a seam — quota and window are two numbers that have to be
-// mutually consistent — and a line naming both, at startup and after every
-// reapply that swaps a generation in (reconcileGeneration), is the cheapest
-// place to see it, because the alternative is discovering it as 404s two
-// minutes in.
+// Quota and window are two numbers that have to be mutually consistent, and a
+// line naming both, at startup and after every reapply that swaps a generation
+// in (reconcileGeneration), is the cheapest place to see that they are not. The
+// alternative is to learn it from open_origin_spill_packs_refused_total, or from
+// a viewer.
 //
 // The projection is summed across channels, because the quota is node-wide: two
 // channels each comfortably inside it can still be over it together, which is
@@ -2109,31 +2101,21 @@ func mebibytes(bytes int64) int64 {
 	return (bytes + mib - 1) / mib
 }
 
-// newOrigin builds the delivery origin: a projection over the store and the
-// timeline, not a handle on the running channels — it is handed the same two
-// objects the hub writes through and reaches into the hub for nothing (ARC-3).
-//
-// It is a function rather than a struct literal inside serve because the wiring
-// is the part that has to be tested. Every piece of the filler read path was
-// correct and covered while this one call supplied none of it, so a node 404'd
-// a filler span it had itself just served and no test could see it (#15). A
-// delivery edge a test can build is one where that gap fails by name.
-// ingestDoors is the composition root's half of m3-contribution AD-4: which
+// ingestDoors is the composition root's half of the contribution doors: which
 // declared listener becomes a contribution door, and what answers on it.
 //
 // internal/output binds a door, terminates its TLS and places it in the drain;
 // the protocol behind listeners.rtmp and listeners.cmafIngest is
-// internal/ingest's. Connecting the two is this function's whole job, and today
-// it connects nothing: no transport has registered anything to serve a door, so
-// each declared one is handed over with no engine — bound, holding its port,
-// answering nothing.
+// internal/ingest's. Connecting the two is this function's whole job. A door
+// that is declared and has nothing to serve it is bound all the same, holds its
+// port, answers nothing, and is announced as unserved.
 //
 // listeners.srt is the third door the document can declare and it is
-// deliberately not here. SRT is its own UDP socket with its own encryption
-// (AD-4), and internal/output binds TCP: there is no listener for this function
-// to hand over, so task #156 binds it inside internal/ingest instead. A door
-// this function does not name is one nothing in this process binds, which is
-// why the absence is stated rather than left to be noticed.
+// deliberately not here. SRT is its own UDP socket with its own encryption, and
+// internal/output binds TCP: there is no listener for this function to hand
+// over, so internal/ingest binds it instead (#156). A door this function does
+// not name is one nothing in this process binds, which is why the absence is
+// stated rather than left to be noticed.
 func ingestDoors(
 	cfg config.ListenersConfig, rtmp output.AcceptLoop, cmafIngest *ingest.CMAFIngestDoor,
 	logger *slog.Logger,
@@ -2306,7 +2288,7 @@ func srtDoorOptions(
 	health *monitor.Health, logger *slog.Logger,
 ) ingest.SRTDoorOptions {
 	// readTimeout is an override with no default: absent, each connection
-	// takes its channel's lossTimeout at routing (#2677 row 11).
+	// takes its channel's lossTimeout at routing (#2677).
 	var read *time.Duration
 	if declared.ReadTimeout != nil {
 		read = new(declared.ReadTimeout.Duration())
@@ -2571,7 +2553,7 @@ func startedSecrets(cfg *config.Config) map[string]startedSecret {
 
 // startupSecrets reads every reference next declares once, and judges each one
 // a start would refuse against applied, the generation the node runs (#648,
-// decided 2026-10-03, revising #608 and #641).
+// revising #608 and #641).
 //
 //   - A reference this edit adds or changes — absent from applied at its field,
 //     or declared differently there — is refused as a start would refuse it: the
@@ -2725,7 +2707,7 @@ func resolveSRTPassphrase(ref config.SecretRef) ([]byte, error) {
 }
 
 // doorSecretFloor is the fewest bytes a contribution door's secret may have:
-// SRT's own floor, so the three doors share one number (#774, decided on #732).
+// SRT's own floor, so the three doors share one number (#774, #732).
 const doorSecretFloor = 10
 
 // resolveDoorSecret reads an eRTMP stream key, an input's or the door's, or the
@@ -2892,8 +2874,7 @@ func doorLimits(limits config.DoorLimits, burst *ingest.Burst) ingest.Limits {
 
 // ingestBurst is a CMAF-Ingest source's byte-budget burst for the generation
 // cfg: the longest segmentDuration any channel in it declares, and never less
-// than one second (#455, decided 2026-09-29; CMAF-Ingest only, #492). There is
-// no field for it.
+// than one second (#455; CMAF-Ingest only, #492). There is no field for it.
 //
 // A segment because a contribution feed is paced in segments: a CMAF-Ingest
 // encoder POSTs one whole, at line rate, and a bucket of one second refused a
@@ -2902,7 +2883,7 @@ func doorLimits(limits config.DoorLimits, burst *ingest.Burst) ingest.Limits {
 // a source's budget after routing, so it could key a burst per route; it keeps
 // one because one per door is simple, and because a longer burst lets a
 // compliant encoder ride out a network pause: replaying a 2 s channel's encoder
-// through a 3 s pause (#731 item 2), the smallest bytesPerSecond that never cut
+// through a 3 s pause (#731), the smallest bytesPerSecond that never cut
 // it over the replay was 0.81x its stream rate on a 6 s burst and 1.70x on its
 // own 2 s. That is a short window's margin, not a setting: the average is the
 // rate either way. The
@@ -3316,6 +3297,15 @@ func announceUnserved(door output.IngestDoor, transport string, logger *slog.Log
 	return door
 }
 
+// newOrigin builds the delivery origin: a projection over the store and the
+// timeline, not a handle on the running channels — it is handed the same two
+// objects the hub writes through and reaches into the hub for nothing (ARC-3).
+//
+// It is a function rather than a struct literal inside serve because the wiring
+// is the part that has to be tested. Every piece of the filler read path was
+// correct and covered while this one call supplied none of it, so a node 404'd
+// a filler span it had itself just served and no test could see it (#15). A
+// delivery edge a test can build is one where that gap fails by name.
 func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Scheduler,
 	configs *config.Store, slates *channel.Slates, frontiers *channel.Frontiers, schedules *schedule.Schedules,
 	channels monitor.ChannelStates, health *monitor.Health,
@@ -3538,16 +3528,15 @@ func channelRetention(configs *config.Store) func(api.ChannelID) store.Retention
 }
 
 // var _ store.Reporter = (*monitor.Health)(nil) states the satisfaction
-// Decision 6 requires be stated explicitly, so a drift between the two
-// interfaces fails by name here rather than as a silent mismatch discovered at
-// the store.NewMemory(store.Options{Reporter: health}) call site above. It
-// lives in this package rather than in internal/monitor because Decision 6
-// asks for the assertion in whichever package already imports both sides, and
-// today that is nobody but this one: internal/store must never import
-// internal/monitor (the stage declares its own narrow Reporter and the store
-// is no exception), and internal/monitor has no reason to import
-// internal/store just to state a fact only this composition root's wiring
-// depends on.
+// explicitly, so a drift between the two interfaces fails by name here rather
+// than as a silent mismatch discovered at the
+// store.NewMemory(store.Options{Reporter: health}) call site above. It lives in
+// this package rather than in internal/monitor because the assertion belongs in
+// a package that already imports both sides, and today that is nobody but this
+// one: internal/store must never import internal/monitor (the stage declares
+// its own narrow Reporter and the store is no exception), and internal/monitor
+// has no reason to import internal/store just to state a fact only this
+// composition root's wiring depends on.
 var _ store.Reporter = (*monitor.Health)(nil)
 
 // And the sweep's one series, asked of the same Reporter (#2261).

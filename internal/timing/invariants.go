@@ -10,13 +10,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The stage's state invariants, groups A to E (#1683, tasks #1676 and #1677):
-// statements about the fields of stage that hold after every unit forward takes,
-// judged by violated. The IDs and their wording are docs/timing/invariants.md's
-// (PR #1673); the production call site, its counter and its WARN are #1678's.
-// Every bound read here is the stage's own: suspectBound, the grid, the lip-sync
-// bound max(20 ms, half a frame). D, conservation, reads no bound: the stage
-// counts each unit it declines (counted) and the caller each unit it forwards.
+// The stage's state invariants, groups A to E (#1683, #1676, #1677): statements
+// about the fields of stage that hold after every unit forward takes, judged by
+// violated. The IDs and their wording are docs/timing/invariants.md's (PR
+// #1673); the production call site, its counter and its WARN are #1678's. Every
+// bound read here is the stage's own: suspectBound, the grid, the lip-sync bound
+// max(20 ms, half a frame). D, conservation, reads no bound: the stage counts
+// each unit it declines (counted) and the caller each unit it forwards.
 //
 // Several of the nineteen judge the output against the state, or the state
 // against what it was (A2, A4, A5, B1–B4, C2, D1, E1, E2), and the stage keeps
@@ -38,7 +38,7 @@ var invariantIDs = []string{
 // ID, each red at HEAD on shapes where the invariant's other clauses still
 // have to be judged: an expected-red class listed under one excuses that
 // clause alone (#1707). B1's repeated decode time is #1702's; A1's stage
-// holding units with no grid is #1680 F1's.
+// holding units with no grid is #1680's.
 var invariantClauses = []string{"A1 no grid", "B1 repeat"}
 
 // watch is what a caller saw of a stage up to one check: the units it emitted
@@ -197,7 +197,7 @@ func (s *stage) violated(w watch) []string {
 	// A1 no grid: once the anchoring track has run the rate window
 	// (maxRateSteps steps since its IDR, the start wait's included), the stage holds no units
 	// without a grid, unless the rate it refused is a broadcast rate, whose d
-	// the MaxHeld fault names (#1467's capture; #1680 F1). The window is the
+	// the MaxHeld fault names (#1467's capture; #1680). The window is the
 	// stage's own deadline: at its last step observeRate fits, falls back or
 	// refuses.
 	detection := s.rates[s.anchorTrack]
@@ -268,7 +268,7 @@ func (s *stage) violated(w watch) []string {
 
 	// C4: an inherited timeline sets none of the cut rule's or the band's state
 	// (timing/predicates.md §2). Not noise: the residual estimator is reported
-	// and read by no decision (decision 15), on any timeline (#1704).
+	// and never acted on, on any timeline (#1704).
 	if s.options.InheritedTimeline {
 		if n := len(s.judging) + len(s.baseline) + len(s.lastIDR) + len(s.bands); n > 0 {
 			broke("C4", "an inherited timeline holds arrival-time state: %d judging, %d baseline, %d lastIDR, %d bands",
@@ -333,12 +333,11 @@ func (s *stage) trackViolations(w watch, t api.TrackID, broke func(id, format st
 	// Configuration never share a decode time (B1 repeat, #1702). The last is
 	// read off the output: across a break two timelines may meet on one decode
 	// time, which repeats nothing; nor does a unit opening a parameter-set
-	// epoch, which a redundancy trunk forwards whatever its DTS (#719, #825;
-	// user, 2026-11-09 on #1715: "Exempt epoch openers"); nor on the FLV door,
-	// where place lets a sender's clamped stamp repeat (user, 2026-11-10 on
-	// #1786: "Place on FLV door"). A stopped stage
-	// discarded its pacer's tail (abandon): lastPlaced may name a unit of it,
-	// placed and never emitted, so the first clause is not judged then (#1680).
+	// epoch, which a redundancy trunk forwards whatever its DTS (#719, #825,
+	// #1715); nor on the FLV door, where place lets a sender's clamped stamp
+	// repeat (#1786). A stopped stage discarded its pacer's tail (abandon):
+	// lastPlaced may name a unit of it, placed and never emitted, so the first
+	// clause is not judged then (#1680).
 	if last, placed := s.lastPlaced[t]; placed && !s.stopped {
 		newest, known := w.last[t], w.placed[t]
 		if len(emitted) > 0 {

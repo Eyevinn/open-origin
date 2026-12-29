@@ -36,7 +36,7 @@ func instantOf(t *testing.T, s string) time.Time {
 
 // TestAChannelsNextProgrammeIsTheOneItsDeclaredScheduleStartsNext is #1565:
 // channelNext is the origin's Next, the programme listed on
-// /channels/{ch}/programmes after the airing one (FR-1, OUT-12). It reads the
+// /channels/{ch}/programmes after the airing one (OUT-12). It reads the
 // schedule the channel's live snapshot declares, so with `return nil` in its
 // place a node lists no upcoming programme and every other test stays green.
 //

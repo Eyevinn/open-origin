@@ -2,12 +2,11 @@ package store
 
 import "github.com/Eyevinn/open-origin/pkg/api"
 
-// AD-6 in one sentence: the durable tiers hold real content only, so a position
-// the channel generated rather than received is written to the ring and to
-// nothing below it. A read of that position after it has left the ring
-// regenerates the slate from the Configuration (ARC-3, and internal/output's
-// filler.go is where that happens) instead of fetching bytes an archive was
-// never asked to keep.
+// In one sentence: the durable tiers hold real content only, so a position the
+// channel generated rather than received is written to the ring and to nothing
+// below it. A read of that position after it has left the ring regenerates the
+// slate from the Configuration (ARC-3, and internal/output's filler.go is where
+// that happens) instead of fetching bytes an archive was never asked to keep.
 //
 // # Why the refusal sits at the write-through and not at the append
 //
@@ -51,7 +50,7 @@ import "github.com/Eyevinn/open-origin/pkg/api"
 // and no marked position is ever completed with live media in it.
 
 // MarkFiller declares that a grid position carries generated slate rather than
-// ingested media, so the durable tiers below the ring refuse it (AD-6, ARC-2).
+// ingested media, so the durable tiers below the ring refuse it (ARC-2).
 //
 // It is deliberately not an error return. A mark is a statement about a segment
 // that does not exist yet, so there is nothing here that can fail and nothing a

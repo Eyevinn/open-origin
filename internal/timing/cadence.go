@@ -134,12 +134,12 @@ func (s *stage) observeGOP(unit api.MediaUnit) {
 		c.since++
 		return
 	}
-	// The step that ends here in frames (#1392, decision 30): the frames that
-	// arrived in it times the grid's frame duration, when the step is within half
-	// a frame of that, the cut rule's own threshold. Counted so, a whole-
-	// millisecond jitter (#1255) cannot lock a cadence a millisecond off, which
-	// PKG-6 would refuse. A step that does not fit (no grid yet, frames lost in
-	// it, or a leg at another rate than the grid's) is taken in ticks as before.
+	// The step that ends here in frames (#1392): the frames that arrived in it
+	// times the grid's frame duration, when the step is within half a frame of
+	// that, the cut rule's own threshold. Counted so, a whole-millisecond jitter
+	// (#1255) cannot lock a cadence a millisecond off, which PKG-6 would refuse.
+	// A step that does not fit (no grid yet, frames lost in it, or a leg at
+	// another rate than the grid's) is taken in ticks as before.
 	var counted int64
 	if c.haveIDR && s.built {
 		if frame, err := s.grid.frameDuration(); err == nil && s.grid.WithinHalfFrame(
@@ -233,14 +233,14 @@ func (s *stage) gopOf(track api.TrackID) int64 {
 }
 
 // misplaced reports whether a video IDR the anchor in force places is off
-// the boundary its cadence should open (#1073, #1077, the user's decisions of
-// 2026-10-15): the first IDR of a position that opened on a non-sync unit,
-// after a position that opened on a sync one, and off the anchor's GOP
-// lattice. That is a run whose IDRs the anchor no longer lands on boundaries:
-// a step concealed inside the drift tolerance that is not a whole number of
-// GOPs, or an encoder restarted on the wall clock after an outage. Left on
-// the anchor, every later position opens on the previous GOP's last frames,
-// which the packager drops whole (loseHead), for as long as the run lasts.
+// the boundary its cadence should open (#1073, #1077): the first IDR of a
+// position that opened on a non-sync unit, after a position that opened on a
+// sync one, and off the anchor's GOP lattice. That is a run whose IDRs the
+// anchor no longer lands on boundaries: a step concealed inside the drift
+// tolerance that is not a whole number of GOPs, or an encoder restarted on the
+// wall clock after an outage. Left on the anchor, every later position opens
+// on the previous GOP's last frames, which the packager drops whole
+// (loseHead), for as long as the run lasts.
 //
 // Each clause keeps a cause that is not this out. A scene-cut IDR sits
 // mid-position too, but its position opened on the cadence's IDR, on the
@@ -258,21 +258,19 @@ func (s *stage) gopOf(track api.TrackID) int64 {
 // a one-frame late step whose next IDR jitter put
 // back to half a frame late opens that IDR's position on the frame before it,
 // and the IDR, on the lattice to within half a frame, passes here, so every
-// later position followed one that opened off a sync unit (review r1 B1 on
-// #1408). Nor is a position's first IDR always the run's: at a GOP shorter
-// than d, a step past half a frame, either way, whose next IDR jitter put onto
-// the lattice lost the position that IDR then sits in, and the cadence's IDR
-// after it, in the same position, is the first off the lattice. It is judged
-// when it comes one cadence after the position's first IDR, to within half a
-// frame (#1410); a scene cut comes off the cadence. A cadence that does not
-// divide d keeps both refusals. A step of a
-// whole number of GOPs, and a 33-bit wrap (unwrap), leave every IDR on a
-// boundary. Before a
-// cadence locks, a step in the first GOPs being what keeps two IDR steps from
-// agreeing (#1401), an IDR that came d's frames after the track's last is
-// judged on d's lattice: the encoder counted a GOP of d whatever its
-// timestamps say (#1392). A feed whose IDRs keep no count of d's frames
-// stays unjudged, as it was.
+// later position followed one that opened off a sync unit (#1408). Nor is a
+// position's first IDR always the run's: at a GOP shorter than d, a step past
+// half a frame, either way, whose next IDR jitter put onto the lattice lost
+// the position that IDR then sits in, and the cadence's IDR after it, in the
+// same position, is the first off the lattice. It is judged when it comes one
+// cadence after the position's first IDR, to within half a frame (#1410); a
+// scene cut comes off the cadence. A cadence that does not divide d keeps both
+// refusals. A step of a whole number of GOPs, and a 33-bit wrap (unwrap),
+// leave every IDR on a boundary. Before a cadence locks, a step in the first
+// GOPs being what keeps two IDR steps from agreeing (#1401), an IDR that came
+// d's frames after the track's last is judged on d's lattice: the encoder
+// counted a GOP of d whatever its timestamps say (#1392). A feed whose IDRs
+// keep no count of d's frames stays unjudged, as it was.
 //
 // A position whose first unit came a gap after the track's last is either a
 // lost head IDR or a step that landed on the position's first frame. Frames
@@ -410,10 +408,10 @@ func (s *stage) misplaced(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // (breakAnchor, #2099). Every later position opens on its IDR again. When no
 // anchor can be snapped from it, it is placed as before.
 //
-// Only the reference leg's IDR moves the map (#1262, decision O1 of
-// 2026-10-28). Another leg's is placed on the anchor in force, judged first or
-// last, and its baseline is measured again from it, so a step inside the band
-// is not judged again at every later IDR; one outside the band is band's.
+// Only the reference leg's IDR moves the map (#1262, decision O1). Another
+// leg's is placed on the anchor in force, judged first or last, and its
+// baseline is measured again from it, so a step inside the band is not judged
+// again at every later IDR; one outside the band is band's.
 func (s *stage) realign(ctx context.Context, unit api.MediaUnit, judged bool, out chan<- GridUnit) bool {
 	if unit.TrackID != s.reference {
 		delete(s.baseline, unit.TrackID)
@@ -455,11 +453,11 @@ func (s *stage) noteOpening(unit api.MediaUnit, segment int64) {
 		last, placed := s.lastPlaced[unit.TrackID]
 		// The frame step is the median of the track's recent window, not
 		// unitStep: a frame lost just before the opener widens the last step,
-		// and read as the frame it hid a lost head IDR's gap (review B6 on
-		// #1079: f298 and f300 lost read a gap of 0). Nor the smallest: a step
-		// back by more than half a frame shortens one step below half a frame,
-		// and read as the frame it made the next opener a lost head IDR's gap
-		// for as long as it stayed in the window (#1384).
+		// and read as the frame it hid a lost head IDR's gap (#1079: f298 and
+		// f300 lost read a gap of 0). Nor the smallest: a step back by more
+		// than half a frame shortens one step below half a frame, and read as
+		// the frame it made the next opener a lost head IDR's gap for as long
+		// as it stayed in the window (#1384).
 		var steps []int64
 		recent := s.placed[unit.TrackID]
 		for i := 1; i < len(recent); i++ {

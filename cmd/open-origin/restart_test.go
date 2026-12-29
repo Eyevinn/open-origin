@@ -64,11 +64,11 @@ func outcomeOf(t *testing.T, r *restarter, state string) *monitor.RestartOutcome
 	}
 }
 
-// The console's Restart (#2397, criteria 1 and 2): a press starts serve
-// --takeover with the node's own arguments and is taking-over; a second press
-// while that successor runs is refused, starting nothing; and a successor that
-// exits before it took the node over leaves the node running and the press
-// refused with its exit status (user's O1).
+// The console's Restart (#2397): a press starts serve --takeover with the
+// node's own arguments and is taking-over; a second press while that successor
+// runs is refused, starting nothing; and a successor that exits before it took
+// the node over leaves the node running and the press refused with its exit
+// status.
 func TestARestartStartsServeTakeoverWithTheNodesArgumentsOnce(t *testing.T) {
 	r, fake, logs := pressable(t, handoffConfig(t, "news"))
 	r.opened("")
@@ -111,9 +111,9 @@ func TestARestartStartsServeTakeoverWithTheNodesArgumentsOnce(t *testing.T) {
 }
 
 // A node that cannot be taken over refuses a press with its reason and starts
-// nothing (#2397, criteria 2, 3 and 5): no segdir, no hand-off socket, PID 1,
-// and a successor that could not be started. Each is the last press's outcome,
-// refused, with the reason the node logged.
+// nothing (#2397): no segdir, no hand-off socket, PID 1, and a successor that
+// could not be started. Each is the last press's outcome, refused, with the
+// reason the node logged.
 func TestANodeThatCannotBeTakenOverRefusesAPressWithItsReason(t *testing.T) {
 	noSegdir := handoffConfig(t, "news")
 	noSegdir.Node.SegDir = ""
@@ -163,7 +163,7 @@ func TestANodeThatCannotBeTakenOverRefusesAPressWithItsReason(t *testing.T) {
 
 // A press whose taker reached the hand-off socket and went away before the
 // seal leaves the node running, and the press refused with the line the node
-// logged as it ended the takeover (user's O1, #2397).
+// logged as it ended the takeover (#2397).
 func TestAPressWhoseTakerGoesAwayIsRefusedWithTheLineTheNodeLogged(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	listeners, served := bindAnswering(t, cfg, "running")
@@ -213,7 +213,7 @@ func TestAPressWhoseTakerGoesAwayIsRefusedWithTheLineTheNodeLogged(t *testing.T)
 
 // A press whose taker's gate never agrees within its bound is refused with the
 // line the node logged as it refused the takeover, as every other "runs on"
-// ending of the hand-off is (user's O1, #2397, review-2468 r1).
+// ending of the hand-off is (#2397).
 func TestAPressWhoseGateNeverAgreesIsRefusedWithTheLineTheNodeLogged(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	sameCutIn(cfg, 100*time.Millisecond)
@@ -243,8 +243,7 @@ func TestAPressWhoseGateNeverAgreesIsRefusedWithTheLineTheNodeLogged(t *testing.
 
 // A press whose taker sealed and then never answered within the drain timeout
 // (a taker alive but wedged) is refused with the line the node logged as it
-// ended the takeover, as every other "runs on" ending is (user's O1, #2397,
-// #2331).
+// ended the takeover, as every other "runs on" ending is (#2397, #2331).
 func TestAPressWhoseTakerNeverAnswersTheSealIsRefusedWithTheLineTheNodeLogged(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	cfg.Listeners.DrainTimeout = config.Duration(50 * time.Millisecond)
@@ -270,7 +269,7 @@ func TestAPressWhoseTakerNeverAnswersTheSealIsRefusedWithTheLineTheNodeLogged(t 
 }
 
 // A successor's arguments are the node's with --takeover added once: a
-// successor's own press does not add a second (review-2468 r1).
+// successor's own press does not add a second.
 func TestASuccessorsArgumentsHoldTakeoverOnce(t *testing.T) {
 	for _, args := range [][]string{{"serve", "-config", "a.cue"}, {"serve", "-config", "a.cue", "--takeover"}} {
 		got := takeoverArgs(args)

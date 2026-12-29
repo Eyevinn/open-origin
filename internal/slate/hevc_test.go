@@ -50,8 +50,8 @@ const (
 	x265SPS8 = "42010101600000030090000003000003005da00280802d165959a4932bc05a020000030002000003003210"
 	x265PPS8 = "4401c172b06240"
 
-	// 10-bit 4:2:0 Main 10, weightp=0. This is the fixture behind the epic's one
-	// open question, and the answer is in the test that uses it.
+	// 10-bit 4:2:0 Main 10, weightp=0. Fillable, and grey: the pattern encoder
+	// codes 8-bit samples only, and the grey IDR is exact at any depth.
 	x265VPS10 = "40010c01ffff02200000030090000003000003005d959809"
 	x265SPS10 = "42010102200000030090000003000003005da00280802d1365959a4932bc05a02000000300200000030321"
 	x265PPS10 = "4401c172b06240"
@@ -287,8 +287,8 @@ func TestAnHEVCSampleCarriesNoParameterSets(t *testing.T) {
 	}
 }
 
-// TestHEVCSlateIsAPureFunctionOfItsArguments is AD-3 for the HEVC backend, held
-// down by a golden the way #4's is for AVC.
+// TestHEVCSlateIsAPureFunctionOfItsArguments: the HEVC backend too reads no
+// clock and keeps no state, held down by a golden the way #4's is for AVC.
 //
 // Two goldens rather than one, because the two appearances are two different
 // claims. The first is the picture GEN-1 describes, on the one parameter-set
@@ -331,14 +331,15 @@ func TestHEVCSlateIsAPureFunctionOfItsArguments(t *testing.T) {
 	}
 }
 
-// TestTheHEVCAppearanceDegradesBeforeTheCapability is AD-3 stated as behaviour.
+// TestTheHEVCAppearanceDegradesBeforeTheCapability: a picture hi265 cannot draw
+// costs the bars, never the fill.
 //
 // A real encoder's stream reaches this path on every axis at once — 64-sample
 // coding tree units always, ten-bit samples on an HDR ladder — and the answer is
 // the same in each case: the picture becomes flat mid-grey with no legend, the
-// track stays fillable, and one line says why. The alternative AD-3 rejects is
-// refusing the track, which would make a 10-bit HEVC channel publish nothing at
-// all through an outage rather than publish something plain.
+// track stays fillable, and one line says why. The alternative is refusing the
+// track, which would make a 10-bit HEVC channel publish nothing at all through
+// an outage rather than publish something plain.
 func TestTheHEVCAppearanceDegradesBeforeTheCapability(t *testing.T) {
 	for name, degraded := range map[string]struct {
 		sets   api.ParamSets
@@ -361,7 +362,7 @@ func TestTheHEVCAppearanceDegradesBeforeTheCapability(t *testing.T) {
 			generator := New(options)
 			if !generator.Supports(target) {
 				t.Fatal("the track is refused rather than degraded; a plain picture on the grid " +
-					"is a filled position and an unfillable track publishes nothing (AD-3)")
+					"is a filled position and an unfillable track publishes nothing")
 			}
 			units, err := generator.Generate(target, api.SlateSpan{
 				FirstSegment: 7, Segments: 1, Elapsed: 90 * time.Second,

@@ -190,8 +190,8 @@ func ceilDiv(a, b int64) int64 {
 // It is the peer of SynthesiseAVC beside it and derives from declared values in
 // the same way — the track's sampling rate, which TIME-2 fixes at the timescale
 // it counts in, and the channel count the operator declared. AAC-LC because that
-// is the one object type M1 packages and the one these committed frames are
-// silence for, so a synthesised config naming anything else would describe a
+// is the one object type this node packages and the one these committed frames
+// are silence for, so a synthesised config naming anything else would describe a
 // track this file could not then fill.
 func SynthesiseAAC(sampleRate, channels int) (api.ParamSets, error) {
 	if channels < 1 || channels > math.MaxUint8 || silenceFrames[byte(channels)] == nil {

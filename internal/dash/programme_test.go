@@ -71,7 +71,7 @@ func TestAClosedProgrammeIsAStaticMPD(t *testing.T) {
 // TestAProgrammeStillAiringIsADynamicMPDFromItsStart: To after the view instant
 // is start-over, a dynamic MPD rebased to From and seekable back to it: its
 // depth is now − the start of From's position (From itself, on the grid here),
-// not To − From (decisions, user 2026-10-30 and #2549 2026-12-05).
+// not To − From (#2549).
 func TestAProgrammeStillAiringIsADynamicMPDFromItsStart(t *testing.T) {
 	in := input(renderEpoch.Add(6 * time.Second))
 	in.Window = api.Window{From: renderEpoch, To: renderEpoch.Add(time.Hour)}
@@ -335,7 +335,7 @@ func TestAnOffGridProgrammeIsAGolden(t *testing.T) {
 }
 
 // TestAProgrammeJustAfterToIsAGolden: the document a player is served in [To,
-// To + 2·d) (#1532, #1565): dynamic, @minimumUpdatePeriod kept (option A), the
+// To + 2·d) (#1532, #1565): dynamic, @minimumUpdatePeriod kept, the
 // end signalled by @mediaPresentationDuration on timeline.mpd and not on
 // manifest.mpd (#1587).
 func TestAProgrammeJustAfterToIsAGolden(t *testing.T) {

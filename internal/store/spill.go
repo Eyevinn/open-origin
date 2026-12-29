@@ -23,8 +23,8 @@ import (
 // Spill is the second tier of ARC-1's chain: completed segments on local disk,
 // one file per partition, evicted a whole partition at a time (ARC-2). It is
 // what turns window from "how much RAM this node spends" into "how far back a
-// viewer can seek" — the PRD's DVR window — while the operator still sizes
-// nothing but window (Decision 11).
+// viewer can seek" — the DVR window — while the operator still sizes nothing
+// but window.
 //
 // The unit is a pack, not a segment, and that is the whole reason this tier can
 // exist at all. ADR-0009 measured per-segment objects at ~325 creates/s on a
@@ -37,13 +37,13 @@ import (
 // about which pack a segment is in, and the disagreement would show up as a
 // segment that is in no pack at all.
 //
-// The footer is the commit record (Decision 13). Segment bytes are appended as
-// they arrive and the index is held in memory, so a pack under construction is
-// a file with no footer — indistinguishable, to a reader, from a segment that
-// was never written. That is the correct reading rather than a convenient one: a
-// pack that has not rolled holds only positions the hot tier still has (the ring
-// keeps at least the current partition and the one before it, Decision 11), so
-// nothing is lost by a reader treating it as absent.
+// The footer is the commit record. Segment bytes are appended as they arrive and
+// the index is held in memory, so a pack under construction is a file with no
+// footer — indistinguishable, to a reader, from a segment that was never
+// written. That is the correct reading rather than a convenient one: a pack that
+// has not rolled holds only positions the hot tier still has (the ring keeps at
+// least the current partition and the one before it), so nothing is lost by a
+// reader treating it as absent.
 //
 // A crash is where that stops being free, so each segment is appended behind a
 // marker (packMarkerSize), in the same write: a free box carrying the segment's
@@ -62,7 +62,7 @@ import (
 // bargain a live packager wants; the second is measured work nobody has measured
 // yet; the third is a split rather than an omission — the walk is here, in
 // reclaim.go, and only ReclaimPreviousRuns runs it, from the composition root
-// that knows which channels this node is holding (Decision 14).
+// that knows which channels this node is holding.
 //
 // Which is also why a pack a *previous* process committed is readable by this
 // one with nothing to restore: Get holds no cross-run index, it computes
@@ -143,7 +143,7 @@ const packSuffix = ".pack"
 // magic matches — and then failed to read back. It is deliberately not
 // ErrNotFound: an evicted segment and a broken disk want different operator
 // responses, and folding the second into the first is how a failing filesystem
-// gets read as a working eviction policy for a week (Decision 13).
+// gets read as a working eviction policy for a week.
 var ErrPackCorrupt = errors.New("store: the pack committed but does not read back")
 
 // packError is a read that failed inside one pack file, carrying the path so the
@@ -179,7 +179,7 @@ type SpillOptions struct {
 	// operator choice on a dedicated volume. Reaching it refuses the pack
 	// being written rather than evicting a resident one: eviction order is the
 	// janitor's, derived from window, and a quota that evicted would be a
-	// second retention policy competing with the first (Decision 14).
+	// second retention policy competing with the first.
 	Quota int64
 
 	// Retention is the same per-channel lookup the RAM janitor reads, and it
@@ -190,7 +190,7 @@ type SpillOptions struct {
 	Retention func(api.ChannelID) Retention
 
 	// Reporter is the same narrow interface the janitor writes through
-	// (partition.go, Decision 6). Nil means no reporting.
+	// (partition.go). Nil means no reporting.
 	Reporter Reporter
 }
 
@@ -231,9 +231,9 @@ type Spill struct {
 	// commitCost is each namespace's latest pack commit as finishCommit timed it
 	// (fence, two syncs and close), under mu: the measured cost per pack a seal's
 	// bound is derived from (SealBound, #2359). Each commit replaces its track's
-	// entry, so a stall is forgotten at that track's next commit, a roll's or
-	// a seal's (K·d on, while media arrives), and a stall that recurs is kept (the user, 2026-11-25,
-	// #2409). A commit the fence refused writes nothing and leaves the entry
+	// entry, so a stall is forgotten at that track's next commit, a roll's or a
+	// seal's (K·d on, while media arrives), and a stall that recurs is kept
+	// (#2409). A commit the fence refused writes nothing and leaves the entry
 	// alone; release drops it, and a commit landing after it does not restore it.
 	commitCost map[trackKey]time.Duration
 	// syncPack is how finishCommit puts a pack's tail on the volume:
@@ -340,9 +340,9 @@ type Spill struct {
 	// Drop discards, then what they did until Reclaimed hands it over (#2683).
 	booked *sweep
 	// unwritten is each track's positions the ring was answered "written" for
-	// and no pack holds (#2523): refused (Decision 14), or in a pack whose commit
-	// failed. The ring takes them as it lets them go (takeUnwritten), since
-	// until then it serves them.
+	// and no pack holds (#2523): refused, or in a pack whose commit failed. The
+	// ring takes them as it lets them go (takeUnwritten), since until then it
+	// serves them.
 	unwritten map[trackKey]map[int64]struct{}
 
 	// termMu guards terms and held, the writer fence (fence.go, #2262). It is
@@ -396,7 +396,7 @@ type packEntry struct {
 }
 
 // NewSpill opens the disk tier. It creates Dir and nothing else: no scan, no
-// cleanup of a previous run's packs (Decision 14).
+// cleanup of a previous run's packs.
 func NewSpill(o SpillOptions) (*Spill, error) {
 	if strings.TrimSpace(o.Dir) == "" {
 		return nil, errors.New("store: a spill tier needs a directory")
@@ -431,11 +431,11 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 // It returns nil on every disk failure it can survive, which is the opposite of
 // what a Put usually does and is the point: this is called from inside
 // CompleteSegment, so an error here fails a segment completion, and a full or
-// broken volume must not stop a channel packaging (Decision 14). The failure is
-// not swallowed — it is reported as PackRefused, which is the series an
-// operator alerts on — but the RAM ring keeps serving the window it can hold
-// and the channel stays live. Each position it refused is marked missing once
-// the ring lets it go (takeUnwritten, #2523).
+// broken volume must not stop a channel packaging. The failure is not swallowed
+// — it is reported as PackRefused, which is the series an operator alerts on —
+// but the RAM ring keeps serving the window it can hold and the channel stays
+// live. Each position it refused is marked missing once the ring lets it go
+// (takeUnwritten, #2523).
 //
 // The one error it does return is a segment arriving for a partition that has
 // already rolled, because that is not a disk failure: it means segment numbers
@@ -560,7 +560,7 @@ func packTail(entries int, syncs []syncSample) int64 {
 
 // Get reads one segment back out of its pack. A pack that is absent, or present
 // with no committed footer, is a miss; a pack that committed and then does not
-// read back is ErrPackCorrupt (Decision 13).
+// read back is ErrPackCorrupt.
 func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
 	k, spilling := s.gridFor(track)
 	if grid, recorded := s.grids.lookup(track.Channel, track.ConfigID); !spilling && recorded {
@@ -631,7 +631,7 @@ func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
 // footer, or committed without this position in its index, is "not here" rather
 // than an error: each is a position the caller should look for elsewhere or
 // answer ErrNotFound for. A pack that committed and then does not read back is
-// ErrPackCorrupt (Decision 13).
+// ErrPackCorrupt.
 func segmentFromPack(path string, seg int64) ([]byte, bool, error) {
 	file, err := os.Open(path) //nolint:gosec // the path is built from validated ids, not from a request
 	if err != nil {
@@ -796,8 +796,8 @@ func (s *Spill) evictPartition(track api.TrackRef, partition int64) error {
 // is how long it *waits*. The work therefore runs on its own goroutine and this
 // returns when the deadline says so, leaving the volume to finish or not — a
 // pack whose footer never lands is a pack the next sweep recovers to its whole
-// segments (#2261), never a drain that will not end (Decision 14). The caller
-// sizes the deadline with SealBound.
+// segments (#2261), never a drain that will not end. The caller sizes the
+// deadline with SealBound.
 //
 // **It must not be called while a channel is still writing.** A sealed pack is
 // closed and out of the open map, so the next Put for that partition opens a
@@ -1480,9 +1480,9 @@ func (s *Spill) waitCommits(wanted func(trackKey) bool) {
 //
 // Every segment it held is still in the RAM ring — nothing spills a segment the
 // ring has evicted — so what this costs is seekable depth once the hot tail
-// passes those positions, and no bytes a client can ask for right now
-// (Decision 14). Its positions are recorded unwritten, for the ring to mark
-// missing as it lets them go (#2523).
+// passes those positions, and no bytes a client can ask for right now. Its
+// positions are recorded unwritten, for the ring to mark missing as it lets
+// them go (#2523).
 //
 // The cause is not handed to the Reporter: the interface counts refusals per
 // partition and a monitoring package has nowhere to put a sentence. It stays in
@@ -1762,7 +1762,7 @@ func encodePackFooter(entries int, indexCRC uint32, indexOffset int64) []byte {
 // readPackIndex reads a pack's index if the pack committed. The bool is "this
 // pack committed", which is a different answer from the error: a pack with no
 // footer is (nil, false, nil) — absent, not broken — while a pack whose footer
-// is present and whose index does not match it is ErrPackCorrupt (Decision 13).
+// is present and whose index does not match it is ErrPackCorrupt.
 //
 // It reads both layouts. The last 24 bytes are either a FLXPACK1 footer, or the
 // end of an mfra whose mfro, the final 16, gives the mfra's size and so where

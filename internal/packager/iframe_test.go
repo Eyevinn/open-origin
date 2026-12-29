@@ -12,7 +12,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// PKG-12's second mechanism is a derived track (AD-3): per video rendition, a
+// PKG-12's second mechanism is a derived track: per video rendition, a
 // sibling whose segment at position n holds that segment's first sample — an IDR
 // by PKG-6 — under its own key. These four tests are the whole of what this
 // package owns about it. What the playlist then says is internal/hls's, and that
@@ -55,7 +55,7 @@ func packageWithIFrameTrack(t *testing.T, report Reporter) *recordingWriter {
 }
 
 // TestTheIFrameTracksSegmentIsItsParentsFirstSampleAndNothingElse. The whole of
-// AD-3's claim about the bytes: a segment a client fetches to scrub holds one
+// the claim about the bytes: a segment a client fetches to scrub holds one
 // picture, that picture is the one its parent's segment opens with, and it lasts
 // the position — so an EXTINF of d over it is true and a player that seeks into
 // the position lands on a frame it can decode.
@@ -123,7 +123,7 @@ func TestTheIFrameTracksSegmentIsItsParentsFirstSampleAndNothingElse(t *testing.
 // writes first is the one a renderer lists first. A derived track that got there
 // first would put position n in the I-frame playlist while its parent's playlist
 // still stops at n-1 — a player scrubbing to a keyframe whose segment nothing has
-// begun writing, which is the one thing AD-3 forbids this design to do.
+// begun writing, which is the one thing this design must not do.
 //
 // The fixture is the one that can tell the difference, and finding that out is
 // most of what this test is worth. On the ordinary 500 ms chunk cadence the

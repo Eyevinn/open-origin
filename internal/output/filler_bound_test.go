@@ -50,11 +50,11 @@ func boundView(t *testing.T, events ChannelTimeline, generator api.SlateGenerato
 	return origin
 }
 
-// TestAPositionAboveTheViewInstantIsNotRegenerated is the self-review's
-// measurement kept as a test: a span opened and left open, the view two
-// positions into it. The last complete position is slate; every position above
-// it, two days ahead included, is a 404 that asked the generator for nothing —
-// not slate a CDN caches for an hour over the media that arrives for it later.
+// TestAPositionAboveTheViewInstantIsNotRegenerated is a measurement kept as a
+// test: a span opened and left open, the view two positions into it. The last
+// complete position is slate; every position above it, two days ahead
+// included, is a 404 that asked the generator for nothing — not slate a CDN
+// caches for an hour over the media that arrives for it later.
 func TestAPositionAboveTheViewInstantIsNotRegenerated(t *testing.T) {
 	live := fillLive(t)
 	reopened := spanTo + 10

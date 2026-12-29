@@ -255,14 +255,14 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 }
 
 // TestAnActiveThatNeverArrivesBringsTheChannelUpOnItsStandby is #554's cold
-// start as the user refined it (2026-10-02, #599). Before the active has
-// delivered, a standby takes the channel once it has delivered for a full loss
-// timeout with the active silent, measured from the later of the channel's start
-// and the standby's first unit, and not before. So a channel started while its
-// active's encoder is down comes up on the standby about one loss timeout after
-// the standby's first unit. Under the literal first rule it never came up at
-// all. The restored active then returns under this template's "preferred",
-// which is the ordinary switch-back.
+// start as #599 refined it. Before the active has delivered, a standby takes
+// the channel once it has delivered for a full loss timeout with the active
+// silent, measured from the later of the channel's start and the standby's
+// first unit, and not before. So a channel started while its active's encoder
+// is down comes up on the standby about one loss timeout after the standby's
+// first unit. Under the literal first rule it never came up at all. The
+// restored active then returns under this template's "preferred", which is the
+// ordinary switch-back.
 //
 // That a standby merely up first does not win against an active arriving
 // inside the timeout, or a few milliseconds behind it after the timeout, is
@@ -382,18 +382,18 @@ func countSwitches(t *testing.T, h *Harness) (away, back int) {
 	return away, back
 }
 
-// TestALockedPairWhoseSetsDifferPublishesEachLegUnderItsOwnSets is #718 item 3's
-// lane (#762): a redundancy pair whose standby describes its video differently,
+// TestALockedPairWhoseSetsDifferPublishesEachLegUnderItsOwnSets is #718's lane
+// (#762): a redundancy pair whose standby describes its video differently,
 // which no other lane has. Every other pair in this suite runs two encoders with
 // the same arguments, so their SPS and PPS are byte-identical and a restatement
 // after a switch (#605, #651) equals the sets the channel already holds: one that
 // went missing, or carried the wrong leg's, changed nothing a lane could see, and
 // the #605 mutant passed all three redundancy lanes.
 //
-// So the pair here is #718's case C1: two encoders locked on one timeline whose
-// SPS differ by the level alone, as the item 2 probe that found #719 ran it. Both
-// legs are pinned to libx264 because its sets are a function of its arguments and
-// it honours -level, so the difference is the same on every machine; the lane
+// So the pair here is #718's: two encoders locked on one timeline whose SPS
+// differ by the level alone, as the probe that found #719 ran it. Both legs are
+// pinned to libx264 because its sets are a function of its arguments and it
+// honours -level, so the difference is the same on every machine; the lane
 // encodes one frame with each leg's own arguments and refuses to run if the two
 // SPS are equal, because then it would pass for a channel that never restated
 // anything.

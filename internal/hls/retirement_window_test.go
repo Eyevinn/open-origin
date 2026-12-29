@@ -12,14 +12,14 @@ import (
 // How long a retired Configuration goes on being listed, asserted rather than
 // assumed — the media playlist's half of internal/dash's retirement_test.go.
 //
-// The PRD's survey said HLS has no equivalent rule. It has one, and it is
-// stated in configuration.go:88-95 rather than implemented as a step: a
-// Configuration whose handover has left the window lists nothing, and
-// `mediaRuns` drops a Configuration that lists nothing. So the claim here is the
-// same claim internal/dash makes and it has to come out the same number — the
-// retired Configuration is served for **exactly one time-shift window** after
-// its handover — but it is reached by a different mechanism, which is exactly
-// why it is asserted separately rather than argued from the MPD.
+// HLS looks as if it has no equivalent rule. It has one, and it is stated in
+// configuration.go:88-95 rather than implemented as a step: a Configuration
+// whose handover has left the window lists nothing, and `mediaRuns` drops a
+// Configuration that lists nothing. So the claim here is the same claim
+// internal/dash makes and it has to come out the same number — the retired
+// Configuration is served for **exactly one time-shift window** after its
+// handover — but it is reached by a different mechanism, which is exactly why it
+// is asserted separately rather than argued from the MPD.
 //
 // The three frozen instants are internal/dash's, one window apart, and in this
 // document each of them is a different set of tags:

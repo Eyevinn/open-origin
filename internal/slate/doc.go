@@ -16,9 +16,9 @@
 // and refuses the rest by name. It owns one more thing that is easy to overlook:
 // the decision that a slate is a pure function. Nothing here reads a clock, opens a file, or keeps state that
 // survives a restart, so the same target and the same span produce the same
-// bytes in this process and in any other (AD-3) — which is what lets a filler
-// span be regenerated on read rather than archived (ARC-2, ARC-3), and what
-// lets a golden test hold the whole property down in one comparison.
+// bytes in this process and in any other — which is what lets a filler span be
+// regenerated on read rather than archived (ARC-2, ARC-3), and what lets a
+// golden test hold the whole property down in one comparison.
 //
 // It owns one last thing, and it is the newest: the parameter sets a channel
 // that has never been fed opens its Configuration on (GEN-5). They are
@@ -43,16 +43,15 @@
 // the decoder is entitled to reject.
 //
 // It owns one decision about the picture that AVC never has to take: an HEVC
-// appearance degrades before an HEVC capability does (AD-3). hi265's
-// pattern encoder codes one flat colour per 16-sample coding tree unit at 8-bit
-// 4:2:0, which is what its own generator writes and not what any broadcast
-// encoder writes, so a live stream mostly reaches a flat mid-grey IDR with no
-// legend rather than the bars — exact at any depth and any chroma format by
-// construction, because DC prediction on a uniform surface leaves no residual to
-// code. The track stays fillable, one log line per Configuration says which
-// field took the bars away, and the alternative — refusing the track — would
-// make a 10-bit HEVC channel publish nothing through an outage rather than
-// publish something plain.
+// appearance degrades before an HEVC capability does. hi265's pattern encoder
+// codes one flat colour per 16-sample coding tree unit at 8-bit 4:2:0, which is
+// what its own generator writes and not what any broadcast encoder writes, so a
+// live stream mostly reaches a flat mid-grey IDR with no legend rather than the
+// bars — exact at any depth and any chroma format by construction, because DC
+// prediction on a uniform surface leaves no residual to code. The track stays
+// fillable, one log line per Configuration says which field took the bars away,
+// and the alternative — refusing the track — would make a 10-bit HEVC channel
+// publish nothing through an outage rather than publish something plain.
 //
 // It owns one clock that is not in the picture, and only for HEVC: the Time Code
 // SEI in front of every generated HEVC frame (GEN-6, timecode.go), stating that
@@ -94,11 +93,11 @@
 // bytes, a parsed type never leaves, and what crosses out is api.MediaUnits
 // whose payloads are length-prefixed NAL units, framed exactly the way
 // internal/demux frames a live access unit, so the sink cannot tell a filled
-// unit from an ingested one (NFR-10, AD-1). Which framing that is differs by
-// codec, and is a fact about the demux rather than a choice made here: an avc1
-// sample carries the sets where the encoder put them and a filled AVC sample
-// carries them too, while an hvc1 sample carries none and a filled HEVC sample
-// carries none either.
+// unit from an ingested one (NFR-10). Which framing that is differs by codec,
+// and is a fact about the demux rather than a choice made here: an avc1 sample
+// carries the sets where the encoder put them and a filled AVC sample carries
+// them too, while an hvc1 sample carries none and a filled HEVC sample carries
+// none either.
 //
 // Governed by: GEN-1 (hi264 IDR plus P_Skip matching the live SPS/PPS, bars or
 // solid colour, "No input HH:MM:SS" overlay), GEN-2 (the same for HEVC through

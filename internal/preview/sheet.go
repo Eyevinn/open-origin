@@ -23,7 +23,7 @@ var blank = color.NRGBA{A: 0xff}
 // width x height is the TileSize of the rendition the tiles were decoded from.
 //
 // A nil tile is one whose decode failed, and it is left blank: the sheet is
-// still written (PRD F8), so one malformed IDR costs one blank tile and not a
+// still written, so one malformed IDR costs one blank tile and not a
 // sheet. A tile of another size — a rendition that changed mid-sheet — is scaled
 // into its place rather than cropped or left short.
 func Sheet(width, height int, tiles [SheetTiles]*image.NRGBA) ([]byte, error) {

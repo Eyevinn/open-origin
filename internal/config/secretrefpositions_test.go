@@ -78,13 +78,12 @@ func TestTheSchemaWalkFindsASecretRefInTheseShapes(t *testing.T) {
 }
 
 // TestTheSchemaHoldsExactlyTheseSecretRefPositions lists every path in #Config
-// whose value is a #SecretRef, as the walk of the compiled schema finds them
-// (KDP5 of the milestone #7 constants audit). The walk is bounded by
-// maxSchemaDepth, and no test held that bound: lowering it to 12, 10 or 8 left
-// all 14 found, and 6 lost the four channel and template passphraseRef and
-// streamKeyRef positions with nothing failing. The test that pastes a credential
-// into every position loops over whatever the walk returns, so a position the
-// walk lost would also be a position it stopped testing.
+// whose value is a #SecretRef, as the walk of the compiled schema finds them.
+// The walk is bounded by maxSchemaDepth, and no test held that bound: lowering
+// it to 12, 10 or 8 left all 14 found, and 6 lost the four channel and template
+// passphraseRef and streamKeyRef positions with nothing failing. The test that
+// pastes a credential into every position loops over whatever the walk returns,
+// so a position the walk lost would also be a position it stopped testing.
 //
 // The list is written out and not read from the walk, so a position added to the
 // schema must be added here too, which is the point: it is a place a credential

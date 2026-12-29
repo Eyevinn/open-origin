@@ -120,11 +120,11 @@ func TestTheFrontiersTargetIsTheLargestOverItsListedTracks(t *testing.T) {
 	}
 }
 
-// TestTheFallbackIsTheEdgeAgainstTheWallClockOnEveryNode is B5 of the design's
-// review: a track's edge stops counting once the wall clock is the cap plus 3·T
-// past it, whenever a node first listed it, so two nodes that hold the same
-// newest playlist return to the wall clock at one instant, and so does a node
-// that loaded that stale playlist only now.
+// TestTheFallbackIsTheEdgeAgainstTheWallClockOnEveryNode: a track's edge stops
+// counting once the wall clock is the cap plus 3·T past it, whenever a node
+// first listed it, so two nodes that hold the same newest playlist return to
+// the wall clock at one instant, and so does a node that loaded that stale
+// playlist only now.
 func TestTheFallbackIsTheEdgeAgainstTheWallClockOnEveryNode(t *testing.T) {
 	edge := edgeAt(30)
 	fallback := edge.Add(3*edgeTarget + 3*edgeTarget) // cap + 3·T
@@ -165,15 +165,15 @@ func TestABackwardStepMovesTheClockBackAtItsListing(t *testing.T) {
 	}
 }
 
-// TestAForwardMoveReachesAViewOnlyBehindTheUnitThatCarriesIt is B1 of the
-// design's review at the clock. A channel runs prompt, then its origin steps
-// its PDT 2·d back (so the channel runs 2·d behind), then 2·d forward. The
-// listing moves at once, and the view the backstop and fillStep read waits
-// until that track's stepped unit has been handed to it, so the positions the
-// step skipped are not concluded before the unit that skipped them arrives.
-// The prompt period comes first, as on every real channel: a view that kept a
-// track's best-ever lag would still read the prompt lag at the forward
-// listing. Two tracks: the view waits for both.
+// TestAForwardMoveReachesAViewOnlyBehindTheUnitThatCarriesIt holds a forward
+// move at the clock. A channel runs prompt, then its origin steps its PDT 2·d
+// back (so the channel runs 2·d behind), then 2·d forward. The listing moves at
+// once, and the view the backstop and fillStep read waits until that track's
+// stepped unit has been handed to it, so the positions the step skipped are not
+// concluded before the unit that skipped them arrives. The prompt period comes
+// first, as on every real channel: a view that kept a track's best-ever lag
+// would still read the prompt lag at the forward listing. Two tracks: the view
+// waits for both.
 func TestAForwardMoveReachesAViewOnlyBehindTheUnitThatCarriesIt(t *testing.T) {
 	f := NewFrontier(edgeWindow, edgeD)
 	view := f.View()
@@ -349,8 +349,7 @@ func TestASegmentInTimeForItsFollowerIsNeverOneTheBackstopConcluded(t *testing.T
 // TestArrivalsLagTheWallClockByTheOldestWaitAndNoMoreThanWindowLessTwoD is
 // Arrivals' arithmetic (#2265): the clock is the wall clock less the longest
 // wait any socket reports, nothing waiting is no lag whatever age a socket
-// states, and a wait past window − 2·d (the user's bound of 2026-11-21) is
-// judged at that bound.
+// states, and a wait past window − 2·d (the bound) is judged at that bound.
 func TestArrivalsLagTheWallClockByTheOldestWaitAndNoMoreThanWindowLessTwoD(t *testing.T) {
 	t.Parallel()
 	type report struct {

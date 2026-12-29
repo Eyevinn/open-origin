@@ -33,13 +33,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The door-to-segment ledger (#894, retro wave 3's R8). internal/channel's
-// conservation test balances from channel entry to stored segments, and the
-// door ledgers in internal/ingest balance at the door; two of wave 3's three
-// uncounted drops (#887, #885) were in the seam between them. This one runs the
-// whole path a CMAF-Ingest POST takes: the door, the composite's branches and
-// leg forwarders, the hub's pipeline, the channel's sink, the packager and the
-// store, each built the way serve builds it.
+// The door-to-segment ledger (#894). internal/channel's conservation test
+// balances from channel entry to stored segments, and the door ledgers in
+// internal/ingest balance at the door; two uncounted drops (#887, #885) were in
+// the seam between them. This one runs the whole path a CMAF-Ingest POST takes:
+// the door, the composite's branches and leg forwarders, the hub's pipeline,
+// the channel's sink, the packager and the store, each built the way serve
+// builds it.
 //
 // Every sample POSTed carries a tag, conservation_test.go's scheme: "FXPK" and
 // a big-endian serial. Nothing below the door reads a sample's bytes as media,
@@ -56,12 +56,11 @@ import (
 // the arbiter's discarding the leg it is not forwarding is not a loss, and the
 // union is what was fed.
 //
-// The limit, which is the lead's decision on #894: no counter names the unit it
-// dropped (every reporter takes an edge, a track and a count), so the ledger
-// cannot attribute a tag to a drop. It is net per track and shape: a unit
-// counted twice and a unit lost uncounted on the same track in the same shape
-// cancel, and this test cannot see them. A duplicate or a phantom it sees, per
-// tag.
+// The limit (#894): no counter names the unit it dropped (every reporter takes
+// an edge, a track and a count), so the ledger cannot attribute a tag to a
+// drop. It is net per track and shape: a unit counted twice and a unit lost
+// uncounted on the same track in the same shape cancel, and this test cannot
+// see them. A duplicate or a phantom it sees, per tag.
 //
 // What it reaches only by chance: the hub pipeline's drain after the sink
 // returns (#885). Pipeline.Run cancels the context before it drains, and the
@@ -698,9 +697,9 @@ func (l *ledger) unpublished(track api.TrackID, seen map[uint32]int) string {
 }
 
 // TestEveryAdmittedUnitIsPublishedOrCountedFromTheDoorToTheSegment is the
-// ledger, one subtest per event shape whose drop wave 3 counted, on the
-// CMAF-Ingest door. Each shape is red without the count it names: #887's on
-// the first two, #869's on the restart, #885's only when its race lands.
+// ledger, one subtest per event shape whose drop is counted, on the CMAF-Ingest
+// door. Each shape is red without the count it names: #887's on the first two,
+// #869's on the restart, #885's only when its race lands.
 func TestEveryAdmittedUnitIsPublishedOrCountedFromTheDoorToTheSegment(t *testing.T) {
 	const path, backup = "/live/" + ledgerChannel, "/live/" + ledgerChannel + "-backup"
 	single := ledgerDocument("", ledgerInput("main", path, "active", bothTracks...))

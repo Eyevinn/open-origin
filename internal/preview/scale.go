@@ -2,23 +2,23 @@ package preview
 
 import "image"
 
-// tileWidth is a thumbnail tile's width in pixels (epic O4, accepted
-// 2026-09-30): a common scrub-bar size.
+// tileWidth is a thumbnail tile's width in pixels (ADR-0010 O4): a common
+// scrub-bar size.
 const tileWidth = 320
 
 // TileSize is the tile a width x height picture of sarWidth:sarHeight samples
-// becomes (O4, PRD F10): 320 px wide, and as tall as the picture's display
+// becomes (ADR-0010 O4): 320 px wide, and as tall as the picture's display
 // aspect ratio makes it, rounded to the nearest even number of rows. The display
 // width is width·sarWidth/sarHeight, so an anamorphic source's tile is drawn
 // unsquashed: 720x576 at 16:11 and 720x480 at 40:33 are 320x176, and 1440x1080
 // at 4:3 is 320x180 (#1160).
 //
-// A tile is never upscaled (F10): its width is the least of 320, the picture's
+// A tile is never upscaled: its width is the least of 320, the picture's
 // width and its display width, and its height follows the display aspect at that
-// width (decision on #1160, 2026-10-19). So below 320 px wide samples shorten
-// the tile rather than widen it (240x180 at 4:3 is 240x135), tall ones narrow it
-// to the display width, and both round to the nearest pixel. A square-sampled
-// picture no wider than 320 px is its own size.
+// width (#1160). So below 320 px wide samples shorten the tile rather than widen
+// it (240x180 at 4:3 is 240x135), tall ones narrow it to the display width, and
+// both round to the nearest pixel. A square-sampled picture no wider than 320 px
+// is its own size.
 //
 // It takes the cropped size, which is what both decoders hand back: hi264 builds
 // its frame from the cropped size mp4ff reads off the sequence parameter set, and
@@ -60,11 +60,11 @@ func Tile(picture *image.NRGBA, width, height int) *image.NRGBA {
 	return scale(picture, width, height)
 }
 
-// scale resizes a picture to width x height with a box filter (epic O3,
-// accepted 2026-09-30): each output pixel is the plain average of the source
-// pixels its rectangle covers. Hand-written and not golang.org/x/image/draw,
-// because a 1/3 to 1/12 downscale to 320 px needs nothing better and the box
-// filter adds no module for api-deps to judge.
+// scale resizes a picture to width x height with a box filter (ADR-0010 O3):
+// each output pixel is the plain average of the source pixels its rectangle
+// covers. Hand-written and not golang.org/x/image/draw, because a 1/3 to 1/12
+// downscale to 320 px needs nothing better and the box filter adds no module
+// for api-deps to judge.
 //
 // The rectangles are whole source pixels, so where the ratio is not a whole
 // number the averages are over runs that differ by one pixel. At these ratios

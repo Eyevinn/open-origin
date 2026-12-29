@@ -313,8 +313,8 @@ type SinkOptions struct {
 	// not still reaches the start deadline's failure by name.
 	FrameRate api.Rational
 
-	// Slate is the second producer (GEN-4/AD-1): where a filled track's units
-	// come from. Nil never fills, which is what the sink did before this seam
+	// Slate is the second producer (GEN-4): where a filled track's units come
+	// from. Nil never fills, which is what the sink did before this seam
 	// existed and what a test that is not about filler still wants.
 	Slate api.SlateGenerator
 
@@ -358,9 +358,9 @@ type SinkOptions struct {
 	// taps nothing, which is every test that is not about the preview and every
 	// node that runs without one.
 	//
-	// It is the media stream and never the store (AD-3). Reading an init and a
-	// media segment back out of api.SegmentStore and reassembling them would let
-	// a monitoring feature influence delivery and eviction, and would make
+	// It is the media stream and never the store. Reading an init and a media
+	// segment back out of api.SegmentStore and reassembling them would let a
+	// monitoring feature influence delivery and eviction, and would make
 	// /preview.jpg answer differently depending on whether the segment was in
 	// RAM, on spill, or already gone.
 	Preview *preview.Cell
@@ -381,9 +381,9 @@ type SinkOptions struct {
 // rows.
 //
 // It is an interface rather than *timeline.InProcess because the ConfigID
-// projection is the one thing Milestone HA replaces wholesale — a Postgres-backed
-// log answers the same question — and because a test drives the sink over a log
-// it built by hand.
+// projection is the one thing another log would replace wholesale — a
+// Postgres-backed log answers the same question — and because a test drives the
+// sink over a log it built by hand.
 type ChannelTimeline interface {
 	api.Timeline
 
@@ -904,7 +904,7 @@ func (s *Sink) arrival(unit api.MediaUnit) time.Time {
 }
 
 // sourceSaid folds one transport event into GEN-7's decision, on the same
-// goroutine every other threshold is evaluated on (AD-4).
+// goroutine every other threshold is evaluated on.
 //
 // It evaluates rather than only recording, and that is the whole of MEDIA-2's
 // value here: a closed transport is a fact, and a channel that waited out the
@@ -928,7 +928,7 @@ func (s *Sink) arrival(unit api.MediaUnit) time.Time {
 // bound socket whether or not anything is sending into it, so a sender that goes
 // away produces no read error and no SourceLost: what fills those channels is
 // the silence clause, and this path carries the bind and read failures, the
-// rebinds, and the connection-oriented transports M3 brings.
+// rebinds, and the connection-oriented transports.
 func (s *Sink) sourceSaid(event api.SourceEvent) error {
 	// The detector is built only as the first Configuration opens (open,
 	// coldStart), and a reconfiguration closes and opens in one call, so past
@@ -1744,11 +1744,12 @@ func (s *Sink) discarded(track api.TrackID) {
 // deliver stamps the generation's identity onto a placed unit and hands it to the
 // packager.
 //
-// It is the half of push that does not care where the unit came from, and that is
-// AD-1 stated as a function: a generated unit and an ingested one arrive here
-// alike, are stamped with the same ConfigID and IntervalID, and reach the same
-// packager — so the store, the chunker, the spill and both manifest views cannot
-// tell which producer was on air, and never learn that a second one exists.
+// It is the half of push that does not care where the unit came from, and that
+// is fill.go's rule stated as a function: a generated unit and an ingested one
+// arrive here alike, are stamped with the same ConfigID and IntervalID, and
+// reach the same packager — so the store, the chunker, the spill and both
+// manifest views cannot tell which producer was on air, and never learn that a
+// second one exists.
 func (s *Sink) deliver(placed timing.GridUnit, seenAt time.Time) error {
 	placed.ConfigID = s.current.configID
 	placed.IntervalID = s.current.interval
@@ -1787,10 +1788,10 @@ func (s *Sink) deliver(placed timing.GridUnit, seenAt time.Time) error {
 // at the one moment they most need the right thing.
 //
 // It taps the *delivered* stream and so it sees generated units as well as
-// ingested ones, which is not an accident of where the call sits: AD-1's whole
-// claim is that the two are indistinguishable below this point, and an operator
-// looking at a channel in filler wants to see "No input 00:01:23" rather than the
-// last live frame from four minutes ago.
+// ingested ones, which is not an accident of where the call sits: fill.go's
+// whole claim is that the two are indistinguishable below this point, and an
+// operator looking at a channel in filler wants to see "No input 00:01:23"
+// rather than the last live frame from four minutes ago.
 //
 // One video track, not the ladder. ADR-0010 generates from one video variant, and
 // previewing every rendition would multiply the decode budget by the ladder's
@@ -1819,9 +1820,9 @@ func (s *Sink) tapPreview(placed timing.GridUnit, seenAt time.Time) {
 
 // previewTrack is the video track the preview is taken from: of the declared
 // video tracks this Configuration opened, the one with the smallest picture in
-// luma samples, ties going to declaration order (O8). A track absent under the
-// degraded start policy is no candidate, and neither is one whose parameter sets
-// cannot be measured.
+// luma samples, ties going to declaration order (ADR-0010 O8). A track absent
+// under the degraded start policy is no candidate, and neither is one whose
+// parameter sets cannot be measured.
 //
 // The size is read off the parameter sets the Configuration opened with, and not
 // off a bandwidth hint, because the answer has to be the same on every node and
@@ -2160,8 +2161,8 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 		// sorted after every row the channel appended at the clock inside
 		// that cell: a reconfiguration's Configuration opened ahead of the
 		// Interval in front of it, the projection read an Interval opening
-		// under a Configuration no longer in force, and every manifest
-		// answered 500 for good (#1063's B2, #222 from the other side).
+		// under a Configuration no longer in force, and every manifest answered
+		// 500 for good (#1063, #222 from the other side).
 		At: anchor.At,
 	})
 	if err != nil {
@@ -2180,8 +2181,8 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 // stamps one on every boundary it opens (#759), so a boundary with none is that
 // promise broken: it is said once, as an ERROR naming the channel and the track
 // whose unit opened it, and counted under timeline, every corroborated break
-// that is not a rebind (D4.5 on #955). A label of its own, cause="unknown",
-// was a series nobody read for a fault the log names.
+// that is not a rebind (#955). A label of its own, cause="unknown", was a
+// series nobody read for a fault the log names.
 func (s *Sink) reanchorCause(placed timing.GridUnit, interval api.IntervalID) timing.ReanchorCause {
 	if placed.Cause != "" {
 		return placed.Cause

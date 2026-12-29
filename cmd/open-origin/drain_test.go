@@ -365,10 +365,10 @@ func drainOnly(t *testing.T, deadline time.Duration) *config.Config {
 	}
 }
 
-// TestADeclaredContributionDoorBindsAndSaysNobodyIsServingIt is the whole of
-// what this epic ships for the doors, read from the composition root: a
-// document that declares listeners.rtmp gets the port held, nothing answering
-// on it, one log line saying why, and the port back when the node drains.
+// TestADeclaredContributionDoorBindsAndSaysNobodyIsServingIt is a declared door
+// with nothing to serve it, read from the composition root: a document that
+// declares listeners.rtmp gets the port held, nothing answering on it, one log
+// line saying why, and the port back when the node drains.
 //
 // The log line is the observable that matters most, because from outside the
 // process a bound port nothing serves and a node that is broken look the same.
@@ -1007,7 +1007,7 @@ func newDoorDrain(t *testing.T, public http.Handler) *doorDrain {
 	return rig
 }
 
-// TestTheDrainClosesTheDoorsOnlyAfterTheChannelsHaveStopped is S1 of #1997. A
+// TestTheDrainClosesTheDoorsOnlyAfterTheChannelsHaveStopped is #1997: a
 // contribution door that is closed before the channel phase drops the
 // sessions whose channels were finishing the position they were writing, which
 // is what telling the doors first and closing them last is for (NFR-13, #1724).
@@ -1045,10 +1045,10 @@ func TestTheDrainClosesTheDoorsOnlyAfterTheChannelsHaveStopped(t *testing.T) {
 	}
 }
 
-// TestTheDrainTellsEveryDoorBeforeItDrainsDelivery is S2 of #1997. The doors
-// refuse a new session from the start of the drain, not from the end of its
-// first phase: the delivery phase waits for requests in flight, and a door told
-// only after that admits a new session for as long as one slow viewer holds it.
+// TestTheDrainTellsEveryDoorBeforeItDrainsDelivery is #1997: the doors refuse a
+// new session from the start of the drain, not from the end of its first phase:
+// the delivery phase waits for requests in flight, and a door told only after
+// that admits a new session for as long as one slow viewer holds it.
 //
 // The drain is held inside DrainDelivery by a request in flight, and the test
 // reads the doors there. That the phase has begun is told by the delivery

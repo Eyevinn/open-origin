@@ -19,12 +19,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASocketTheKernelDoesNotStampIsNamedOncePerInput is the user's decision
-// of 2026-11-21 on #2265: an input whose kernel refuses SO_TIMESTAMP logs one
-// WARN saying its position deadline falls back to the read instant, once per
-// input however often it redials, and a stamped socket logs nothing. The
-// refused socket is one bound without the option, which is what a refusal
-// leaves.
+// TestASocketTheKernelDoesNotStampIsNamedOncePerInput (#2265): an input whose
+// kernel refuses SO_TIMESTAMP logs one WARN saying its position deadline falls
+// back to the read instant, once per input however often it redials, and a
+// stamped socket logs nothing. The refused socket is one bound without the
+// option, which is what a refusal leaves.
 func TestASocketTheKernelDoesNotStampIsNamedOncePerInput(t *testing.T) {
 	t.Parallel()
 	warnings := func(raw func() *net.UDPConn) []string {

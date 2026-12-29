@@ -50,10 +50,10 @@ const (
 	// Including none of them. It read "on some tracks and not others" until a
 	// live run showed what that excludes: when every input dies the channel
 	// produces nothing, no track is behind any other, and the state stayed LIVE
-	// with only segment_freshness_seconds moving — against a milestone criterion
-	// that asks for both. A channel serving no media is not live, so the common
-	// case is a description and not the definition (internal/channel/presence.go
-	// carries the whole argument, including what a fifth state would have cost).
+	// with only segment_freshness_seconds moving, where both should move. A
+	// channel serving no media is not live, so the common case is a description
+	// and not the definition (internal/channel/presence.go carries the whole
+	// argument, including what a fifth state would have cost).
 	ChannelDegraded api.ChannelState = "DEGRADED"
 
 	// ChannelFiller is producing media on every declared track, from the
@@ -62,7 +62,7 @@ const (
 	// read DEGRADED in the meantime: DEGRADED was broad because nothing could yet
 	// say what was being served while nothing was being served, and slate is the
 	// answer that narrows it. DEGRADED keeps the partial case — some tracks
-	// filled and some still live — which is AD-5's per-track decision seen from
+	// filled and some still live — which is the per-track fill decision seen from
 	// the channel.
 	//
 	// It is not a verdict about health. A channel on filler is doing the right
@@ -191,9 +191,9 @@ func StageEdges() []Edge {
 // label vocabulary of open_origin_format_adoptions_total (MON-12, ADR-0008's
 // response set).
 //
-// This type, the series and its help text are the one signature tasks #160 and
-// #161 share; a second spelling of either would be two series an operator has
-// to add together.
+// This type, the series and its help text are the one signature #160 and #161
+// share; a second spelling of either would be two series an operator has to
+// add together.
 type Adoption string
 
 const (
@@ -212,10 +212,9 @@ const (
 	AdoptionRate Adoption = "rate"
 )
 
-// Reporter is what one channel's media stages see of monitoring. Later phases add
-// methods — missed deadlines, re-anchors — and each one is a method here rather
-// than a metric in the stage, so label cardinality stays a decision this package
-// makes.
+// Reporter is what one channel's media stages see of monitoring. Each thing a
+// stage reports — a missed deadline, a re-anchor — is a method here rather than a
+// metric in the stage, so label cardinality stays a decision this package makes.
 //
 // A stage never depends on the whole of it. internal/packager declares the one
 // method it calls and internal/ingest declares the two it calls, each satisfied
@@ -1119,7 +1118,7 @@ func (r channelReporter) ThumbnailFailed(reason string, n int) {
 // Reanchored counts a re-anchor under its cause. One with none is the
 // anchoring stage's promise broken (#759), which the sink says as an ERROR
 // naming the channel and the track; it is counted under timeline, so the label
-// set stays the stage's (D4.5 on #955).
+// set stays the stage's (#955).
 func (r channelReporter) Reanchored(_ uint64, cause timing.ReanchorCause) {
 	if cause == "" {
 		cause = timing.CauseTimeline
@@ -1185,13 +1184,12 @@ func (c *channelHealth) residualOf(track api.TrackID) *residualHistogram {
 }
 
 // ResidualBuckets are open_origin_ingest_pts_residual_seconds's upper bounds, in
-// seconds (the user's decision of 2026-10-21 on #1259): the contract's 1 ms
-// (RTMP's millisecond stamps) and half a frame (10 ms at 50 fps, 20 ms at 25),
-// one frame at 25 fps (40 ms), and the edges between. The residual is the
-// distance to the nearest frame slot, so it never exceeds half a frame and a
-// step is not visible in it (docs/runbook.md, Reading the input's shape). Half
-// a frame at 29.97 and 59.94 fps falls between edges and is read at the next
-// one up (decision 6 on #1259).
+// seconds (#1259): the contract's 1 ms (RTMP's millisecond stamps) and half a
+// frame (10 ms at 50 fps, 20 ms at 25), one frame at 25 fps (40 ms), and the
+// edges between. The residual is the distance to the nearest frame slot, so it
+// never exceeds half a frame and a step is not visible in it (docs/runbook.md,
+// Reading the input's shape). Half a frame at 29.97 and 59.94 fps falls between
+// edges and is read at the next one up (#1259).
 var ResidualBuckets = [...]float64{0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.04}
 
 // residualSides are the histogram's side label values: an early residual is
@@ -1238,9 +1236,8 @@ func (r channelReporter) IngestJitter(input string, jitter time.Duration) {
 }
 
 // muxDelayBuckets are open_origin_ingest_mux_delay_seconds's upper bounds, in
-// seconds: 0.05 s steps from 0.1 to 2 s, the user's decision on #1662
-// (2026-11-12). Each is a count of twentieths divided once, so 0.15 is the
-// float 0.15 and not 3 × 0.05.
+// seconds: 0.05 s steps from 0.1 to 2 s (#1662). Each is a count of
+// twentieths divided once, so 0.15 is the float 0.15 and not 3 × 0.05.
 var muxDelayBuckets = func() []float64 {
 	bounds := make([]float64, 0, 39)
 	for twentieths := 2; twentieths <= 40; twentieths++ {
@@ -1443,11 +1440,11 @@ func (r channelReporter) FormatChanged(track api.TrackID, n int) {
 }
 
 // The eight methods below are Health's other interface: internal/store's own
-// narrow Reporter (Decision 6), satisfied directly rather than through a
-// per-channel handle — see the doc comment on Health for why. Each keys the
-// channel out of the api.TrackRef the store already had to build to identify
-// the segments it evicted, rather than being handed one, because the store is
-// node-wide and has no per-channel handle to be handed in the first place.
+// narrow Reporter, satisfied directly rather than through a per-channel
+// handle — see the doc comment on Health for why. Each keys the channel out
+// of the api.TrackRef the store already had to build to identify the segments
+// it evicted, rather than being handed one, because the store is node-wide
+// and has no per-channel handle to be handed in the first place.
 //
 // The per-track ones key it through editTrack rather than edit, because a
 // derived track raises no series here either.
@@ -1458,7 +1455,7 @@ func (r channelReporter) FormatChanged(track api.TrackID, n int) {
 // It is the store's half of what fragmenter.reporter states for the packager's,
 // and it has to be stated twice because the store cannot state it once: the
 // store is name-blind by design, so a derived track writes partitions and packs
-// under its own keys exactly like a declared one (AD-3) and reaches every method
+// under its own keys exactly like a declared one and reaches every method
 // below. MON-12 is what makes that not merely redundant but wrong — one derived
 // track per video rendition doubles the video side of a per-track family's
 // cardinality on every ladder. One place rather than five spellings, for the
@@ -1631,11 +1628,11 @@ func (h *Health) DoorRefused(door, reason string) {
 // producing, and how long ago each of its tracks last landed a segment on the
 // grid.
 //
-// It is the whole of what readiness reads (MON-14). Both halves have existed
-// since M1 as Prometheus series and nothing in the product read either to decide
-// anything; this type is what makes them a decision rather than a graph, and it
-// deliberately adds no signal — AD-2 — because everything readiness needs was
-// already being reported by the stages that report these two.
+// It is the whole of what readiness reads (MON-14). Both halves were Prometheus
+// series first and nothing in the product read either to decide anything; this
+// type is what makes them a decision rather than a graph, and it deliberately
+// adds no signal, because everything readiness needs was already being
+// reported by the stages that report these two.
 //
 // The two halves disagree, and that is the point of carrying both. A channel on
 // slate is FILLER with perfectly fresh segments: the state says the input is

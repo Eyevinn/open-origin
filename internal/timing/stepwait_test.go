@@ -13,7 +13,7 @@ import (
 // Concern: a stepped IDR's wait for the next position (steppedOffLattice,
 // #2149) holds the pacer on the wall clock's ticks as on the arrivals: a
 // restart whose wait a pause or a stall overlaps places what it placed
-// without the wait (user, #2149, 2026-11-18).
+// without the wait (#2149).
 
 // restartWithSilence is #1888's restart, the first session's audio sent ahead
 // of its video, with the replay's arrivals silent from delta past the seam for
@@ -57,21 +57,20 @@ func placements(placed []clockedUnit) []string {
 	return out
 }
 
-// TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout is #2149's
-// decision on a wait the feed falls silent in: the replay of #1888's restart
-// goes quiet past lostAfter while its stepped IDR waits for the next position.
-// The wall clock's ticks then release nothing: released, the first session's
-// audio the pacer still held went out ahead of the break that discards it, and
-// the packager kept up to 24 frames more of it and that many fewer of the
-// replay's (#2153, blocking 1).
+// TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout is #2149 on a
+// wait the feed falls silent in: the replay of #1888's restart goes quiet past
+// lostAfter while its stepped IDR waits for the next position. The wall
+// clock's ticks then release nothing: released, the first session's audio the
+// pacer still held went out ahead of the break that discards it, and the
+// packager kept up to 24 frames more of it and that many fewer of the replay's
+// (#2153).
 //
 // A pause leaves the placement the steady replay's, as it did without the wait.
 // In a stall, no unit goes out while the feed is silent, and what arrived by
-// its end goes out within one position of it: the release lag the user
-// accepted for a restart (#2149, 2026-11-18). A stall of 1.2 s leaves the
-// placement the steady replay's, as it did without the wait. One of 2.5 s
-// drops replay audio, with or without it. The sweep and #2153's probes hold
-// that placement against the base.
+// its end goes out within one position of it: the release lag accepted for a
+// restart (#2149). A stall of 1.2 s leaves the placement the steady replay's,
+// as it did without the wait. One of 2.5 s drops replay audio, with or without
+// it (#2153).
 func TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout(t *testing.T) {
 	options := func() StageOptions {
 		o := twoTracks()
@@ -163,16 +162,15 @@ func steppedRestart(send func(frame int, unit *api.MediaUnit) bool) []api.MediaU
 	return units
 }
 
-// TestAStepWaitGivenUpBreaksOnItsSteppedIDR is SM11.F5 and F6 of the machines
-// audit (#2667): each way a stepped IDR's wait ends with no next position's
-// first unit to end it. A session that skipped the loss, a run that reaches
-// the evidence buffer's bound (12 units, under the 25 from the stepped IDR to
-// the lattice IDR), a unit that does not continue the run (frame 85 repeats
-// 84's decode time), and an input that closes inside the wait (frame 89 the
-// last video, nothing after it) each give it up: endWait breaks the run on the
-// stepped IDR, as before steppedOffLattice, and every unit is placed or
-// counted, none abandoned, and only the repeat refused. The steady feed's
-// wait ends on the lattice IDR.
+// TestAStepWaitGivenUpBreaksOnItsSteppedIDR is SM11.F5 and F6 (#2667): each
+// way a stepped IDR's wait ends with no next position's first unit to end it.
+// A session that skipped the loss, a run that reaches the evidence buffer's
+// bound (12 units, under the 25 from the stepped IDR to the lattice IDR), a
+// unit that does not continue the run (frame 85 repeats 84's decode time), and
+// an input that closes inside the wait (frame 89 the last video, nothing after
+// it) each give it up: endWait breaks the run on the stepped IDR, as before
+// steppedOffLattice, and every unit is placed or counted, none abandoned, and
+// only the repeat refused. The steady feed's wait ends on the lattice IDR.
 func TestAStepWaitGivenUpBreaksOnItsSteppedIDR(t *testing.T) {
 	t.Parallel()
 	steady := steppedRestart(nil)

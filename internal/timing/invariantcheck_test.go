@@ -14,14 +14,14 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the state invariants' production call site (task #1678,
+// Concern: the state invariants' production call site (#1678,
 // invariantcheck.go): off, nothing is judged and no series exists; on, a
 // broken invariant counts once per unit and logs once per Interval.
 
-// TestWithTheOptionOffNoInvariantIsJudgedAndNoSeriesExists is criterion 1: a
-// stage built without StageOptions.TimingInvariants has no check, so violated
-// is never asked, and reports no invariant series; with it on, every invariant
-// is reported from zero as the stage starts.
+// TestWithTheOptionOffNoInvariantIsJudgedAndNoSeriesExists: a stage built
+// without StageOptions.TimingInvariants has no check, so violated is never
+// asked, and reports no invariant series; with it on, every invariant is
+// reported from zero as the stage starts.
 func TestWithTheOptionOffNoInvariantIsJudgedAndNoSeriesExists(t *testing.T) {
 	t.Parallel()
 	f := timingshapes.Named()[0]
@@ -51,11 +51,11 @@ func TestWithTheOptionOffNoInvariantIsJudgedAndNoSeriesExists(t *testing.T) {
 	}
 }
 
-// TestABrokenInvariantCountsOncePerUnitAndWarnsOncePerInterval is criterion 2,
-// on a shape whose encoder restarts, so the stage opens a second Interval: a
-// violation forced after every unit counts each invariant once per unit, two
-// lines keyed to one invariant (a clause of B1 among them) counting once, and
-// logs one WARN per invariant per Interval, the second Interval logging again.
+// TestABrokenInvariantCountsOncePerUnitAndWarnsOncePerInterval runs a shape
+// whose encoder restarts, so the stage opens a second Interval: a violation
+// forced after every unit counts each invariant once per unit, two lines keyed
+// to one invariant (a clause of B1 among them) counting once, and logs one
+// WARN per invariant per Interval, the second Interval logging again.
 func TestABrokenInvariantCountsOncePerUnitAndWarnsOncePerInterval(t *testing.T) {
 	t.Parallel()
 	var f timingshapes.Feed
@@ -249,9 +249,9 @@ func TestE1JudgesATrackAgainOnceItsDecodeTimePassesTheNewest(t *testing.T) {
 
 // TestAPacerTailAStreamsEndDiscardsBreaksNoInvariant is a paced stage whose
 // feed ends in a burst, so the pacer still holds a tail when the stream ends
-// and flush discards it on the timing edge (#1680's replays, F2): lastPlaced
-// names a unit that was placed and then discarded, which breaks nothing, in
-// the production check or the runner.
+// and flush discards it on the timing edge (#1680's replays): lastPlaced names
+// a unit that was placed and then discarded, which breaks nothing, in the
+// production check or the runner.
 func TestAPacerTailAStreamsEndDiscardsBreaksNoInvariant(t *testing.T) {
 	t.Parallel()
 	f := timingshapes.Named()[0]

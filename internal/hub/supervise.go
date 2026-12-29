@@ -14,11 +14,11 @@ import (
 // stage chain rather than the stage that failed.
 //
 // Restarting a single stage in place was rejected: its input channel may already
-// be closed and its downstream may hold a partially written segment, so
-// "restart the middle" needs resumption semantics for every stage — designed in
-// a milestone that has no media to resume. Rebuilding has one accepted cost, a
-// flaky stage restarting the whole channel, and for a live packager that is the
-// honest behavior: a channel missing its demuxer is not serving anyway.
+// be closed and its downstream may hold a partially written segment, so "restart
+// the middle" needs resumption semantics for every stage. Rebuilding has one
+// accepted cost, a flaky stage restarting the whole channel, and for a live
+// packager that is the honest behavior: a channel missing its demuxer is not
+// serving anyway.
 //
 // The loop below is the whole of supervision, and it is deliberately readable
 // end to end: run, decide, wait, rebuild. Everything that could make it
@@ -33,9 +33,9 @@ import (
 // be a cycle — channel.Stages returns hub.Source and hub.Sink, so
 // internal/channel already imports this package. And this is where it belongs: the
 // supervisor is what owns which errors are retryable, exactly as it already does
-// for api.ErrStaleTerm. What a defect *is* stays internal/channel's to decide; the
-// two conditions M1 can discover are a GOP that does not divide d and, under
-// startPolicy strict, a declared track whose input never arrived.
+// for api.ErrStaleTerm. What a defect *is* stays internal/channel's to decide; two
+// examples are a GOP that does not divide d and, under startPolicy strict, a
+// declared track whose input never arrived.
 //
 // Reject-at-start exists for the message. Without it a permanent defect still
 // reaches a terminal lifecycle — through the restart storm counter, a minute later,

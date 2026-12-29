@@ -7,7 +7,7 @@ import "testing"
 // player connect, whose fourCcList names all four refused codecs at once
 // (TestAPlayersDeclaredCodecListNamesTheFourRefusedOnes) — so any one of them
 // dropped from refusedFourCCs still left that connect refused by the other three,
-// and the M3 close-out audit's probe A1, which dropped AV1, survived every test.
+// and dropping AV1 passed every other test.
 //
 // Each refused name is declared alone and among the codecs this build carries,
 // in the spelling the connect command carries, because a publisher that means

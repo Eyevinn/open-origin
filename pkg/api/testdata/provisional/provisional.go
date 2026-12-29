@@ -10,8 +10,8 @@ package fixture
 // Designed against: OUT-4 (chunk-append + segment-complete).
 type Frozen struct{ Bytes []byte }
 
-// Provisional is a well-formed provisional type, one a later milestone may
-// still reshape.
+// Provisional is a well-formed provisional type, one later work may still
+// reshape.
 //
 // Stability: provisional
 //

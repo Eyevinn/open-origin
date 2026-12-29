@@ -18,10 +18,10 @@ import (
 // each api.IntervalOpened row, so these fixtures state it there, as the writer
 // does, and never as a channel setting.
 
-// TestAnIntervalPolicyAppendsAPeriodPerInterval is criterion 2 as bytes, in
-// both MPD modes: one Configuration, two Intervals, two Periods. It is a
-// golden for the reason TestAReconfigurationAppendsAPeriodRatherThanReplacingOne
-// is one: a whole-document property.
+// TestAnIntervalPolicyAppendsAPeriodPerInterval asserts the bytes, in both MPD
+// modes: one Configuration, two Intervals, two Periods. It is a golden for the
+// reason TestAReconfigurationAppendsAPeriodRatherThanReplacingOne is one: a
+// whole-document property.
 func TestAnIntervalPolicyAppendsAPeriodPerInterval(t *testing.T) {
 	in := reanchored(reconfigureEpoch.Add(40*time.Second), api.PeriodPerInterval)
 
@@ -76,10 +76,11 @@ func TestAnIntervalsPeriodStartsAtItsFirstPosition(t *testing.T) {
 	}
 }
 
-// TestTheDefaultPolicyKeepsOnePeriodPerConfiguration is criterion 1's
-// relation beside its goldens: an Interval that opened under "configuration",
-// or that recorded no policy (a row written before the field existed), opens
-// no Period, and the document is the one this package rendered before.
+// TestTheDefaultPolicyKeepsOnePeriodPerConfiguration is the relation beside
+// the default policy's goldens: an Interval that opened under
+// "configuration", or that recorded no policy (a row written before the field
+// existed), opens no Period, and the document is the one this package
+// rendered before.
 func TestTheDefaultPolicyKeepsOnePeriodPerConfiguration(t *testing.T) {
 	at := reconfigureEpoch.Add(40 * time.Second)
 	for _, policy := range []string{"", api.PeriodPerConfiguration} {
@@ -93,12 +94,12 @@ func TestTheDefaultPolicyKeepsOnePeriodPerConfiguration(t *testing.T) {
 	}
 }
 
-// TestAnIntervalsPeriodIsNeverMovedOrReplaced is criterion 3: over every
-// update of a channel that re-anchors twice under "interval", a Period once
-// published keeps its start, a Period is only ever appended at the end or
-// dropped from the front, and one dropped never comes back. The second
-// Interval is a minute after the first and the window is a minute deep, so
-// the sequence runs until the first two Periods have both left it.
+// TestAnIntervalsPeriodIsNeverMovedOrReplaced: over every update of a channel
+// that re-anchors twice under "interval", a Period once published keeps its
+// start, a Period is only ever appended at the end or dropped from the front,
+// and one dropped never comes back. The second Interval is a minute after the
+// first and the window is a minute deep, so the sequence runs until the first
+// two Periods have both left it.
 func TestAnIntervalsPeriodIsNeverMovedOrReplaced(t *testing.T) {
 	log := reanchored(reconfigureEpoch, api.PeriodPerInterval).Events
 	log = append(log, reanchor(3, 90*time.Second, api.PeriodPerInterval)...)
@@ -146,13 +147,13 @@ func TestAnIntervalsPeriodIsNeverMovedOrReplaced(t *testing.T) {
 	}
 }
 
-// TestEachIntervalRendersUnderThePolicyItOpenedWith is criterion 5, the reload:
-// an edit to periodPolicy between Intervals reaches the next Interval only,
-// because the writer stamps the policy on each row as it opens
-// (internal/output's TestEachIntervalRecordsThePeriodPolicyInForceWhenItOpened)
-// and this renderer reads only the rows. An Interval opened under
-// "configuration" stays inside the Period it opened in, and every Period
-// published before the edit keeps its id and start in every document after it.
+// TestEachIntervalRendersUnderThePolicyItOpenedWith is the reload: an edit to
+// periodPolicy between Intervals reaches the next Interval only, because the
+// writer stamps the policy on each row as it opens (internal/output's
+// TestEachIntervalRecordsThePeriodPolicyInForceWhenItOpened) and this renderer
+// reads only the rows. An Interval opened under "configuration" stays inside
+// the Period it opened in, and every Period published before the edit keeps its
+// id and start in every document after it.
 func TestEachIntervalRendersUnderThePolicyItOpenedWith(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

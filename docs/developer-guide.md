@@ -149,8 +149,8 @@ judged, and what each gate cannot see, is [`verification.md`](verification.md). 
 | a template under `test/live/` | `make check` | `TestEveryLiveTemplateRendersToAValidConfiguration`, hermetically |
 | the fill, the loss detector, the deadline backstop, or a renderer's frontier | **the whole of `make live`**, not one scenario | nothing hermetic: a green `make check` says nothing about the live suite, and a full run finds what a `RUN=` of the aimed-at scenario passes over |
 | an ingest reader, a door, or anything a sender's habits reach — a restart's timestamps, which track arrives first, what a connect carries | `make live-senders` (needs GStreamer and tsduck; ~2 h): the transport matrix over all three senders, loss and restart cells ×`LIVE_SENDER_REPEATS` (10); `LIVE_SENDERS=` narrows it | nothing — `make live` runs the matrix with ffmpeg alone, and tsfeed's RTP sequence never restarts |
-| filler under sustained churn | `make filler-soak FILLER_SOAK_SECONDS=1200` (7200 is the criterion) | nothing — the soak is the only lane that counts spans against cycles |
-| two nodes' byte identity under one CMAF-Ingest encoder | `make contribution-soak CONTRIBUTION_SOAK_SECONDS=1800` (1800 is the criterion) | nothing; it is HA-7's clear-text precursor (segments compared by SHA-256), not Milestone HA's release gate |
+| filler under sustained churn | `make filler-soak FILLER_SOAK_SECONDS=1200` (7200 is the full run) | nothing — the soak is the only lane that counts spans against cycles |
+| two nodes' byte identity under one CMAF-Ingest encoder | `make contribution-soak CONTRIBUTION_SOAK_SECONDS=1800` (1800 is the full run) | nothing; it is HA-7's clear-text precursor (segments compared by SHA-256), not Milestone HA's release gate |
 | a channel's cost, admission, or anything that scales per channel | `make scale-load` (~10 min), and `make scale-soak SCALE_SOAK_SECONDS=1800` for growth | nothing — `make check` never starts twenty channels |
 | a **transport's** per-input cost — a new door, a reader's buffering, anything that changes what one input holds | `make calibrate-weights CALIBRATE_TRANSPORT=<t> CALIBRATE_CHANNELS=<n>` on an idle machine, then the slope between two channel counts | nothing — `internal/hub/cost.go`'s per-input terms are numbers from a sitting |
 | a listener's TLS: the `#TLS` block, `bind`'s wrap, or anything under `internal/output`'s acme path | `make tls-acme-live` (needs `pebble` on `PATH`: `go install github.com/letsencrypt/pebble/v2/cmd/pebble@latest`) | nothing — `make check` never completes an ACME exchange; `internal/output/tlsmetrics_test.go` covers only the metric wiring and the `GetCertificate` wrapper |
@@ -368,7 +368,7 @@ AVC Baseline and x264 High, a codec-string difference.
 
 x265 enables weighted prediction from `veryfast` up; hi265 writes `pred_weight_table`, and the live
 harness pins `weightp=1`. hi265's pattern uses 16-sample blocks and x265 64, so after a join HEVC
-slate is flat grey (AD-3). hi265 writes Level 3.0 always, which 1080p and 720p50 exceed.
+slate is flat grey. hi265 writes Level 3.0 always, which 1080p and 720p50 exceed.
 
 ### 8.6 `gopPolicy`: what triggers it, and what each policy codes
 

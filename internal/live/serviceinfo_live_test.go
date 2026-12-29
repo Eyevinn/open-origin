@@ -28,11 +28,10 @@ import (
 // It is injected so that it can be ignored: the channel declares no schedule, so
 // its now/next is the hourly default's, whatever the EIT says.
 //
-// The five-second bound is the acceptance criterion's. It is generous against
-// the tables' own cadence — ffmpeg repeats an SDT every 500 ms and the injector
-// below every second — and that is deliberate: what is being asserted is that
-// nothing between the socket and the response holds the fact back, not that a
-// particular repetition arrives.
+// The five-second bound is generous against the tables' own cadence — ffmpeg
+// repeats an SDT every 500 ms and the injector below every second — and that is
+// deliberate: what is being asserted is that nothing between the socket and the
+// response holds the fact back, not that a particular repetition arrives.
 
 const (
 	// injectedServiceID is ffmpeg's own default mpegts service id, which it uses

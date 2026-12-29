@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-// This file is M2's live lane: the always-on channel's switchover, its
+// This file is the filler live lane: the always-on channel's switchover, its
 // continuity, its debounce, partial loss and its deadline, measured against a
 // real ffmpeg feed and a real node rather than in process. internal/channel
 // already asserts every one of these properties against a scripted clock, and
@@ -36,8 +36,9 @@ import (
 // What these scenarios deliberately do not do is expect a transport-driven
 // switchover. UDP is connectionless: closing the tap leaves the node's socket
 // bound and silent, no read fails, and no api.SourceLost is delivered — so
-// every outage here travels the silence clause, which is the ordinary path on
-// M1's transports and will stay so until M3's SRT and eRTMP arrive. A live test
+// every outage here travels the silence clause, which is the ordinary path on a
+// connectionless transport. SRT, eRTMP and CMAF-Ingest report the loss
+// themselves, and the matrix (matrix_live_test.go) measures that. A live test
 // that asserted an immediate transport-driven fill would be asserting something
 // that cannot happen, which is worse than a test that fails.
 
@@ -48,10 +49,9 @@ import (
 // a timeline claim and not a stand-in for one.
 //
 // Logged and At are both kept because they are different facts and the
-// switchover criterion needs both: Logged is when the channel *decided*, At is
-// the instant the decision is *about*. For a filler span those two are up to a
-// loss timeout apart by design, and a record that conflated them could not say
-// so.
+// switchover needs both: Logged is when the channel *decided*, At is the
+// instant the decision is *about*. For a filler span those two are up to a loss
+// timeout apart by design, and a record that conflated them could not say so.
 type timelineRecord struct {
 	Logged  time.Time
 	At      time.Time
@@ -191,8 +191,8 @@ func readFillerAlarm(t *testing.T, h *Harness) (alarm fillerAlarm, found bool) {
 }
 
 // waitForFillerState is the switchover observation, and it returns both readings
-// the criterion asks for: when the metric flipped, as this process saw it, and
-// the filler.opened record the channel wrote.
+// a switchover is judged on: when the metric flipped, as this process saw it,
+// and the filler.opened record the channel wrote.
 func waitForFillerState(t *testing.T, h *Harness) (metricAt time.Time, opened timelineRecord) {
 	t.Helper()
 	h.WaitFor(30*time.Second, "channel_state FILLER together with a filler.opened record", func() (bool, string, error) {
@@ -219,8 +219,8 @@ func waitForFillerState(t *testing.T, h *Harness) (metricAt time.Time, opened ti
 // It is not the state.change count. A genuinely flapping input also moves a
 // channel between LIVE and DEGRADED as presence loses and regains a track, and
 // that churn is honest reporting about the input rather than a switchover: no
-// producer changes, no timeline span opens, and no player sees anything. The
-// criterion bounds the transitions the switchover makes, so those are what this
+// producer changes, no timeline span opens, and no player sees anything. What
+// is bounded is the transitions the switchover makes, so those are what this
 // counts, and the rest is logged.
 func fillerTransitions(records []timelineRecord) (into, outOf int, states []string) {
 	previous := ""
@@ -263,19 +263,19 @@ func configIDInForce(t *testing.T, h *Harness, track string) string {
 	return match[1]
 }
 
-// TestALostInputFillsAndComesBackWithoutOverlappingANumber is the switchover
-// criterion, run twice over the one thing that decides whether recovery opens a
-// new Interval: whether the returning input re-anchors.
+// TestALostInputFillsAndComesBackWithoutOverlappingANumber is the switchover,
+// run twice over the one thing that decides whether recovery opens a new
+// Interval: whether the returning input re-anchors.
 //
-// The two arms exist because the criterion says recovery yields "a new
-// Interval", and on a real feed that is true of one of the two recoveries an
-// operator actually sees. A tap that closes and reopens under a *running*
-// encoder returns PTS that continues the anchor already in force, so TIME-8 has
-// nothing to re-anchor and the timeline is filler.closed and nothing else. An
-// encoder that died and came back is a new PTS base, and that recovery does open
-// an Interval. Asserting only the second would have left the first — the
-// commoner outage of the two — unmeasured, and asserting the second's shape on
-// the first would have failed for a correct channel.
+// The two arms exist because "recovery opens a new Interval" is, on a real
+// feed, true of one of the two recoveries an operator actually sees. A tap that
+// closes and reopens under a *running* encoder returns PTS that continues the
+// anchor already in force, so TIME-8 has nothing to re-anchor and the timeline
+// is filler.closed and nothing else. An encoder that died and came back is a
+// new PTS base, and that recovery does open an Interval. Asserting only the
+// second would have left the first — the commoner outage of the two —
+// unmeasured, and asserting the second's shape on the first would have failed
+// for a correct channel.
 func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 	t.Parallel()
 	// restore answers with the instant the input came back, and both arms read it
@@ -361,15 +361,14 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			lost := time.Now()
 			metricAt, opened := waitForFillerState(t, h)
 
-			// The metric reading, and the one place these scenarios do not meet
-			// the criterion as written. The deadline backstop is polled twice a
-			// segment (Sink.deadlineCheckInterval), so the first tick at which
-			// the measured gap has reached the loss timeout is up to d/2 after
-			// the timeout itself. 2·d is what the criterion asks for; 2·d + d/2
-			// is what the shipped cadence can hold, and it is asserted here as
-			// the bound with the observer's own 100 ms poll and one HTTP scrape
-			// added, so that a regression to 8 s still fails while a run that
-			// lands on the wrong side of one tick does not.
+			// The metric reading, and the one place these scenarios allow more than the
+			// loss timeout. The deadline backstop is polled twice a segment
+			// (Sink.deadlineCheckInterval), so the first tick at which the measured gap
+			// has reached the loss timeout is up to d/2 after the timeout itself. 2·d is
+			// the timeout; 2·d + d/2 is what the shipped cadence can hold, and it is
+			// asserted here as the bound with the observer's own 100 ms poll and one
+			// HTTP scrape added, so that a regression to 8 s still fails while a run
+			// that lands on the wrong side of one tick does not.
 			//
 			// Nothing is lost by it. fillFrom backfills from where the media
 			// stopped rather than from the tick that noticed, so the tick moves
@@ -698,10 +697,10 @@ func (o spanObservation) gappedTracks() string {
 }
 
 // observeAcrossSpan polls the playlists and the freshness gauges for a whole
-// scenario phase. It is a poll rather than a pair of endpoint reads because the
-// continuity criterion is a claim about *throughout* — a numbering that breaks
-// and heals between two reads, or a freshness that spikes for one segment, is
-// invisible to endpoints and is precisely the defect worth finding.
+// scenario phase. It is a poll rather than a pair of endpoint reads because
+// continuity is a claim about *throughout* — a numbering that breaks and heals
+// between two reads, or a freshness that spikes for one segment, is invisible
+// to endpoints and is precisely the defect worth finding.
 func observeAcrossSpan(t *testing.T, h *Harness, phase time.Duration, tracks ...string) spanObservation {
 	t.Helper()
 	observation := spanObservation{numbers: map[int64]int{}, worstFreshness: map[string]float64{}, gapped: map[string][]int64{}}
@@ -776,25 +775,24 @@ func positionStart(number int64, segment time.Duration) time.Time {
 	return time.Unix(0, 0).UTC().Add(time.Duration(number) * segment)
 }
 
-// assertFreshnessHeld is the freshness criterion as an external poller can
-// honestly make it.
+// assertFreshnessHeld is the freshness bound as an external poller can honestly
+// make it.
 //
 // segment_freshness_seconds is now minus the instant the track last *completed*
 // a segment, so its series is a sawtooth whose peak is one segment duration on a
-// perfectly healthy channel — MON-11's own shape, carried since M1 as the
-// observation that freshness uses completion time rather than the published
-// segment's nominal end. A poller outside the process therefore reads a value
-// marginally above d whenever a scrape lands just before a completion that is
-// itself a few milliseconds late, and a live track does this as readily as a
-// filled one: the reading that first found this was 2.006 s on the *live* video
-// track of an audio-only outage.
+// perfectly healthy channel — MON-11's own shape, because freshness uses
+// completion time rather than the published segment's nominal end. A poller
+// outside the process therefore reads a value marginally above d whenever a
+// scrape lands just before a completion that is itself a few milliseconds late,
+// and a live track does this as readily as a filled one: the reading that first
+// found this was 2.006 s on the *live* video track of an audio-only outage.
 //
 // So a bound of exactly d asserted from here would be a claim about the
-// poller's luck. The bound is d + d/4, and it is the bound the criterion is
-// actually about: a fill that produces every other position, or stops, moves
-// this to 2·d immediately, and 2·d is what this catches with room to spare.
-// The measured worst is logged either way, because that number and not the
-// verdict is what the record carries.
+// poller's luck. The bound is d + d/4, and it is the bound that matters: a fill
+// that produces every other position, or stops, moves this to 2·d immediately,
+// and 2·d is what this catches with room to spare. The measured worst is logged
+// either way, because that number and not the verdict is what the record
+// carries.
 func assertFreshnessHeld(t *testing.T, observation spanObservation, segment time.Duration, phase string, tracks ...string) {
 	t.Helper()
 	bound := segment + segment/4
@@ -822,7 +820,7 @@ func assertFreshnessHeld(t *testing.T, observation spanObservation, segment time
 // first position of the span are decided by two rules whose deadlines coincide.
 // A gap there is the seam, and it is reported by name and by coordinate rather
 // than tolerated silently. A gap anywhere else is a hole in a materialised
-// filler span, which is the criterion failing, and it fails here.
+// filler span, and it fails here.
 func judgeGaps(t *testing.T, h *Harness, observation spanObservation, spanFrom time.Time, segment time.Duration) {
 	t.Helper()
 	if observation.gaps == 0 {
@@ -855,14 +853,14 @@ func judgeGaps(t *testing.T, h *Harness, observation spanObservation, spanFrom t
 		observation.gaps, observation.polls, observation.gappedTracks())
 }
 
-// TestAMinuteOfFillerIsContinuous is the continuity criterion, and every one of
-// its four claims is read while the span is running rather than at its ends.
+// TestAMinuteOfFillerIsContinuous is a filler span's continuity, and every one
+// of its four claims is read while the span is running rather than at its ends.
 //
-// A minute is the criterion's number and it is also the shortest span that can
-// falsify the interesting failure: the grid is 2 s, so sixty seconds is thirty
-// consecutive positions no encoder contributed a byte to, which is long enough
-// for a fill cursor that drifts by one position per pass to lose a whole
-// segment and for a freshness gauge fed by generated units to fall behind.
+// A minute is the shortest span that can falsify the interesting failure: the
+// grid is 2 s, so sixty seconds is thirty consecutive positions no encoder
+// contributed a byte to, which is long enough for a fill cursor that drifts by
+// one position per pass to lose a whole segment and for a freshness gauge fed
+// by generated units to fall behind.
 func TestAMinuteOfFillerIsContinuous(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "filler")
@@ -917,16 +915,15 @@ func TestAMinuteOfFillerIsContinuous(t *testing.T) {
 	h.Close()
 }
 
-// TestAFlappingInputDoesNotFlapTheChannel is the hysteresis criterion, in the
-// two arms a 500 ms toggle can actually take.
+// TestAFlappingInputDoesNotFlapTheChannel is the hysteresis, in the two arms a
+// 500 ms toggle can actually take.
 //
-// The first arm is the criterion read literally — toggle a healthy input every
-// 500 ms for thirty seconds — and it measures a property of the *loss timeout*
-// rather than of the hysteresis: no 500 ms silence ever reaches 2·d, so nothing
-// is ever filled and there is nothing to debounce. That is a real measurement
-// and it is worth having, but on its own it would be a vacuous test of
-// hysteresis: it would pass identically against a channel with the debounce
-// deleted.
+// The first arm is the plain reading — toggle a healthy input every 500 ms for
+// thirty seconds — and it measures a property of the *loss timeout* rather than
+// of the hysteresis: no 500 ms silence ever reaches 2·d, so nothing is ever
+// filled and there is nothing to debounce. That is a real measurement and it is
+// worth having, but on its own it would be a vacuous test of hysteresis: it
+// would pass identically against a channel with the debounce deleted.
 //
 // The second arm is the case the debounce exists for. The input is broken first,
 // the channel goes to slate, and *then* it comes back for 500 ms at a time.
@@ -975,10 +972,9 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 				h.cutLeg("mid")
 				waitForFillerState(t, h)
 			}
-			// The toggle. Thirty cycles of 500 ms is the criterion's shape; the
-			// legs move together because a channel-level transition count is
-			// what is being bounded, and moving one leg would measure a partial
-			// loss instead.
+			// The toggle. Thirty cycles of 500 ms; the legs move together because a
+			// channel-level transition count is what is being bounded, and moving one
+			// leg would measure a partial loss instead.
 			flap := time.Now()
 			for cycle := 0; time.Since(flap) < 30*time.Second; cycle++ {
 				if cycle%2 == 0 {
@@ -994,10 +990,9 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 			opened := recordsOfType(withoutFillerJoins(records), "filler.opened")
 			closed := recordsOfType(withoutFillerJoins(records), "filler.closed")
 			into, outOf, states := fillerTransitions(records)
-			// The milestone's allowance, asserted as the loose bound it is,
-			// then the exact counts this arm produces. Reporting only the
-			// allowance would let a regression from one span to five read as a
-			// pass.
+			// The allowance of six, asserted as the loose bound it is, then the exact
+			// counts this arm produces. Reporting only the allowance would let a
+			// regression from one span to five read as a pass.
 			if into+outOf > 6 || len(opened) > 6 {
 				t.Fatalf("a 500 ms flap produced %d transitions into FILLER, %d out of it and %d timeline spans, past the allowance of 6",
 					into, outOf, len(opened))
@@ -1022,10 +1017,9 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 			}
 			t.Logf("%d filler.opened, %d filler.closed, %d into FILLER, %d out of it, over 30s of 500 ms toggling; the state sequence was %v",
 				len(opened), len(closed), into, outOf, states)
-			// The criterion above was met exactly by a run on which both
-			// reference players froze (#70); this is the assertion that can
-			// see what they saw. Before the legs are restored, so the segments
-			// measured are the flap's own.
+			// The counts above were met exactly by a run on which both reference players
+			// froze (#70); this is the assertion that can see what they saw. Before the
+			// legs are restored, so the segments measured are the flap's own.
 			assertShortPositionsHoldTheirEXTINF(t, h, records, "v720", "a-main")
 			// Cut before restoring, because the toggle ends on whichever half of
 			// its cycle the clock ran out in. cutLeg is a no-op on a leg already
@@ -1045,7 +1039,7 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 }
 
 // assertShortPositionsHoldTheirEXTINF is #70's playback-shaped assertion, the
-// one the flap criterion could not make: a 500 ms flap met "zero transitions,
+// one the flap's counts could not make: a 500 ms flap met "zero transitions,
 // zero spans" exactly while both reference players froze, because every
 // position had been completed short under GEN-8's default policy and listed at
 // 2.000 over a quarter second of media. For each segment.concealed row
@@ -1060,7 +1054,7 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 // absence is reported by name rather than passed over, the way the encoder
 // probe treats a missing ffmpeg. A flap that left no short row still listed is
 // reported too: the arm has then measured nothing, and a pass it did not earn
-// would be the criterion's blindness back again.
+// would be the counts' blindness back again.
 func assertShortPositionsHoldTheirEXTINF(t *testing.T, h *Harness, records []timelineRecord, tracks ...string) {
 	t.Helper()
 	ffprobe, err := exec.LookPath("ffprobe")
@@ -1164,10 +1158,10 @@ func probeSegment(t *testing.T, h *Harness, ffprobe string, position Position) s
 	return probe
 }
 
-// TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive is the
-// partial-loss criterion. It is the scenario test/live/filler.cue.tmpl exists
-// for: on the ladder template a-main rides the hi leg beside the video, so
-// cutting audio there cuts the picture with it.
+// TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive is partial
+// loss. It is the scenario test/live/filler.cue.tmpl exists for: on the ladder
+// template a-main rides the hi leg beside the video, so cutting audio there
+// cuts the picture with it.
 //
 // The claim is four-sided, and the fourth side is the one an in-process test
 // cannot make: the channel reports DEGRADED and *not* FILLER, video's produced
@@ -1293,16 +1287,16 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 	h.Close()
 }
 
-// TestAChannelWhollyOnFillerAlarmsAtItsDeadline is the max-filler criterion and
-// the deliberate limit beside it, in one file because the second is only
-// meaningful against the first.
+// TestAChannelWhollyOnFillerAlarmsAtItsDeadline is the max-filler alarm and the
+// deliberate limit beside it, in one file because the second is only meaningful
+// against the first.
 //
 // The alarm arm measures from the instant the channel went wholly on filler to
 // the instant the bound was reached, and bounds the interval above and below: a
 // gauge that flipped early would be alarming on a channel inside its allowance,
 // and one that flipped late is the alarm not working. The detector polls twice a
-// segment, so the window is [maxDuration, maxDuration + d/2] and the criterion's
-// 30–32 s contains it.
+// segment, so the window is [maxDuration, maxDuration + d/2] and 30–32 s
+// contains it.
 //
 // The interval is the one the node reports having measured, off the alarm line
 // the detector writes, and not a subtraction this process performs (#62). It
@@ -1412,8 +1406,8 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 
 		// No fifth state, by design: the channel is still publishing slate, so
 		// it stays FILLER and the gauge is what carries the verdict. This is
-		// asserted rather than assumed because "declared dead" is the words the
-		// criterion uses, and a reader could reasonably expect a state.
+		// asserted rather than assumed because a reader of "declared dead" could
+		// reasonably expect a state.
 		body, err := h.metrics()
 		if err != nil {
 			t.Fatal(err)
@@ -1500,15 +1494,15 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 
 // --- the soak ---------------------------------------------------------------
 
-// TestAFillerChannelSoaksThroughPeriodicLoss is the milestone's two-hour soak,
-// and it is opt-in for the reason every long lane here is: a two-hour default
-// is a lane nobody runs. `make filler-soak` sets FILLER_SOAK=1 and the window.
+// TestAFillerChannelSoaksThroughPeriodicLoss is the two-hour soak, and it is
+// opt-in for the reason every long lane here is: a two-hour default is a lane
+// nobody runs. `make filler-soak` sets FILLER_SOAK=1 and the window.
 //
-// Periodic loss, not one outage. The criterion asks for a channel that keeps
-// losing and regaining its input, which is the shape that would leak: every
-// cycle opens a filler span, allocates a generator cursor, opens and closes a
-// timeline span and re-enters a state. A single long outage would exercise the
-// steady state of one fill and none of the churn.
+// Periodic loss, not one outage. The soak wants a channel that keeps losing and
+// regaining its input, which is the shape that would leak: every cycle opens a
+// filler span, allocates a generator cursor, opens and closes a timeline span
+// and re-enters a state. A single long outage would exercise the steady state
+// of one fill and none of the churn.
 //
 // The cycle is deliberately longer than the thresholds it crosses rather than a
 // round number: 2·d of loss timeout and 5 s of hysteresis have to both elapse
@@ -1516,11 +1510,11 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 // nothing. It is asserted, not assumed — a soak that produced fewer spans than
 // cycles fails, and so does one that produced more.
 //
-// What is measured is what the criterion names, and it is measured from the
-// node's own process rather than from inside it: RSS and goroutine count, once a
-// second, through test/tsfeed/sample.py — the same sampler the composed macOS
-// lane reads. A Go test cannot ask a separate process for runtime.NumGoroutine,
-// and the control listener publishes it, which is why the sampler exists.
+// What is measured is measured from the node's own process rather than from
+// inside it: RSS and goroutine count, once a second, through
+// test/tsfeed/sample.py — the same sampler the composed macOS lane reads. A Go
+// test cannot ask a separate process for runtime.NumGoroutine, and the control
+// listener publishes it, which is why the sampler exists.
 func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {
 	if os.Getenv("FILLER_SOAK") != "1" {
 		t.Skip("the filler soak runs only through make filler-soak")
@@ -1592,11 +1586,10 @@ func TestAFillerChannelSoaksThroughPeriodicLoss(t *testing.T) {
 			cycles, len(opened), len(closed), dir)
 	}
 
-	// Flat, as the criterion words it, against the bounds every lane that gates
-	// on growth shares (growthSeries, probe_test.go). A leak of one generator
-	// cursor -- or one socket, or one segment file left open -- per cycle is
-	// arithmetic in the cycle count, which these catch long before two hours are
-	// up.
+	// Flat, against the bounds every lane that gates on growth shares
+	// (growthSeries, probe_test.go). A leak of one generator cursor -- or one
+	// socket, or one segment file left open -- per cycle is arithmetic in the
+	// cycle count, which these catch long before two hours are up.
 	for _, finding := range growth.findings() {
 		t.Errorf("%s over %d cycles; evidence in %s", finding, cycles, dir)
 	}
@@ -1691,8 +1684,8 @@ func (g gapHistory) unmarked() []string {
 	return found
 }
 
-// TestAGapIsNeverTakenBackAtAnyLossTimeout is criterion 7's live half, at the
-// derived loss timeout and at one an operator wrote down.
+// TestAGapIsNeverTakenBackAtAnyLossTimeout is a listed gap staying a gap, live,
+// at the derived loss timeout and at one an operator wrote down.
 //
 // Apple's mediastreamvalidator, run over a real live→filler→live stream, called
 // this out as CRITICAL MUST fix: "Media Entry gap mode not match previous

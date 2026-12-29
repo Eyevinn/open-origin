@@ -38,9 +38,9 @@ import (
 // something about this file.
 
 const (
-	// scaleSoakChannels is `make scale-soak`'s channel count. The PRD's figure;
-	// it is well inside both admission gates, because the soak is asking about
-	// growth over time and not about the edge of the node's sizing.
+	// scaleSoakChannels is `make scale-soak`'s channel count. It is well inside
+	// both admission gates, because the soak is asking about growth over time and
+	// not about the edge of the node's sizing.
 	scaleSoakChannels = 20
 
 	// scaleLoadChannels is `make scale-load`'s, and it is the shipped
@@ -165,8 +165,8 @@ const (
 // scaleSoakFloor is the shortest window `make scale-soak` will run, and the
 // reason it refuses anything below it by name: a window that cannot hold two
 // whole live -> filler -> live transits and one format adoption measures
-// nothing about churn, and a soak that reported "passed" over one cycle is the
-// failure mode this epic has caught repeatedly in other forms.
+// nothing about churn, and a soak that reported "passed" over one cycle would
+// be a false pass.
 //
 // The phases outside the loop are not in here. They used to be -- an eight
 // minute "settle" term that also stood for the admission wait and the ring fill
@@ -439,7 +439,7 @@ func TestAClimbJustUnderTheToleranceNeverSettles(t *testing.T) {
 // settledRSS is what waitForSettledRSS observed, and it goes into the report
 // whole rather than as a bool.
 //
-// A bool cannot tell task #147 the difference between the two things it has to
+// A bool cannot tell #147 the difference between the two things it has to
 // tell apart: a node that genuinely stopped growing, and one that ran out of cap
 // still climbing -- whose per-channel figure is a floor. The step count and the
 // elapsed time are what separate them, and they also say how hard the wait
@@ -716,7 +716,7 @@ func TestTheGeneratedScaleDocumentIsAValidConfiguration(t *testing.T) {
 //
 // It is here because the premise is not obviously true and is not this file's to
 // declare: maxUnits' default is derived from the weights in internal/hub/cost.go,
-// those weights are provisional until task #147 recalibrates them, and the lane's
+// those weights are provisional until #147 recalibrates them, and the lane's
 // assertion -- that the refusal says over_budget and not at_capacity -- holds
 // only while a generated channel weighs exactly a reference channel. If #147
 // moves a weight and this stops being so, the failure belongs here, in a second,
@@ -762,7 +762,7 @@ func TestFiftyScaleChannelsExactlyFillTheShippedBudgetAndTheFiftyFirstDoesNotFit
 // soak reaches.
 //
 // It is the number `make scale-load` divides by the channel count to get the
-// per-channel cost task #147 calibrates the weights from, so what it must not do
+// per-channel cost #147 calibrates the weights from, so what it must not do
 // is round: a lane that reported whole seconds would report a twenty-channel
 // node and a fifty-channel node as costing the same per channel for the first
 // minute of each.

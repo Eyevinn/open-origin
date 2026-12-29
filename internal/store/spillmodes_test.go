@@ -13,8 +13,8 @@ import (
 // TestAPackIsCreatedReadableByEveryoneAndItsDirectoriesTraversable pins the
 // modes the spill tier creates with: a pack is media a delivery process reads, so
 // 0644, and the directories it sits under 0755, "so an operator can ls and
-// hexdump one without sudo" (spill.go). The group-B constants-audit decision
-// ratified both. Nothing else reads a pack's permission bits.
+// hexdump one without sudo" (spill.go). Nothing else reads a pack's permission
+// bits.
 //
 // The tier creates through the process umask, so the test clears it: under the
 // usual 022 a mode of 0666 would be masked to 0644 and pass. The values are

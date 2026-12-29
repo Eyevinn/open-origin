@@ -44,9 +44,9 @@ channels: {
 
 // A RAM-only node's windows all land in one process's RAM, so the warning sums
 // them and compares the sum with the memory the process can see, and names
-// every channel that contributes (#2677 row 13). Two 600 MB windows are under
-// any one-channel threshold and over 1 GiB together; with 2 GiB visible, the
-// same two fit and nothing is said.
+// every channel that contributes (#2677). Two 600 MB windows are under any
+// one-channel threshold and over 1 GiB together; with 2 GiB visible, the same
+// two fit and nothing is said.
 func TestTheRAMWarningSumsEveryRAMOnlyWindowAgainstTheVisibleMemory(t *testing.T) {
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(ramOnlyChannels)))
 	if err != nil {

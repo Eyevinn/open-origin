@@ -28,10 +28,10 @@ import (
 // declared track's parameter sets — so it is built lazily, on the first complete
 // track set, and not at sink start.
 //
-// That is also what retires M0's placeholder. The null writer opened a
+// That is also why there is no placeholder. The null writer opened a
 // Configuration with an empty grid on purpose, because "a plausible-looking
-// 240000/2s would be a number nobody chose". A generation is never opened before
-// the stream has said what it is, so it never has to choose one.
+// 240000/2s would be a number nobody chose". A generation is never opened
+// before the stream has said what it is, so it never has to choose one.
 //
 // The ConfigID itself is projected from the log rather than counted:
 //
@@ -430,8 +430,8 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Missing: writer,
 		// GEN-8, and the reason it is passed here rather than decided here: the
 		// policy is one channel-document value, and where it is *applied* is
-		// segment completion, which only the packager sees (AD-7). The sink is
-		// the concealer because the frames come from the same generator the
+		// segment completion, which only the packager sees. The sink is the
+		// concealer because the frames come from the same generator the
 		// switchover uses — see fill.go's Conceal.
 		GOPPolicy: packager.Policy(s.options.Filler.GOPPolicy),
 		Conceal:   s,
@@ -943,11 +943,11 @@ func (s *Sink) resumedWindow(next opening, grid api.GridConfig, live int64,
 // media under it was the previous run's to write, and a sheet written blank
 // there now would show a picture that is wrong rather than absent; so would
 // one below the newest held sheet, which the stage never goes back to. A key
-// with no media under it above that sheet, the restart's downtime, is a gap
-// the stage writes blank (thumbnailStart, V5), so it does not move the floor
-// (#481, review-995 B2 and B3). The span below the floor is the resume's one
-// hole on the image track, which the renderers spend as a floor, since a sheet
-// run is never broken (timing.HeldFrom).
+// with no media under it above that sheet, the restart's downtime, is a gap the
+// stage writes blank (thumbnailStart), so it does not move the floor (#481).
+// The span below the floor is the resume's one hole on the image track, which
+// the renderers spend as a floor, since a sheet run is never broken
+// (timing.HeldFrom).
 func heldSheetsFrom(grid api.GridConfig, sheets, media []int64, newest, from, live int64) int64 {
 	floor := from
 	if first, last, ok := timing.SheetsIn(grid, timing.SegmentRun{First: from, Last: live - 1}); ok {
@@ -965,8 +965,8 @@ func heldSheetsFrom(grid api.GridConfig, sheets, media []int64, newest, from, li
 // writes sheets from: the window the Configuration adopted, raised above both
 // the image track's hole and its newest inherited sheet; live itself on a
 // Configuration that inherited nothing, whose adopted window starts there.
-// Every sheet between there and live is one heldSheetsFrom left listed with
-// no media under it, which the stage writes blank (review-995 B3).
+// Every sheet between there and live is one heldSheetsFrom left listed with no
+// media under it, which the stage writes blank.
 func thumbnailStart(resumed output.Resumption, image api.TrackID, from int64) int64 {
 	if newest, inherited := resumed.PackagedThrough[image]; inherited {
 		from = max(from, newest+1)
@@ -1605,15 +1605,14 @@ func (s *Sink) handoverFloor(projected int64) int64 {
 // the successor's open, its Period start at 11:00:04 where the predecessor had
 // listed through 11:00:06, and the row appended once the old Drain ended. A panic inside the packager's
 // close no longer skips the writer's close, which closeGeneration defers. A
-// durable log (Milestone HA) adds a crash, and HA restates the floor from
-// evidence that survives one, such as the predecessor's published
-// packaged-through watermark (#724).
+// durable log adds a crash, and the floor must then come from evidence that
+// survives one, such as the predecessor's published packaged-through watermark
+// (#724).
 //
-// Only on a coarser grid, which is the case the user decided on 2026-10-02.
-// On a finer grid or the same one a quick restart loses only the old run's
-// partial last cell, whose nominal end the restart came before, so no position
-// the MPD listed leaves it; pushing past that cell would move the loss onto the
-// successor's own media instead.
+// Only on a coarser grid. On a finer grid or the same one a quick restart loses
+// only the old run's partial last cell, whose nominal end the restart came
+// before, so no position the MPD listed leaves it; pushing past that cell would
+// move the loss onto the successor's own media instead.
 func priorHandover(events []api.TimelineEvent, prior api.TimingLock, grid api.GridConfig) int64 {
 	position, found := timing.AnchoredAt(events, prior.ConfigID, prior.Grid)
 	if !found {
@@ -1759,7 +1758,7 @@ func gridDuration(grid api.GridConfig) time.Duration {
 // those are what is compared — and nothing else, because a restart that changed
 // nothing must not mint a namespace.
 //
-// "its inits" is the clause this task loosened, and it is the more consequential
+// "its inits" is read field by field, and this is the more consequential
 // of describesTheSameInit's two call sites. A restart that re-emitted its
 // parameter sets with one byte different used to mint a namespace and strand the
 // whole window the previous Configuration had spilled; it now resumes, because
@@ -1790,13 +1789,13 @@ func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 
 	for _, ref := range prior.Inits {
 		// A derived track is compared against its parent's observation, because
-		// that is what it was built from: an I-frame track carries the rendition's
-		// own parameter sets under another key (AD-3), and nothing in the stream
-		// ever describes it. Reading its own name out of observed.sets finds
-		// nothing, which is a Configuration that changed — so a restart that
-		// changed nothing would mint a namespace and strand the whole window the
-		// previous one spilled. A thumbnail track's init carries its parent's
-		// parameter sets too (#477), so it is compared the same way.
+		// that is what it was built from: an I-frame track carries the
+		// rendition's own parameter sets under another key, and nothing in the
+		// stream ever describes it. Reading its own name out of observed.sets
+		// finds nothing, which is a Configuration that changed — so a restart
+		// that changed nothing would mint a namespace and strand the whole
+		// window the previous one spilled. A thumbnail track's init carries its
+		// parent's parameter sets too (#477), so it is compared the same way.
 		track := ref.Track
 		switch parent, kind := iframe.ParentOf(track); kind {
 		case iframe.KindIFrame, iframe.KindThumbnail:
@@ -1841,10 +1840,10 @@ func (s *Sink) describeTracks(observed observation) ([]packager.TrackSpec, []out
 		if spec.Kind != paramsets.KindVideo {
 			continue
 		}
-		// PKG-12's second mechanism, and the whole of what it costs to declare
-		// (AD-3): one more track per video rendition, with the parent's codec,
-		// the parent's timescale and therefore the parent's init bytes under its
-		// own key. Nothing here says it carries one sample per position — that is
+		// PKG-12's second mechanism, and the whole of what it costs to declare:
+		// one more track per video rendition, with the parent's codec, the
+		// parent's timescale and therefore the parent's init bytes under its own
+		// key. Nothing here says it carries one sample per position — that is
 		// packager.Push's answer, from the same units — and nothing here has to,
 		// because a derived track is an ordinary track everywhere except in which
 		// samples reach it.
@@ -1971,8 +1970,8 @@ func (g *generation) closeForReconfigure() (err error) {
 }
 
 // firstInitVersion is the version every Configuration's first init is stored
-// under. Versions move within a Configuration only in ways that do not need a new
-// one (TIME-6), and M1 never moves one.
+// under. Versions move within a Configuration only in ways that do not need a
+// new one (TIME-6), and nothing moves one today.
 const firstInitVersion = 1
 
 // firstInterval is the Interval a Configuration opens with; 0 means "none open".
@@ -2042,8 +2041,7 @@ func (s *Sink) leftAnchor() timing.Adoptable {
 
 // sameParamSets compares two epochs by codec and raw records.
 //
-// It is what describesTheSameInit fell back to before this task, and it is kept
-// for one caller: the byte comparison is the only one that can be answered for
+// It is kept for one caller: the byte comparison is the only one that can be answered for
 // records no reader in this tree can parse, and "unreadable and identical" has
 // to mean the same as "readable and identical" or a Configuration would open
 // for a re-sent SEI blob nobody can describe.
@@ -2101,8 +2099,7 @@ func sameParamSets(a, b api.ParamSets) bool {
 //
 // A read that fails is not an absorption. Records this tree cannot parse fall
 // back to sameParamSets, so "unreadable" means "identical only if byte-equal" —
-// never "identical because nothing could be compared", which is the shape of
-// every defect the m3-codecs-hdr verification found.
+// never "identical because nothing could be compared".
 func describesTheSameInit(a, b api.ParamSets) bool {
 	if a.Codec != b.Codec {
 		return false
@@ -2370,7 +2367,7 @@ type initFields struct {
 
 	// sampling is chroma_format_idc and the two bit depths, which reach the
 	// decoder configuration record and decide what a decoder allocates for.
-	// Read nowhere in this tree before this task — see paramsets.VideoSampling.
+	// See paramsets.VideoSampling.
 	sampling paramsets.Sampling
 
 	// samplingRate and channels are the audio sample entry's two numbers, out

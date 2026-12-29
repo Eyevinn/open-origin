@@ -9,8 +9,8 @@
 // and the arithmetic is the lane's subject rather than a preference. A
 // disconnect on a connection-oriented transport *is* the loss, so the fill
 // decision is made on the SourceLost the door's dead connection produces —
-// within one evaluation tick of the cut. The starvation path that every M1
-// transport is on reaches the same state one lossTimeout after the last real
+// within one evaluation tick of the cut. The starvation path that a transport
+// with no connection is on reaches the same state one lossTimeout after the last real
 // unit. The lane's claim is that the first beats the second by at least one
 // segment duration, so the two have to be distinguishable at all: at 2 s
 // segments and a 10 s timeout the margin is about five segments, which is a

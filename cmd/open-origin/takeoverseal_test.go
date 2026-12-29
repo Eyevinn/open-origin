@@ -30,7 +30,7 @@ func (b boundTier) SealBound(floor time.Duration) (time.Duration, time.Duration,
 // TestATakeoverSealSaysWhereItsBoundCameFrom is #2359's seal line on a
 // takeover that sealed (#2442): the INFO line before the seal is sent says the
 // bound and the commit cost, the packs and the drain timeout it came from.
-// The bound is the drain timeout when the packs cost less (#2462 item 4): the
+// The bound is the drain timeout when the packs cost less (#2462): the
 // takeover passes its drain timeout to SealBound as the floor.
 func TestATakeoverSealSaysWhereItsBoundCameFrom(t *testing.T) {
 	for _, c := range []struct {

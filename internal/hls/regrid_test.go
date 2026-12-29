@@ -10,8 +10,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestARetiredConfigurationOnAnotherDLeavesThePlaylistAtTheHandover (#533,
-// decided 2026-09-30). A media sequence number is a grid position, so a media
+// TestARetiredConfigurationOnAnotherDLeavesThePlaylistAtTheHandover (#533).
+// A media sequence number is a grid position, so a media
 // playlist never lists two grids: a Configuration on another d than its
 // successor's leaves at the handover, where one on the same d stays one window.
 // Before, its bound was the successor's handover as a number on the successor's

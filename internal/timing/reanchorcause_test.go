@@ -51,12 +51,12 @@ func TestAReanchorSaysWhyItOpened(t *testing.T) {
 	}
 }
 
-// TestATornSessionOnANewTimelineIsATimelineBreak is #814's review, item 1:
-// every datagram session that follows a lost one is torn (its first unit is
-// stamped, #471), so an SRT, UDP or RTP encoder killed and restarted comes
-// back torn, on a timeline of its own. That is an encoder restart, timeline,
-// not a rebind: a rebind is a torn session back on the old timeline. The
-// cause read the stamp alone and counted it rebind.
+// TestATornSessionOnANewTimelineIsATimelineBreak (#814): every datagram
+// session that follows a lost one is torn (its first unit is stamped, #471),
+// so an SRT, UDP or RTP encoder killed and restarted comes back torn, on a
+// timeline of its own. That is an encoder restart, timeline, not a rebind: a
+// rebind is a torn session back on the old timeline. The cause read the stamp
+// alone and counted it rebind.
 func TestATornSessionOnANewTimelineIsATimelineBreak(t *testing.T) {
 	t.Parallel()
 	late := lateShape{fps: 25, seconds: 200, snap: time.Second, returnAt: 120 * time.Second, outage: 6 * time.Second}

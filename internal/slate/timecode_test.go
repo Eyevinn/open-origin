@@ -131,16 +131,16 @@ func formatTimeCode(clock sei.ClockTS) string {
 }
 
 // TestEveryGeneratedHEVCFrameCarriesItsGridPosition is GEN-6's whole claim, at
-// the four rates the criterion names: a probe reading a filled span frame by
-// frame finds a timecode on every picture, and every one of them says where on
-// the grid that picture sits.
+// four frame rates: a probe reading a filled span frame by frame finds a
+// timecode on every picture, and every one of them says where on the grid that
+// picture sits.
 //
 // Two segments rather than one, because the arithmetic that turns a grid
 // position into a frame number is the part most likely to be wrong, and a span
 // of one segment cannot tell `position × framesPerSegment` from `frameIndex`
-// alone. The expected value is computed here from seconds — the criterion's own
-// `FirstSegment × d + frameIndex / rate` — rather than from the frame count the
-// implementation uses, so the two derivations have to agree.
+// alone. The expected value is computed here from seconds — `FirstSegment × d +
+// frameIndex / rate` — rather than from the frame count the implementation
+// uses, so the two derivations have to agree.
 func TestEveryGeneratedHEVCFrameCarriesItsGridPosition(t *testing.T) {
 	sets := synthesisedHEVC(t, 320, 176)
 
@@ -207,7 +207,7 @@ func TestEveryGeneratedHEVCFrameCarriesItsGridPosition(t *testing.T) {
 	}
 }
 
-// TestTheTimeCodeSEIDoesNotMoveTheCachedSliceBytes is the criterion the whole
+// TestTheTimeCodeSEIDoesNotMoveTheCachedSliceBytes is the property the whole
 // design rests on, stated as an equality rather than as a benchmark.
 //
 // A timecode that varied the *coded picture* would be correct and would quietly
@@ -277,7 +277,7 @@ func TestTheTimeCodeSEIDoesNotMoveTheCachedSliceBytes(t *testing.T) {
 // package may depend on it — an escaped emulation-prevention byte would make a
 // real NAL longer, and a writer that started emitting a time offset would too.
 // It is here so that the cost GEN-6 states as "~12 bytes per frame" is a
-// measurement this suite keeps making rather than an estimate in a task file.
+// measurement this suite keeps making rather than an estimate.
 const timeCodeNALUBytes = 11
 
 // TestDropFrameSkipsLabelsAndNotFrames is TIME-3's fractional rates read through
@@ -430,8 +430,9 @@ func TestAGridFasterThanNFramesCanStateIsRefused(t *testing.T) {
 	}
 }
 
-// TestTheOverlayClockAndTheTimeCodeSEIAgree is GEN-6's last criterion, and the
-// interesting part of it is where it can be asserted at all.
+// TestTheOverlayClockAndTheTimeCodeSEIAgree holds the burnt-in clock and GEN-6's
+// SEI together, and the interesting part of it is where that can be asserted at
+// all.
 //
 // A live HEVC stream reaches the grey degrade — hi265's pattern encoder codes
 // 16-sample coding tree units and x265 writes 64 at every preset (#101) — and a

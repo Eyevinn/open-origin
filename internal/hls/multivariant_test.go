@@ -113,10 +113,10 @@ func TestEachVariantCarriesItsOwnRenditionsDescription(t *testing.T) {
 
 // TestTheLadderIsOrderedFromCheapestToMostExpensive. The HLS Authoring
 // Specification asks a multivariant playlist to list its variants in ascending
-// BANDWIDTH, and mediastreamvalidator — the Phase 6 conformance gate — reports on
-// it. The startup behaviour is the reason behind the rule: a player with no
-// bandwidth estimate has to guess, several guess the first variant listed, and the
-// cheapest rendition is the guess that does not stall.
+// BANDWIDTH, and mediastreamvalidator reports on it. The startup behaviour is the
+// reason behind the rule: a player with no bandwidth estimate has to guess,
+// several guess the first variant listed, and the cheapest rendition is the guess
+// that does not stall.
 //
 // This is deliberately not the order the renditions are named in. Sorting by track
 // name put 1080p first here, purely because "v1080" sorts before "v540" as text,
@@ -523,8 +523,8 @@ func TestAChannelWithNoConfigurationCannotBeRendered(t *testing.T) {
 }
 
 // TestATrackWhoseCodecIsNotPackagedIsRefusedByName: the detection table is broader
-// than what M1 packages (DEMUX-2), so a codec that reached a playlist is reported
-// rather than emitted as a variant pointing at nothing.
+// than what this node packages (DEMUX-2), so a codec that reached a playlist is
+// reported rather than emitted as a variant pointing at nothing.
 func TestATrackWhoseCodecIsNotPackagedIsRefusedByName(t *testing.T) {
 	in := ladder(viewInstant6s)
 	in.Inits = map[api.TrackID]api.InitRef{
@@ -563,7 +563,7 @@ func ladder(at time.Time) api.ManifestInput {
 			"v540":   {Track: "v540", Version: 1, ParamSets: paramSets540, Bandwidth: 1_200_000},
 			"a-main": {Track: "a-main", Version: 1, ParamSets: audioParamSets, Bandwidth: 128_000},
 			// The I-frame track each video rendition is packaged beside
-			// (PKG-12, AD-3): the parent's parameter sets under its own key, and
+			// (PKG-12): the parent's parameter sets under its own key, and
 			// no declared bitrate, because the operator declared the rendition.
 			// They are in the fixture rather than in a fixture of their own so
 			// that every test here is run against the ladder a channel actually
@@ -773,8 +773,8 @@ func TestTheHDRLadderIsAGolden(t *testing.T) {
 	testgolden.Assert(t, "index.m3u8", []byte(mustRender(t, hdrLadder(viewInstant6s))))
 }
 
-// TestTheMainTenCodecStringFallsOutOfTheParameterSet is the assertion the task
-// asked for, made where a player reads it rather than where it is computed.
+// TestTheMainTenCodecStringFallsOutOfTheParameterSet is asserted where a
+// player reads it rather than where it is computed.
 //
 // paramsets.VideoCodecString delegates to mp4ff's hevc.CodecString, so
 // general_profile_idc 2 and the profile compatibility flags become hvc1.2.4

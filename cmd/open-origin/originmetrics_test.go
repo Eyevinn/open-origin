@@ -17,19 +17,19 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// The console's playback through the control port's /origin/ (operator console
-// FR-5, #1511), with the real origin newOrigin builds: internal/monitor cannot
-// build one, as internal/output imports it, so this concern lives where serve
-// wires the two together.
+// The console's playback through the control port's /origin/ (#1511), with the
+// real origin newOrigin builds: internal/monitor cannot build one, as
+// internal/output imports it, so this concern lives where serve wires the two
+// together.
 
 // TestTheConsolesPlaybackIsCountedAsAnyViewersIs is the user guide's claim that
 // /origin/* is "counted in the delivery metrics like any viewer" (the control
-// port's table, operator console FR-5): the control handler is built as serve
-// builds it, over the origin newOrigin makes with the node's one Metrics, and a
-// GET of a segment through /origin moves open_origin_delivery_requests_total by
-// one, as the same GET on the public listener would. An origin built with no
-// Metrics (slate_test.go builds one) still answers 200 and counts nothing, so
-// the status alone cannot say the wiring is there.
+// port's table): the control handler is built as serve builds it, over the
+// origin newOrigin makes with the node's one Metrics, and a GET of a segment
+// through /origin moves open_origin_delivery_requests_total by one, as the same
+// GET on the public listener would. An origin built with no Metrics
+// (slate_test.go builds one) still answers 200 and counts nothing, so the
+// status alone cannot say the wiring is there.
 //
 // What it pins is newOrigin handing its Metrics to the origin, and the control
 // handler routing /origin to its Options.Origin. It does not see serve.go's

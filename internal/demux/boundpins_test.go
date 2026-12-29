@@ -6,7 +6,7 @@ import (
 )
 
 // TestTheArrivalSilenceBoundIsTwiceThePATInterval pins MaxArrivalSilence to
-// the literal its derivation gives (#2672 item 6, #2677): twice TR 101 290's
+// the literal its derivation gives (#2672, #2677): twice TR 101 290's
 // 500 ms PAT interval, 1 s, the silence after which the next packet on an
 // input is stamped as a tear.
 func TestTheArrivalSilenceBoundIsTwiceThePATInterval(t *testing.T) {

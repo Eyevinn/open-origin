@@ -1,9 +1,8 @@
 package main
 
 // Concern file: the order of the running node's steps once the taker has
-// answered (OUT-8, ADR-0017; #2789, the milestone #7 close-out audit's gaps 2
-// and 11): its SRT door is free for the taker before its channels stop, and its
-// channels stop, then delivery drains, then control.
+// answered (OUT-8, ADR-0017, #2789): its SRT door is free for the taker before
+// its channels stop, and its channels stop, then delivery drains, then control.
 
 import (
 	"bufio"
@@ -33,14 +32,14 @@ import (
 )
 
 // TestATakenOverNodeFreesItsSRTPortForTheTakerBeforeItsChannelsStop is OUT-8's
-// "the SRT door is not delayed" (gap 2, probe A4) and the order of takenOver's
-// steps (gap 11): the running node closes its SRT door before its End, since
-// Drain only refuses new connections and leaves the socket bound, then stops
-// its channels, drains delivery and drains control last; and the taker binds
-// the port once that End has arrived, before it waits for the running node to
-// drain. The port is read free at the takenOverStep seam just before End, and
-// the running node is held inside its channels' stop, so it has neither drained
-// nor exited while the taker binds.
+// "the SRT door is not delayed" and the order of takenOver's steps: the running
+// node closes its SRT door before its End, since Drain only refuses new
+// connections and leaves the socket bound, then stops its channels, drains
+// delivery and drains control last; and the taker binds the port once that End
+// has arrived, before it waits for the running node to drain. The port is read
+// free at the takenOverStep seam just before End, and the running node is held
+// inside its channels' stop, so it has neither drained nor exited while the
+// taker binds.
 func TestATakenOverNodeFreesItsSRTPortForTheTakerBeforeItsChannelsStop(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	cfg.Node.Role, cfg.Node.MaxChannels, cfg.Node.MaxUnits = "all-in-one", 1, 1000
@@ -146,9 +145,9 @@ func TestATakenOverNodeFreesItsSRTPortForTheTakerBeforeItsChannelsStop(t *testin
 }
 
 // TestATakenOverNodeStopsItsChannelsThenDrainsDeliveryThenControl is OUT-8's
-// accept windows after the answer (gap 11, SM3.T6): the running node stops its
-// channels while its delivery listener still accepts, then drains delivery
-// while its control listener still accepts, and drains control last.
+// accept windows after the answer (SM3.T6): the running node stops its channels
+// while its delivery listener still accepts, then drains delivery while its
+// control listener still accepts, and drains control last.
 //
 // A viewer's response held in flight keeps the delivery drain open. That the
 // drain has begun is told by the delivery listener closing a keep-alive

@@ -91,8 +91,8 @@ func TestTheLaddersIFramePlaylistsAreServedOverARealCapture(t *testing.T) {
 //
 // internal/packager holds the ordering as a property of one Push; this holds the
 // consequence at the end of a run, which is what a renderer actually reads. A
-// derived track ahead of its parent lists a keyframe whose parent segment nothing
-// has begun writing (AD-3).
+// derived track ahead of its parent lists a keyframe whose parent segment
+// nothing has begun writing.
 func TestTheIFrameTracksWatermarkNeverExceedsItsParents(t *testing.T) {
 	t.Parallel()
 	run := runLadder(t, ladderFixture(readFixture(t)), ladderTracks())

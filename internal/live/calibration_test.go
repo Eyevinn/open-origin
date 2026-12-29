@@ -49,10 +49,10 @@ const (
 	calibrationUnitsHeadroom = 100
 )
 
-// calibrationTransports is what the close-out prices, control first: the
-// transport `weightInputUDP = 1` names, then the three doors m3-contribution
-// landed and left owed (ING-4, ING-5, ING-14), then hls-pull (#1283), which has
-// no door: the node dials out.
+// calibrationTransports is what the calibration prices, control first: the
+// transport `weightInputUDP = 1` names, then the three contribution doors
+// (ING-4, ING-5, ING-14), then hls-pull (#1283), which has no door: the node
+// dials out.
 //
 // "ertmp" and not "rtmp": these are #Address.transport spellings, and the
 // document is generated from them.
@@ -62,7 +62,7 @@ var calibrationTransports = []string{"udp", "srt", "ertmp", "cmaf-ingest", "hls-
 // function of.
 type calibrationNode struct {
 	// Transport is one of calibrationTransports, and it is the only thing that
-	// differs between two arms of one sitting.
+	// differs between two arms of one run.
 	Transport string
 
 	Control, Public int
@@ -173,7 +173,7 @@ func calibrationIngestPath(index int) string {
 	return "/live/" + string(scaleChannelName(index))
 }
 
-// calibrationDocument renders one arm of the sitting.
+// calibrationDocument renders one arm of the calibration run.
 func calibrationDocument(n calibrationNode) []byte {
 	video, audio := calibrationTrackNames(n.Transport)
 	var b strings.Builder
@@ -249,8 +249,8 @@ func calibrationDocument(n calibrationNode) []byte {
 }
 
 // TestEveryCalibrationDocumentIsAValidConfiguration loads all ten documents
-// the sitting generates — five transports at both channel counts — because the
-// arms are not the same document: each takes a different branch of
+// the calibration run generates — five transports at both channel counts —
+// because the arms are not the same document: each takes a different branch of
 // calibrationDocument's two switches, and a branch nothing loads is a branch
 // that fails a quarter of an hour into a measurement run.
 func TestEveryCalibrationDocumentIsAValidConfiguration(t *testing.T) {
@@ -398,9 +398,9 @@ func calibrationDropEdge(transport string) string {
 	return "ingest-demux"
 }
 
-// TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread holds N1 and N2 of #1287:
-// the join-spread declaration would hide a real ingest-demux drop on an arm
-// that has no handshake to spread, and hls-pull's drops count on its own edge.
+// TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread holds #1287: the
+// join-spread declaration would hide a real ingest-demux drop on an arm that
+// has no handshake to spread, and hls-pull's drops count on its own edge.
 func TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread(t *testing.T) {
 	for transport, want := range map[string]bool{"udp": false, "hls-pull": false, "srt": true, "ertmp": true, "cmaf-ingest": true} {
 		if got := calibrationJoinsMidStream(transport, calibrationManyChannels); got != want {
@@ -421,9 +421,9 @@ func TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread(t *testing.T) {
 // CMAF-Ingest and hls-pull arms take a fixture cut from it
 // (calibrationFixtureCommands). The input term is a ratio of two slopes, and a
 // slope grows with the bytes a channel holds, so two arms fed different media
-// measure their media: the 2026-10-23 sitting priced CMAF-Ingest at 0.48 times
-// udp on a 1.21 Mbit/s fixture against a 3.13 Mbit/s encode, and at 1.20 times
-// when both carried this encode (#1320).
+// measure their media: the 2026-10-23 run priced CMAF-Ingest at 0.48 times udp
+// on a 1.21 Mbit/s fixture against a 3.13 Mbit/s encode, and at 1.20 times when
+// both carried this encode (#1320).
 func calibrationEncode(segment time.Duration) []string {
 	gop := strconv.Itoa(int(segment.Seconds() * 25))
 	return []string{"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
@@ -500,7 +500,8 @@ func calibrationOriginArgs(fixture string) []string {
 
 // TestTheCMAFFeedersReadTheCutFixture is #1347's guard: the poster and the
 // origin read the fixture the arm cut, so a slip back to the committed one
-// (1.21 Mbit/s against the encode's 3.13, #1320) fails here, not in a sitting.
+// (1.21 Mbit/s against the encode's 3.13, #1320) fails here, not in a
+// calibration run.
 func TestTheCMAFFeedersReadTheCutFixture(t *testing.T) {
 	lastFixture := func(args []string) string {
 		value := ""

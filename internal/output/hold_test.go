@@ -192,9 +192,9 @@ func TestAHeldManifestAnswers404AtItsBound(t *testing.T) {
 
 // TestTheHoldBoundFollowsTheRunsChunkDuration: the margin a hold allows past
 // 1.5·d is the chunkDuration the run in force states on its ConfigurationOpened
-// row, not a constant (#2677 row 2). Off the 500 ms default, at 1 s and at
-// 200 ms, a document that never lists is held 1.5·d plus that chunk, so the
-// bound moves with what an operator configured.
+// row, not a constant (#2677). Off the 500 ms default, at 1 s and at 200 ms, a
+// document that never lists is held 1.5·d plus that chunk, so the bound moves
+// with what an operator configured.
 func TestTheHoldBoundFollowsTheRunsChunkDuration(t *testing.T) {
 	for _, chunk := range []time.Duration{time.Second, 200 * time.Millisecond} {
 		_, written := chunkedFixture(t, chunk)

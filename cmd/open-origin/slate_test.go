@@ -44,8 +44,8 @@ var spanEpoch = time.Date(2026, 9, 2, 12, 0, 0, 0, time.UTC)
 // overlay elapsed the read side reconstructs is not zero.
 const filledPosition = 3
 
-// TestANodeStartedFromAConfigFileServesAPastFillerSpan is the acceptance
-// criterion, at the one seam that was missing it.
+// TestANodeStartedFromAConfigFileServesAPastFillerSpan is a past filler span
+// served through the node's own wiring, the one seam that was missing it.
 //
 // A filled position has no bytes anywhere — internal/store refuses to archive
 // slate (ARC-2) — so the store below holds nothing for it and never did, on a
@@ -116,7 +116,7 @@ func TestTheOriginRegeneratesWithTheChannelsOwnGenerator(t *testing.T) {
 
 // TestTheAdvertisedWindowIsTheChannelsOwn is channels.<id>.window read back off
 // both documents serve's origin renders: the file's 2m, not the 60s default an
-// unwired lookup falls back to (C3-3 in the config coverage audit).
+// unwired lookup falls back to.
 //
 // Ten minutes into the span, so neither clamp binds: the Configuration's
 // handover is eight minutes behind the window's back edge, and a store with no

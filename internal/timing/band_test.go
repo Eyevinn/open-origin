@@ -22,7 +22,7 @@ import (
 
 const (
 	// leftBand and backInBand are the WARN and INFO lines band writes as a
-	// leg leaves the band and comes back (#1262, decision O3).
+	// leg leaves the band and comes back (#1262).
 	leftBand   = "a rendition's keyframes do not open the positions the channel's map gives them"
 	backInBand = "a rendition's keyframes open the positions the channel's map gives them again"
 )
@@ -39,9 +39,9 @@ func linesNaming(logged, msg string, track api.TrackID) []string {
 }
 
 // TestALegThatLeavesTheBandIsRefusedUntilItsKeyframesOpenTheirPositions is
-// #1262's decision O3 both ways, and decision 3 of 2026-10-28 on PR #1449.
-// v720, placed inside the band, is stamped 60 ms (then 100 ms) late from its
-// third GOP to its sixth, on 40 ms frames, and on time again from there.
+// #1262's band both ways, out and back. v720, placed inside the band, is
+// stamped 60 ms (then 100 ms) late from its third GOP to its sixth, on 40 ms
+// frames, and on time again from there.
 //
 // It leaves: one WARN names it, and its media is refused and counted on A26.
 // The frames it stamps past a boundary before the keyframe that shows it left
@@ -175,19 +175,19 @@ func placedOffSync(placed []GridUnit, track api.TrackID) int {
 }
 
 // TestTheReferenceMovingTheMapNeitherShowsNorHidesALegsDeparture is
-// decisions 3 and O3 when the reference re-anchors while a leg is outside the
-// band, as a reference's own jitter does under the cut rule (#1101). v720 is
-// stamped 60 ms late from its third GOP; v1080, the reference, steps 10 ms
-// early and moves the map, so v720 is 70 ms late on the new one: still
-// outside. The map moves either while v720 is held, its next keyframe having
-// shown the departure, or once it is refused, v720's first unit on the new map
-// a frame or its keyframe. Either way v720's units are
-// judged on the new map against where its own last unit sits on it, so the
-// departure is shown once: one WARN, no INFO, and at most floor(70 / 40) = 1
-// unit of v720 placed off a sync sample. Judged afresh on the new map, its
-// first keyframe there opened its position, so what was held, or a GOP of a
-// leg already refused, went to the packager, and a refused leg came back with
-// an INFO and left again with a second WARN.
+// the band when the reference re-anchors while a leg is outside it, as a
+// reference's own jitter does under the cut rule (#1101). v720 is stamped
+// 60 ms late from its third GOP; v1080, the reference, steps 10 ms early and
+// moves the map, so v720 is 70 ms late on the new one: still outside. The map
+// moves either while v720 is held, its next keyframe having shown the
+// departure, or once it is refused, v720's first unit on the new map a frame
+// or its keyframe. Either way v720's units are judged on the new map against
+// where its own last unit sits on it, so the departure is shown once: one
+// WARN, no INFO, and at most floor(70 / 40) = 1 unit of v720 placed off a sync
+// sample. Judged afresh on the new map, its first keyframe there opened its
+// position, so what was held, or a GOP of a leg already refused, went to the
+// packager, and a refused leg came back with an INFO and left again with a
+// second WARN.
 //
 // So too when v720's units arrive more than the drift tolerance after the
 // instant they map to, as an encoder started after the reference on its
@@ -286,17 +286,17 @@ func TestTheReferenceMovingTheMapNeitherShowsNorHidesALegsDeparture(t *testing.T
 	}
 }
 
-// TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder is decisions
-// O1 and 3 on a mixed-rate ladder: v1080, the 25 fps reference, steps 25 ms
-// late alone and moves the map, which leaves v540, at 50 fps, 25 ms early on
-// the new one, more than half the grid's 40 ms frame (the cut rule's, and the
-// early edge of the band since the revision of decision 2): outside it. Its
-// keyframes the new map puts in the position before their boundary are the
-// evidence, whichever leg's units of an instant come first. Taken for scene
-// cuts, because the position they landed in had opened on a keyframe on the
-// old map, the GOP after one opened its position off a sync sample when
-// v540's units came first. The same units are refused in both orders, and at
-// most floor(25 / 20) = 1 is placed off a sync sample.
+// TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder is decision
+// O1 and the band on a mixed-rate ladder: v1080, the 25 fps reference, steps
+// 25 ms late alone and moves the map, which leaves v540, at 50 fps, 25 ms
+// early on the new one, more than half the grid's 40 ms frame (the cut rule's,
+// and the early edge of the band): outside it. Its keyframes the new map puts
+// in the position before their boundary are the evidence, whichever leg's
+// units of an instant come first. Taken for scene cuts, because the position
+// they landed in had opened on a keyframe on the old map, the GOP after one
+// opened its position off a sync sample when v540's units came first. The same
+// units are refused in both orders, and at most floor(25 / 20) = 1 is placed
+// off a sync sample.
 func TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder(t *testing.T) {
 	t.Parallel()
 	legs := []authorityLeg{{id: legHi, stepped: true}, {id: legLo, double: true}}
@@ -321,24 +321,24 @@ func TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder(t *testing.T
 	}
 }
 
-// TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition is decision
-// O3's return on the paths band is not asked on (#1450's outsideBand, #1456).
-// Two 29.97 fps legs share one ±10 ms jitter on a millisecond clock, as an
-// RTMP publish per rung does, under a declared 500/11 the stream contradicts
-// (TIME-3 keeps a declaration and says so once). On that grid v540's cadence
-// locks at a length the 2.002 s d does not divide: band leaves such a leg to
-// the sink's PKG-6 check (checkGOP) and judges it no more. v540 leaves the
-// band 15 ms early, one WARN says so, and its media is refused on A26 through
-// place. Its next keyframe that opens its position, 0 ms off, comes back
-// through place too, and only there can v540 come back: one INFO, and its
-// media placed again from that keyframe. Refused there, v540 stayed refused to
-// the input's end. That keyframe is the first v540 unit to carry the cadence
-// locked, 2.003 s, which GOPDividesSegment refuses: the sink stops the channel
-// there on PKG-6, so the row ends at the return and asserts the refusal the
-// keyframe carries (#1462 N1). The feed is the W probe's row (PR #1105) at
-// seed 29, which before #1467's fix reached this undeclared: the last step's
-// rate locked was 500/11. Undeclared now, or declared 30000/1001, it locks
-// 30000/1001 and v540 never leaves the band.
+// TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition is a leg's
+// return to the band on the paths band is not asked on (#1450's outsideBand,
+// #1456). Two 29.97 fps legs share one ±10 ms jitter on a millisecond clock,
+// as an RTMP publish per rung does, under a declared 500/11 the stream
+// contradicts (TIME-3 keeps a declaration and says so once). On that grid
+// v540's cadence locks at a length the 2.002 s d does not divide: band leaves
+// such a leg to the sink's PKG-6 check (checkGOP) and judges it no more. v540
+// leaves the band 15 ms early, one WARN says so, and its media is refused on
+// A26 through place. Its next keyframe that opens its position, 0 ms off,
+// comes back through place too, and only there can v540 come back: one INFO,
+// and its media placed again from that keyframe. Refused there, v540 stayed
+// refused to the input's end. That keyframe is the first v540 unit to carry
+// the cadence locked, 2.003 s, which GOPDividesSegment refuses: the sink stops
+// the channel there on PKG-6, so the row ends at the return and asserts the
+// refusal the keyframe carries (#1462). The feed is drawn as PR #1105 drew it,
+// at seed 29, which before #1467's fix reached this undeclared: the last
+// step's rate locked was 500/11. Undeclared now, or declared 30000/1001, it
+// locks 30000/1001 and v540 never leaves the band.
 func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing.T) {
 	t.Parallel()
 	const (
@@ -687,10 +687,10 @@ func TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor(t *testing.T) {
 	}
 }
 
-// TestASiblingPastTheGraceAtTheReferencesJumpIsRefused is #1809 (option A):
-// when the reference moves the map, a ladder leg's held run is judged on the
-// new anchor as hold judges it (anomalous): inside the packager's grace it is
-// placed, past it it is refused, one WARN and its media on A26. At the base
+// TestASiblingPastTheGraceAtTheReferencesJumpIsRefused is #1809: when the
+// reference moves the map, a ladder leg's held run is judged on the new anchor
+// as hold judges it (anomalous): inside the packager's grace it is placed,
+// past it it is refused, one WARN and its media on A26. At the base
 // releaseFrom placed it unjudged, more than 2·d ahead, and the leg, placed,
 // ran on there for the rest of the stream.
 //
@@ -932,15 +932,15 @@ func TestAnAudioTrackThatStartsWithTheNewEncodeIsRemappedOnItsArrival(t *testing
 	}
 }
 
-// TestAnAudioRunRemappedAtASecondBreakKeepsNoLeadFromTheFirstRestart is review
-// r1 on #1846: where the restart's snap leaves the video off, a second break of
-// the video's corrects it, and the lead the closed Interval measured at that
-// break is of the new encode's media on the restart's map. Kept in the target,
-// it left the audio as far off its video as it came back ahead of it. Only the
-// channel's first break measures the mux's skew; at a later one the audio goes
-// where its video's offset puts it, as before (#1843), off its video by no
-// more than the mux's skew. That bound accepts base's error at a later break:
-// measuring the skew there is #1847, which tightens it to maxTrackAnchorAVSkew.
+// TestAnAudioRunRemappedAtASecondBreakKeepsNoLeadFromTheFirstRestart (#1846):
+// where the restart's snap leaves the video off, a second break of the video's
+// corrects it, and the lead the closed Interval measured at that break is of
+// the new encode's media on the restart's map. Kept in the target, it left the
+// audio as far off its video as it came back ahead of it. Only the channel's
+// first break measures the mux's skew; at a later one the audio goes where its
+// video's offset puts it, as before (#1843), off its video by no more than the
+// mux's skew. That bound accepts base's error at a later break: measuring the
+// skew there is #1847, which tightens it to maxTrackAnchorAVSkew.
 func TestAnAudioRunRemappedAtASecondBreakKeepsNoLeadFromTheFirstRestart(t *testing.T) {
 	for _, restartAt := range []int{75, 30} {
 		for _, row := range []struct{ ahead, skew time.Duration }{

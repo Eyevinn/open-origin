@@ -13,13 +13,13 @@ import (
 // and the catch-up's units land on it (the classifier judges them by PTS
 // continuity alone), while a real PTS step is still a break.
 
-// TestACatchUpKeepsTheMapItsLogLeftThoughItsMediaArrivesADowntimeLate is step 4
-// of #2520's build: d = 2 s, and every unit of the resumed run arrives late,
-// the media of a downtime fetched back to back. A cold restart onto the same
-// feed re-anchors; a catch-up places every unit on the kept map, at the
-// positions the feed's PTS gives it there. Past the plausibility clamp's 60 s
-// as well (#2520): while it catches up, a unit's arrival says nothing of its
-// timestamp, so the clamp does not judge it.
+// TestACatchUpKeepsTheMapItsLogLeftThoughItsMediaArrivesADowntimeLate covers
+// #2520: d = 2 s, and every unit of the resumed run arrives late, the media of
+// a downtime fetched back to back. A cold restart onto the same feed
+// re-anchors; a catch-up places every unit on the kept map, at the positions
+// the feed's PTS gives it there. Past the plausibility clamp's 60 s as well
+// (#2520): while it catches up, a unit's arrival says nothing of its timestamp,
+// so the clamp does not judge it.
 func TestACatchUpKeepsTheMapItsLogLeftThoughItsMediaArrivesADowntimeLate(t *testing.T) {
 	t.Parallel()
 	first := runStage(t, resumedFeed(0, 0, 0), adoptOptions(Adoptable{}))
@@ -185,11 +185,11 @@ func TestOnlyACatchUpOnTheKeptMapIsJudgedByPTSContinuityAlone(t *testing.T) {
 	}
 }
 
-// TestAReanchorEndsACatchUpsJudgmentByPTSContinuityAlone is SM12.M8 of the
-// machines audit (#2667, probe SMtP1): a re-anchor mid-catch-up records the
-// new anchor's drift and clears kept (recordDrift), so the new map's units are
-// judged on their arrivals as any are. catchingUp reads no anchor of its own:
-// with kept left set, it judged them by PTS alone on a map the log never left.
+// TestAReanchorEndsACatchUpsJudgmentByPTSContinuityAlone is SM12.M8 (#2667): a
+// re-anchor mid-catch-up records the new anchor's drift and clears kept
+// (recordDrift), so the new map's units are judged on their arrivals as any
+// are. catchingUp reads no anchor of its own: with kept left set, it judged
+// them by PTS alone on a map the log never left.
 func TestAReanchorEndsACatchUpsJudgmentByPTSContinuityAlone(t *testing.T) {
 	t.Parallel()
 	s := &stage{grid: mustGrid(t, 25, 1), catchUp: true,

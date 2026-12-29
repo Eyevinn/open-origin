@@ -1,5 +1,5 @@
 // The hls-program-date-time anchor reads each segment's EXT-X-PROGRAM-DATE-TIME,
-// which only a pulled playlist carries (PRD F5, F8): a channel with a pushed
+// which only a pulled playlist carries: a channel with a pushed
 // input beside the pulled one is refused, and the refusal names both ways out.
 channels: news: {
 	anchorSource:    "hls-program-date-time"

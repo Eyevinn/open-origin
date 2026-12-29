@@ -13,8 +13,8 @@
 //	curl localhost:8080/metrics
 //	curl localhost:8080/api/config
 //
-// and on the public delivery listener — which binds with no routes at M0, so
-// every one of these is a 404 (SEC-1):
+// and on the public delivery listener, which serves channels and nothing else,
+// so each of these is a 404 (SEC-1):
 //
 //	curl -i localhost:8081/metrics
 //	curl -i localhost:8081/api/config

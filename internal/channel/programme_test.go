@@ -28,7 +28,7 @@ func programmesOn(t *testing.T, events *timeline.InProcess) map[api.ProgrammeID]
 	return rows
 }
 
-// TestAConfigurationChangeInsideAProgrammeRecordsItOnce is #1293's criterion 3,
+// TestAConfigurationChangeInsideAProgrammeRecordsItOnce is #1293's
 // Configuration-change half: the second generation's writer opens inside the
 // Programme the first one recorded, and reads the log back before it appends,
 // so the log holds one row for it, not one per generation.
@@ -60,11 +60,11 @@ func TestAConfigurationChangeInsideAProgrammeRecordsItOnce(t *testing.T) {
 	}
 }
 
-// TestAChannelRestartInsideAProgrammeRecordsItOnce is criterion 3's restart
-// half, on the restart the rebuild can see: a channel restarted in-process,
-// over a log that outlived its first run. A node restart in the standalone
-// profile reads back an empty log, since the log dies with the process, so it
-// cannot record a second row whether or not the rebuild exists.
+// TestAChannelRestartInsideAProgrammeRecordsItOnce is #1293's restart half, on
+// the restart the rebuild can see: a channel restarted in-process, over a log
+// that outlived its first run. A node restart in the standalone profile reads
+// back an empty log, since the log dies with the process, so it cannot record a
+// second row whether or not the rebuild exists.
 func TestAChannelRestartInsideAProgrammeRecordsItOnce(t *testing.T) {
 	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)

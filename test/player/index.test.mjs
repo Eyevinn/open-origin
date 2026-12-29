@@ -22,8 +22,8 @@ test("the page takes its probe and its first-playing rule from probe.mjs", () =>
   assert.match(lift(/^function dashSnapshot\(\) \{\n[\s\S]*?\n\}$/m), /\.\.\.probeFields\('dash'\)/);
 });
 
-// dash.js's liveCatchup runs only in low-latency mode unless the page turns it on (the
-// user, 2026-10-31): without it a stall adds to the player's delay for good. At
+// dash.js's liveCatchup runs only in low-latency mode unless the page turns it
+// on: without it a stall adds to the player's delay for good. At
 // 0.95–1.05×, since its default ±0.5 drained a push channel's buffer and stalled it. Off on a
 // programme (#1532): liveCatchup seeks a player more than 12 s behind back to the live edge,
 // which is where a start-over viewer is not.

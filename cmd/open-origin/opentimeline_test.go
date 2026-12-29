@@ -127,12 +127,12 @@ func TestAFileANewerBinaryWroteIsMarkedSoTheReupgradeSetsItAside(t *testing.T) {
 	}
 }
 
-// TestAFileThatFailedToOpenIsSetAsideByTheNextStartThatCanOpenIt is the user's
-// decision of 2026-11-21 on a failed open: the run that could not open the file
-// served from memory, so its rows are not in it, and a later start that opens
-// it must not replay the older log it holds. The file refuses one start (its
-// mode denies the read) and opens at the next, which sets it aside and starts
-// from an empty log, so each channel resumes from its packs and .configuration.
+// TestAFileThatFailedToOpenIsSetAsideByTheNextStartThatCanOpenIt: the run that
+// could not open the file served from memory, so its rows are not in it, and a
+// later start that opens it must not replay the older log it holds. The file
+// refuses one start (its mode denies the read) and opens at the next, which
+// sets it aside and starts from an empty log, so each channel resumes from its
+// packs and .configuration.
 func TestAFileThatFailedToOpenIsSetAsideByTheNextStartThatCanOpenIt(t *testing.T) {
 	cfg := configWithChannels("demo")
 	cfg.Node.SegDir = t.TempDir()

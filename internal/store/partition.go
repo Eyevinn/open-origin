@@ -14,8 +14,8 @@ import (
 // disk tier (spill.go, the read-back-and-evict half of WriteThrough) reuses the
 // same arithmetic — partitionSize, partitionOf — rather than a second eviction
 // policy. There is no per-track-class override and no config field for the
-// partition size: an operator sizes one thing, window, and everything else
-// is derived (Decision 4).
+// partition size: an operator sizes one thing, window, and everything else is
+// derived.
 //
 // The primitive is K — partitions per grid, in positions — not a duration.
 // partitionDuration(d) = max(10s, 5·d) is the nominal size, but a duration
@@ -25,32 +25,30 @@ import (
 // grid-aligned (segment N sometimes on one side of a boundary and sometimes
 // the other, depending on where the grid happened to be when the pack rolled)
 // or an operator-visible fudge to force alignment — exactly the per-track-class
-// knob Decision 4 refuses to add. Rounding K up instead keeps every partition
-// grid-aligned by construction, at the cost of the effective size (K·d) being
-// slightly larger than the nominal one wherever the floor binds and d does not
-// divide 10s evenly. At d = 1.001s, K = 10 and the effective size is 10.01s —
-// not 10s, and a comment or a metric that said otherwise would be lying by one
-// rounding.
+// knob refused above. Rounding K up instead keeps every partition grid-aligned
+// by construction, at the cost of the effective size (K·d) being slightly
+// larger than the nominal one wherever the floor binds and d does not divide
+// 10s evenly. At d = 1.001s, K = 10 and the effective size is 10.01s — not 10s,
+// and a comment or a metric that said otherwise would be lying by one rounding.
 //
-// resident is the ring's safety margin (Decision 4): the +1 guarantees the
-// partition holding the segment currently being written is always one of the
-// partitions kept, however small window is driven, because a partition that
-// small still keeps the current one and the one before it (§ residentPartitions
-// below always returns at least 2 for a positive window).
+// resident is the ring's safety margin: the +1 guarantees the partition holding
+// the segment currently being written is always one of the partitions kept,
+// however small window is driven, because a partition that small still keeps
+// the current one and the one before it (§ residentPartitions below always
+// returns at least 2 for a positive window).
 //
 // resident is what the *node* keeps, and once a durable tier is attached it is
-// no longer what the *ring* keeps (Decision 11). window is a depth a viewer can
-// seek, not a RAM budget: with spill configured the PRD lets it run to hours,
-// which no ring holds, so the ring falls back to the hot tail — the current
-// partition and the one before it — and the rest of the depth lives in packs.
-// That leaves exactly one operator number, window, sizing exactly one thing,
-// what a viewer can seek; both tiers derive from it, and TimeShiftDepth keeps
-// reporting the node's depth rather than the ring's, because "what can this
-// node still serve" is the question it exists to answer.
+// no longer what the *ring* keeps. window is a depth a viewer can seek, not a
+// RAM budget: with spill configured it may run to hours, which no ring holds,
+// so the ring falls back to the hot tail — the current partition and the one
+// before it — and the rest of the depth lives in packs. That leaves exactly one
+// operator number, window, sizing exactly one thing, what a viewer can seek;
+// both tiers derive from it, and TimeShiftDepth keeps reporting the node's
+// depth rather than the ring's, because "what can this node still serve" is the
+// question it exists to answer.
 //
-// Decision 9, re-checked against this code rather than assumed: the janitor
-// reads trackState.highest directly, never the packaged-through watermark in
-// internal/timeline/packaged.go. The two are not the same number.
+// The janitor reads trackState.highest directly, never the packaged-through
+// watermark in internal/timeline/packaged.go. The two are not the same number.
 // trackState.highest advances in segmentForWrite when a segment is *opened*;
 // the watermark advances when one is *completed* (packaged.go). Eviction wants
 // the opened number, because a partition holding a segment still being written
@@ -72,13 +70,13 @@ import (
 // there is nothing to gain by being the one path that does it differently.
 
 // MinPartitionDuration is the 10s floor in partitionDuration. At the default
-// d = 2s this already satisfies ADR-0009's "audio must not use a long pack"
-// for every track class, which is what lets M1 ship one number and no
-// per-track-class knob. It was 30s (with a 15·d multiplier) until 2026-08-26;
-// nothing in ADR-0009 pins the larger figure — its ceiling is "not an hour" —
-// and the smaller one costs three times the pack count for an eviction cadence
-// a third as long. A crash's loss no longer follows it: the start-up sweep keeps
-// an open pack's whole segments (reclaim.go, #2261).
+// d = 2s this already satisfies ADR-0009's "audio must not use a long pack" for
+// every track class, which is what lets one number serve and no per-track-class
+// knob. It was 30s (with a 15·d multiplier) before; nothing in ADR-0009 pins
+// the larger figure — its ceiling is "not an hour" — and the smaller one costs
+// three times the pack count for an eviction cadence a third as long. A crash's
+// loss no longer follows it: the start-up sweep keeps an open pack's whole
+// segments (reclaim.go, #2261).
 const MinPartitionDuration = 10 * time.Second
 
 // partitionDuration is the nominal partition size an operator never sets —
@@ -93,8 +91,7 @@ func partitionDuration(d time.Duration) time.Duration {
 
 // partitionSize is K: how many grid positions make up one partition. It is
 // always an exact integer, which is what makes partition = floor(N/K)
-// grid-aligned by construction rather than by convention — the derivation
-// Decision 4 asks for.
+// grid-aligned by construction rather than by convention.
 func partitionSize(d time.Duration) int64 {
 	k := ceilDivDuration(partitionDuration(d), d)
 	if k < 1 {
@@ -134,10 +131,10 @@ func residentPartitions(window, d time.Duration, k int64) int64 {
 }
 
 // hotTailPartitions is how many partitions the RAM ring keeps once a durable
-// tier is attached (Decision 11): the one being written and the one before it,
-// and never a number derived from window. It keeps more only while a commit is
-// in flight (#2307): a partition whose pack is still committing stays, and every
-// one above it, until the commit settles (sweepLocked).
+// tier is attached: the one being written and the one before it, and never a
+// number derived from window. It keeps more only while a commit is in flight
+// (#2307): a partition whose pack is still committing stays, and every one
+// above it, until the commit settles (sweepLocked).
 //
 // Two is the floor residentPartitions already banks, so a channel whose window
 // is smaller than the hot tail behaves identically with and without spill —
@@ -176,11 +173,11 @@ func ceilDivDuration(numerator, denominator time.Duration) int64 {
 }
 
 // Retention is one channel's eviction arithmetic, read fresh at every sweep
-// rather than captured once (Decision 10): window is an operator knob turned by
-// SIGHUP while the channel keeps running, and capturing it at construction
-// would leave the ring at its old size after the very same reload had already
-// moved the manifest's advertised depth (internal/output's channelWindow takes
-// the same live-lookup shape for the same reason).
+// rather than captured once: window is an operator knob turned by SIGHUP while
+// the channel keeps running, and capturing it at construction would leave the
+// ring at its old size after the very same reload had already moved the
+// manifest's advertised depth (internal/output's channelWindow takes the same
+// live-lookup shape for the same reason).
 type Retention struct {
 	// Window is the channel's configured live-window depth. Zero or negative
 	// means "do not evict this channel" — the same posture Options.Retention
@@ -272,22 +269,22 @@ func (r Retention) evictable() bool {
 	return r.Window > 0 && r.SegmentDuration > 0
 }
 
-// Reporter is what the janitor needs of monitoring (Decision 6): a stage
-// declares the narrow slice it calls and never imports internal/monitor, so
-// drift between the two is a compile error at the one assertion that checks
-// it, rather than a silently nil method value.
+// Reporter is what the janitor needs of monitoring: a stage declares the narrow
+// slice it calls and never imports internal/monitor, so drift between the two
+// is a compile error at the one assertion that checks it, rather than a
+// silently nil method value.
 //
-// The first three methods carry Phase 5's ring series: the ring fill, the
-// eviction count, and the advertised time-shift depth — the one a
-// SIGHUP-driven window change is verified against, because it is the only one
-// of the three that answers "what can this node still serve", per channel, in
-// one number. The next four are the spill tier's own series (spill.go,
-// Decision 12): bytes resident on disk, packs committed on roll, packs the
-// quota refused, and reads the volume could not answer. The last says a
-// namespace is gone. The interface grew rather than gaining a sibling, because the
-// janitor and the spill tier report through the one object the composition
-// root already wires as store.Options.Reporter (internal/monitor.Health) —
-// a second interface would only be a second place for that wiring to drift.
+// The first three methods carry the ring's own series: the ring fill, the
+// eviction count, and the advertised time-shift depth — the one a SIGHUP-driven
+// window change is verified against, because it is the only one of the three
+// that answers "what can this node still serve", per channel, in one number.
+// The next four are the spill tier's own series (spill.go): bytes resident on
+// disk, packs committed on roll, packs the quota refused, and reads the volume
+// could not answer. The last says a namespace is gone. The interface grew
+// rather than gaining a sibling, because the janitor and the spill tier report
+// through the one object the composition root already wires as
+// store.Options.Reporter (internal/monitor.Health) — a second interface would
+// only be a second place for that wiring to drift.
 type Reporter interface {
 	// PartitionEvicted reports that one partition was dropped in one pass —
 	// never a per-segment delete (ARC-2) — and how many segments it actually
@@ -318,13 +315,13 @@ type Reporter interface {
 	// is PackRefused's, below, and nowhere else's.
 	//
 	// It is the node's depth and not the ring's: with a durable tier attached
-	// the ring holds only the hot tail (Decision 11), and a series that
-	// reported the ring's two partitions while a viewer could seek an hour
-	// back would answer a question nobody asked. It is greater than or equal
-	// to the configured window by construction — the same rounding margin
-	// residentPartitions banks — never less, because a depth a client could
-	// seek into and 404 against would be a worse statement than an honest one
-	// that occasionally overshoots.
+	// the ring holds only the hot tail, and a series that reported the ring's
+	// two partitions while a viewer could seek an hour back would answer a
+	// question nobody asked. It is greater than or equal to the configured
+	// window by construction — the same rounding margin residentPartitions
+	// banks — never less, because a depth a client could seek into and 404
+	// against would be a worse statement than an honest one that occasionally
+	// overshoots.
 	TimeShiftDepth(channel api.ChannelID, depth time.Duration)
 
 	// SpillResident reports how many bytes the spill tier currently holds on
@@ -349,12 +346,12 @@ type Reporter interface {
 	// counter that waited for the roll would be one partition behind the
 	// disk that caused it.
 	//
-	// A refusal costs seekable depth and never liveness: a full volume must
-	// not stop a channel packaging (Decision 14), so the segments go on
-	// reaching the ring and the positions the abandoned pack would have held
-	// stop being reachable once the hot tail passes them. That degradation is
-	// visible here and nowhere else, which is why this series is the one to
-	// alert on rather than the resident gauge beside it.
+	// A refusal costs seekable depth and never liveness: a full volume must not
+	// stop a channel packaging, so the segments go on reaching the ring and the
+	// positions the abandoned pack would have held stop being reachable once
+	// the hot tail passes them. That degradation is visible here and nowhere
+	// else, which is why this series is the one to alert on rather than the
+	// resident gauge beside it.
 	PackRefused(ref api.TrackRef, partition int64)
 
 	// SpillReadFailed reports one read the spill tier could not answer for a
@@ -374,9 +371,9 @@ type Reporter interface {
 }
 
 // sweepLocked runs the janitor for one namespace on a partition roll. It must
-// be called with m.mu held: eviction crosses no seam (Decision 9), so it rides
-// the lock the write that triggered it already holds rather than a goroutine or
-// timer of its own (Decision 10).
+// be called with m.mu held: eviction crosses no seam, so it rides the lock the
+// write that triggered it already holds rather than a goroutine or timer of its
+// own.
 //
 // It returns work rather than doing it, twice over, and for the same reason
 // both times: neither the segments it evicted nor the partitions the durable
@@ -425,12 +422,12 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 	// One arithmetic, two cursors. resident is the node's depth — what window
 	// bought — and it is what the durable tier keeps and what TimeShiftDepth
 	// reports. The ring keeps ringPartitions of that, which is the hot tail
-	// once a durable tier is attached (Decision 11). Deriving both from the
-	// same resident is what makes the ring's cursor provably never lag the
-	// disk's: ringKeepFrom >= diskKeepFrom for every window, so a partition is
-	// dropped from RAM before it is unlinked and never the other way round,
-	// except while a commit is in flight (#2307): the loop below keeps a
-	// partition whose pack is still committing, which the disk may unlink.
+	// once a durable tier is attached. Deriving both from the same resident is
+	// what makes the ring's cursor provably never lag the disk's: ringKeepFrom
+	// >= diskKeepFrom for every window, so a partition is dropped from RAM
+	// before it is unlinked and never the other way round, except while a
+	// commit is in flight (#2307): the loop below keeps a partition whose pack
+	// is still committing, which the disk may unlink.
 	resident := residentPartitions(ret.Window, ret.SegmentDuration, k)
 	diskKeepFrom := current - resident + 1
 	ringKeepFrom := current - ringPartitions(resident, m.durable != nil) + 1
@@ -668,8 +665,7 @@ func (m *Memory) retireInitsLocked(live api.TrackRef, at time.Time) {
 // retrievable from this node. It is the exact mirror of the packaged-through
 // watermark — that one is the ceiling of the advertised span and this one is its
 // floor — and it reaches a renderer the same way, as a field on the frozen
-// api.ManifestInput rather than as a store lookup inside one (Decision 8,
-// ARC-3).
+// api.ManifestInput rather than as a store lookup inside one (ARC-3).
 //
 // It is *not* a timeline checkpoint, and the difference from the watermark is
 // the reason to state it here rather than leave the next reader to ask. The
@@ -678,13 +674,12 @@ func (m *Memory) retireInitsLocked(live api.TrackRef, at time.Time) {
 // agree, so one of them publishes and the other reads. Retention is the opposite
 // kind of fact. Two nodes have two rings and two volumes, and their depths
 // genuinely differ — a node advertising a depth it does not hold is precisely
-// the defect this closes (section 3 of 21-manual-verification-spill-and-window).
-// So this is node-local by construction, read from the very store a request's
-// bytes come from, and a node that has less says less.
+// the defect this closes. So this is node-local by construction, read from the
+// very store a request's bytes come from, and a node that has less says less.
 //
 // The floor is per track for the same reason the watermark is: a quota refuses
 // whichever pack happened to be open when it filled, which is one track's
-// partition and not the channel's (Decision 14).
+// partition and not the channel's.
 //
 // A track with no entry is a track nobody is claiming anything about, and a
 // renderer falls back to the window the operator asked for — the same rule

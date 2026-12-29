@@ -264,9 +264,9 @@ func carriesParamSets(held []api.MediaUnit) bool {
 // that a stream state its own cadence exactly, and a millisecond-quantised feed
 // structurally cannot: at any ×1001 rate its steps are 33 and 34 ms, so no held
 // run on an Enhanced RTMP input ever corroborated, every real break on one
-// classified as Concealed, and the grid did not move for an encoder restart. A
-// consequence of quantisation the PRD's Story 5 does not mention, and the
-// second place the fit tolerance has to reach.
+// classified as Concealed, and the grid did not move for an encoder restart.
+// That is a consequence of quantisation, and the second place the fit tolerance
+// has to reach.
 //
 // A single held unit corroborates nothing — there is no second step to agree
 // with it — which is what keeps a lone anomaly from ever reaching Reanchored

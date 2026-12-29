@@ -74,12 +74,12 @@ func TestEveryFixtureClaimHasAMatrixRowAndAProvingTest(t *testing.T) {
 	}
 }
 
-// TestEveryCommittedCaptureCarriesAFixtureClaim is the third direction, and the
-// one m3-codecs-hdr's test-discipline clause (CX NFR-7) asks for: every new
-// fixture shape gets a marker and a matrix row. The test above holds a marker
-// and a row to each other, so a capture committed with neither passed it. This
-// holds each committed capture to a row whose Capture or mutator column names
-// it, and the test above then holds that row to a marker and a proving test.
+// TestEveryCommittedCaptureCarriesAFixtureClaim is the third direction: every
+// new fixture shape gets a marker and a matrix row. The test above holds a
+// marker and a row to each other, so a capture committed with neither passed
+// it. This holds each committed capture to a row whose Capture or mutator
+// column names it, and the test above then holds that row to a marker and a
+// proving test.
 //
 // One capture is exempt, by path: internal/channel/testdata/capture.ts, the
 // baseline test/fixtures.md documents first. It is

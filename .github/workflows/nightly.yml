@@ -187,8 +187,7 @@ jobs:
       # write path — which can also see an oracle file that no golden pairs with
       # any more, something the check walks past because it iterates goldens.
       #
-      # The reverse order is the trap the phase plan's "against freshly
-      # regenerated output" invites: regenerating first and checking afterwards
+      # The reverse order is a trap: regenerating first and checking afterwards
       # compares the fresh output against files the regeneration has just
       # overwritten, so it passes by construction and reports a drift gate that
       # cannot fail. Fresh output is worth having; it has to be diffed against

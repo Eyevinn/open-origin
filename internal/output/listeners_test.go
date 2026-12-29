@@ -79,7 +79,7 @@ func TestThePublicListenerServesMediaRoutesOnly(t *testing.T) {
 	// Without this the negative test above would pass just as well against a
 	// handler with no routes at all.
 	//
-	// dash/timeline.mpd joined this list in Phase 4: both DASH addressing modes
+	// dash/timeline.mpd is in this list too: both DASH addressing modes
 	// are always mounted, at their own URLs, so a conformance tool can diff them
 	// from one running channel.
 	for _, path := range []string{

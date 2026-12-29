@@ -63,9 +63,9 @@ func channelsOriginCounting(t *testing.T, metrics *monitor.Metrics) *Origin {
 	return origin
 }
 
-// TestTheChannelListIsAGolden is criterion 1: every channel, each with id,
-// state and programme now/next and nothing else — no observed_at, no stale, no
-// lifecycle — as a no-cache JSON list.
+// TestTheChannelListIsAGolden: every channel, each with id, state and
+// programme now/next and nothing else — no observed_at, no stale, no lifecycle
+// — as a no-cache JSON list.
 func TestTheChannelListIsAGolden(t *testing.T) {
 	body, response := get(t, channelsOrigin(t), "/channels")
 	if response.Code != http.StatusOK {
@@ -113,8 +113,8 @@ func TestAnOriginWithNoChannelListAnswersAnEmptyList(t *testing.T) {
 	}
 }
 
-// TestTheChannelListAnswersHeadAndRefusesOtherMethods is criterion 3. HEAD
-// goes over a real server, since net/http is what drops a HEAD's body.
+// TestTheChannelListAnswersHeadAndRefusesOtherMethods. HEAD goes over a real
+// server, since net/http is what drops a HEAD's body.
 func TestTheChannelListAnswersHeadAndRefusesOtherMethods(t *testing.T) {
 	origin := channelsOrigin(t)
 	body, got := get(t, origin, "/channels")
@@ -146,9 +146,9 @@ func TestTheChannelListAnswersHeadAndRefusesOtherMethods(t *testing.T) {
 	}
 }
 
-// TestATokenProtectedNodeListsItsChannelsWithoutOne is criterion 2, on the
-// composed listeners: the control plane behind a bearer token refuses a
-// request with none, and the public listener's channel list answers it.
+// TestATokenProtectedNodeListsItsChannelsWithoutOne, on the composed
+// listeners: the control plane behind a bearer token refuses a request with
+// none, and the public listener's channel list answers it.
 func TestATokenProtectedNodeListsItsChannelsWithoutOne(t *testing.T) {
 	t.Setenv("OPEN_ORIGIN_TEST_CHANNELS_TOKEN", "a-control-token-for-this-test")
 	logger := slog.New(slog.DiscardHandler)

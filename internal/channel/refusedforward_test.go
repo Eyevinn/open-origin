@@ -45,16 +45,16 @@ func (s refusingSession) AppendChunk(track api.TrackID, seg int64, chunk []byte)
 }
 
 // TestAStoreRefusalMovesTheChannelsRefusedCounter is A7's trigger end to end
-// inside a channel (#984 gap 4): the archive refuses a track's span, and
+// inside a channel (#984): the archive refuses a track's span, and
 // open_origin_segments_refused_total{channel,track} moves for that track and no
 // other.
 //
 // The packager reports the refusal and internal/monitor counts it, and both
 // halves have their own tests; the link between them is the channel's two
-// forwards — stallWatch's (presence.go) and the refusal announcer's
-// (stages.go) — and either could be deleted with every test still green
-// (probes A1 and A2 survived). The reporter here is the one Stages hands a
-// sink: announceRefusals around the node's Health, read back off /metrics.
+// forwards — stallWatch's (presence.go) and the refusal announcer's (stages.go)
+// — and either could be deleted with every test still green. The reporter here
+// is the one Stages hands a sink: announceRefusals around the node's Health,
+// read back off /metrics.
 func TestAStoreRefusalMovesTheChannelsRefusedCounter(t *testing.T) {
 	t.Parallel()
 	const refused api.TrackID = "v540"

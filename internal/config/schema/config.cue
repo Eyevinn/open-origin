@@ -1,5 +1,5 @@
 // The root of the configuration surface. MON-7's invariant is that no
-// configuration exists outside this schema, so every later milestone adds a
+// configuration exists outside this schema, so every later feature adds a
 // field to #Config and a file beside this one — CUE unifies a package's files
 // natively, which is what keeps the growth additive instead of turning one
 // monolith into a merge conflict.

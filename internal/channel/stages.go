@@ -404,9 +404,9 @@ func Stages(o Options) hub.Stages {
 			// The grid, for the one check only a door can make: on an inherited
 			// timeline a fragment's position is its own tfdt over d, so a
 			// boundary that is not a multiple of d is a fragment no anchor can
-			// place and it is refused where the bytes are (AD-6). Set only for
-			// such a channel — zero states no grid, and every arrival-time
-			// channel checks nothing.
+			// place and it is refused where the bytes are. Set only for such a
+			// channel — zero states no grid, and every arrival-time channel
+			// checks nothing.
 			SegmentDuration: segmentDurationFor(inherited, stage.Config),
 			Timescale:       timing.VideoTimescale,
 			Redundancy:      redundancyFor(stage.Config, specs),
@@ -606,10 +606,9 @@ func fillerThresholds(cfg config.Filler) fillerPolicy {
 // (ING-13).
 //
 // The three thresholds are the channel's filler thresholds and not a second
-// set, which is the whole of m3-contribution AD-3: "has this input stopped
-// producing, and may the channel act on that yet" has one answer per channel,
-// and an arbiter with thresholds of its own would let a channel switch away
-// from an input its own filler still believed in.
+// set: "has this input stopped producing, and may the channel act on that yet"
+// has one answer per channel, and an arbiter with thresholds of its own would
+// let a channel switch away from an input its own filler still believed in.
 //
 // Silence is derived here the way the sink derives it for the detector, from the
 // same free function, because a caller may not spell it (see fillerPolicy's
@@ -727,11 +726,9 @@ func inputs(cfg config.ChannelConfig) []ingest.InputSpec {
 			Name: name,
 			// Every routing field of every transport, through the one
 			// translation ingestAddress is (below). They are copied in one
-			// place rather than by each transport's task because three tasks
-			// each adding a field to one literal is three tasks queueing on
-			// one line — and because the message that names a declared
-			// address renders it from the same value, which is how the two
-			// came to disagree before ingestAddress existed.
+			// place because the message that names a declared address
+			// renders it from the same value, which is how the two came to
+			// disagree before ingestAddress existed.
 			//
 			// What is deliberately *not* copied is any credential. An SRT
 			// passphrase and an eRTMP stream key are #SecretRefs in the
@@ -794,10 +791,9 @@ func pullSpec(input config.Input, cfg config.ChannelConfig) ingest.PullSpec {
 
 // playlistEntries is the most segments an hls-pull input's media playlist may
 // list: the channel's window over its d, plus the three of the live-edge rule
-// (the user's bound on #1248). While the source's d is unread it is the
-// loader's floor, timing.MinSegmentDuration, the smallest d any channel can
-// have, so the bound never refuses what the read value would admit (3 on
-// #1248).
+// (#1248). While the source's d is unread it is the loader's floor,
+// timing.MinSegmentDuration, the smallest d any channel can have, so the bound
+// never refuses what the read value would admit.
 func playlistEntries(cfg config.ChannelConfig) int {
 	d := cfg.SegmentDuration.Duration()
 	if d <= 0 {
@@ -1075,7 +1071,7 @@ func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 		InbandParamSets: cfg.Carriage == config.CarriageInband,
 		// One frame after a keyframe whose offset moved decides jump or jitter: the
 		// least that can tell them apart, and a hold of one frame (#1254). Written
-		// explicitly (decision 25).
+		// explicitly.
 		JudgeFrames: api.DerivedJudgeFrames,
 	}
 }

@@ -235,7 +235,7 @@ class Press(unittest.TestCase):
         self.assertIsNotNone(node.poll())
         with self.assertRaises(ProcessLookupError):
             os.kill(successor, 0)
-        node.kill()  # gone already: no error, so the teardown's finally runs on (review r1 N2 on #2473)
+        node.kill()  # gone already: no error, so the teardown's finally runs on (#2473)
         self.assertIsNone(feed.poll())
         serving["pid"] = None  # no node answers now: the successor's exit is the node's
         with self.assertRaises(SystemExit) as e:
@@ -258,7 +258,7 @@ class Press(unittest.TestCase):
             node.terminate()
         node.wait(timeout=1)
         self.assertIsNone(node.poll())
-        self.assertTrue(node.left)  # the rig's closing line names it (review r1 N3 on #2473)
+        self.assertTrue(node.left)  # the rig's closing line names it (#2473)
         os.kill(stray, 0)  # still running
 
 

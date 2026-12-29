@@ -14,8 +14,8 @@ import (
 	"time"
 )
 
-// Concern: a jittered feed loses no position (#1257 criterion 8), on a real
-// tsfeed sender with --jitter.
+// Concern: a jittered feed loses no position (#1257), on a real tsfeed sender
+// with --jitter.
 
 // jitterDocument is one UDP input on a 5.005 s segment: 150 frames at 29.97
 // fps, three GOPs of 50, the one d a 29.97 fps GOP of 50 divides below ten
@@ -46,18 +46,18 @@ channels: jitter: {
 // jitterReanchors is why a jittered feed's re-anchors are declared with any
 // amount (#1674): the count is the draws', not an event's.
 const jitterReanchors = "a millisecond of jitter that lasts into the frame after a keyframe is read as a jump and " +
-	"opens an Interval (#1254; decision 15's band measures, it does not gate)"
+	"opens an Interval (#1254; the noise band measures, it does not gate)"
 
-// TestAJitteredFeedLosesNoPosition is criterion 8 of #1257: tsfeed's --jitter 1
-// moves every PES's timestamps by up to a millisecond either way, so about
-// every other boundary IDR lands before its boundary. Placed by the floor of
-// its timestamp such an IDR opened the position before, and its own was dropped
-// whole on the packager edge (#1103). Under the cut rule each IDR takes the
-// position whose boundary it is nearest (#1254): over five minutes the packager
-// drops nothing and every position is listed, no gap among them. Jitter that
-// lasts into the frame after an IDR is read as a jump and opens an Interval
-// (decision 11; decision 15's noise band measures, it does not gate), so the
-// Intervals are counted and logged, not bounded.
+// TestAJitteredFeedLosesNoPosition is #1257: tsfeed's --jitter 1 moves every
+// PES's timestamps by up to a millisecond either way, so about every other
+// boundary IDR lands before its boundary. Placed by the floor of its timestamp
+// such an IDR opened the position before, and its own was dropped whole on the
+// packager edge (#1103). Under the cut rule each IDR takes the position whose
+// boundary it is nearest (#1254): over five minutes the packager drops nothing
+// and every position is listed, no gap among them. Jitter that lasts into the
+// frame after an IDR is read as a jump and opens an Interval (the noise band
+// measures, it does not gate), so the Intervals are counted and logged, not
+// bounded.
 func TestAJitteredFeedLosesNoPosition(t *testing.T) {
 	t.Parallel()
 	const (
@@ -82,13 +82,13 @@ func TestAJitteredFeedLosesNoPosition(t *testing.T) {
 
 	h := newHarnessFromBody(t, "jitter", []byte(jitterDocument), feedChoice{coldStart: true})
 	h.expectsReanchors("jitter", 0, "judged jump", anyAmount, jitterReanchors+": 18 in the survey of #1674")
-	// Decision 36 on #1257: decision 33's carry can leave an audio frame
-	// straddling a judged jump's new boundary, which fits neither Interval and
-	// is discarded at the re-anchor. The sweep's bound is a position a
-	// re-anchor; the lane holds it to one a-main unit a jump, and no video.
+	// A judged jump's new boundary can split an audio frame the replaced anchor
+	// carries (#1257): it fits neither Interval and is discarded at the re-anchor.
+	// The sweep's bound is a position a re-anchor; the lane holds it to one a-main
+	// unit a jump, and no video.
 	h.expectsReanchorDiscards(boundedByEvents, "a judged jump's new boundary can split an audio frame the "+
-		"replaced anchor carries, and it fits neither Interval (decision 33): at most one a-main unit a jump, "+
-		"asserted below (decision 36)")
+		"replaced anchor carries, and it fits neither Interval: at most one a-main unit a jump, "+
+		"asserted below")
 	h.feed = startProcess(t, "tsfeed jitter", "python3", filepath.Join("..", "..", "test", "tsfeed", "tsfeed.py"),
 		"--file", file, "--host", "127.0.0.1", "--port", fmt.Sprint(h.ports.Hi),
 		"--plan", fmt.Sprintf("clean:%d", int((feedFor+segment)/time.Second)), "--jitter", "1")
@@ -142,11 +142,11 @@ func TestAJitteredFeedLosesNoPosition(t *testing.T) {
 	}
 	reanchors := reanchorsOf(metrics, "jitter")
 	if n := metrics[`open_origin_dropped_units_total{channel="jitter",edge="timing-reanchor",track="a-main"}`]; n > reanchors {
-		t.Errorf("%.0f a-main units discarded on timing-reanchor over %.0f re-anchors, want at most one a jump (decision 36)",
+		t.Errorf("%.0f a-main units discarded on timing-reanchor over %.0f re-anchors, want at most one a jump",
 			n, reanchors)
 	}
 	if n := metrics[`open_origin_dropped_units_total{channel="jitter",edge="timing-reanchor",track="v1080"}`]; n != 0 {
-		t.Errorf("%.0f v1080 units discarded on timing-reanchor, want 0 (decision 36)", n)
+		t.Errorf("%.0f v1080 units discarded on timing-reanchor, want 0", n)
 	}
 	t.Logf("--jitter 1 over %s: %d positions listed, %.0f packager drops, %.0f Intervals opened",
 		feedFor, len(numbers), drops, readReanchors(t, h, "jitter")-before)

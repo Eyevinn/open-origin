@@ -73,7 +73,7 @@ type WriteThrough interface {
 
 // Options are the hot tier's dependencies.
 type Options struct {
-	// WriteThrough is the next tier down. Nil means none, which is M0's
+	// WriteThrough is the next tier down. Nil means none, which is the
 	// standalone answer: the ring is the only tier, and a restart loses the
 	// bytes but not the addresses (OUT-8).
 	WriteThrough WriteThrough
@@ -94,10 +94,10 @@ type Options struct {
 	// store.NewMemory(store.Options{}) test, for one).
 	Retention func(api.ChannelID) Retention
 
-	// Reporter is where the janitor's own series go (Decision 6): ring fill,
-	// eviction count, and the advertised time-shift depth. Nil discards, which
-	// keeps every existing store.NewMemory(store.Options{}) test compiling and
-	// behaving unchanged.
+	// Reporter is where the janitor's own series go: ring fill, eviction count,
+	// and the advertised time-shift depth. Nil discards, which keeps every
+	// existing store.NewMemory(store.Options{}) test compiling and behaving
+	// unchanged.
 	Reporter Reporter
 
 	// Logger is where a durable-tier read that failed for a reason other than
@@ -189,10 +189,9 @@ type trackState struct {
 	retention Retention
 	// unlinkedTo is the same cursor for the durable tier below the ring, and a
 	// separate field rather than a derivation from sweptTo because with a hot
-	// tail the two run a whole window apart (partition.go, Decision 11). It is
-	// what makes each partition handed to the durable tier exactly once,
-	// however many rolls happen between it leaving the ring and leaving the
-	// window.
+	// tail the two run a whole window apart (partition.go). It is what makes
+	// each partition handed to the durable tier exactly once, however many
+	// rolls happen between it leaving the ring and leaving the window.
 	unlinkedTo int64
 }
 
@@ -240,9 +239,9 @@ func (m *Memory) OpenWrite(ctx context.Context, scope api.WriteScope) (api.Segme
 // is a snapshot: for a segment still being appended to it grows, and a reader
 // that runs past it blocks rather than seeing an end that is not there.
 //
-// The hot tier is checked first, always (Decision 12): it may hold a segment
-// still growing, and a completed copy on disk would answer a live-edge request
-// with a shorter, stale byte range if it were allowed to win that race.
+// The hot tier is checked first, always: it may hold a segment still growing,
+// and a completed copy on disk would answer a live-edge request with a shorter,
+// stale byte range if it were allowed to win that race.
 //
 // A durable-tier hit takes a different shape from a hot-tier hit on purpose. A
 // segment a lower tier holds is complete, always — nothing spills a segment
@@ -270,11 +269,11 @@ func (m *Memory) Read(track api.TrackRef, seg int64) (io.ReaderAt, int64, error)
 		case err == nil:
 			return bytes.NewReader(data), int64(len(data)), nil
 		case !errors.Is(err, ErrNotFound):
-			// A broken tier, not an absent segment (Decision 13): surfaced as
-			// its own error rather than folded into the ErrNotFound below, so
-			// an operator sees "the spill tier is broken" and not "this
-			// segment was evicted". The caller answers it 404 like a miss
-			// (ADR-0012), so this is where it is counted and named (#570).
+			// A broken tier, not an absent segment: surfaced as its own error
+			// rather than folded into the ErrNotFound below, so an operator
+			// sees "the spill tier is broken" and not "this segment was
+			// evicted". The caller answers it 404 like a miss (ADR-0012), so
+			// this is where it is counted and named (#570).
 			m.readFailed(track, err)
 			return nil, 0, fmt.Errorf("store: %s/%d/%s segment %d: reading the durable tier: %w",
 				track.Channel, track.ConfigID, track.Track, seg, err)
@@ -408,7 +407,7 @@ type YieldedTrack struct {
 // holds it, the running node's cut, rather than as it cut it: the volume held
 // seg at Yield and the ring did not keep it, whether it gave seg up or never
 // held it. A position the volume lacks, one the ring kept, and every one above
-// the volume's top are the taker's own (#2491, blocking 2).
+// the volume's top are the taker's own (#2491).
 func (y Yielded) FromVolume(ref api.TrackRef, seg int64) bool {
 	track := y[ref]
 	_, held := slices.BinarySearch(track.committed, seg)
@@ -660,10 +659,10 @@ func (s *session) AppendChunk(track api.TrackID, seg int64, chunk []byte) error 
 
 // Unwritten hands over, once, the positions this session's sweeps let go of
 // that no pack holds though the ring was answered "written" for them: the
-// volume refused them (Decision 14), a pack's commit failed, or a takeover's
-// Release could not write them (#2523). The ring served them until now, which
-// is why they are handed over here and not at the refusal (#2523). The
-// session's writer logs them; this tier writes no timeline.
+// volume refused them, a pack's commit failed, or a takeover's Release could
+// not write them (#2523). The ring served them until now, which is why they are
+// handed over here and not at the refusal (#2523). The session's writer logs
+// them; this tier writes no timeline.
 func (s *session) Unwritten() []Unwritten {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -756,10 +755,10 @@ func (s *session) CompleteSegment(track api.TrackID, seg int64) error {
 	s.finished(track, seg)
 
 	if !owed || s.store.through == nil || target.generated() {
-		// A generated position is written to the ring and to nothing below it
-		// (AD-6): the archive holds real content only, and a read regenerates
-		// this span from the Configuration rather than fetching it back
-		// (ARC-2, ARC-3). See filler.go.
+		// A generated position is written to the ring and to nothing below it:
+		// the archive holds real content only, and a read regenerates this span
+		// from the Configuration rather than fetching it back (ARC-2, ARC-3).
+		// See filler.go.
 		return nil
 	}
 	if writeErr := s.store.through.Put(ref, seg, data); writeErr != nil {
@@ -825,15 +824,14 @@ func (s *session) Close() error {
 // segmentForWrite resolves the segment a chunk belongs to, enforcing
 // monotonicity. It runs under the store's lock.
 //
-// It is also where a partition roll is detected (Decision 4 of the Phase 5
-// structure outline): state.highest is the fence's own out-of-order high-water
-// mark, advanced here on open rather than on completion, and the janitor reads
-// this number rather than the packaged-through watermark for exactly that
-// reason — a partition holding a segment still being written must not be
-// dropped, and "opened" is the number that is never behind the segment in
-// flight (Decision 9). The evicted segments are returned rather than abandoned
-// here, because this call runs under s.store.mu and abandoning under the lock
-// is not this package's discipline (see AppendChunk).
+// It is also where a partition roll is detected: state.highest is the fence's
+// own out-of-order high-water mark, advanced here on open rather than on
+// completion, and the janitor reads this number rather than the
+// packaged-through watermark for exactly that reason — a partition holding a
+// segment still being written must not be dropped, and "opened" is the number
+// that is never behind the segment in flight. The evicted segments are returned
+// rather than abandoned here, because this call runs under s.store.mu and
+// abandoning under the lock is not this package's discipline (see AppendChunk).
 func (s *session) segmentForWrite(track api.TrackID, seg int64) (*segment, []sweepResult, error) {
 	if err := s.checkLocked(); err != nil {
 		return nil, nil, err
@@ -1068,8 +1066,8 @@ func (s *segment) complete() ([]byte, bool, error) {
 }
 
 // generated reports whether this position carries slate rather than ingested
-// media, which is what the durable tiers refuse (AD-6). It takes the segment's
-// lock for the same reason every other reader of these fields does, rather than
+// media, which is what the durable tiers refuse. It takes the segment's lock
+// for the same reason every other reader of these fields does, rather than
 // because the field can change under it.
 func (s *segment) generated() bool {
 	s.mu.Lock()

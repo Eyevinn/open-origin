@@ -20,9 +20,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// hls-pull's rules that #1284's review found untested or wrong (#1248): the
-// arrival-time deadline, the segment-granular delivery, decisions 4, 7 and 8,
-// a sequence that goes backwards, and the query an origin's URI carries.
+// hls-pull's rules at their edges (#1248, #1284): the arrival-time deadline,
+// the segment-granular delivery, the bound on each attempt, the EXTINF check,
+// the environment's proxy, a sequence that goes backwards, and the query an
+// origin's URI carries.
 
 // testPullSession is a session on server with no follower running, for the
 // tests that drive one follower's step, fetch or check by hand.
@@ -49,10 +50,10 @@ func testPullSession(t *testing.T, server string, logged *bytes.Buffer, reporter
 	}
 }
 
-// TestAnArrivalTimeInputIsDeliveredWhateverItsOriginsPDTSays is B1 of #1284's
-// review: on arrival-time a segment's deadline is on the node's clock alone, so
-// an origin whose PDT runs a minute behind it is still fetched and delivered,
-// and nothing is counted as timing out (the lead's O3, revised).
+// TestAnArrivalTimeInputIsDeliveredWhateverItsOriginsPDTSays (#1284): on
+// arrival-time a segment's deadline is on the node's clock alone, so an origin
+// whose PDT runs a minute behind it is still fetched and delivered, and nothing
+// is counted as timing out.
 func TestAnArrivalTimeInputIsDeliveredWhateverItsOriginsPDTSays(t *testing.T) {
 	origin := newPullOrigin(t)
 	origin.skew = 60
@@ -90,14 +91,13 @@ func TestAnHLSPullInputDeliversAWholeSegmentAtATime(t *testing.T) {
 	}
 }
 
-// TestEachAttemptIsBoundedByItsPositionsDeadlineAlone is decision 4 on #1248 as
-// the user's decision on #1325 revises it: a segment still in time is waited
-// for until its position's deadline and no shorter. An origin whose headers
-// come past T/2, or whose body streams past it, inside the deadline is
-// delivered with no failure counted; one that never answers is given up at the
-// deadline itself and counted once as a timeout. Headers not come by T/2 draw
-// one hedge on a new connection beside the first (the user's decision of
-// 2026-10-30), so those two are two requests and the streaming body one.
+// TestEachAttemptIsBoundedByItsPositionsDeadlineAlone (#1248, #1325): a segment
+// still in time is waited for until its position's deadline and no shorter. An
+// origin whose headers come past T/2, or whose body streams past it, inside the
+// deadline is delivered with no failure counted; one that never answers is
+// given up at the deadline itself and counted once as a timeout. Headers not
+// come by T/2 draw one hedge on a new connection beside the first, so those two
+// are two requests and the streaming body one.
 //
 // The deadline is a wall-clock context (#1433 keeps it there), so "no shorter"
 // is asserted as a lower bound, which load can only make later, and "at the
@@ -159,8 +159,8 @@ func TestEachAttemptIsBoundedByItsPositionsDeadlineAlone(t *testing.T) {
 	}
 }
 
-// TestNoProxyIsReadFromTheEnvironment is decision 8 on #1248 (N1): the client
-// connects to the host the host rule judged.
+// TestNoProxyIsReadFromTheEnvironment (#1248): the client connects to the host
+// the host rule judged.
 func TestNoProxyIsReadFromTheEnvironment(t *testing.T) {
 	p, err := newPuller(Address{Transport: TransportHLSPull, URL: "http://origin.example/master.m3u8"}, 1)
 	if err != nil {
@@ -171,9 +171,9 @@ func TestNoProxyIsReadFromTheEnvironment(t *testing.T) {
 	}
 }
 
-// TestASegmentsSamplesAreJudgedAgainstItsEXTINFAtItsPrintedResolution is
-// decision 7 on #1248 (N1): a difference within the EXTINF's last printed digit
-// is not named, one beyond it is.
+// TestASegmentsSamplesAreJudgedAgainstItsEXTINFAtItsPrintedResolution (#1248):
+// a difference within the EXTINF's last printed digit is not named, one beyond
+// it is.
 func TestASegmentsSamplesAreJudgedAgainstItsEXTINFAtItsPrintedResolution(t *testing.T) {
 	var logged bytes.Buffer
 	s := testPullSession(t, "http://origin.example", &logged, &recordingReporter{})
@@ -188,9 +188,9 @@ func TestASegmentsSamplesAreJudgedAgainstItsEXTINFAtItsPrintedResolution(t *test
 	}
 }
 
-// TestAMediaSequenceThatGoesBackwardsIsNamedOnce is N6 of #1284's review: an
-// origin that restarts its sequence leaves a track fetching nothing, and the
-// track says so once.
+// TestAMediaSequenceThatGoesBackwardsIsNamedOnce (#1284): an origin that
+// restarts its sequence leaves a track fetching nothing, and the track says so
+// once.
 func TestAMediaSequenceThatGoesBackwardsIsNamedOnce(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:5\n"+
@@ -208,9 +208,9 @@ func TestAMediaSequenceThatGoesBackwardsIsNamedOnce(t *testing.T) {
 	}
 }
 
-// TestAnOriginsURIIsShownWithoutItsQuery is N4 of #1284's review: a refusal
-// detail or a log line shows an origin's URI as scheme://host/path, since a
-// query can carry a signed token.
+// TestAnOriginsURIIsShownWithoutItsQuery (#1284): a refusal detail or a log
+// line shows an origin's URI as scheme://host/path, since a query can carry a
+// signed token.
 func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
 	const token = "SIGNED-TOKEN"
 	server := httptest.NewServer(http.NotFoundHandler())
@@ -242,14 +242,12 @@ func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
 	}
 }
 
-// TestARedirectedMastersCDNPathIsNeverPrinted is the user's decision on #2405
-// (2026-11-25, format of 2026-11-26): a master redirected to a CDN that carries
-// its token in the path (NPO's /bpk-token/<token>/) still resolves its
-// renditions there (#2357), but a fetch detail and a log line print the URI
-// relative to the URL it was read from and the configured master, never the
-// CDN's path. The refusals that name a
-// rendition or a segment do too, the master's absolute URIs on its own host
-// included.
+// TestARedirectedMastersCDNPathIsNeverPrinted (#2405): a master redirected to a
+// CDN that carries its token in the path (NPO's /bpk-token/<token>/) still
+// resolves its renditions there (#2357), but a fetch detail and a log line
+// print the URI relative to the URL it was read from and the configured master,
+// never the CDN's path. The refusals that name a rendition or a segment do too,
+// the master's absolute URIs on its own host included.
 func TestARedirectedMastersCDNPathIsNeverPrinted(t *testing.T) {
 	const token = "PATH-TOKEN"
 	cdn := "/bpk-token/" + token + "/live/"
@@ -325,11 +323,11 @@ func TestARedirectedMastersCDNPathIsNeverPrinted(t *testing.T) {
 	}
 }
 
-// TestAPlaylistIsBoundedByItsWholeWithinTAlone is the user's P1 on #1327: a
-// media playlist whose headers come past T/2 and whose whole arrives within T
-// is loaded and counts no failure; one that never answers ends at T, is
-// counted once as a timeout, and is loaded again T/2 later, at T + T/2, so the
-// idle check runs at most T/2 past it (ADR-0015, the audit's gap 9 on #1369).
+// TestAPlaylistIsBoundedByItsWholeWithinTAlone (#1327): a media playlist whose
+// headers come past T/2 and whose whole arrives within T is loaded and counts
+// no failure; one that never answers ends at T, is counted once as a timeout,
+// and is loaded again T/2 later, at T + T/2, so the idle check runs at most T/2
+// past it (ADR-0015, #1369).
 //
 // T is a wall-clock context's deadline (#1433 keeps it there), so "ends at T"
 // is asserted as a lower bound, which load can only make later, and as the

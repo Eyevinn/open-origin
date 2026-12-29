@@ -114,9 +114,9 @@ func TestWeighPricesOneTermAtATime(t *testing.T) {
 			want: weightChannelBase + weightInputUDP + weightVideoLarge,
 		},
 		{
-			// Resolution is what the PRD asked the video term to read and what
-			// the schema leaves empty in the ordinary case, so a weight that read
-			// it would put almost every real channel in the cheapest bucket. This
+			// Resolution is what the video term could have read, and what the
+			// schema leaves empty in the ordinary case, so a weight that read it
+			// would put almost every real channel in the cheapest bucket. This
 			// case is the assertion that it does not: two tracks of the same
 			// bitrate weigh the same whatever either one declares it is.
 			name: "the video term reads bandwidth and not the declared resolution",
@@ -165,8 +165,8 @@ func TestWeighPricesOneTermAtATime(t *testing.T) {
 // with videoMediumFloorBits and videoLargeFloorBits, so a floor moved up or down
 // moves both of a case's sides and the cases still agree with it; and a rendition
 // well inside a bucket, like the 6 Mbit/s one in the ladder, holds the large floor
-// from below only. The floors are the ratified hub weights' (the bucket boundaries
-// of cost.go): 2.5 Mbit/s and 9 Mbit/s, inclusive.
+// from below only. The floors are cost.go's bucket boundaries: 2.5 Mbit/s and 9
+// Mbit/s, inclusive.
 func TestTheVideoBucketsSwitchAtTheirStatedBitrates(t *testing.T) {
 	for _, c := range []struct {
 		bandwidth int
@@ -284,7 +284,7 @@ func TestEveryExampleChannelWeighsWhatItSays(t *testing.T) {
 
 // TestTheDefaultBudgetIsFiftyReferenceChannels ties the schema's built-in
 // maxUnits to the constants it was derived from. Without it the two drift on the
-// first calibration: task #147 rewrites cost.go, defaults.cue keeps a number
+// first recalibration: a change rewrites cost.go, defaults.cue keeps a number
 // that used to mean fifty channels, and the node is silently sized for something
 // nobody chose.
 func TestTheDefaultBudgetIsFiftyReferenceChannels(t *testing.T) {
@@ -340,11 +340,10 @@ func TestOccupancySumsEveryAdmittedLifecycleAndNoRejectedOne(t *testing.T) {
 	}
 }
 
-// TestTheRunbookCarriesTheTableTheConstantsRender is AD-6's other half. The
-// weights ship provisional and task #147 calibrates them; a runbook table an
-// operator sizes a node from, left behind by that commit, is worse than no table
-// at all — so the committed block is generated and this is what fails when it
-// goes stale.
+// TestTheRunbookCarriesTheTableTheConstantsRender: the weights
+// are recalibrated from time to time (#147); a runbook table an operator sizes a node from,
+// left behind by such a change, is worse than no table at all — so the committed
+// block is generated and this is what fails when it goes stale.
 func TestTheRunbookCarriesTheTableTheConstantsRender(t *testing.T) {
 	raw, err := os.ReadFile(runbookPath)
 	if err != nil {
@@ -394,9 +393,9 @@ func weightTable() string {
 		{"Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`)", "weightThumbnails", weightThumbnails},
 		{"Input over UDP", "weightInputUDP", weightInputUDP},
 		{"Input over RTP", "weightInputRTP", weightInputRTP},
-		{"Input over SRT — measured 2026-11-09 on Linux with the door's socket buffer sized (`make calibrate-weights`, three sittings): RSS 0.9–1.1×, CPU 1.5× udp's with no media lost, so the rule reads 2, with the caveats that the machine-wide `Udp RcvbufErrors` moved in every twenty-channel arm while no sequence was skipped at read, and that the grant was measured with `rmem_max` raised, not on a default Linux", "weightInputSRT", weightInputSRT},
-		{"Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.7× udp's on the same media", "weightInputRTMP", weightInputRTMP},
-		{"Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.9× udp's on the same media", "weightInputCMAFIngest", weightInputCMAFIngest},
+		{"Input over SRT — measured 2026-11-09 on Linux with the door's socket buffer sized (`make calibrate-weights`, three runs): RSS 0.9–1.1×, CPU 1.5× udp's with no media lost, so the rule reads 2, with the caveats that the machine-wide `Udp RcvbufErrors` moved in every twenty-channel arm while no sequence was skipped at read, and that the grant was measured with `rmem_max` raised, not on a default Linux", "weightInputSRT", weightInputSRT},
+		{"Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three runs): RSS 1.2×, CPU 0.7× udp's on the same media", "weightInputRTMP", weightInputRTMP},
+		{"Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three runs): RSS 1.2×, CPU 0.9× udp's on the same media", "weightInputCMAFIngest", weightInputCMAFIngest},
 		{"Input over hls-pull — tracks CMAF-Ingest's; measured beside it 2026-10-24: RSS 1.2×, CPU 1.0× udp's", "weightInputHLSPull", weightInputHLSPull},
 		{"**The reference channel**: HD video, one audio track, one UDP input",
 			"ReferenceChannelUnits", ReferenceChannelUnits},

@@ -342,10 +342,10 @@ func TestASingleLadderLegChangingAloneStillReconfigures(t *testing.T) {
 // mux never does and separate encoders per leg can. Under ADR-0012's #1262 note
 // only the reference moves the channel's map, so the siblings now sit two
 // positions ahead of it and their corroborated run cannot move it: missing data,
-// not media placed under Configuration 2. The lead decided on 2026-11-15 (#2042,
-// shown to the user at close) that this is intended, so the test asserts the shape
-// and the operator's signal for it: A26's counter moves for each sibling and for
-// no other track, and the log names each once, with the reference.
+// not media placed under Configuration 2. This is intended (#2042), so the test
+// asserts the shape and the operator's signal for it: A26's counter moves for
+// each sibling and for no other track, and the log names each once, with the
+// reference.
 //
 // The refusal comes from the evidence buffer: the siblings' run is refused once
 // it has been held to its bound (defaultMaxSuspect, 256 units, about 10 s at 25

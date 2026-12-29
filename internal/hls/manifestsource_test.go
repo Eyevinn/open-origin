@@ -11,9 +11,9 @@ import (
 	"testing"
 )
 
-// TestNeitherManifestRendererCanReachTheStore pins the second half of CX FR-8:
-// VIDEO-RANGE here and the DASH CICP triplet are "derived from timeline facts,
-// never from the store". The store keeps the init, and
+// TestNeitherManifestRendererCanReachTheStore pins where a manifest's colour
+// signalling comes from: VIDEO-RANGE here and the DASH CICP triplet are derived
+// from timeline facts, never from the store. The store keeps the init, and
 // api.SegmentStore.ReadInit exists so a stateless view can read one back, so a
 // renderer that wanted colour could take it off the stored colr box rather than
 // off api.ManifestInput. Nothing would notice that until an init and its
@@ -67,7 +67,7 @@ func TestNeitherManifestRendererCanReachTheStore(t *testing.T) {
 				chain = append([]string{at}, chain...)
 			}
 			t.Errorf("%s reaches internal/store (%s);\n"+
-				"  a manifest's colour signalling is derived from timeline facts, never from the store (CX FR-8)",
+				"  a manifest's colour signalling is derived from timeline facts, never from the store",
 				renderer, strings.Join(chain, " -> "))
 		}
 
@@ -89,7 +89,7 @@ func TestNeitherManifestRendererCanReachTheStore(t *testing.T) {
 				}
 				if qualifier, isIdent := selector.X.(*ast.Ident); isIdent && qualifier.Name == "api" &&
 					(selector.Sel.Name == "SegmentStore" || selector.Sel.Name == "SegmentWriteSession") {
-					t.Errorf("%s names api.%s; a renderer is a pure function of api.ManifestInput (CX FR-8)",
+					t.Errorf("%s names api.%s; a renderer is a pure function of api.ManifestInput",
 						fileSet.Position(selector.Pos()), selector.Sel.Name)
 				}
 				return true

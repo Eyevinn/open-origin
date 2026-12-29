@@ -1,5 +1,5 @@
-// A node with a disk tier and no window written defaults it to 4h (#1523,
-// decided 2026-11-02), on a channel, through a template and on the template
+// A node with a disk tier and no window written defaults it to 4h
+// (#1523), on a channel, through a template and on the template
 // itself; a written window is kept. With no running node the tier is the
 // document's node.segdir, the one a node starting on it opens.
 node: {

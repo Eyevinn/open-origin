@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// DASH-IF CMAF-Ingest end to end (ING-14, FR-3): three lanes at the node's own
+// DASH-IF CMAF-Ingest end to end (ING-14): three lanes at the node's own
 // CMAF-Ingest door — this repository's own poster, then ffmpeg's dash muxer,
 // then one oversize fragment.
 //
@@ -136,13 +136,13 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 			position.Number, report.Positions[0].Status, report)
 	}
 
-	// **SourceInfo.TimelineInherited, on the operator's surface.** For two
-	// milestones this was a recorded absence rather than an assertion: the
-	// inputs block was built from the arrival *rate* readings, and an
-	// access-unit producer reports no rate at all — it has no datagrams to
-	// count — so a live CMAF-Ingest input appeared nowhere on that body. #166
-	// made the block the *declared* inputs, which is what put this transport on
-	// it, and the field ING-14 says Describe exists for with it.
+	// **SourceInfo.TimelineInherited, on the operator's surface.** This was once a
+	// recorded absence rather than an assertion: the inputs block was built from
+	// the arrival *rate* readings, and an access-unit producer reports no rate at
+	// all — it has no datagrams to count — so a live CMAF-Ingest input appeared
+	// nowhere on that body. #166 made the block the *declared* inputs, which is
+	// what put this transport on it, and the field ING-14 says Describe exists for
+	// with it.
 	//
 	// The branch's own answer is asserted in internal/ingest
 	// (TestAnInputReportsItsChannelsAnchorAndNotItsOwnTransport); this is the
@@ -153,10 +153,10 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 	// regression: cmaf-ingest.cue.tmpl declares no anchorSource, so this
 	// channel is on the arrival-time anchor and its timing stage estimates the
 	// grid from arrival — exactly like the same door's channel in
-	// cmaf-ingest-anchored.cue.tmpl does not. The field said true here for two
-	// milestones because it was read off the transport's name, and that reading
-	// is what sent #233's investigation to the wrong stage. The true half is
-	// asserted on the anchored lane (anchor_live_test.go).
+	// cmaf-ingest-anchored.cue.tmpl does not. The field once said true here
+	// because it was read off the transport's name, and that reading is what sent
+	// #233's investigation to the wrong stage. The true half is asserted on the
+	// anchored lane (anchor_live_test.go).
 	readout, body, err := streamsChannel(h, "ladder")
 	if err != nil {
 		t.Fatalf("reading /api/streams: %v\n%s", err, body)
@@ -184,19 +184,20 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 	}
 }
 
-// TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing is AD-9's bound,
-// measured rather than asserted.
+// TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing is the door's
+// per-fragment byte budget, measured rather than asserted.
 //
-// The receiver's per-fragment byte budget is the one bound in this epic whose
+// The receiver's per-fragment byte budget is the one bound on this door whose
 // whole point is that it fires on a live connection, and the unit tests can
 // only show that it fires. What they cannot show is the half an operator cares
 // about: that the *channel* survives it. A bound that refused an oversize
 // fragment by taking the channel off air would be worse than no bound at all.
 //
 // Three readings, because any one of them alone is weak. The counter advances,
-// under the closed transport and reason labels this epic's one refusal series
-// uses (MON-12); the node's log names the refusal, so an operator can act on
-// it; and the channel goes on producing positions across it.
+// under the closed transport and reason labels the contribution doors' one
+// refusal series uses (MON-12); the node's log names the refusal, so an
+// operator can act on it; and the channel goes on producing positions across
+// it.
 func TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "cmaf-ingest")
@@ -286,7 +287,7 @@ func aimMidPost(began time.Time, fragment time.Duration) time.Time {
 }
 
 // TestACMAFIngestChannelRestartedMidPostCountsTheFragmentItDrops is path (f)'s
-// first live run (#729 item 2, #830): a control-plane restart of the channel,
+// first live run (#729, #830): a control-plane restart of the channel,
 // with the node up and the poster's long-running POST open on each track.
 //
 // The restart closes the session that POST is attached to. The POST stays

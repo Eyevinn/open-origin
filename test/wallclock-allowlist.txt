@@ -11,7 +11,7 @@
 #   #1875: the context.WithTimeout deadlines (behaviour inputs)
 #   #1880: the time.Now().Add deadlines (behaviour inputs)
 #   #1881: the two hls-pull rows in hlspull_test.go and hlspullreview_test.go (graded for #1874)
-#   #1668: the door's refused-row absence window from #1784 (graded when main reached the epic)
+#   #1668: the door's refused-row absence window from #1784
 #   #2267: spillroll_test.go's Get-waits absence window (a read that must still wait for a held commit)
 #   #2662: handoff_test.go's stop-waits absence window (a stop that must still wait for a held release)
 #   #2677: srtdeadline_test.go's "0s" override absence window (a peer that must not be cut at its channel's lossTimeout)

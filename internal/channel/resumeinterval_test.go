@@ -229,10 +229,10 @@ func TestAResumeIsMarkedExactlyWhenItsAnchorMovedTheMap(t *testing.T) {
 }
 
 // A restart across a config edit that mints a Configuration, here dropping the
-// audio, with the same grid and reference video, opens the new Configuration
-// on the map the log left when the feed continues it (user, 2026-11-23 on
-// #2260; OUT-8): the minted Period starts on the old map. The feed is back
-// 100ms nearer its arrivals, so a snap afresh would move the map a segment.
+// audio, with the same grid and reference video, opens the new Configuration on
+// the map the log left when the feed continues it (#2260, OUT-8): the minted
+// Period starts on the old map. The feed is back 100ms nearer its arrivals, so
+// a snap afresh would move the map a segment.
 func TestARestartAcrossAMintingEditOpensTheNewConfigurationOnTheOldMap(t *testing.T) {
 	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)
@@ -280,8 +280,8 @@ func TestARestartAcrossAMintingEditOpensTheNewConfigurationOnTheOldMap(t *testin
 // mints too, but the Configuration it opens places its Intervals on another
 // track's IDRs, so the map the log left is not offered (leftAnchor) and the
 // minted Interval derives its own anchor (OUT-8). The feed is the one above,
-// whose fresh snap lands a segment off the old map, so a kept map is told from a
-// derived one. Probe C5 of the 2026-11-24 coverage record dropped this guard.
+// whose fresh snap lands a segment off the old map, so a kept map is told from
+// a derived one.
 func TestARestartThatMarksTheReferenceVideoDerivesItsAnchorAfresh(t *testing.T) {
 	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)

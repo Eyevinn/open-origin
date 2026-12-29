@@ -87,9 +87,8 @@ func drainRestartedFragmentFeed(t *testing.T, again, videoLag time.Duration) (au
 // the position that frame left open. A forward step of two frames or more is a
 // hole inside a position (GEN-8; ADR-0008 correction 2026-10-19, #1156): the
 // packager ends the position's media at the hole and drops every later unit of
-// the track for it. The user's decision of 2026-11-26 on #2461 keeps that
-// behaviour; this test holds that each unit is counted on the packager edge and
-// the hole is said once.
+// the track for it. #2461 keeps that behaviour; this test holds that each unit
+// is counted on the packager edge and the hole is said once.
 //
 // The count is worked out from the feed, not asked of the packager: the
 // whole first fragment of restarted audio arrives at once, and the stage's
@@ -126,13 +125,12 @@ func TestARestartedAudioReturningPastDCutsTheRestOfItsPosition(t *testing.T) {
 }
 
 // TestARestartedAudioReturningInsideDIsCountedAndSaidOnce is the whole of
-// #2432's decision, end to end through the Sink: the restarted encoder's audio,
-// back less than d after the first run's, lands behind the position its track
-// holds open. The packager refuses those units as settled (#869) and the user's
-// decision of 2026-11-25 is that the refusal is the behaviour, not a defect:
-// each unit is counted on the packager edge, and the position is said once.
-// internal/live's matrix lane only allows the WARN (expectsWarning); nothing
-// asserted the count or the once.
+// #2432, end to end through the Sink: the restarted encoder's audio, back less
+// than d after the first run's, lands behind the position its track holds open.
+// The packager refuses those units as settled (#869) and the refusal is the
+// behaviour, not a defect: each unit is counted on the packager edge, and the
+// position is said once. internal/live's matrix lane only allows the WARN
+// (expectsWarning); nothing asserted the count or the once.
 //
 // The edge also counts the units a lost head, a concluded position and the
 // #264 held-audio overlap (fragment.go:866) drop, so "something was counted"

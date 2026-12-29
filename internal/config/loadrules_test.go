@@ -133,8 +133,8 @@ channels: c: template: "t"`, "1m34s"},
 }
 
 // With thumbnails on and window unset, the window is the derived minimum
-// (#1162, decided 2026-10-19), whatever turns thumbnails on and whatever sets
-// segmentDuration; with thumbnails off it is the schema's "60s".
+// (#1162), whatever turns thumbnails on and whatever sets segmentDuration;
+// with thumbnails off it is the schema's "60s".
 func TestAThumbnailsChannelsUnsetWindowIsTheMinimum(t *testing.T) {
 	for _, each := range []struct {
 		name     string
@@ -173,7 +173,7 @@ channels: c: {template: "t", thumbnails: false}`, time.Minute, "60s"},
 	}
 }
 
-// On a node running with a disk tier, an unset window is 4h (#1523, decisions):
+// On a node running with a disk tier, an unset window is 4h (#1523):
 // on a channel, through a template, and on the template itself, above the
 // thumbnail minimum, and /api/config shows it. The tier that decides is the
 // running one when the chain carries it, else the document's node.segdir, so a
@@ -537,10 +537,10 @@ func btoi(b bool) int {
 	return 0
 }
 
-// A declared frameRate below 20 fps is refused at load (#1623, the user's floor),
-// and alone: 19 fps at 2s is no whole number of frames either, but the rate is
-// the one thing worth saying. The floor reads no d, so an hls-pull channel whose
-// d the first playlist read has not written yet meets it at load too.
+// A declared frameRate below 20 fps is refused at load (#1623), and alone: 19 fps
+// at 2s is no whole number of frames either, but the rate is the one thing worth
+// saying. The floor reads no d, so an hls-pull channel whose d the first playlist
+// read has not written yet meets it at load too.
 func TestADeclaredFrameRateBelowTwentyIsRefused(t *testing.T) {
 	pulled := strings.Replace(strings.Replace(pullChannel, `frameRate:    "25"`, `frameRate: "19"`, 1),
 		"news", "c", 1)

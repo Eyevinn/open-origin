@@ -338,12 +338,12 @@ func TestALeadThatChangesAtABoundaryKeepsDecodeTimeMonotonic(t *testing.T) {
 // Its composition offsets are normalised to the IDR's instead (normOf): every
 // offset in a position is written the opening IDR's offset smaller, so the IDR
 // presents at d·N with offset 0 and the reordered pictures carry signed trun v1
-// offsets. That is the user decision of 2026-09-24 on #317, and it is TIME-3's
-// first picture at d·N. Kept verbatim, a positive IDR offset o presented every
-// position over [d·N + o, d·(N+1) + o), which the packager read as a head lost by
-// o (a SegmentConcealed row and an EXTINF short by o on every position), which
-// put every segment o after where the manifest starts it, and which overlapped a
-// slate position after it by o and left a gap of o before one.
+// offsets. That is #317, and it is TIME-3's first picture at d·N. Kept verbatim,
+// a positive IDR offset o presented every position over [d·N + o, d·(N+1) + o),
+// which the packager read as a head lost by o (a SegmentConcealed row and an
+// EXTINF short by o on every position), which put every segment o after where the
+// manifest starts it, and which overlapped a slate position after it by o and
+// left a gap of o before one.
 //
 // Two encoders. One follows TIME-3 itself: IDR offset zero, reordered pictures
 // negative, and nothing to normalise. The other gives its IDR a positive offset

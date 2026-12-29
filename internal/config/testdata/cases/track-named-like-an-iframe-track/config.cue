@@ -1,5 +1,5 @@
 // A declared track spelt the way the packager spells the I-frame track it derives
-// from every video rendition (PKG-12, AD-3). Left to run, the operator's bytes and
+// from every video rendition (PKG-12). Left to run, the operator's bytes and
 // the derived track's bytes reach one storage key, the archive refuses whichever
 // arrives second, and the symptom is a counter climbing on a channel that reads
 // healthy — the same failure a copy-pasted input block has, arriving without

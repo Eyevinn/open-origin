@@ -3,12 +3,12 @@
 // view reads, and the watch a follower or an external view service follows
 // (ARC-3, ARC-4, MEDIA-4).
 //
-// M0 implements the in-process sink; with segdir, Open backs it with an SQLite
-// file a restart reads back (database.go, HA-1). The Postgres backend ADR-0001 budgets as a
-// real second implementation is a future owner of this package, not a future
-// package: it satisfies the same api.Timeline and stores three columns, and
-// needs no knowledge of the event taxonomy because pkg/api owns the codec, with
-// one exception: the Interval-row floor below.
+// This package implements the in-process sink; with segdir, Open backs it with
+// an SQLite file a restart reads back (database.go, HA-1). The Postgres backend
+// ADR-0001 budgets as a real second implementation is a future owner of this
+// package, not a future package: it satisfies the same api.Timeline and stores
+// three columns, and needs no knowledge of the event taxonomy because pkg/api
+// owns the codec, with one exception: the Interval-row floor below.
 //
 // It does not own segments or bytes — those belong to internal/store, and
 // nothing here has a key or a chunk. It does not own the decision that a

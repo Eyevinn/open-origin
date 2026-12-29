@@ -12,12 +12,12 @@ import (
 
 // Two properties of restart backoff matter more than the numbers.
 //
-// No jitter. Jitter exists to spread retries against a shared upstream, which a
-// null pipeline does not have, and it would make a restart trace
-// nondeterministic. Because every delay is a pure function of the attempt count
-// and every instant comes from the injected clock, a scripted clock turns a
-// whole restart sequence into a golden fixture. When M1 adds real upstreams,
-// jitter arrives as a seeded, injected source so the traces stay reproducible.
+// No jitter. Jitter exists to spread retries against a shared upstream, and it
+// would make a restart trace nondeterministic. Because every delay is a pure
+// function of the attempt count and every instant comes from the injected
+// clock, a scripted clock turns a whole restart sequence into a golden fixture.
+// Jitter, if it is ever added, has to come from a seeded, injected source so
+// the traces stay reproducible.
 //
 // failed is terminal. A channel that exceeds the storm limit stops retrying and
 // says so — metric, log, lifecycle "failed" in /api/streams, and a channel that

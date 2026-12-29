@@ -14,12 +14,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The schedule route (#1550's visual spec §6): the planned entries that overlap
-// [from, to), whole, over an XMLTV file with a gap in it, over one with an
-// entry nested inside another (#1559) and over the hourly default; nothing for
-// a file never read; and the refusals the events route makes, its 12 h bound
-// among them (#1534). The ch-a golden is the body the console's timeline draws
-// its future half from.
+// The schedule route (#1550): the planned entries that overlap [from, to),
+// whole, over an XMLTV file with a gap in it, over one with an entry nested
+// inside another (#1559) and over the hourly default; nothing for a file never
+// read; and the refusals the events route makes, its 12 h bound among them
+// (#1534). The ch-a golden is the body the console's timeline draws its future
+// half from.
 
 func scheduleHandler(t *testing.T) http.Handler {
 	t.Helper()
@@ -32,7 +32,7 @@ func scheduleHandler(t *testing.T) http.Handler {
 			xmltvEntry{"Natt", minutes(13 * 60), minutes(14 * 60)}),
 		"ch-b": "",
 		"ch-c": fmt.Sprintf(`xmltv: {file: %q, channel: "epg", refresh: "5m"}`, filepath.Join(t.TempDir(), "none.xml")),
-		// PR #1554's review probe (#1559): a trailer sharing the film's start,
+		// The overlaps of #1554 and #1559: a trailer sharing the film's start,
 		// and a programme nested inside the film.
 		"ch-d": xmltvSchedule(t, "15m",
 			xmltvEntry{"Film", minutes(0), minutes(120)},

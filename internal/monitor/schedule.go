@@ -27,12 +27,11 @@ type scheduleEntry struct {
 }
 
 // scheduleRoute is GET /api/channels/{id}/schedule?from=&to=, the entries of a
-// channel's planned schedule (the programme-schedule epic, #1291) that overlap
-// [from, to): the console timeline's future half (#1550's visual spec §6),
-// where the events route answers the past. Its entries are answered as the
-// feed plans them, of two with the same start the first in the file (#1422):
-// one that overlaps another is answered beside it (decision, user, 2026-11-02,
-// #1559), where now/next still shows one at a time.
+// channel's planned schedule (#1291) that overlap [from, to): the console
+// timeline's future half (#1550), where the events route answers the past. Its
+// entries are answered as the feed plans them, of two with the same start the
+// first in the file (#1422): one that overlaps another is answered beside it
+// (#1559), where now/next still shows one at a time.
 //
 // Both bounds are RFC 3339. from defaults to now and to to historyWindow after
 // from, the most the route answers: a span longer than historyWindow is a 400

@@ -68,8 +68,8 @@ type Record struct {
 	Event api.TimelineEvent
 }
 
-// InProcess is the M0 timeline: an append-only log in memory, with query and
-// watch over it.
+// InProcess is the in-process timeline: an append-only log in memory, with
+// query and watch over it.
 type InProcess struct {
 	mu      sync.Mutex
 	records []Record

@@ -11,9 +11,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The two Enhanced RTMP parsers AD-9 makes a fuzz target before it makes them a
-// feature: the FLV-tag → api.MediaUnit mapper, and sequence-header
-// parameter-set extraction.
+// The two Enhanced RTMP parsers, each a fuzz target: the FLV-tag →
+// api.MediaUnit mapper, and sequence-header parameter-set extraction.
 //
 // Both take the bytes an FLV video tag carries and run them through the library
 // call that frames them — h264.AVCC.Unmarshal, which is mediacommon's and is

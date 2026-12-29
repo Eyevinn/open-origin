@@ -22,16 +22,16 @@ import (
 // the scenario's declarations, and what comes back is the findings.
 //
 // A declaration permits its edge to move. It may also bound the move, and it
-// may require one (#729 item 2, decided 2026-10-05). The bound is the runbook's
-// size of one event's discards, counted in positions of each track's media and
-// sized from the grid the node itself published, never a constant: a return
-// from filler costs at most two positions a track, a re-anchor at most one. The
-// events are counted off the lane's own timeline, so a lane that makes two
-// returns is allowed two returns' worth and a lane whose return never happened
-// is allowed none. A requirement is for a lane whose event moves the edge
-// every time it happens, not just when its phase against the grid allows: once
-// the event is on the timeline, the edge must have moved, and a run with the
-// event nowhere on it fails the requirement (D9 on #955).
+// may require one (#729). The bound is the runbook's size of one event's
+// discards, counted in positions of each track's media and sized from the grid
+// the node itself published, never a constant: a return from filler costs at
+// most two positions a track, a re-anchor at most one. The events are counted
+// off the lane's own timeline, so a lane that makes two returns is allowed two
+// returns' worth and a lane whose return never happened is allowed none. A
+// requirement is for a lane whose event moves the edge every time it happens,
+// not just when its phase against the grid allows: once the event is on the
+// timeline, the edge must have moved, and a run with the event nowhere on it
+// fails the requirement (#955).
 
 // discardEdges are open_origin_dropped_units_total's edges a lane may declare:
 // the ones that count one stage's deliberate discard, a re-anchor's (#645), and
@@ -412,9 +412,8 @@ func discardBoundFindings(values map[string]float64, timeline discardTimeline, d
 		}
 		for _, declaration := range required {
 			// A requirement whose event never happened held nothing, and a
-			// lane declares one because its event discards every time it
-			// happens, so a run without the event is a finding rather than a
-			// pass at zero (D9 on #955).
+			// lane declares one because its event discards every time it happens, so a
+			// run without the event is a finding rather than a pass at zero (#955).
 			if len(timeline.events[declaration.per]) == 0 {
 				findings = append(findings, fmt.Sprintf("%s: this scenario requires the %s edge to move at each %s, "+
 					"and no %s is on the node's timeline, so the requirement held nothing: %s", discards(edge), edge,

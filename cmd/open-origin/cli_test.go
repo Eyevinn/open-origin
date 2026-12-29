@@ -109,8 +109,8 @@ func TestUnknownCommandIsAUsageError(t *testing.T) {
 }
 
 func TestHelpDoesNotAnnounceUnimplementedCommands(t *testing.T) {
-	// record arrives with the recordings milestone (ADR-0007); a stub in --help
-	// would be a claim about what this binary does.
+	// record is not built yet (ADR-0007); a stub in --help would be a claim about
+	// what this binary does.
 	stdout, _, _ := invoke(t, "--help")
 	if bytes.Contains([]byte(stdout), []byte("\n  record")) {
 		t.Error("--help lists record, which this build does not implement")

@@ -28,7 +28,7 @@ import (
 // every parameter set, 137 then 144. That is the order internal/demux/es fixes,
 // so an encoder's epoch is the same value whichever door it came in by. The
 // records are paramsets.HDRSEIIn's, which is the transport stream path's own
-// reader; nothing here is shared with internal/demux (AD-2).
+// reader; nothing here is shared with internal/demux.
 //
 // The carry ends where the demuxer's does: on new parameter sets whose SPS
 // names neither PQ nor HLG (renew, #557).

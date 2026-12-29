@@ -15,16 +15,15 @@
 package schema
 
 #Listeners: {
-	// public is the delivery origin a CDN or player reaches. At M0 it binds with
-	// no routes at all, so operators' probes, deployment manifests, and origin
-	// configuration work unchanged from the first commit.
+	// public is the delivery origin a CDN or player reaches. It serves
+	// channels and nothing else: no probe, metric or API route is on it.
 	public: #Listener
 
 	// control carries /healthz, /readyz, /metrics and /api/*. It is the listener
 	// an operator and a scrape target reach, and it is never public.
 	control: #ControlListener
 
-	// The three contribution doors (m3-contribution AD-4). Each is optional and
+	// The three contribution doors. Each is optional and
 	// absent by default, which is what makes them additive: a document written
 	// before they existed renders exactly as it did.
 	//
@@ -152,7 +151,7 @@ package schema
 // the control listener each take it independently — a CDN-fronted origin
 // terminating TLS at the CDN (mode (a), which is simply no tls block at all)
 // while the control listener terminates its own is a normal deployment, not an
-// exception. m3-contribution's ingest listeners take the same definition.
+// exception. The contribution doors take the same definition.
 //
 // Absent is not a third mode. "TLS everywhere" is not what MON-8 asks for: the
 // common and often correct answer for a delivery origin behind a CDN is
@@ -307,7 +306,7 @@ package schema
 	readTimeout?: #Duration
 	idleTimeout: #Duration
 
-	// limits are this door's own bounds (ING-12, m3-contribution AD-9). Per
+	// limits are this door's own bounds (ING-12). Per
 	// door and not per node, because the three transports cost different
 	// amounts per connection and a single number would have to be the smallest
 	// of the three.

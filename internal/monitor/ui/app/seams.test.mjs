@@ -13,8 +13,8 @@ import { mount as trends, mountNode } from './trends.js';
 import { mount as player } from './player.js';
 import { mount as edit } from './edit.js';
 
-// The shape only: a real panel builds DOM, which Node has none of, so calling
-// one here would turn this red the day its task lands.
+// The shape only: a real panel builds DOM, which Node has none of, so none is
+// called here.
 test('the channel page, every panel but the timeline and the editor export mount(element, channel); the timeline mount(element), the node panel mountNode(element)', () => {
   for (const mount of [channel, trends, player, edit]) {
     assert.equal(typeof mount, 'function');

@@ -75,10 +75,10 @@ func TestATakersHeldPacksAreWrittenPastWhatTheSealCommitted(t *testing.T) {
 	}
 }
 
-// TestASealThatCannotCommitAnOpenPackFails is the user's decision of 2026-11-24:
-// a running node whose open pack's commit fails at the seal (here its footer is
-// fenced) is told so, and stays held for its caller to release and run on. A
-// pack refused before the seal does not fail it (#2685, sealrefused_test.go).
+// TestASealThatCannotCommitAnOpenPackFails: a running node whose open pack's
+// commit fails at the seal (here its footer is fenced) is told so, and stays
+// held for its caller to release and run on. A pack refused before the seal
+// does not fail it (#2685, sealrefused_test.go).
 func TestASealThatCannotCommitAnOpenPackFails(t *testing.T) {
 	dir := t.TempDir()
 	terms := newSharedTerms()
@@ -230,13 +230,13 @@ func takerOverTwoTracks(t *testing.T) (*Memory, string) {
 	return ring, dir
 }
 
-// TestYieldSkipsANamespaceSweptWhileItReadsTheVolume is #2491's review F3:
-// Yield reads the volume with the ring's lock released, and a sweep that
-// releases a namespace then (partition.go's sweepStaleLocked and
-// SweepRemoved) leaves a track Yield listed with no namespace. Yield skips it
-// rather than panicking. Each track's pack of 0..4 is a FIFO here, so Yield's
-// open of the first waits until the test opens it too, and both namespaces go
-// while it waits. An empty FIFO reads as a pack still being written: a miss.
+// TestYieldSkipsANamespaceSweptWhileItReadsTheVolume (#2491): Yield reads the
+// volume with the ring's lock released, and a sweep that releases a namespace
+// then (partition.go's sweepStaleLocked and SweepRemoved) leaves a track Yield
+// listed with no namespace. Yield skips it rather than panicking. Each track's
+// pack of 0..4 is a FIFO here, so Yield's open of the first waits until the
+// test opens it too, and both namespaces go while it waits. An empty FIFO reads
+// as a pack still being written: a miss.
 func TestYieldSkipsANamespaceSweptWhileItReadsTheVolume(t *testing.T) {
 	ring, dir := takerOverTwoTracks(t)
 	var fifos []string
@@ -301,8 +301,8 @@ func waitForYieldToOpenAPack(t *testing.T, yielded <-chan error) {
 	t.Fatal("Yield opened no pack by the test's deadline")
 }
 
-// TestAVolumeThatDoesNotReadLeavesTheRingAsItWas is #2491's review F5: a read
-// of the volume that fails other than as a miss ends the takeover
+// TestAVolumeThatDoesNotReadLeavesTheRingAsItWas (#2491): a read of the volume
+// that fails other than as a miss ends the takeover
 // (cmd/open-origin/takeover.go), and Yield answers it before it drops anything,
 // so the ring is the taker's as it cut it. v0's pack of 0..4 is a directory
 // here, which does not read; v1's 3, which the taker cut unlike the volume and
@@ -331,14 +331,14 @@ func TestAVolumeThatDoesNotReadLeavesTheRingAsItWas(t *testing.T) {
 	}
 }
 
-// TestAPositionTheVolumeListsButDoesNotReadStaysTheTakers is #2491's review
-// r2 N1: a committed position whose read misses, as one a sweep at the
-// window's tail removes between CommittedPositions and Get, stays in the ring,
-// so the taker serves its own cut and FromVolume does not name it: its
-// concealment row stays with the bytes it describes. v0's pack of 0..4 is
-// renamed to a partition whose name does not hold them, so CommittedPositions,
-// which reads every pack's index, lists 0..4 and Get, which opens by name,
-// misses. v1's 3 is given up as before.
+// TestAPositionTheVolumeListsButDoesNotReadStaysTheTakers (#2491): a committed
+// position whose read misses, as one a sweep at the window's tail removes
+// between CommittedPositions and Get, stays in the ring, so the taker serves
+// its own cut and FromVolume does not name it: its concealment row stays with
+// the bytes it describes. v0's pack of 0..4 is renamed to a partition whose
+// name does not hold them, so CommittedPositions, which reads every pack's
+// index, lists 0..4 and Get, which opens by name, misses. v1's 3 is given up as
+// before.
 func TestAPositionTheVolumeListsButDoesNotReadStaysTheTakers(t *testing.T) {
 	ring, dir := takerOverTwoTracks(t)
 	track := filepath.Join(dir, string(channelA), "1", string(trackV0))
@@ -361,12 +361,12 @@ func TestAPositionTheVolumeListsButDoesNotReadStaysTheTakers(t *testing.T) {
 	}
 }
 
-// TestYieldNamesThePositionsTheTakerServesFromTheVolume is #2491's review
-// blocking 2 and F4: a taker's log withdraws its held concealed row for each
-// position FromVolume names (cmd/open-origin/takeover.go), so it names exactly
-// those whose served bytes are the running node's cut. The running node
-// committed 0..8 but 5, and sealed; the taker cut 2 alike, 3 unlike, its own 5,
-// and 8, still growing at Yield, and never held the rest.
+// TestYieldNamesThePositionsTheTakerServesFromTheVolume (#2491): a taker's log
+// withdraws its held concealed row for each position FromVolume names
+// (cmd/open-origin/takeover.go), so it names exactly those whose served bytes
+// are the running node's cut. The running node committed 0..8 but 5, and
+// sealed; the taker cut 2 alike, 3 unlike, its own 5, and 8, still growing at
+// Yield, and never held the rest.
 func TestYieldNamesThePositionsTheTakerServesFromTheVolume(t *testing.T) {
 	dir := t.TempDir()
 	terms := newSharedTerms()
@@ -411,7 +411,7 @@ func TestYieldNamesThePositionsTheTakerServesFromTheVolume(t *testing.T) {
 		2: false, // alike: the ring's copy is the volume's (#2490)
 		3: true,  // given up
 		5: false, // (a) the volume lacks it: the taker serves its own
-		8: false, // (b) growing at Yield: the ring keeps the taker's cut (F4)
+		8: false, // (b) growing at Yield: the ring keeps the taker's cut
 		9: false, // past the volume's top
 	} {
 		if got := yielded.FromVolume(refA, seg); got != want {
@@ -423,9 +423,9 @@ func TestYieldNamesThePositionsTheTakerServesFromTheVolume(t *testing.T) {
 	}
 }
 
-// TestYieldWithNoVolumeKeepsTheRing is #2491's review nit: a ring with no
-// durable tier under it has no committed bytes to yield to, so Yield gives up
-// nothing and names nothing served from a volume.
+// TestYieldWithNoVolumeKeepsTheRing (#2491): a ring with no durable tier under
+// it has no committed bytes to yield to, so Yield gives up nothing and names
+// nothing served from a volume.
 func TestYieldWithNoVolumeKeepsTheRing(t *testing.T) {
 	ring := NewMemory(Options{Retention: fixedRetention(Retention{Window: 40 * time.Second, SegmentDuration: testD})})
 	session := openSession(t, ring, 0)
@@ -645,12 +645,11 @@ func TestAHeldTiersIdleChannelKeepsItsPacksAndTheyLeaveOneWindowAfterTheRelease(
 	}
 }
 
-// TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack is #2683's
-// criterion 1, the self-review's M1: a taker's start-up sweep runs on a held
-// tier, after the running node's seal and before the answer, and its config
-// lacks channel A. The takeover is taken back: the taker drops and the running
-// node releases and runs on, over every pack and record it had (book only
-// until release).
+// TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack (#2683): a
+// taker's start-up sweep runs on a held tier, after the running node's seal and
+// before the answer, and its config lacks channel A. The takeover is taken
+// back: the taker drops and the running node releases and runs on, over every
+// pack and record it had (book only until release).
 func TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack(t *testing.T) {
 	dir := t.TempDir()
 	terms := newSharedTerms()
@@ -702,10 +701,10 @@ func TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack(t *testing.T) 
 	}
 }
 
-// TestAHeldTakersBookedRemovalsHappenAtItsRelease is #2683's criterion 2: what
-// a held sweep booked, a removed channel's pack, record and directories and a
-// configured channel's footerless pack, is unlinked and recovered by the
-// release, and Reclaimed and the recovery series say so then, not before.
+// TestAHeldTakersBookedRemovalsHappenAtItsRelease (#2683): what a held sweep
+// booked, a removed channel's pack, record and directories and a configured
+// channel's footerless pack, is unlinked and recovered by the release, and
+// Reclaimed and the recovery series say so then, not before.
 func TestAHeldTakersBookedRemovalsHappenAtItsRelease(t *testing.T) {
 	order := []int64{5, 6, 7}
 	segments := map[int64][]byte{}

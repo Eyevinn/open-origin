@@ -38,8 +38,8 @@ const (
 	boundedByEvents
 	// requiredAtEvents is boundedByEvents, and the edge must also have moved
 	// once its event is on the timeline: a lane whose event discards media
-	// every time it happens, measured so in every archived run of the lane. A
-	// run with the event nowhere on its timeline fails it (D9 on #955).
+	// every time it happens, measured so in every archived run of the lane. A run
+	// with the event nowhere on its timeline fails it (#955).
 	requiredAtEvents
 )
 
@@ -128,17 +128,17 @@ func (d sweepDeclarations) expectsTheGapLanesDiscards() {
 	d.declareDiscards("timing-reanchor", eachPartialGOP, boundedByEvents, "a late return whose IDR stays on the "+
 		"anchor's map opens no Interval (#1421) and still discards the video ahead of the first IDR it delivers "+
 		"and no audio: under a GOP when that IDR is the return's first (v720 28, a-main 0, with no re-anchor, in "+
-		"night 2026-11-14 pair-0035-A's 5·d arm, #2057), so one position at -g 50 on the 2 s grid at 25 fps, and "+
+		"the 5·d arm of a run in the night of 2026-11-14, #2057), so one position at -g 50 on the 2 s grid at 25 fps, and "+
 		"more when it was lost")
 	d.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the return a closing lag moved off its "+
-		"anchor is re-anchored on, once, and a feed that closed no lag is not: one in night 2026-11-14 "+
-		"pair-0035-A and in repeat 2 of gate 759073de, and one or none in each of the 18 arm-runs of the "+
+		"anchor is re-anchored on, once, and a feed that closed no lag is not: one in a run in the night of 2026-11-14 "+
+		"and in one repeat of a gate, and one or none in each of the 18 arm-runs of the "+
 		"2026-11-10 nights, never two (#2024, #1674)")
 }
 
 // TestTheGapLaneAdmitsAReturnThatStaysOnItsAnchorsMap replays, with no node,
-// the teardown sweep of night 2026-11-14 pair-0035-A's 5·d arm against the
-// lane's declarations: one fill and one return on a 2 s grid at 25 fps, no
+// the teardown sweep of the 5·d arm of a run in the night of 2026-11-14 against
+// the lane's declarations: one fill and one return on a 2 s grid at 25 fps, no
 // re-anchor on the timeline or the counter, and 28 v720 units on
 // timing-reanchor, which a same-map return discards (#1421, #2057). One
 // position of v720 is 50 units, and a unit past it is refused.

@@ -171,13 +171,12 @@ func (s *tsSession) produce(ctx context.Context, units *[]api.MediaUnit) error {
 // a datagram session stamped on its first unit after a lost one (#471).
 //
 // The flag on api.MediaUnit has several sources — a continuity-counter break,
-// a signalled PCR discontinuity, an arrival gap inside one session (#252) —
-// and only this one is the user's decision to judge on the anchor to the end
-// of the run it opens: a burst-delivered feed with a torn datagram, or a
-// receiver catching up after a stall, must not re-anchor for a flag. The type
-// that would carry the difference, api.MediaUnit, is frozen, so the fact
-// travels here, keyed by the three fields no stage between a branch and the
-// timing stage rewrites.
+// a signalled PCR discontinuity, an arrival gap inside one session (#252) — and
+// only this one is judged on the anchor to the end of the run it opens: a
+// burst-delivered feed with a torn datagram, or a receiver catching up after a
+// stall, must not re-anchor for a flag. The type that would carry the
+// difference, api.MediaUnit, is frozen, so the fact travels here, keyed by the
+// three fields no stage between a branch and the timing stage rewrites.
 //
 // It holds the latest stamp per track and nothing more. A standby leg's units
 // are discarded at the merge, so a stamp is not always taken, and keeping one

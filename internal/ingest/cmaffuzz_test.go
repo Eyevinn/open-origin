@@ -21,8 +21,8 @@ import (
 // thing the pipeline does with them, and the step where a malformed parameter
 // set is actually parsed.
 //
-// **The failure guarded against is amplification, not a crash** (AD-9). mp4ff
-// v0.56.0 bounded four allocations a malformed bitstream could ask for, and this
+// **The failure guarded against is amplification, not a crash.** mp4ff v0.56.0
+// bounded four allocations a malformed bitstream could ask for, and this
 // receiver's own answer to the same class is the bounded reader and
 // boundIngestBox. So the target asserts a memory property and not only the
 // absence of a panic: the bytes taken off the body are bounded by the budget,
@@ -34,17 +34,16 @@ import (
 // than opaque, which is this repository's rule about an asset nothing
 // re-derives.
 //
-// **What the corpus actually reaches, stated because the task file's premise was
-// half right.** The three parameter-set shapes ride in a CMAF header's avcC or
-// hvcC, and this receiver copies those records out without parsing them
-// (paramSetsFromStsd, the NFR-10 wrap rule) — so on its own it reaches mp4ff's
-// avcC/hvcC *decoders* and not avc.ParsePPSNALUnit, hevc.ParseVPSNALUnit or
-// avc.ParseSPSNALUnit. The parser that is genuinely on the pipeline's path is
-// the SPS one, in internal/paramsets, which is why this target calls it. The PPS
-// and VPS parsers are reached by nothing in this tree: internal/paramsets never
-// parses either, and internal/packager re-encodes them into an avcC/hvcC. Those
-// two seeds are therefore regression cover for the decoders that slice the
-// records, and the finding is recorded rather than dressed up.
+// **What the corpus actually reaches.** The three parameter-set shapes ride in a
+// CMAF header's avcC or hvcC, and this receiver copies those records out without
+// parsing them (paramSetsFromStsd, the NFR-10 wrap rule) — so on its own it
+// reaches mp4ff's avcC/hvcC *decoders* and not avc.ParsePPSNALUnit,
+// hevc.ParseVPSNALUnit or avc.ParseSPSNALUnit. The parser that is genuinely on
+// the pipeline's path is the SPS one, in internal/paramsets, which is why this
+// target calls it. The PPS and VPS parsers are reached by nothing in this tree:
+// internal/paramsets never parses either, and internal/packager re-encodes them
+// into an avcC/hvcC. Those two seeds are therefore regression cover for the
+// decoders that slice the records, and nothing more.
 func FuzzCMAFIngestFragment(f *testing.F) {
 	f.Fuzz(func(t *testing.T, body []byte) {
 		track := &cmafTrack{id: "v1080"}

@@ -139,11 +139,11 @@ func TestAFastClockIsRefusedAtTheLeadBoundAndThenReanchored(t *testing.T) {
 			"MaxLead of media ahead of the clock (#1045)")
 	}
 
-	// The skip is its size (#1479 gap 20, runbook A16's "about 30 s"): the
-	// re-anchor discards what the pacer held, defaultMaxLead of media less
-	// what it released while it refused the burst, which is DriftTolerance at
-	// most. The burst and the discard are defaultMaxLead to a frame, while
-	// what the pacer released during the burst is the burst's media to within
+	// The skip is its size (#1479, runbook A16's "about 30 s"): the re-anchor
+	// discards what the pacer held, defaultMaxLead of media less what it
+	// released while it refused the burst, which is DriftTolerance at most.
+	// The burst and the discard are defaultMaxLead to a frame, while what the
+	// pacer released during the burst is the burst's media to within
 	// burst·ε/(1+ε) for a clock ε fast, and that is at most a frame: with a
 	// DriftTolerance of 1 s and 40 ms frames, ε up to about 4 %. The row runs at 1 %.
 	discarded := time.Duration(report.dropped["timing-reanchor"]) * frame

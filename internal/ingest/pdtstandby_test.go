@@ -52,12 +52,12 @@ func (p *pdtTeller) Events() <-chan api.SourceEvent { return p.events }
 func (p *pdtTeller) Describe() api.SourceInfo       { return api.SourceInfo{} }
 func (p *pdtTeller) Close() error                   { return nil }
 
-// TestAHotStandbysPDTFactsNeverReachTheChannel is N3 of #1307's review: every
-// branch of a channel was built with the channel's one PDTFacts, so a hot
-// standby's session, which runs and tells, put a PDT step or a missing PDT on
-// the channel's timeline for media the channel never carried. An input's facts
-// now pass only while the arbiter forwards its units, as its units do: the
-// active's reach the channel and the standby's are discarded.
+// TestAHotStandbysPDTFactsNeverReachTheChannel (#1307): every branch of a
+// channel was built with the channel's one PDTFacts, so a hot standby's
+// session, which runs and tells, put a PDT step or a missing PDT on the
+// channel's timeline for media the channel never carried. An input's facts now
+// pass only while the arbiter forwards its units, as its units do: the active's
+// reach the channel and the standby's are discarded.
 func TestAHotStandbysPDTFactsNeverReachTheChannel(t *testing.T) {
 	registerPDTTeller(t)
 	channel := &PDTFacts{}

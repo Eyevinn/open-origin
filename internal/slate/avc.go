@@ -170,8 +170,8 @@ func supportedSPS(sps *avc.SPS) error {
 		// An 8-bit slate cannot share a 10-bit init, so this is a mismatch at
 		// the boundary rather than a cosmetic one — the same gap ADR-0014
 		// records for HDR AV1. ADR-0014's answer, the ffmpeg subprocess backend
-		// (TRANS-2) or holding the last frame, is not built: TRANS-2 was
-		// deferred past M3, and the last-frame repeat (RepeatAVC) pads a damaged
+		// (TRANS-2) or holding the last frame, is not built: TRANS-2 is
+		// deferred, and the last-frame repeat (RepeatAVC) pads a damaged
 		// segment's tail rather than an outage. So a 10-bit AVC track is refused
 		// here and not filled.
 		return fmt.Errorf("slate: a %d-bit AVC stream cannot share an init with 8-bit slate: %w",
@@ -274,8 +274,8 @@ func (b *avcBackend) units(target api.SlateTarget, span api.SlateSpan) ([]api.Me
 
 	// The sets ride on the unit that opens the span, which is api.MediaUnit's
 	// rule applied to a producer that is not a demuxer. ArrivalTS is left zero
-	// deliberately: it is a wall-clock reading, this generator holds no clock
-	// (AD-3), and a caller that needs one stamps the units it asked for.
+	// deliberately: it is a wall-clock reading, this generator holds no clock,
+	// and a caller that needs one stamps the units it asked for.
 	sets := target.ParamSets
 	units[0].ParamSets = &sets
 	return units, nil

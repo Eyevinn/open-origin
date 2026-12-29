@@ -17,9 +17,9 @@
 // origin's EXT-X-PROGRAM-DATE-TIME and not by an encoder clock that may count
 // from anywhere (the door refuses that one as tfdt-not-wallclock). An offset
 // that is not a whole number of ticks is skipped and logged, where "whole" is
-// within the PDT text's own resolution of a whole tick (#1244's decision): a
-// decimal PDT cannot carry a 48 kHz audio boundary exactly. Off-grid placement
-// is the door's own off-grid refusal, not the bridge's.
+// within the PDT text's own resolution of a whole tick (#1244): a decimal PDT
+// cannot carry a 48 kHz audio boundary exactly. Off-grid placement is the
+// door's own off-grid refusal, not the bridge's.
 //
 // Each media playlist is joined at its newest listed segment, the one that has
 // just ended. Not three target durations from the end (§6.3.3): that cushion is
@@ -423,8 +423,8 @@ func pdtTexts(playlist []byte) map[string]string {
 // The offset must be a whole number of ticks, and whole means within the PDT
 // text's own resolution of one: an offset nearer a whole tick than the text can
 // say is that tick, and one farther is refused, so the segment is skipped and
-// no tick is invented (#1244's decision). It returns the source's tfdt and the
-// offset rounded to the nearest tick, the refused one included.
+// no tick is invented (#1244). It returns the source's tfdt and the offset
+// rounded to the nearest tick, the refused one included.
 func shiftToPDT(body []byte, pdt string, timescale uint32) (out []byte, tfdt uint64, offset int64, err error) {
 	if pdt == "" {
 		return nil, 0, 0, errors.New("it carries no EXT-X-PROGRAM-DATE-TIME")

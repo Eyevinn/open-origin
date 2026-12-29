@@ -198,17 +198,17 @@ func TestABackwardPDTStepIsWaitedOutOnTheChannelsClock(t *testing.T) {
 	}
 }
 
-// TestAForwardStepAfterABackwardOneFillsExactlyItsLength is B1 of the design's
-// review: a channel running 2·d behind after a backward step sees its origin
-// step forward 2·d. The listing moves the clock to the wall clock at once; the
-// sink's view waits until each track's stepped unit has been placed, so the
-// backstop concludes nothing the step skipped before the media that skipped it
-// arrives, and fillStep, reading the clock as it stood, fills exactly the two
-// skipped positions. With the listing read alone, the first of them was the
-// backstop's: a missing span, and a fill one position short. The channel's
-// first units arrive on time, as on every real channel before its origin steps
-// back: a view that kept each track's best-ever lag read that prompt lag at
-// the forward listing and was the listing read alone.
+// TestAForwardStepAfterABackwardOneFillsExactlyItsLength: a channel running 2·d
+// behind after a backward step sees its origin step forward 2·d. The listing
+// moves the clock to the wall clock at once; the sink's view waits until each
+// track's stepped unit has been placed, so the backstop concludes nothing the
+// step skipped before the media that skipped it arrives, and fillStep, reading
+// the clock as it stood, fills exactly the two skipped positions. With the
+// listing read alone, the first of them was the backstop's: a missing span, and
+// a fill one position short. The channel's first units arrive on time, as on
+// every real channel before its origin steps back: a view that kept each
+// track's best-ever lag read that prompt lag at the forward listing and was the
+// listing read alone.
 func TestAForwardStepAfterABackwardOneFillsExactlyItsLength(t *testing.T) {
 	t.Parallel()
 	for _, prompt := range []int{0, 40} {
@@ -262,8 +262,8 @@ func TestAForwardStepAfterABackwardOneFillsExactlyItsLength(t *testing.T) {
 // order a live origin delivers a forward step after a backward one in: the
 // video tracks' stepped segment, a tick, audio's, then a segment of nothing
 // before the next. The shared view is held back until audio's stepped unit is
-// handed (B1), so a video arrival stamped on it sat 2·d behind; once audio let
-// go, video's silence read past the loss timeout at once, and the fill wrote
+// handed, so a video arrival stamped on it sat 2·d behind; once audio let go,
+// video's silence read past the loss timeout at once, and the fill wrote
 // video's next position as slate over media that was on its way, which the sink
 // then dropped. Each track's arrival is stamped on its own reading of the
 // clock, so the step fills exactly its length and drops nothing. The stepped
@@ -359,14 +359,14 @@ func TestALaggedOutageIsFilledFromItsLastPositionAndAcrossTheFallback(t *testing
 	}
 }
 
-// TestAPlaylistThatStoppedMovingIsFilledBeforeTheFallback is B2's frozen
-// origin: its playlist is still served, listing the same newest segment on
-// every load, and no media comes. The clock extrapolates that edge from when
-// it was first listed, so the silence clauses see the silence as it runs and
-// the fill takes over on time, past the 2·d loss timeout and well before the
-// edge stops counting at cap + 3·T = 12 s. A clock that restarted its
-// extrapolation at every load would stand still on the edge until the cap's
-// floor took it along, 6 s behind, and the fill would wait that long.
+// TestAPlaylistThatStoppedMovingIsFilledBeforeTheFallback is a frozen origin:
+// its playlist is still served, listing the same newest segment on every load,
+// and no media comes. The clock extrapolates that edge from when it was first
+// listed, so the silence clauses see the silence as it runs and the fill takes
+// over on time, past the 2·d loss timeout and well before the edge stops
+// counting at cap + 3·T = 12 s. A clock that restarted its extrapolation at
+// every load would stand still on the edge until the cap's floor took it along,
+// 6 s behind, and the fill would wait that long.
 func TestAPlaylistThatStoppedMovingIsFilledBeforeTheFallback(t *testing.T) {
 	t.Parallel()
 	lag := 2 * sinkSegment

@@ -24,13 +24,12 @@ import (
 // operator's choice: nothing (short), the picture already on screen (pad), or
 // the generator's slate (splice).
 //
-// **The decision is taken at segment completion and nowhere else.** That is
-// AD-7 as a line of code rather than as a principle: this file never asks
-// internal/channel's loss detector anything, is never asked anything by it, and
-// runs on a channel whose input is live. The two features look alike from far
-// away and share no state at all — GEN-7 decides that a *track* has stopped,
-// over seconds, on a clock; GEN-8 decides that a *segment* fell short, at the
-// instant it closes, on the arithmetic below.
+// **The decision is taken at segment completion and nowhere else.** This file
+// never asks internal/channel's loss detector anything, is never asked anything
+// by it, and runs on a channel whose input is live. The two features look alike
+// from far away and share no state at all — GEN-7 decides that a *track* has
+// stopped, over seconds, on a clock; GEN-8 decides that a *segment* fell short,
+// at the instant it closes, on the arithmetic below.
 //
 // Deterministic in the HA-4 sense, which is the reason the decision is not taken
 // on arrival. Two nodes fed the same units see the same shortfall at the same
@@ -41,9 +40,8 @@ import (
 // What this file does *not* do is invent a frame. pad and splice both come from
 // the Concealer seam, whose one implementation is internal/channel's — the same
 // api.SlateGenerator the switchover uses, reached through the same Configuration
-// and the same track target. A slate path inside this package would be the second
-// filler path AD-1 exists to prevent, and it would have to be conformance-tested
-// twice.
+// and the same track target. A slate path inside this package would be a second
+// filler path, and it would have to be conformance-tested twice.
 
 // Policy is what the packager does with a segment whose media stopped before the
 // segment did. It is internal/config's filler.gopPolicy, in the vocabulary of the
@@ -348,8 +346,7 @@ func (f *fragmenter) conceal(next int64) error {
 	// that lands the IDR 2,970 ticks late on a 3,003-tick frame is a
 	// re-anchor's tfdt gap, and the row is what tells a tfdt that is not the
 	// previous position's plus its duration from one that is, while a late IDR
-	// the previous position's last frame runs up to loses nothing (user,
-	// 2026-11-12 and 2026-11-16 on #1937).
+	// the previous position's last frame runs up to loses nothing (#1937).
 	tail := max(end-f.segEnd, 0)
 	head := int64(0)
 	opened := f.segStart - start

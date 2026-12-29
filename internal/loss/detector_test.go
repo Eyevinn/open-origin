@@ -24,7 +24,7 @@ import (
 //
 // No clock is injected because there is nothing to inject: the machine reads no
 // clock at all, every instant arrives as an argument, and these tests are
-// arithmetic on named instants (AD-4, the property the move had to keep).
+// arithmetic on named instants (the property the move had to keep).
 
 var epoch = time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
 

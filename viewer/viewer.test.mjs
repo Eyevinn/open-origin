@@ -202,7 +202,6 @@ test('stop tears each engine down, and a missing engine says so and hands back n
 });
 
 // #1552: the guide, its timeline and addresses, and the bar under the player.
-// The words and measures are the user's, approved from five mockups on 2026-11-02.
 const MIN = 60 * 1000;
 const at = (iso) => Date.parse(iso);
 const guide = [
@@ -218,7 +217,7 @@ const hours = (start, n, len) => Array.from({ length: n }, (_, i) => ({
 test('the page\'s words and measures are the approved ones', () => {
   assert.deepEqual(GROUPS, { recorded: 'Earlier', airing: 'On now', next: 'Up next' });
   assert.deepEqual(BADGES, { live: 'Live', startover: 'Start-over', recorded: 'Recorded' });
-  // MIN_BLOCK was 96 until the guide's blocks carried a poster beside the title (user, 2026-11-04).
+  // MIN_BLOCK was 96 until the guide's blocks carried a poster beside the title.
   assert.deepEqual([MIN_BLOCK, TICK_GAP, NOW_AT, TITLE_MIN, RETRY_MS, POSTER_MIN, POSTER_MS], [200, 70, 0.7, 40, 1000, 150, 30000]);
 });
 
@@ -325,7 +324,7 @@ test('the page reloads every channel when the guide is due', () => {
   assert.match(page, /clearTimeout\(reload\);/);
 });
 
-// review-1557-r1 B1, #1628: a reload that fails (a node restarting, serve.py's
+// #1628: a reload that fails (a node restarting, serve.py's
 // 502, a list answering 404 or 502, render throwing) must ask again, or the
 // guide stops turning until the viewer reloads the page. This runs the page's
 // own loadProgrammes and refresh against stubs and reads the delay each arms.
@@ -380,7 +379,7 @@ test('a refresh whose render throws still arms the next', async () => {
 });
 
 // The node writes a programme's row at the first segment it completes after the
-// programme starts; /channels names it on now at once (user, 2026-11-02).
+// programme starts; /channels names it on now at once.
 const turned = { id: 'svt1', programme: { now: { title: 'Quiz', start: '2026-11-02T10:30:00Z', duration_ms: 1800000 } } };
 const beforeRow = [{ ...guide[0] }, { ...guide[1], state: 'recorded' }, { ...guide[2], from: '2026-11-02T11:00:00Z', to: '2026-11-02T11:30:00Z' }];
 
@@ -448,7 +447,7 @@ test('autoplay tries with sound, and on NotAllowedError mutes and plays again', 
   assert.match(page, /function refused\(\) \{\n[^\n]*\n\s*video\.muted = true;\n\s*pageMuted = true;\n\}/);
   // Sound comes back before each document, whichever engine plays it.
   assert.match(page, /loads\+\+;\n\s*if \(pageMuted\) video\.muted = false;\n\s*const engine = engineSelect\.value;/);
-  // review-1557-r1 N3: the viewer's own mute stays.
+  // The viewer's own mute stays.
   assert.doesNotMatch(fn, /^\s*video\.muted = false;/m);
   assert.match(page, /video\.addEventListener\('volumechange', \(\) => \{ if \(!video\.muted\) pageMuted = false; \}\);/);
 });
@@ -472,7 +471,7 @@ test('dash.js starts the element itself, the page plays only the others, and a r
   assert.deepEqual(s.calls, [['page.refused'], ['dash.play']]);
   s.handlers['dash.PLAYBACK_NOT_ALLOWED']();
   assert.deepEqual(s.calls, [['page.refused'], ['dash.play']], 'a muted play refused again is not retried');
-  // review-1589-r1 nit 1: an element the viewer muted is left alone, so the page
+  // An element the viewer muted is left alone, so the page
   // never takes the viewer's own mute for one of its own (#1552).
   const own = stubs();
   attach('dash', dashLive, 'live', own.lib);
@@ -569,7 +568,7 @@ test('the tile at an instant is the one its sheet holds for it, and none outside
 });
 
 // The clock follows where the viewer is, not only the browser's language: an
-// en-US browser in Europe/Stockholm writes 21:00 (user, 2026-11-04).
+// en-US browser in Europe/Stockholm writes 21:00.
 test('times are 24-hour in a European time zone, and the browser locale\'s own elsewhere', () => {
   assert.equal(hourCycle('Europe/Stockholm'), 'h23');
   assert.equal(hourCycle('Europe/London'), 'h23');
@@ -627,8 +626,8 @@ test('the bar scrubs the programme it spans, never past now, in seconds from its
   assert.equal(nowBar({ mode: 'recorded', row: guide[0] }, guide, at('2026-11-02T10:15:00Z'), 0).row, guide[0]);
 });
 
-// The thumbnails belong on the player's own bar, in full screen too (user,
-// 2026-11-04): the browser's controls cannot show an image track, so the page
+// The thumbnails belong on the player's own bar, in full screen too:
+// the browser's controls cannot show an image track, so the page
 // draws its own over the video, and full screen takes the player, controls
 // and preview with it, not the bare video.
 test('the player\'s own bar carries the previews, and goes full screen with the video', () => {
@@ -641,7 +640,7 @@ test('the player\'s own bar carries the previews, and goes full screen with the 
   assert.match(page, /if \(player\.requestFullscreen\) return player\.requestFullscreen\(\);/);
 });
 
-// A drag moves the knob (user, 2026-11-04: dragging the bar did not seem to
+// A drag moves the knob (without that, dragging the bar did not seem to
 // work, since the knob and fill stayed at the playhead until the release): a
 // press's moves put them at the instant under the pointer, and the playhead's
 // own redraw leaves them alone until the release.
@@ -661,7 +660,7 @@ test('the page previews the image track on the bar, seeks a programme on release
   assert.match(page, /engineOrigin = attached\.origin;/);
   assert.match(page, /if \(playing\.mode !== 'live'\) video\.currentTime = at\.s\.offset;\n\s*else if \(at\.row\.playable\) \{ seekAt = at\.s\.at; go\(hashFor\(at\.r\.channel, at\.row\.from\)\); \}/);
   assert.match(page, /if \(loads === load && Number\.isFinite\(engineOrigin\(\)\)\) video\.currentTime = \(at - engineOrigin\(\)\) \/ 1000;/);
-  // review-1585-r2 N1: the seek is for the load that armed it, which a refresh
+  // The seek is for the load that armed it, which a refresh
   // render (it replaces playing with the same row fresh) does not change and
   // only play does.
   assert.match(page, /const load = loads;\n\s*video\.addEventListener\('canplay'/);
@@ -669,12 +668,12 @@ test('the page previews the image track on the bar, seeks a programme on release
   assert.match(page.match(/function play\(choice, what\) \{[\s\S]*?\n\}/)[0], /loads\+\+;/);
   assert.doesNotMatch(page.match(/function render\(\) \{[\s\S]*?\n\}/)[0], /loads/);
   assert.doesNotMatch(page, /playing === what/);
-  // review-1585-r1 F4: only a primary-button press that began on the bar seeks.
+  // Only a primary-button press that began on the bar seeks.
   assert.match(page, /onpointerdown = \(e\) => \{\n\s*if \(e\.button !== 0\) return;\n\s*pressed = true;/);
   assert.match(page, /const at = pressed && scrubbing\(e\);\n\s*pressed = false;/);
 });
 
-// #1579 criterion 1: ← Guide is the address with no route, and render tears the
+// #1579: ← Guide is the address with no route, and render tears the
 // player down there exactly as play does before a new document.
 test('← Guide goes to the guide, which stops what plays and tears its engine down', () => {
   const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
@@ -691,7 +690,7 @@ test('← Guide goes to the guide, which stops what plays and tears its engine d
   }
 });
 
-// The sitting's other routes before ← Guide (#1579): each new document goes
+// The other routes before ← Guide (#1579): each new document goes
 // through play, which tears the last engine down first, and a guide reload on a
 // watch page plays nothing new, so ← Guide always finds one engine to stop.
 test('every route to a new document stops the engine it replaces', () => {
@@ -709,7 +708,7 @@ test('every route to a new document stops the engine it replaces', () => {
   assert.match(fn('refresh'), /lists = Object\.fromEntries\([^\n]*\);\n\s*render\(\);/);
 });
 
-// review-1585-r1 F1: a document's 0 is its first listed position, the segment
+// A document's 0 is its first listed position, the segment
 // holding from or, on a programme the channel joined late, the store's first
 // position; never the row's from. The bar and a release both count from it.
 test('the bar and a release count from the document\'s own 0, not the row\'s from', () => {

@@ -23,7 +23,7 @@ import (
 // `stopProcess`'s final `<-p.done` waits for something that cannot happen. The
 // CMAF-Ingest pair lane met it on a `go run` poster and built its poster
 // instead (tfdtpair_live_test.go); nothing else in the suite kills a process
-// that starts one, which is why it survived a milestone.
+// that starts one, which is why it went unseen.
 //
 // `go run` and not a shell, because the two differ in the half this asserts: a
 // shell's *background* job has SIGINT set to ignore (POSIX, job control off),

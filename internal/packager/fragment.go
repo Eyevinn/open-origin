@@ -24,11 +24,9 @@ import (
 // what makes degraded operation fall out for free: a dead rendition simply stops
 // producing while its healthy neighbours keep completing.
 //
-// A segment closes on the next segment's first unit. That is the only closer in
-// Phase 1 — the deadline backstop that completes a stalled track's segment and
-// records the missing span arrives with the discontinuity work, and until then a
-// track that stops receiving units leaves its last segment open rather than
-// completing it short from a timer nobody armed.
+// A segment closes on the next segment's first unit. The other closer is the
+// deadline backstop (CheckDeadlines), which completes a stalled track's segment
+// and records the missing span.
 //
 // Two numbers are fixed here because getting them wrong is invisible until a
 // conformance run. Chunk boundaries are a frame count derived from an exact ratio
@@ -43,12 +41,11 @@ import (
 // openSegment for why taking the real value rather than declaring d·N is what
 // keeps tfdt(N+1) equal to tfdt(N) plus the durations between them.
 //
-// Both of those were wrong in a way no golden in this tree could see for four
-// phases, because every fixture here carried PTS == DTS. The `-bf 0` on the
-// committed capture bought a fixture that tested one thing at a time and cost the
-// conformance lane its only reordering; internal/channel/testdata/capture-bframes.ts
-// is the answer, and TestAReorderedSegmentsFragmentsDoNotOverlapInPresentation is
-// what it is for.
+// Both of those were wrong in a way no golden in this tree could see, because every
+// fixture here carried PTS == DTS. The `-bf 0` on the committed capture bought a
+// fixture that tested one thing at a time and cost the conformance lane its only
+// reordering; internal/channel/testdata/capture-bframes.ts is the answer, and
+// TestAReorderedSegmentsFragmentsDoNotOverlapInPresentation is what it is for.
 
 // Reporter is the slice of monitoring the packager needs: that a segment reached
 // the store, and when.
@@ -321,7 +318,7 @@ func (p *Packager) Push(gu timing.GridUnit) error {
 
 	// Whether this unit opens a grid position *above* the one already open, asked
 	// before the parent's push answers it — a derived track's whole segment is
-	// that first sample and nothing after it (AD-3).
+	// that first sample and nothing after it.
 	//
 	// Neither condition is belt and braces. A unit that opens a position and is
 	// not a sync sample is a position whose head was lost (#70), which the parent
@@ -1558,9 +1555,9 @@ func (f *fragmenter) leadOf(gu timing.GridUnit) int64 {
 	}
 	lead := trackGrid.PresentationStart(gu.Segment) - f.gridDecodeTime(gu)
 	if lead < 0 && f.shifted(gu, lead) {
-		// An IDR the stage placed up to half a frame late (the cut rule, epic
-		// #1254 decision 10): its position is laid that much earlier, so it
-		// still decodes at d·N and normOf moves its presentation there too.
+		// An IDR the stage placed up to half a frame late (the cut rule, #1254):
+		// its position is laid that much earlier, so it still decodes at d·N and
+		// normOf moves its presentation there too.
 		return lead
 	}
 	if lead < 0 || lead >= trackGrid.SegmentDuration {
@@ -1591,11 +1588,10 @@ func (f *fragmenter) shifted(gu timing.GridUnit, ticks int64) bool {
 // states and what a slate position beside it presents over. Decode times are the
 // encoder's, verbatim.
 //
-// It is the user decision of 2026-09-24 on #317, and it is TIME-3 read the way
-// #304 read it for every other anchor: tfdt = d·N and the first picture at d·N.
-// Kept verbatim instead, every such position read as a head lost by o — a
-// SegmentConcealed row, an EXTINF short by o, a manifest o early — and a slate
-// seam overlapped or gapped by o.
+// This is #317, and it is TIME-3 read the way #304 read it for every other
+// anchor: tfdt = d·N and the first picture at d·N. Kept verbatim instead, every
+// such position read as a head lost by o — a SegmentConcealed row, an EXTINF
+// short by o, a manifest o early — and a slate seam overlapped or gapped by o.
 //
 // Video alone moves, and that is what the edit list it stands in for does: a
 // writer that gives its IDR offset o carries an elst of o on its video track
@@ -1835,7 +1831,7 @@ func (f *fragmenter) addSample(sample mp4.FullSample, nextPresentation int64) er
 // before sample 11 does, so cutting on the count alone puts two fragments in one
 // segment whose presentation ranges *overlap*. Nothing about that is visible in
 // a tfdt, a duration or a frame count — every one of those stays exact — which is
-// why it survived four phases of goldens over a `-bf 0` capture.
+// why no golden over a `-bf 0` capture showed it.
 //
 // What found it was Apple's mediastreamvalidator, which measures a segment's
 // presentation duration as the sum of its fragments' presentation spans and

@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is the grid retro's invariant test (#720 item 1, #760): a
+// This file is the grid's invariant test (#720, #760): a
 // black-box check of every document a channel serves across a
 // segmentDuration (d) change. A grid position is a bare integer, and every
 // defect the grid area has had came from a quantity on one Configuration's grid

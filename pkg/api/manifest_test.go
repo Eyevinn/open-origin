@@ -15,9 +15,9 @@ import (
 // window bound would still pass against midnight UTC.
 var manifestEpoch = time.Date(2026, time.August, 14, 11, 22, 33, 456789000, time.UTC)
 
-// fixtureInput is the cheapest high-value test surface M0 has: a value in, bytes
-// out, no clock, no goroutines, no HTTP. Every field is set, so a dispatcher
-// that dropped one would be visible in the echo below.
+// fixtureInput is the cheapest high-value test surface there is: a value in,
+// bytes out, no clock, no goroutines, no HTTP. Every field is set, so a
+// dispatcher that dropped one would be visible in the echo below.
 func fixtureInput(protocol Protocol) ManifestInput {
 	return ManifestInput{
 		Grid: GridConfig{
@@ -57,7 +57,7 @@ func init() {
 	})
 }
 
-// TestRenderManifestDispatchesToTheRegisteredRenderer is the M1 attachment point
+// TestRenderManifestDispatchesToTheRegisteredRenderer is the attachment point
 // proved once: pkg/api cannot import internal/dash, so the only evidence that
 // registration reaches RenderManifest is a registration made from outside it.
 func TestRenderManifestDispatchesToTheRegisteredRenderer(t *testing.T) {

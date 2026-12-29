@@ -66,10 +66,10 @@ import (
 // captures and derives cross-package goldens from them, and nothing outside
 // this file reads these three — they are test-owned, like a testgolden
 // directory. (Joining the generator lane means a gen.go entry and an
-// AVC/AAC-only derivation growing two codecs; that is internal/channel's file,
-// which this change does not own.) The commands, since a fixture derived from a
-// command nobody else has is not reproducible (ffmpeg 9.0.1, libx265, same flags
-// baseline as capture.ts in test/fixtures.md):
+// AVC/AAC-only derivation growing two codecs; that is internal/channel's file.)
+// The commands, since a fixture derived from a command nobody else has is not
+// reproducible (ffmpeg 9.0.1, libx265, same flags baseline as capture.ts in
+// test/fixtures.md):
 //
 //	ffmpeg -y -f lavfi -i "testsrc2=size=1280x720:rate=25:duration=6" \
 //	  -c:v libx265 -preset veryfast -pix_fmt yuv420p \
@@ -109,15 +109,15 @@ import (
 // SPS, PPS and both SEI messages on every IDR rather than only the first, which
 // is what a broadcast encoder does and what lets a player joining at any segment
 // boundary learn the transfer function; the parameter sets it re-sends are
-// byte-identical, so the epoch does not churn and the Configuration stays stable
-// (AD-5). What the parameter string deliberately omits is `info=0`: x265 writes
+// byte-identical, so the epoch does not churn and the Configuration stays
+// stable. What the parameter string deliberately omits is `info=0`: x265 writes
 // its own build and full option list as an unregistered SEI (type 5, 2472 bytes
 // on every IDR) and that is left in, because the only reason this fixture is
 // worth having is that libx265 is not us — a capture produced with the
 // assumptions we also wrote the parser against would check our decoder against
 // our encoder. The cost is that a re-encode on another x265 build differs in
-// those bytes, which is affordable here: this capture is test-owned, and
-// `make fixtures` neither derives nor checks it.
+// those bytes, which is affordable here: this capture is test-owned, and `make
+// fixtures` neither derives nor checks it.
 
 const (
 	hevcCapturePath         = "testdata/capture-hevc.ts"
@@ -293,7 +293,7 @@ func TestTheHDR10CaptureCarriesTenBitColourAndTheHDRSEIOnEveryIRAP(t *testing.T)
 	// repeat-headers=1 re-sends VPS, SPS and PPS on every IDR, and they are
 	// byte-identical, so no later IDR may open a second epoch: an init
 	// republished at every IRAP would move the Configuration under every reader
-	// for nothing (AD-5).
+	// for nothing.
 	for _, i := range []int{50, 100} {
 		if units[i].ParamSets != nil {
 			t.Errorf("unit %d opened a second parameter-set epoch; the repeated headers are the same bytes", i)
@@ -487,7 +487,7 @@ func initColourBoxes(t *testing.T, sets api.ParamSets) (*mp4.ColrBox, *mp4.MdcvB
 }
 
 // hdrSEIIn decodes the prefix SEI one access unit carries, returning the two HDR
-// messages tasks #104 and #105 read and the unregistered string x265 writes
+// messages #104 and #105 read and the unregistered string x265 writes
 // beside them.
 //
 // A sample payload is four-byte length-prefixed NAL units, because that is how
@@ -925,9 +925,9 @@ func (c captureClock) Since(t time.Time) time.Duration { return c.at.Sub(t) }
 // so `internal/slate` could produce no P-skip and there was no filler run at all
 // — the track was DEGRADED rather than FILLER (#24, #111). Until this capture
 // existed the hermetic tier therefore had **no HEVC stream an outage could be
-// filled over**, and every claim in this epic about a filled HEVC position was
-// made against parameter sets a test had written down. hi265 v0.6.0 writes the
-// table, so both captures now fill.
+// filled over**, and every claim about a filled HEVC position was made against
+// parameter sets a test had written down. hi265 v0.6.0 writes the table, so both
+// captures now fill.
 //
 // The proving test is deliberately end to end rather than a read of the PPS bit.
 // Reading the bit would pass on a capture nothing could fill, because the bit is

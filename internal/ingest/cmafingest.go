@@ -22,7 +22,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// DASH-IF CMAF-Ingest Interface 1: the receiver half (ING-14, FR-3).
+// DASH-IF CMAF-Ingest Interface 1: the receiver half (ING-14).
 //
 // # The specification this was written against, pinned on reading
 //
@@ -81,11 +81,10 @@ import (
 //     or segment size, no 413, and no clause permitting a receiver to close an
 //     in-flight POST (every connection-closing obligation in §5.3 item 3a,
 //     §6.2 items 5 and 7 and §5.2 items 9 and 10 is the *source's*). The budget
-//     exists because this is the epic's largest hostile surface (AD-9) and a
-//     chunked POST has no length to cap. Its refusal is answered 400 under
-//     §5.3 item 5e, which is a MUST for "all other scenarios" and therefore
-//     forecloses the 413 Content Too Large that would otherwise be the natural
-//     code.
+//     exists because this door is a large hostile surface and a chunked POST
+//     has no length to cap. Its refusal is answered 400 under §5.3 item 5e,
+//     which is a MUST for "all other scenarios" and therefore forecloses the
+//     413 Content Too Large that would otherwise be the natural code.
 //
 // # The status code each refusal earns
 //
@@ -131,7 +130,7 @@ import (
 //	                       packages carrying values it cannot describe — an
 //	                       audio layout outside mono and stereo, a coded size
 //	                       that does not fit its fields (§5.3 item 5b).
-//	429 Too Many Requests  a door limit (AD-9's limiter). Not a condition the
+//	429 Too Many Requests  a door limit (limits.go). Not a condition the
 //	                       document has a code for, so RFC 6585 §4's is used:
 //	                       400 would send a conforming source into §5.3 item 2's
 //	                       "resend the object" loop, which is the opposite of
@@ -446,7 +445,7 @@ func routeIngestPath(path string, routes []ingestRoute) (
 // DASH manifest with extension .mpd") and all it says: the filename is the
 // source's to choose, and ffmpeg's dash muxer takes it from the output URL. An
 // HLS playlist is not accepted, because Interface 1 names only the DASH one —
-// the HLS half of this protocol is Interface 2 and is another task's.
+// the HLS half of this protocol is Interface 2, which this door does not serve.
 func isIngestManifest(segment string) bool {
 	return strings.EqualFold(filepath.Ext(segment), ".mpd")
 }
@@ -568,8 +567,8 @@ func (b *idleBody) Read(p []byte) (int, error) {
 // http2StreamError), a dropped connection ("client disconnected"), DATA past the
 // Content-Length (the peer's malformed request, RFC 9113 §8.1.1), and the node
 // closing the connection under a POST, at shutdown or on Serve's failure path. An
-// h2 encoder that dies mid-POST therefore gets no immediate SourceLost; the user
-// accepted that.
+// h2 encoder that dies mid-POST therefore gets no immediate SourceLost, which is
+// accepted.
 type doorBody struct {
 	from io.Reader
 	h2   bool
@@ -606,12 +605,11 @@ func (b doorBody) Read(p []byte) (int, error) {
 // parameter, so the door is a package-level pointer this package owns.
 //
 // The alternative was a field on CompositeOptions, filled by internal/channel
-// and carried to the constructor. It was rejected twice over: a node-level door
-// is not a per-channel option, and internal/channel belongs to another task
-// this phase. A package-level pointer is honest about what it is — there is one
-// door, it is installed once at startup by the composition root, and a build
-// with no door installed refuses every cmaf-ingest dial by name rather than
-// silently producing nothing.
+// and carried to the constructor. It was rejected, because a node-level door is
+// not a per-channel option. A package-level pointer is honest about what it is
+// — there is one door, it is installed once at startup by the composition root,
+// and a build with no door installed refuses every cmaf-ingest dial by name
+// rather than silently producing nothing.
 
 // The authentication modes, spelled as the schema spells them
 // (listeners.cue #IngestAuth).
@@ -651,8 +649,7 @@ type CMAFIngestOptions struct {
 	// Auth is how the door is guarded.
 	Auth CMAFIngestAuth
 
-	// Limits are the door's declared bounds (AD-9). Zero on any of them is no
-	// limit.
+	// Limits are the door's declared bounds. Zero on any of them is no limit.
 	Limits Limits
 
 	// Clock stamps the instant a POST arrived, which becomes
@@ -1469,15 +1466,15 @@ func (s *cmafSession) offer(unit api.MediaUnit) bool {
 // is allowed to learn, and it is the load-bearing part of this function:
 //
 //  1. **The method.** One string comparison.
-//  2. **The door limiter** (AD-9), before authentication, because its attempt
-//     bound exists precisely for a source that costs this node a TLS handshake
+//  2. **The door limiter**, before authentication, because its attempt bound
+//     exists precisely for a source that costs this node a TLS handshake
 //     "whether or not it is ever admitted" (limits.go's header). The peer is
 //     named by its address and never by anything it sent — a streamid, a
 //     header, an X-Forwarded-For — because naming it by something the peer
 //     chose would let one attacker be a thousand sources. Whether this request
 //     is *charged* an attempt depends on the credential and the publishing
-//     point (#249, #250), so both are read here; neither is answered here.
-//     Last in this gate, while the node drains, a new source (one not already
+//     point (#249, #250), so both are read here; neither is answered here. Last
+//     in this gate, while the node drains, a new source (one not already
 //     publishing that point with a good credential) is refused `draining`
 //     (#1724, SM3).
 //  3. **Authentication**, answered before a single body byte is read, with a
@@ -1666,16 +1663,15 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer func() { _ = controller.SetReadDeadline(time.Time{}) }()
 	}
 
-	// **Under guard, because this is the adversarial surface** (AD-9: every
-	// new session runs under guard, and a panic costs one connection on one
-	// leg — NFR-4). Everything inside it is a decoder reading bytes a peer
-	// chose: mp4ff's box decoders, this file's own box walking, and the
-	// parameter-set records on the way out. The read loop is inside too, and
-	// not only deliver, because the boxes are decoded before any item reaches
-	// deliver (#1148). net/http would recover such a panic too, but it would
-	// kill the connection with a stack in the node's log and no name, no
-	// counter and no status — which is a refusal an operator cannot act on and
-	// a dashboard cannot see.
+	// **Under guard, because this is the adversarial surface**: every new session
+	// runs under guard, and a panic costs one connection on one leg (NFR-4).
+	// Everything inside it is a decoder reading bytes a peer chose: mp4ff's box
+	// decoders, this file's own box walking, and the parameter-set records on the
+	// way out. The read loop is inside too, and not only deliver, because the
+	// boxes are decoded before any item reaches deliver (#1148). net/http would
+	// recover such a panic too, but it would kill the connection with a stack in
+	// the node's log and no name, no counter and no status — which is a refusal an
+	// operator cannot act on and a dashboard cannot see.
 	err = guard("a cmaf-ingest fragment on "+route.Input, func() error {
 		return readFramedIngestBoxes(body, d.budget, admitted.Deliver, func(item ingestItem) error {
 			// **The instant is taken per item and not per request.** A

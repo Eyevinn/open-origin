@@ -16,10 +16,10 @@
 // holding the PAT can pick this program's row out of a table that describes the
 // whole multiplex (DEMUX-6, serviceinfo.go). The EIT is picked out the same way
 // and then read by nothing: in-band EIT is not an EPG source, now/next is the
-// channel's planned schedule's (internal/schedule; DEMUX-12 as amended for epic
-// #1291), and the decode stays, unread (#1294). It stops there: the instant of
-// the SDT's observation travels with it and how old is too old is
-// internal/monitor's rule, decided at the surface that renders it.
+// channel's planned schedule's (internal/schedule; DEMUX-12, #1291), and the
+// decode stays, unread (#1294). It stops there: the instant of the SDT's
+// observation travels with it and how old is too old is internal/monitor's
+// rule, decided at the surface that renders it.
 //
 // It also owns the *detection* of discontinuity (DEMUX-10, ADR-0008). Exactly
 // three of the five sources reach api.MediaUnit.Discontinuity from here: a

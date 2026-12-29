@@ -178,8 +178,8 @@ func nullPacket() []byte {
 }
 
 // TestAUnicastInputDropsAndCountsADatagramFromASourceItsAllowlistDoesNotName is
-// #826's (b), per transport, through the transport's own dial: a datagram from
-// an address allowSources does not name is counted on the ts-ingest door edge,
+// #826 per transport, through the transport's own dial: a datagram from an
+// address allowSources does not name is counted on the ts-ingest door edge,
 // never on ingest-demux, which is demux faults only (#827), and never handed to
 // the demuxer, and one from a named address is, whatever port the entry
 // carries, because the comparison is on the address.
@@ -505,10 +505,10 @@ func TestAUDPInputReportsTheBufferOfASocketItInherited(t *testing.T) {
 	}
 }
 
-// TestASocketsQueueFloorOnlyMovesForward is N1 of #2268's review: the reader
-// and the channel's tick both move a socket's since, and an older stamp landing
-// after a newer empty-queue instant must not hold the clock back further than
-// either says (#2265).
+// TestASocketsQueueFloorOnlyMovesForward (#2268): the reader and the channel's
+// tick both move a socket's since, and an older stamp landing after a newer
+// empty-queue instant must not hold the clock back further than either says
+// (#2265).
 func TestASocketsQueueFloorOnlyMovesForward(t *testing.T) {
 	t.Parallel()
 	var s datagramSocket

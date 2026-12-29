@@ -21,7 +21,7 @@ import (
 )
 
 // The CMAF-Ingest door's byte-budget burst, as the composition root sizes it
-// (#455, decided 2026-09-29; that door only, #492): bytesPerSecond × the longest
+// (#455; that door only, #492): bytesPerSecond × the longest
 // segmentDuration any channel in the document declares, never less than one
 // second, and re-sized on every applied generation. internal/ingest proves a sized budget admits a segment at line
 // rate; this file proves the size is the document's and moves with it.

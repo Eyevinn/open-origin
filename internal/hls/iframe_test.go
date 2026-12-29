@@ -131,7 +131,7 @@ func TestTheCheapestPlayableRenditionIsStillListedFirst(t *testing.T) {
 // version 5. But EXT-X-TARGETDURATION is the rounded longest segment only from
 // version 6 on, and below it the longest segment with no rounding, so an
 // I-frame playlist stating the rounded target declares 6 like its parent
-// (#607, decided 2026-10-02). TestTheIFramePlaylistAtA2002msGridIsAGolden shows
+// (#607). TestTheIFramePlaylistAtA2002msGridIsAGolden shows
 // the case where the two rules differ.
 func TestAnIFramePlaylistDeclaresTheVersionItsTargetDurationMeans(t *testing.T) {
 	derived := mustRender(t, oneTrack(viewInstant6s, "v720-iframe"))

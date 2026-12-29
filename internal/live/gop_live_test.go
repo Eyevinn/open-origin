@@ -14,7 +14,7 @@ import (
 )
 
 // Concern: a keyframe interval that does not divide the segment duration is
-// refused while its neighbour channel runs on (#1258 criterion 3).
+// refused while its neighbour channel runs on (#1258).
 
 // gopDocument is two single-encoder channels on one 2 s grid: "gop" is fed a 3 s
 // keyframe interval and "steady" the suite's usual 2 s one, from one ffmpeg.
@@ -55,8 +55,8 @@ channels: {
 }
 `
 
-// TestANonDividingGOPIsRefused is #1258's criterion 3: a real encoder at -g 75
-// (3 s at 25 fps) into a 2 s grid fails its channel by name, and A14's series
+// TestANonDividingGOPIsRefused is #1258: a real encoder at -g 75 (3 s at 25
+// fps) into a 2 s grid fails its channel by name, and A14's series
 // (open_origin_channel_lifecycle{lifecycle="failed"} == 1, deploy/alerts.yaml,
 // runbook A14) reads 1 for it, while a channel beside it on the same node, fed a
 // 2 s cadence by the same ffmpeg, goes LIVE and reads 0. That A14 fires on that

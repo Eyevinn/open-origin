@@ -7,11 +7,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The bound of the cut rule's exhaustive check (decision 23; the study's
-// formal/SKILL.md, "The bound"): 25 fps on a 90 kHz clock, an IDR every 50
-// frames, d = 2 s, eight GOPs, arrival nominal plus 50 ms. GOPs 0 to 2 are
-// warm-up, 3 to 5 are where shapes act, 6 and 7 the tail that shows what a shape
-// left behind.
+// The bound of the cut rule's exhaustive check: 25 fps on a 90 kHz clock, an IDR
+// every 50 frames, d = 2 s, eight GOPs, arrival nominal plus 50 ms. GOPs 0 to 2
+// are warm-up, 3 to 5 are where shapes act, 6 and 7 the tail that shows what a
+// shape left behind.
 const (
 	boundFrame  = int64(3600)
 	boundHalf   = boundFrame / 2

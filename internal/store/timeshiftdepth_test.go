@@ -5,20 +5,19 @@ import (
 	"time"
 )
 
-// TestTheReportedTimeShiftDepthIsTheWindowPlusUnderTwoPartitions is A12's
-// gauge read as a value (#984 gap 9, #1167 C2): open_origin_time_shift_depth_seconds
-// is what the janitor keeps for the live Configuration, resident partitions
-// times the partition S = K·d, and resident is ceil(W/S)+1 (residentPartitions).
-// So for a window W the depth is W+S ≤ depth < W+2S: at least one partition
-// past the window, never two. The runbook's A12 reading rests on both halves.
+// TestTheReportedTimeShiftDepthIsTheWindowPlusUnderTwoPartitions is A12's gauge
+// read as a value (#984, #1167): open_origin_time_shift_depth_seconds is what
+// the janitor keeps for the live Configuration, resident partitions times the
+// partition S = K·d, and resident is ceil(W/S)+1 (residentPartitions). So for a
+// window W the depth is W+S ≤ depth < W+2S: at least one partition past the
+// window, never two. The runbook's A12 reading rests on both halves.
 //
 // spill_test.go's recorder kept every reported depth and nothing read one, so a
-// janitor reporting half its depth passed every test (probe B1 survived), and
-// one reporting a minute high passed too (probe A22 survived). Both tiers are
-// run because the depth is the durable tier's when one is attached and the
-// ring's when it is not. The windows are a whole number of partitions, where
-// the depth is W+S exactly, and one position past one, where it is W+2S−d, the
-// nearest the upper bound gets.
+// janitor reporting half its depth passed every test, and one reporting a
+// minute high passed too. Both tiers are run because the depth is the durable
+// tier's when one is attached and the ring's when it is not. The windows are a
+// whole number of partitions, where the depth is W+S exactly, and one position
+// past one, where it is W+2S−d, the nearest the upper bound gets.
 func TestTheReportedTimeShiftDepthIsTheWindowPlusUnderTwoPartitions(t *testing.T) {
 	const partition = testPartition * testD
 

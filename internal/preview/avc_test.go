@@ -17,10 +17,10 @@ import (
 )
 
 // The sequence and picture parameter sets of one x264 (core 165) IDR each, from
-// the 24h-trial self-review's M4 measurement (#1157), where every one of them
-// failed in hi264 three runs of three: High 10 panicked, High 4:2:2 failed in
-// CABAC, 4:2:2 10-bit and the two MBAFF pictures came back incomplete. Only the
-// parameter sets are carried: the refusal is taken on them, before any slice.
+// the measurement of #1157, where every one of them failed in hi264 three runs
+// of three: High 10 panicked, High 4:2:2 failed in CABAC, 4:2:2 10-bit and the
+// two MBAFF pictures came back incomplete. Only the parameter sets are carried:
+// the refusal is taken on them, before any slice.
 var hi264CannotReconstruct = []struct {
 	what     string
 	sps, pps string

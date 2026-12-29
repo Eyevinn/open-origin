@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Forward one UDP leg, so it can be cut without restarting the encoder.
 
-Phase 3's item 3 kills one rendition's input while the others keep producing.
+The rendition-loss lane kills one rendition's input while the others keep producing.
 When the ladder's legs share an ffmpeg process — which is the configuration the
 channel's IDR alignment depends on — killing a leg means killing every leg, and
 the restart re-anchors all four tracks at once. That buries the thing being

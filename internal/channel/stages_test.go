@@ -200,7 +200,7 @@ channels: news: {
 	}
 }
 
-// TestARecurringRefusalIsAnnouncedAgainWithItsCount is #79's second finding.
+// TestARecurringRefusalIsAnnouncedAgainWithItsCount is #79's second half.
 //
 // One line per track for the life of the process was the right granularity for
 // the fault it was written against — a corrupt input refusing every segment,
@@ -261,13 +261,13 @@ type discardingReporter struct{ monitor.Reporter }
 
 func (discardingReporter) SegmentRefused(api.TrackID, int64, error) {}
 
-// TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack is F9 at the
-// composition root (#1004): the node hands Stages one tile decoder, and only
-// a channel whose document says thumbnails: true is given it. Two declaring
-// channels, identical but for that field, are run through the Stages a node
-// builds, and the Configuration each opens is read back: the first declares
-// v720-thumbs, the second no image track at all, so no channel takes a decode
-// load it did not ask for.
+// TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack is #1004 at the
+// composition root: the node hands Stages one tile decoder, and only a channel
+// whose document says thumbnails: true is given it. Two declaring channels,
+// identical but for that field, are run through the Stages a node builds, and
+// the Configuration each opens is read back: the first declares v720-thumbs,
+// the second no image track at all, so no channel takes a decode load it did
+// not ask for.
 func TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack(t *testing.T) {
 	t.Parallel()
 	channel := func(port int, thumbnails bool) string {
@@ -346,8 +346,8 @@ func TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack(t *testing.T) {
 	}
 }
 
-// TestStagesHandsTheSinkAnInheritedTimelineOnTfdtAndPDT is #2441's gap 1 at
-// the composition root: the sink Stages builds for a cmaf-ingest-tfdt or an
+// TestStagesHandsTheSinkAnInheritedTimelineOnTfdtAndPDT is #2441 at the
+// composition root: the sink Stages builds for a cmaf-ingest-tfdt or an
 // hls-program-date-time channel carries InheritedTimeline, the boolean its
 // anchoring stage's bypass, and so the track-offset gauge's absence, is
 // switched by (timing stage.go). The sink reports that same boolean beside the
@@ -432,9 +432,8 @@ channels: {
 }
 
 // TestAnHLSPullPlaylistIsBoundToTheWindowOverDPlusThree is ING-15's playlist
-// bound (#1336, the coverage audit's gap 9): window/d plus the three of the
-// live-edge rule, on the loader's 1 s floor while d is unread, and none for an
-// input that pulls nothing.
+// bound (#1336): window/d plus the three of the live-edge rule, on the loader's
+// 1 s floor while d is unread, and none for an input that pulls nothing.
 func TestAnHLSPullPlaylistIsBoundToTheWindowOverDPlusThree(t *testing.T) {
 	pull := config.Input{Address: config.Address{Transport: "hls-pull"}}
 	for _, each := range []struct {
@@ -454,10 +453,10 @@ func TestAnHLSPullPlaylistIsBoundToTheWindowOverDPlusThree(t *testing.T) {
 	}
 }
 
-// TestStagesHandTheHLSPullDoorTheSinksReferenceAndTheChannelsBound is #2444
-// (the coverage audit's gap 11): the source Stages builds hands the hls-pull
-// door the sink's timing reference (#2356) and the channel's playlist bound and
-// d (ING-15, #2362), each read back where the door acts on it.
+// TestStagesHandTheHLSPullDoorTheSinksReferenceAndTheChannelsBound is #2444:
+// the source Stages builds hands the hls-pull door the sink's timing reference
+// (#2356) and the channel's playlist bound and d (ING-15, #2362), each read
+// back where the door acts on it.
 //
 // The reference: the door reports each track's latest move less the
 // reference's (movedOffPDT), and only once the reference has placed, so a door

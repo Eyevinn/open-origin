@@ -100,11 +100,11 @@ func TestOneChannelsRollDoesNotStallAnothersPut(t *testing.T) {
 	}
 }
 
-// TestAPackCommitIsTwoSyncsAndAPutNone is the PRD's NFR: a pack commit puts
-// its index and its footer on the volume, two syncs, and a Put that does not
-// roll syncs nothing (#2368). A sync per Put, or a third per commit, costs
-// throughput on a slow disk, the case #2370 is about. Settle after each Put lets
-// the roll's commit, which runs on its own goroutine, land before the count.
+// TestAPackCommitIsTwoSyncsAndAPutNone: a pack commit puts its index and its
+// footer on the volume, two syncs, and a Put that does not roll syncs nothing
+// (#2368). A sync per Put, or a third per commit, costs throughput on a slow
+// disk, the case #2370 is about. Settle after each Put lets the roll's commit,
+// which runs on its own goroutine, land before the count.
 func TestAPackCommitIsTwoSyncsAndAPutNone(t *testing.T) {
 	retention := fixedRetention(Retention{Window: time.Hour, SegmentDuration: testD})
 	spill, err := NewSpill(SpillOptions{Dir: t.TempDir(), Retention: retention})

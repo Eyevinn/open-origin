@@ -14,8 +14,8 @@ import (
 // by the generator — and every one of them is a statement about time passing.
 // That is exactly what makes them worth scripting rather than sleeping through:
 // a detector with a timer of its own would report a slow test and a slow channel
-// identically, so these tests move an injected clock by hand and read the verdict
-// off it (AD-4).
+// identically, so these tests move an injected clock by hand and read the
+// verdict off it.
 //
 // They run the real presence tracker beside the detector rather than a stub of
 // it, because the seam between the two is the part that can quietly rot: the
@@ -199,8 +199,8 @@ func TestAKilledInputIsDeclaredDownWithinOneTickOfTheLossTimeout(t *testing.T) {
 	}
 }
 
-// TestPartialLossFillsOnlyTheTrackThatLostItsInput is AD-5, and it runs under a
-// clock that never advances.
+// TestPartialLossFillsOnlyTheTrackThatLostItsInput runs under a clock that
+// never advances.
 //
 // That is not a convenience. presence's relative clause reads segment numbers
 // and needs no clock, and the detector's edge is the later of the clock and the
@@ -490,10 +490,10 @@ func TestAReturnShorterThanTheWindowFollowedBySilenceDoesNotEndTheFill(t *testin
 // It toggles the transport itself rather than the media, which is the harsher
 // case: SourceLost satisfies the loss timeout outright, so without the debounce
 // every one of these sixty closures would be a transition and the channel would
-// change what it was serving twice a second for half a minute. The milestone
-// allows six over this run at this window; the machine should manage one, and
-// the exact number is asserted so that a regression that merely stays under the
-// bound is still caught.
+// change what it was serving twice a second for half a minute. The bound is six
+// over this run at this window; the machine should manage one, and the exact
+// number is asserted so that a regression that merely stays under the bound is
+// still caught.
 func TestAnInputTogglingFasterThanTheWindowTransitionsOnce(t *testing.T) {
 	t.Parallel()
 	const (

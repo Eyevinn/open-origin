@@ -21,13 +21,13 @@ import (
 	"github.com/Eyevinn/open-origin/internal/hub"
 )
 
-// The two scale lanes (OPS-3, FR-10): `make scale-soak` watches twenty channels
-// for a window, and `make scale-load` starts fifty and offers a fifty-first.
+// The two scale lanes (OPS-3): `make scale-soak` watches twenty channels for a
+// window, and `make scale-load` starts fifty and offers a fifty-first.
 //
 // Both are opt-in for the reason every long lane here is, and both are built on
 // Harness rather than beside it. That is not tidiness: Harness.Close runs the
 // teardown sweep, and assertQuiet scrapes /metrics once with no channel filter
-// over the three zero-tolerance counters (quiet_live_test.go). So the criterion
+// over the three zero-tolerance counters (quiet_live_test.go). So the claim
 // "zero open_origin_segments_refused_total node-wide" is answered by building on
 // Harness and costs no code here. It could not have been answered from
 // sample.py, whose every metric line is filtered through a single --channel
@@ -384,7 +384,7 @@ func (r *scaleRun) streams() []scaleStream {
 // measurement, from test/tsfeed/sample.py -- the same sampler the soaks gate on.
 //
 // It is here and not only in the soak because the calibration report is what
-// task #147 reads, and a per-channel megabyte figure taken as a difference of
+// #147 reads, and a per-channel megabyte figure taken as a difference of
 // two `ps` readings is one number with nothing around it: the series is what
 // says whether the node was flat while it was being measured. The sampler's own
 // stdout is retired into the report directory beside node.log and feed.log.
@@ -435,7 +435,7 @@ func (r *scaleRun) nodeCPUSeconds() float64 {
 	return seconds
 }
 
-// measurePerChannelCost is what task #147 reads: a fraction of one core and a
+// measurePerChannelCost is what #147 reads: a fraction of one core and a
 // number of megabytes, per channel, over a settled interval. Both are
 // differences taken from outside the process over a stated window, so neither is
 // a first-second reading and neither includes the node's own start-up.
@@ -488,7 +488,7 @@ func (r *scaleRun) measurePerChannelCost(over time.Duration) map[string]any {
 //
 // It reports rather than fails when the climb has not stopped inside the cap,
 // because this is a measurement lane: a number the report says is a floor is
-// more use to task #147 than no number at all. What it must not do is report a
+// more use to #147 than no number at all. What it must not do is report a
 // floor as a steady state, which is what settledRSS carries into the report.
 func (r *scaleRun) waitForSettledRSS(limit time.Duration) settledRSS {
 	r.t.Helper()
@@ -569,14 +569,14 @@ func scaleWindowFrom(t *testing.T, variable string, fallback, floor time.Duratio
 // -- does not either.
 //
 // The window defaults to three hours (SCALE_SOAK_SECONDS), which is a decision
-// and not a reading of the requirement. OPS-3 says "multi-day" and the PRD's
-// FR-10 spells it 72 h; the knob reaches those and the default does not, so the
-// verification record this feeds must say the window it ran and mark OPS-3
-// partial rather than satisfied. What three hours still buys is throughput: at
-// twenty channels it is sixty channel-hours against `make filler-soak`'s two, so
-// anything leaking per segment or per channel-second shows up with margin. What
-// it gives up is the class that tracks wall clock rather than throughput --
-// rotation boundaries, sequence rollovers, ticker-driven reconciliation.
+// and not a reading of the requirement. OPS-3 says "multi-day"; the knob
+// reaches that and the default does not, so the verification record this feeds
+// must say the window it ran and mark OPS-3 partial rather than satisfied. What
+// three hours still buys is throughput: at twenty channels it is sixty
+// channel-hours against `make filler-soak`'s two, so anything leaking per
+// segment or per channel-second shows up with margin. What it gives up is the
+// class that tracks wall clock rather than throughput -- rotation boundaries,
+// sequence rollovers, ticker-driven reconciliation.
 //
 // The floor below is what keeps that from being vacuous: a window that cannot
 // hold two whole live -> filler -> live transits and one format adoption is
@@ -591,10 +591,10 @@ func TestTwentyChannelsSoakThroughChurnAndAFormatAdoption(t *testing.T) {
 			cycle, scaleAdoptionBudget, scaleTail))
 
 	// The churn subset is the first three; the format adoption is the last
-	// channel, which is a different channel on purpose -- the criterion asks for
-	// churn on a subset and an adoption on another. Each of the four is fed
-	// through a relay of its own, because both operations are "this channel's
-	// input and nobody else's" and the fan-out carries one stream to everybody.
+	// channel, which is a different channel on purpose -- the soak wants churn on
+	// a subset and an adoption on another. Each of the four is fed through a relay
+	// of its own, because both operations are "this channel's input and nobody
+	// else's" and the fan-out carries one stream to everybody.
 	adopting := scaleSoakChannels - 1
 	relayed := make([]int, 0, scaleChurnChannels+1)
 	for index := range scaleChurnChannels {

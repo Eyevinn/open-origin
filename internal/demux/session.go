@@ -626,10 +626,10 @@ func (s *Session) feedPAT(payload []byte, start bool, arrival time.Time) error {
 			continue
 		}
 		if len(parsed.Programs) > 1 {
-			// M1 ingests single-program streams. The lowest-numbered program is
-			// followed rather than refused, because refusing would turn an
-			// operator's working multi-program feed into a dead channel — but it
-			// is said once, so nobody has to guess which program is on air.
+			// This build ingests single-program streams. The lowest-numbered program is
+			// followed rather than refused, because refusing would turn an operator's
+			// working multi-program feed into a dead channel — but it is said once, so
+			// nobody has to guess which program is on air.
 			s.announceOnce("multi-program",
 				"the PAT announces several programs; following the lowest-numbered one",
 				"programs", len(parsed.Programs), "program", parsed.Programs[0].Number)

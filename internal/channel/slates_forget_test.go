@@ -6,12 +6,12 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// The slate generator table forgets a removed channel (#785, #747 item 3). The
+// The slate generator table forgets a removed channel (#785, #747). The
 // table kept one generator per channel ID and nothing deleted one, so a node grew
 // by a generator per removed channel; hub.Options.Forget now drops it, and the
 // other channels' generators stay the objects they were.
 
-// TestARemovedChannelsGeneratorLeavesTheTable is #785 (#747 item 3): the table
+// TestARemovedChannelsGeneratorLeavesTheTable is #785 (#747): the table
 // kept one generator per channel ID and nothing deleted one, so an event-style
 // node grew by a generator per removed channel until it restarted. A reapply's
 // removal or rejection forgets it (hub.Options.Forget), and the other channels'

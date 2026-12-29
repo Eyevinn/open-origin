@@ -10,9 +10,7 @@ import (
 // DEGRADED is the state a ladder spends its interesting minutes in, and until this
 // file existed nothing could report it. channel_state only ever said LIVE, when a
 // generation opened, and STOPPED, when it closed — so a channel with a dead
-// rendition or a corrupted input read as LIVE right up until it read as STOPPED,
-// and the Phase 2 manual verification had nothing to assert the word "degrades"
-// against.
+// rendition or a corrupted input read as LIVE right up until it read as STOPPED.
 //
 // A track is missing for either of two reasons, and a channel with any missing
 // track is degraded. One rule with two clauses, because the second exists to see
@@ -38,22 +36,21 @@ import (
 // the first reads the packager, and a paced stage puts a lead between them (see
 // delivered).
 //
-// It is here because the relative clause is blind in exactly the case the
-// milestone's success criterion #4 describes — kill a live channel's input and
-// both segment_freshness_seconds and channel_state move within one segment
-// duration of the last media the channel accepted (#1081). Accepted, not
-// arrived: a paced stage still releases what it held after the input stops, and
-// a track publishing that media is not missing yet, so the clock starts at the
-// last unit delivered (see delivered and starvationThreshold). When *one*
-// rendition's input dies both move. When *every* input dies
-// the leading edge stops moving too, so no track falls behind, so nothing
-// reported: a live run watched the channel read LIVE for eighteen seconds with
-// freshness climbing to twenty (10-manual-verification-phase-3.md). This comment
-// used to argue that as an honest division of labour — "some tracks and not
-// others" is what DEGRADED means, "nothing at all" is what freshness is for — and
-// that argument loses to the criterion it fails. "Some tracks and not others" is a
-// description of the common case, not a definition worth defending: a channel
-// serving no media is not live.
+// It is here because the relative clause is blind in exactly one case, and the
+// rule for it is this: kill a live channel's input and both
+// segment_freshness_seconds and channel_state move within one segment duration
+// of the last media the channel accepted (#1081). Accepted, not arrived: a
+// paced stage still releases what it held after the input stops, and a track
+// publishing that media is not missing yet, so the clock starts at the last
+// unit delivered (see delivered and starvationThreshold). When *one*
+// rendition's input dies both move. When *every* input dies the leading edge
+// stops moving too, so no track falls behind, so nothing reported: a live run
+// watched the channel read LIVE for eighteen seconds with freshness climbing to
+// twenty. This comment used to argue that as an honest division of labour —
+// "some tracks and not others" is what DEGRADED means, "nothing at all" is what
+// freshness is for — and that argument loses to the rule it fails. "Some tracks
+// and not others" is a description of the common case, not a definition worth
+// defending: a channel serving no media is not live.
 //
 // What that argument was right about is why this is a clause and not a poll. A
 // time-based rule reports a stalled channel and a stalled *test* identically —
@@ -73,14 +70,13 @@ import (
 // an input that died rather than of a rendition that did.
 //
 // FILLER is not this, and ADR-0012 is not being contradicted. The ADR says
-// whole-channel filler applies once all tracks are gone, and that is still the
-// destination — but filler is GEN-1, in M3, and nothing in M1 inserts a frame of
-// slate. A state that names what is being served while nothing is being served is
-// worse than a state that is broad. When the generator lands, a starved channel
-// becomes FILLER because it will then genuinely be producing something, and
-// DEGRADED narrows back to the ladder. A fifth state was the other way out and was
-// not taken: it would spend pkg/api vocabulary on a distinction whose two sides
-// page the same operator with the same response.
+// whole-channel filler applies once all tracks are gone, and a state that names
+// what is being served while nothing is being served is worse than a state that
+// is broad. A starved channel becomes FILLER when the generator stands in for it
+// (GEN-1), because it is then genuinely producing something, and DEGRADED
+// narrows back to the ladder. A fifth state was the other way out and was not
+// taken: it would spend pkg/api vocabulary on a distinction whose two sides page
+// the same operator with the same response.
 //
 // That is what fill is, and the condition attached to it has two halves.
 //
@@ -100,7 +96,7 @@ import (
 // standing in for, which is the only one of the two that is about the output.
 //
 // A wholly unfillable ladder therefore reads DEGRADED, which is the broad word
-// M1 gave a starved channel and is here for the same reason: a state that names
+// a merely starved channel gets, and for the same reason: a state that names
 // what is being served while nothing is being served is worse than a state that
 // is broad. That is not a hole in the vocabulary. DEGRADED beside a per-track
 // gauge raised on every rendition says "this channel is serving none of its
@@ -121,8 +117,8 @@ import (
 // fillLost narrows it — and closing it would mean asking Supports before the
 // generation that holds the track specs exists.
 //
-// DEGRADED narrows exactly as promised, and no further. It keeps the partial
-// case, which AD-5 makes the common one: video live and audio filled is a
+// DEGRADED narrows that far and no further. It keeps the partial case, which
+// filling per track makes the common one: video live and audio filled is a
 // channel serving real media, and calling it FILLER would tell an operator the
 // programme is off air when most of it is not.
 //

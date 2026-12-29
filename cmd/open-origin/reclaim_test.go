@@ -339,11 +339,11 @@ func TestTheSweepIsToldWhichChannelsAwaitTheirFirstRead(t *testing.T) {
 	}
 }
 
-// TestAFooterlessPackWarnsWhatWasKeptAndWhatWasDropped is the user's wording for
-// the footerless WARN once the sweep recovers (#2261, 2026-11-21): still a WARN,
-// since the previous run did not finish draining, and it says what was kept,
-// with the segments recovered and the bytes dropped as fields. The sentence holds
-// when a pack held no whole segment and was deleted (segments_recovered=0).
+// TestAFooterlessPackWarnsWhatWasKeptAndWhatWasDropped holds the wording of the
+// footerless WARN once the sweep recovers (#2261): still a WARN, since the
+// previous run did not finish draining, and it says what was kept, with the
+// segments recovered and the bytes dropped as fields. The sentence holds when a
+// pack held no whole segment and was deleted (segments_recovered=0).
 func TestAFooterlessPackWarnsWhatWasKeptAndWhatWasDropped(t *testing.T) {
 	logger, logged := captureLog(t)
 	sweeper := &stubSweeper{result: store.Reclamation{Unfinished: 2, UnfinishedBytes: 9000, Recovered: 7,

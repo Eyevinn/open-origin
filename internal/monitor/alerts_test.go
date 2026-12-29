@@ -554,11 +554,11 @@ func sortedSet(set map[string]bool) []string {
 // expression names a real series, and they are structurally blind to a series
 // that no expression names. That is not a hypothetical gap. MON-4's three preview
 // families shipped in #32 and reached a running node with no rule, no
-// "deliberately not alarmed" row and no runbook section, and nothing here
-// noticed for a whole epic (#67). An absent rule and a rule that cannot fire look
-// identical from a dashboard, which is the confusion sections 7 and 8 of the
-// runbook exist to prevent — so the check is that every family has been *decided
-// about*, in one of the three places a decision is recorded.
+// "deliberately not alarmed" row and no runbook section, and nothing here noticed
+// (#67). An absent rule and a rule that cannot fire look identical from a
+// dashboard, which is the confusion sections 7 and 8 of the runbook exist to
+// prevent — so the check is that every family has been *decided about*, in one of
+// the three places a decision is recorded.
 //
 // It deliberately does not ask that every family be alarmed. Most should not be;
 // the runbook argues each one. It asks only that the name appear somewhere a

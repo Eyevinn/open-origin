@@ -16,8 +16,8 @@ import (
 	"time"
 )
 
-// Concern: a feed whose clock runs 30 ppm off is reported, not corrected (#1259
-// criterion 3), on a real tsfeed sender.
+// Concern: a feed whose clock runs 30 ppm off is reported, not corrected
+// (#1259), on a real tsfeed sender.
 
 // tsfeedDone is tsfeed's last line: datagrams sent and the seconds they took at
 // the send rate tsfeed fitted on its own monotonic clock (tsfeed.py's SendRate),
@@ -27,14 +27,13 @@ var tsfeedDone = regexp.MustCompile(`done: (\d+) datagrams sent, (\d+) dropped, 
 // tsfeedPeriod is send_period(0): one 7-packet datagram at MUXRATE_BPS.
 const tsfeedPeriod = 7 * 188 * 8 / 1_500_000.0
 
-// TestAThirtyPpmFeedIsReportedNotCorrected is #1259's criterion 3: a source
-// clock 30 ppm fast, and one 30 ppm slow, H.222.0 §2.4.2.2's budget, each on its
-// own node for ten minutes. The node corrects nothing (ADR-0008's 2026-10-12
-// addendum): no Interval opens, and the skew gauge walks at the source's rate
-// against this host's wall clock, which is the rate tsfeed realised on the
-// host's monotonic clock less the wall clock's own slew on it
-// (open_origin_node_clock_slew_ppm, +9 to +27 ppm on this kind of machine, the
-// size of the signal).
+// TestAThirtyPpmFeedIsReportedNotCorrected is #1259: a source clock 30 ppm
+// fast, and one 30 ppm slow, H.222.0 §2.4.2.2's budget, each on its own node
+// for ten minutes. The node corrects nothing (ADR-0008's 2026-10-12 addendum):
+// no Interval opens, and the skew gauge walks at the source's rate against this
+// host's wall clock, which is the rate tsfeed realised on the host's monotonic
+// clock less the wall clock's own slew on it (open_origin_node_clock_slew_ppm,
+// +9 to +27 ppm on this kind of machine, the size of the signal).
 //
 // The gauge is the last unit placed, unsmoothed, and a unit's arrival against
 // its PTS moves with the mux's buffering through each GOP, ±67 ms here. A

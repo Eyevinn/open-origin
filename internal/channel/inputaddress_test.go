@@ -11,8 +11,8 @@ import (
 // The start-deadline defect names an address the operator can find in their own
 // document, on every transport (#157, measured on a running node).
 //
-// This is the one message that renders a declared input's address, and until
-// this task it had a renderer of its own that predated per-transport rendering:
+// This is the one message that renders a declared input's address, and it
+// used to have a renderer of its own that predated per-transport rendering:
 // `host:port`, which is ":0" for the three transports that declare a routing key
 // instead. A channel whose eRTMP encoder never arrived reported "no input at
 // ertmp://:0", and an operator hunting for that address in their document would
@@ -119,8 +119,7 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 		}},
 		"d-cmaf": {Address: config.Address{Transport: "cmaf-ingest", Path: "/live/ch-a"}},
 		// An origin's token rides in the query or the path, so the master is
-		// rendered as its host alone (#1248, the user's #2538 on #2538), its port
-		// kept.
+		// rendered as its host alone (#1248, #2538), its port kept.
 		"e-pull": {Address: config.Address{
 			Transport: "hls-pull", URL: "https://origin.example/live/" + pathToken + "/master.m3u8?token=" + streamKey,
 		}},

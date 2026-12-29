@@ -33,12 +33,11 @@ var deliveryDocumentExtensions = []string{".mpd", ".m3u8", ".m4s", ".mp4"}
 // finds is that there is no tree.
 //
 // internal/output's two SEC-1 walks read every route out of a chi router and
-// assert which listener it is on. The criterion asked for the same walk here,
-// and running it is what shows why the question does not arise: the door is one
-// http.Handler that routes by path itself, with no router, no mux and no
-// Mount — so there is no route for a control handler to be registered on by
-// accident, which is a stronger property than "every route is under the mount
-// point" rather than a weaker one.
+// assert which listener it is on. Running the same walk here is what shows why
+// the question does not arise: the door is one http.Handler that routes by path
+// itself, with no router, no mux and no Mount — so there is no route for a
+// control handler to be registered on by accident, which is a stronger property
+// than "every route is under the mount point" rather than a weaker one.
 //
 // It is asserted and not merely observed, because the property would stop
 // holding the moment somebody gave the door a router: a chi mux here would be a

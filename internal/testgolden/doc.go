@@ -8,13 +8,13 @@
 //
 // Two properties are deliberate and load-bearing:
 //
-//   - Assert takes []byte, never a string or a struct. M1's fMP4 box diffs then
-//     need a better renderer, not a different harness.
+//   - Assert takes []byte, never a string or a struct. An fMP4 box diff then
+//     needs a better renderer, not a different harness.
 //   - -update rewrites the fixtures and then fails the run, so a CI job that
 //     accidentally passes -update cannot go green against expectations it just
 //     rewrote.
 //
-// Governed by: NFR-5, PKG-15, MON-7; the M0 golden-harness deliverable.
+// Governed by: NFR-5, PKG-15, MON-7.
 //
 // The workflow is: write the fixture directory, run the test, run it once with
 // -update, read the diff in the failure output, commit the fixture.

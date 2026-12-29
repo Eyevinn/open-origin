@@ -175,7 +175,7 @@ channels: "srt-in": {
 
 	// Sixty seconds of time-shift. A DVR seek is played from this window, so a
 	// walkthrough that wants to seek further back raises it here rather than
-	// discovering the edge mid-sitting.
+	// discovering the edge half-way.
 	window: "60s"
 
 	// The default, stated because a ladder is where it matters — and see the note

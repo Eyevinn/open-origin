@@ -35,11 +35,11 @@ func decodeHEVC(latest *IDR, budget Budget) ([]byte, error) {
 	return encoded(pictureHEVC(latest, budget))
 }
 
-// TestImageTakesTheSamePermitAsJPEG is criterion 1: a decode-to-image call holds
-// its channel's permit, so neither that channel's `/preview.jpg` decode nor a
-// second tile decode starts beside it, while another channel's decodes run
-// (#1604). Asserted by instrumentation: the JPEG work seam counts its calls, and
-// a call that ran would be a decode beside the held one.
+// TestImageTakesTheSamePermitAsJPEG: a decode-to-image call holds its channel's
+// permit, so neither that channel's `/preview.jpg` decode nor a second tile
+// decode starts beside it, while another channel's decodes run (#1604). Asserted
+// by instrumentation: the JPEG work seam counts its calls, and a call that ran
+// would be a decode beside the held one.
 func TestImageTakesTheSamePermitAsJPEG(t *testing.T) {
 	h := newHarness(t, func(*IDR, Budget) ([]byte, error) { return []byte("jpeg"), nil })
 
@@ -140,7 +140,7 @@ func TestImageKeepsTheSPSPixelBudget(t *testing.T) {
 	}
 }
 
-// TestImageMovesNoPreviewSeries is #479's decision: a tile decode, a failed one
+// TestImageMovesNoPreviewSeries (#479): a tile decode, a failed one
 // and a panicking one take the permit, deadline and recover, and move none of
 // the open_origin_preview_* series, which keep meaning `/preview.jpg`.
 func TestImageMovesNoPreviewSeries(t *testing.T) {
@@ -206,8 +206,8 @@ func movedSeries(t *testing.T, d *Decoder) []string {
 	return moved
 }
 
-// TestA1080pAVCAndA2160pHEVCIDRGiveA320x180Tile is criterion 2, over real hi264
-// and hi265 through Image.
+// TestA1080pAVCAndA2160pHEVCIDRGiveA320x180Tile runs real hi264 and hi265
+// through Image.
 //
 // The AVC access unit is generatedIDR's, with the sequence parameter set a real
 // 1080p encoder sends in place of its own. generatedIDR codes whole macroblocks
@@ -249,9 +249,9 @@ func hevc2160pIDR(t *testing.T) *IDR {
 	return &IDR{Codec: api.CodecHEVC, Records: records, Payload: payload}
 }
 
-// TestASheetWithItsSecondTileFailedIsBlankThere is criterion 3: three positions,
-// the middle one a malformed access unit, and a 960x180 sheet with the first and
-// third tiles as decoded and the second black.
+// TestASheetWithItsSecondTileFailedIsBlankThere: three positions, the middle one
+// a malformed access unit, and a 960x180 sheet with the first and third tiles as
+// decoded and the second black.
 func TestASheetWithItsSecondTileFailedIsBlankThere(t *testing.T) {
 	d := New(Options{Cells: NewCells(), Cadence: defaultCadence, Budget: Budget{Deadline: time.Minute, MaxPixels: defaultMaxPixels}})
 
@@ -313,8 +313,8 @@ func TestASheetWithItsSecondTileFailedIsBlankThere(t *testing.T) {
 	}
 }
 
-// TestATileIs320WideAtThePicturesAspectAndNeverUpscaled is O4 over the shapes
-// that matter: the two in criterion 2, a coded picture with no crop, a 4:3
+// TestATileIs320WideAtThePicturesAspectAndNeverUpscaled is ADR-0010's O4 over
+// the shapes that matter: 1080p and 2160p, a coded picture with no crop, a 4:3
 // picture, and a picture already narrower than a tile, which is never upscaled
 // (SVT's lowest rendition is 448x252, so a smaller one is the case to pin).
 func TestATileIs320WideAtThePicturesAspectAndNeverUpscaled(t *testing.T) {
@@ -339,9 +339,9 @@ func TestATileIs320WideAtThePicturesAspectAndNeverUpscaled(t *testing.T) {
 // height from the display width, width·sarWidth/sarHeight. The two SD shapes
 // display 1047.3 and 872.7 samples wide over their full 720-sample width, and
 // both come to 176 rows; 1440x1080 at 4:3 is 1920x1080. Below a tile's width a
-// tile is never wider than the coded picture (decision on #1160, 2026-10-19):
-// wide samples shorten it instead, and tall ones narrow it to the display width.
-// A 1:1 picture is unchanged.
+// tile is never wider than the coded picture (#1160): wide samples shorten it
+// instead, and tall ones narrow it to the display width. A 1:1 picture is
+// unchanged.
 func TestATileFollowsTheDisplayAspectNotThePixelGrid(t *testing.T) {
 	for _, c := range []struct{ width, height, sarWidth, sarHeight, wantW, wantH int }{
 		{720, 576, 16, 11, 320, 176},    // PAL 16:9

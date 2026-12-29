@@ -26,7 +26,7 @@ var Families = []string{"jitter", "step", "hole", "ladder", "lead"}
 const AnchorJitter = "anchor"
 
 // FollowerJitter is frame 1, or frames 1 and 2, jittered after an anchoring
-// IDR on its slot, every other frame on the lattice (#1793, review-1819-r1 B1).
+// IDR on its slot, every other frame on the lattice (#1793).
 const FollowerJitter = "follower"
 
 // SameMapLag is a return late by more than the tolerance onto the map in
@@ -58,7 +58,7 @@ const SameMapLag = "same-map lag"
 //     two frames to half a GOP, either way; the next IDR and the frame after it
 //     jittered as above.
 //   - hole: a run of frames inside GOPs 3 to 5, from one frame to two GOPs, the
-//     next frame on the lattice (decision 19).
+//     next frame on the lattice.
 //   - ladder: two or three legs (one at twice the rate where the rate allows),
 //     each sibling a quarter frame early to three quarters late of the
 //     reference, a step on every leg, the reference alone or one sibling alone,

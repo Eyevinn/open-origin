@@ -71,7 +71,7 @@ type heldThroughSilence struct {
 
 // runHeldThroughSilence is a minute of 25 fps video and AAC, paced, whose
 // sender leads its media by lead at the cut 30 s in, silent for 6 s, then
-// on at 1x on its own continuing timeline: #812's review shape (zz13). The
+// on at 1x on its own continuing timeline: the shape of #812. The
 // return comes on a new session, stamped as a datagram door stamps it (#471),
 // so the stage re-anchors at it.
 //

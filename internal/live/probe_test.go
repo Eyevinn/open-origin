@@ -344,10 +344,9 @@ func TestTheSamplerColumnsAreReadWhereSamplePyPrintsThem(t *testing.T) {
 //     means. A count, so a proportion would say nothing; between quarters,
 //     because the node's segment files open with its ring exactly as its memory
 //     does, so the first row is no more a baseline here than it is for RSS.
-//   - Goroutines are an absolute delta between the first and last rows, which is
-//     how the milestone words the criterion and the one place this file follows
-//     a wording rather than an argument. A goroutine set is up before the first
-//     sample in a way a filled ring is not.
+//   - Goroutines are an absolute delta between the first and last rows, the one
+//     series not read between quarter means. A goroutine set is up before the
+//     first sample in a way a filled ring is not.
 //
 // Either count catching a leak needs no margin beyond this: one per cycle is
 // arithmetic in the cycle count long before a soak is up.
@@ -383,7 +382,7 @@ const (
 //
 // Start/peak/end are kept beside them because they are what a reader of the
 // report wants, not because anything gates on them -- except goroutines, whose
-// claim is the plain end-against-start delta the milestone worded it as.
+// claim is the plain end-against-start delta.
 type growthSeries struct {
 	Samples         int     `json:"samples"`
 	StartRSSMB      float64 `json:"startRSSMB"`

@@ -399,7 +399,7 @@ def preflight_with(opener, url=PAGE_URL, **kwargs):
 
 
 class PreflightTest(unittest.TestCase):
-    """Regression for the M1 incident this function exists to answer.
+    """Regression for the incident this function exists to answer.
 
     `make safari-check` was run with neither test/player/serve.py nor the
     origin it proxies to running. Safari navigated to a connection-refused

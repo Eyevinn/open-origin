@@ -26,17 +26,16 @@ import (
 // the legs share one clock and both nodes read the same bytes, each copy
 // through that node's own tap and input socket.
 //
-// #1260's input contract, as the user decided on 2026-10-28: two-node byte
-// identity holds for one encoder (TestTwoNodesFedByOneEncoderServeByteIdenticalSegments)
-// and, for a multi-encoder ladder, only on the reference rendition. The
-// channel's map is the reference's alone (#1262, decision O1), so v1080, the
-// first declared video, and a-main, the audio its encoder carries, are
-// asserted byte-identical on both nodes over the window: the same keys listed
-// on both (edges trimmed, as runTwoNodeIdentity does), the same init and the
-// same bytes at each, and a position served on one node only fails too.
-// a-main is placed from its own PTS on the reference's map, so lo's arrival
-// order reaches it only where it reaches v1080 as well (the user's decision of
-// 2026-10-28 on #1452, from review r1 of PR #1453).
+// #1260's input contract: two-node byte identity holds for one encoder
+// (TestTwoNodesFedByOneEncoderServeByteIdenticalSegments) and, for a
+// multi-encoder ladder, only on the reference rendition. The channel's map is
+// the reference's alone (#1262), so v1080, the first declared video, and
+// a-main, the audio its encoder carries, are asserted byte-identical on both
+// nodes over the window: the same keys listed on both (edges trimmed, as
+// runTwoNodeIdentity does), the same init and the same bytes at each, and a
+// position served on one node only fails too. a-main is placed from its own PTS
+// on the reference's map, so lo's arrival order reaches it only where it
+// reaches v1080 as well (#1452, PR #1453).
 //
 // This is the reference-identity lane. It does not measure #1449's order
 // dependence (law 6), where the sibling is placed differently depending on how
@@ -46,7 +45,7 @@ import (
 // back until both nodes place hi's video, 0.6 to 1.9 s behind it (#1448's rig). v540
 // is compared and each difference logged, not asserted, and its count is
 // expected to be 0. A sibling difference that refuses or drops a unit, as all
-// 165 of #1449 review r3's were, would fail the teardown sweep rather than be
+// 165 measured on #1449 were, would fail the teardown sweep rather than be
 // logged. The arm that makes the sibling's arrival order differ between the
 // nodes is the next lane (#1454).
 //
@@ -279,7 +278,7 @@ func twoNodeLadder(t *testing.T, start func(left, right *Harness), before func(n
 // is #1454: the two-node ladder with the sibling's arrival order flipped
 // between the nodes, so the arm reaches #1449's order dependence (law 6) that
 // the reference-identity lane above cannot. It changes three things together
-// (review r1 (b) of PR #1453):
+// (PR #1453):
 //
 //   - Both legs start together, from one ffmpeg with an output each, so frame
 //     k of each leaves the process together and no exec race is between them.
@@ -412,18 +411,18 @@ func TestTwoNodesFedByATwoEncoderLadderInOpposingArrivalOrdersServeAnIdenticalRe
 }
 
 // TestTwoNodesWhoseArrivalsStraddleABoundaryAnchorExactlyOneSegmentApart is
-// ADR-0002's straddle (#1479 gap 19): two nodes anchoring on arrival time
-// agree unless their arrival of the same anchoring IDR falls either side of a
-// grid boundary, and then they differ by exactly one segment for the life of
-// the anchor, which open_origin_channel_anchor_nondeterministic = 1 says. The
-// copier holds every datagram of both legs to the right node by d, the
-// channel's segment duration, so its arrival of each IDR is the left's plus d
-// and floor((a+d)/d) is floor(a/d)+1 wherever a falls: the straddle is the
-// rig's, not chance's, for an exact hold. A hold under d straddles only when a
-// falls within it of the next boundary. The copier's wake-up and the loopback
-// add an error ε to the hold, and an anchor then lands at an offset of 0 or 2
-// instead of 1 with probability about |ε|/d (about 0.05 % at 1 ms, d = 2 s):
-// a hold of d is the best a rig can do without knowing a.
+// ADR-0002's straddle (#1479): two nodes anchoring on arrival time agree unless
+// their arrival of the same anchoring IDR falls either side of a grid boundary,
+// and then they differ by exactly one segment for the life of the anchor, which
+// open_origin_channel_anchor_nondeterministic = 1 says. The copier holds every
+// datagram of both legs to the right node by d, the channel's segment duration,
+// so its arrival of each IDR is the left's plus d and floor((a+d)/d) is
+// floor(a/d)+1 wherever a falls: the straddle is the rig's, not chance's, for
+// an exact hold. A hold under d straddles only when a falls within it of the
+// next boundary. The copier's wake-up and the loopback add an error ε to the
+// hold, and an anchor then lands at an offset of 0 or 2 instead of 1 with
+// probability about |ε|/d (about 0.05 % at 1 ms, d = 2 s): a hold of d is the
+// best a rig can do without knowing a.
 //
 // Both nodes export the gauge at 1 under source="arrival-time", and open the
 // same Intervals on the same anchoring PTS, the right's pinned one segment

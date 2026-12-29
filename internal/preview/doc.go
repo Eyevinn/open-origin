@@ -21,15 +21,15 @@
 // exactly one decode for as long as it is the newest one — not one per request
 // and not one per cadence tick.
 //
-// It owns the IDR cell, which is the tap AD-3 asks for: the latest access unit
-// arrives from internal/channel's `deliver`, the same call the packager consumes,
-// and never from the SegmentStore. Reading an init segment and a media segment
-// back out of the store and reassembling them would let a monitoring feature
-// influence delivery and eviction, and would couple this picture to whether the
-// segment happened to be in RAM, on spill, or gone. The cell is single-slot and
-// lossy on purpose — newest IDR wins — and its write is a lock-free pointer
-// store, because a monitoring feature that can stall the media path is worse
-// than no monitoring feature.
+// It owns the IDR cell: the latest access unit arrives from internal/channel's
+// `deliver`, the same call the packager consumes, and never from the
+// SegmentStore. Reading an init segment and a media segment back out of the store
+// and reassembling them would let a monitoring feature influence delivery and
+// eviction, and would couple this picture to whether the segment happened to be
+// in RAM, on spill, or gone. The cell is single-slot and lossy on purpose —
+// newest IDR wins — and its write is a lock-free pointer store, because a
+// monitoring feature that can stall the media path is worse than no monitoring
+// feature.
 //
 // It does not own the route, the credential, or the HTTP status codes: those are
 // internal/monitor's, inside the guarded group (MON-10). It owns the picture

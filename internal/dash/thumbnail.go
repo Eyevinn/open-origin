@@ -120,7 +120,7 @@ func sheetTemplate(span periodSpan, track api.TrackID) *mpd.SegmentTemplateType 
 // where the Period starts on a sheet boundary, and the listed run elsewhere,
 // and also while the window holds a span the track has no sheets in: a flat
 // template addresses the whole time-shift buffer, and a resume's media reaches
-// further back than its sheets (#481, review-995 B2).
+// further back than its sheets (#481).
 func numberedSheets(in api.ManifestInput, now time.Time) sheetAddressing {
 	return func(span periodSpan, track api.TrackID) *mpd.SegmentTemplateType {
 		sheet := timing.SheetSpan(span.Grid)

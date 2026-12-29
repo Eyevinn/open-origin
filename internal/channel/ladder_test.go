@@ -651,8 +651,8 @@ func TestARenditionLostMidStreamDegradesAndRecovers(t *testing.T) {
 // That test asserted that a channel whose whole ladder stopped never reported
 // DEGRADED, on the argument that the missing-track rule is relative and "producing
 // on some tracks and not others" is what the word means. It is not: a channel
-// serving no media is not live, and the argument lost to success criterion #4,
-// which is about the case it excluded (see presence.go and starvation_test.go).
+// serving no media is not live, and the argument left out the case where every
+// input dies at once (see presence.go and starvation_test.go).
 //
 // What survives is the property that made widening the rule safe rather than the
 // property it widened. Starvation is now judged against the channel's injected
@@ -970,8 +970,8 @@ func (r *recordingStates) State(s api.ChannelState) {
 }
 
 // enteredAt is the instant the channel first entered a state, which is what the
-// starvation tests measure the criterion's "within one segment duration of the
-// last media the channel accepted" (#1081) against.
+// starvation tests measure "within one segment duration of the last media the
+// channel accepted" (#1081) against.
 func (r *recordingStates) enteredAt(want api.ChannelState) (time.Time, bool) {
 	return r.enteredAtAfter(want, time.Time{})
 }

@@ -25,7 +25,7 @@ import (
 // timeline from a base it takes at start, and the fixture's 4.0107 s audio loop
 // does not divide that base's 8 s grid, so two origins started in different 8 s
 // buckets serve different audio bytes for the same position (#1252). Two
-// bridges reading one origin is the PRD's "two pullers in place of one poster".
+// bridges reading one origin is two pullers in place of one poster.
 
 // bridgeTracks binds the template's two declared tracks to one video and one
 // audio rendition of the origin's ladder.
@@ -63,9 +63,9 @@ func startHLSOriginProcess(t *testing.T, extra ...string) (string, *Process) {
 	return "", nil
 }
 
-// TestAnHLSBridgeFeedsAnInheritedTimelineChannel is #1244's criterion 3: a
-// cmaf-ingest-tfdt channel fed by the bridge goes LIVE, and the position it
-// publishes a segment's media at is the segment's PDT over d.
+// TestAnHLSBridgeFeedsAnInheritedTimelineChannel is #1244: a cmaf-ingest-tfdt
+// channel fed by the bridge goes LIVE, and the position it publishes a
+// segment's media at is the segment's PDT over d.
 //
 // The origin's PDT is stepped one segment (2 s) late on every segment, so the
 // bridge's shift is not zero, and an odd number of segments, so a bridge that
@@ -185,9 +185,9 @@ func sampleSizes(t *testing.T, body []byte) string {
 	return "[" + strings.Join(sizes[1:], " ") + "]"
 }
 
-// TestTwoHLSBridgesFeedTwoNodesByteIdenticalSegments is #1244's criterion 4:
-// two bridges, each pulling the one origin on its own into its own node, and
-// the nodes publish byte-identical segments for every position both hold.
+// TestTwoHLSBridgesFeedTwoNodesByteIdenticalSegments is #1244: two bridges,
+// each pulling the one origin on its own into its own node, and the nodes
+// publish byte-identical segments for every position both hold.
 //
 // Unlike the one-poster lane (anchor_live_test.go), the two feeds start at two
 // instants, so each node's first position is where its own bridge joined. The

@@ -28,8 +28,8 @@ import (
 // image) and its Prometheus readers beside the one test.
 
 // consolePrometheusImage is the Prometheus the console lane scrapes the node
-// with: prom/prometheus v3.15.1, pinned by its index digest (user decision on
-// #1513). The lane never pulls it; requireDocker names the pull.
+// with: prom/prometheus v3.15.1, pinned by its index digest (#1513). The lane
+// never pulls it; requireDocker names the pull.
 const consolePrometheusImage = "prom/prometheus@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2"
 
 // consoleScrape is the scrape interval (#1513): the shortest a lane of a few

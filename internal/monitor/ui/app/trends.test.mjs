@@ -366,7 +366,7 @@ test('the trends read no /api/streams: they ask nothing until the router hands t
 
 test('a Prometheus the route could not ask is its 200\'s sentence in the one box, asked again no sooner than every 15 s', async () => {
   // series.go answers an unreachable, slow or young Prometheus as a 200 with
-  // the reason (user decision D1, #1602), so the control port counts no 5xx.
+  // the reason (#1602), so the control port counts no 5xx.
   const sentence = 'node series: Prometheus at http://prom:9090: it could not be reached: connection refused';
   const down = { ok: true, json: async () => ({ from: '', to: '', error: sentence, series: [] }) };
   const panel = await shown((element) => mountNode(element), down);

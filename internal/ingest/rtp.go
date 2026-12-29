@@ -13,12 +13,12 @@ import (
 
 // The RTP fixed header, in house and not from pion (ING-2).
 //
-// The reason is proportion rather than principle: the whole of what M1 needs from
-// RTP is twelve bytes of fixed header, an optional CSRC list, an optional extension
-// header, and optional padding — about forty lines with every length field checked.
-// A general RTP stack brings session management, SRTP, jitter buffers and a
-// transitive dependency tree onto the path that reads adversarial datagrams off a
-// multicast group, in exchange for code this file already contains.
+// The reason is proportion rather than principle: the whole of what this reader
+// needs from RTP is twelve bytes of fixed header, an optional CSRC list, an
+// optional extension header, and optional padding — about forty lines with every
+// length field checked. A general RTP stack brings session management, SRTP, jitter
+// buffers and a transitive dependency tree onto the path that reads adversarial
+// datagrams off a multicast group, in exchange for code this file already contains.
 const (
 	// RTPHeaderSize is the fixed header: version, flags, sequence number,
 	// timestamp, synchronization source.
@@ -131,12 +131,12 @@ func Depacketize(datagram []byte) (RTPPacket, error) {
 // rtpReader is ING-2's producer: the fixed header stripped, the interarrival
 // jitter estimated, and the bounded reorder window ING-11 asks for.
 //
-// The window is here and in no other reader, which is FR-6's negative stated as
-// a type: it belongs to the one transport that numbers its packets. An ordered
-// transport gets no second window — SRT is ordered by TSBPD, RTMP and
-// CMAF-Ingest by TCP — so newWindow(defaultWindow) has exactly one caller in the
-// package and a reader that grew a second one would be paying for a recovery its
-// transport has already performed.
+// The window is here and in no other reader, a rule stated as a type: it belongs
+// to the one transport that numbers its packets. An ordered transport gets no
+// second window — SRT is ordered by TSBPD, RTMP and CMAF-Ingest by TCP — so
+// newWindow(defaultWindow) has exactly one caller in the package and a reader
+// that grew a second one would be paying for a recovery its transport has
+// already performed.
 //
 // Everything in it is per session, and a session is not a sender. A redial
 // builds a new reader, but on a bound UDP socket a sender that restarts causes
@@ -258,7 +258,7 @@ func isRTCP(datagram []byte) bool {
 // it sent the report, so the difference is the report's own transit under
 // TIME-10's NTP-synced hosts. Anything else, a receiver report, a header whose
 // length does not hold the sender info, a zero or a future NTP time, reports
-// nothing and counts nothing (#1663's decision).
+// nothing and counts nothing (#1663).
 //
 // Only an SR on the media port is seen: a sender that keeps RFC 3550's default
 // sends its RTCP to the port above, which no input binds (rtcpport_test.go), so

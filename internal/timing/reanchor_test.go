@@ -216,7 +216,7 @@ func audioBetween(frame int) []int64 {
 	return stamps
 }
 
-// TestTheWholeLadderRestartingReanchorsTheChannel is Phase 4's re-anchor, on the
+// TestTheWholeLadderRestartingReanchorsTheChannel is ADR-0008's re-anchor, on the
 // shape it exists for: one ffmpeg over a shared source is restarted, so every leg
 // and the audio reset their timestamps together. The anchor is re-established, the
 // grid does not move, and the boundary lands on the first unit of the run rather
@@ -360,9 +360,8 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 		}
 	}
 
-	// One WARN names the leg (#1262, decision O3), with no offset: the run is
-	// on another timeline altogether, and its distance to a boundary of this
-	// map says nothing (decision 4 of 2026-10-28 on PR #1449).
+	// One WARN names the leg (#1262), with no offset: the run is on another timeline
+	// altogether, and its distance to a boundary of this map says nothing (#1449).
 	if warned := linesNaming(logged.String(), leftBand, legLo); len(warned) != 1 || strings.Contains(warned[0], "offset=") {
 		t.Errorf("the restarted leg's refusal wrote %q, want one WARN naming v540 with no offset", warned)
 	}
@@ -459,7 +458,7 @@ func splice(frames, at int, jump int64, signalled bool, offsets ...int64) []api.
 	return units
 }
 
-// TestASignalledStepInsideTheToleranceReanchors is #1062's criterion 2: an
+// TestASignalledStepInsideTheToleranceReanchors is #1062's signalled step: an
 // encoder that signals its discontinuity and steps its timestamps 100 ms, well
 // inside d/2, opens a new Interval. Before #1062 the step arm and the anchor's
 // margin both absorbed it, so the splice was placed 100 ms off the grid and
@@ -512,18 +511,18 @@ func TestASignalledStepInsideTheToleranceReanchors(t *testing.T) {
 }
 
 // TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs is
-// #1062's criterion 3: a signalled unit that is its track's next frame is
+// the other side of #1062: a signalled unit that is its track's next frame is
 // concealed, at a frame rate whose steps are a whole frame and at one whose
 // steps alternate by a tick. A step of 1.4 frames, within half of the previous
 // step of one frame (#1062's "one frame"), is concealed where it lands, but it
 // leaves the next IDR 0.4 frames late and the frame after it as late, a shift
-// that persists: that IDR opens the Interval (#1254 decision 14, the jump
-// wins). And the 100 ms step that re-anchors on its flag
-// when signalled does not re-anchor on its flag when only the demuxer's loss
-// detection raised it (the case TestATransportFlagWithIntactTimingIsConcealed
-// pins at no step). Since #1077's decision it re-anchors on its IDRs instead:
-// the step leaves them 100 ms off their boundaries, so the Interval opens at
-// the first IDR of the position after it, not at the step.
+// that persists: that IDR opens the Interval (#1254, the jump wins). And the
+// 100 ms step that re-anchors on its flag when signalled does not re-anchor on
+// its flag when only the demuxer's loss detection raised it (the case
+// TestATransportFlagWithIntactTimingIsConcealed pins at no step). Since
+// #1077 it re-anchors on its IDRs instead: the step leaves them 100 ms off
+// their boundaries, so the Interval opens at the first IDR of the position
+// after it, not at the step.
 func TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs(t *testing.T) {
 	t.Parallel()
 	const frames = 300
@@ -677,12 +676,11 @@ func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
 // signals it, while the other legs and the audio stay on the anchor's timeline. The
 // flagged leg is not the reference, so it may not move the map (ADR-0012; #1262), and
 // once its run holds an IDR it is concealed as before #1062: no Interval opens, and
-// its run is not refused as a whole evidence buffer, 256 units (probe A5 of #1060
-// coverage audit, #1113). 100 ms is more than a frame late, so its keyframes open no
-// position on the map: from the first that persists a segment, the leg is outside the
-// band, and its media is refused and counted on its own series, where it was placed
-// into positions the packager dropped whole. Nothing is lost silently, and no other
-// track loses a unit.
+// its run is not refused as a whole evidence buffer, 256 units (#1113). 100 ms is
+// more than a frame late, so its keyframes open no position on the map: from the
+// first that persists a segment, the leg is outside the band, and its media is
+// refused and counted on its own series, where it was placed into positions the
+// packager dropped whole. Nothing is lost silently, and no other track loses a unit.
 func TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1777,13 +1775,13 @@ func arrivalOrders(ids []api.TrackID) [][]api.TrackID {
 	return orders
 }
 
-// TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder is #1262's criterion 1
-// (#1254; #1262's decisions O1 to O3 of 2026-10-28): only ReferenceVideo, read
-// from the declaration, moves the channel's map, and a leg outside the band,
-// its keyframes opening no position the map gives them, is refused and counted
-// on its own series, never arbitrated by its siblings. Every row gives the
-// same verdict under every order of the legs' units of one instant (law 6),
-// where the sibling veto read that order:
+// TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder is decision O1 and the
+// band in every order (#1254; #1262): only ReferenceVideo, read from the
+// declaration, moves the channel's map, and a leg outside the band, its
+// keyframes opening no position the map gives them, is refused and counted on
+// its own series, never arbitrated by its siblings. Every row gives the same
+// verdict under every order of the legs' units of one instant (law 6), where
+// the sibling veto read that order:
 //
 //   - #1100: one leg other than the reference stepping alone moves nothing,
 //     judged first or last; 100 ms off, it is refused, and the rest lose no
@@ -1796,10 +1794,9 @@ func arrivalOrders(ids []api.TrackID) [][]api.TrackID {
 //   - The reference stepping alone opens one Interval, and its siblings,
 //     100 ms off the new map, are refused (decision O1).
 //   - The band's late edge is one of the leg's own frames, its early edge half
-//     a frame, the cut rule's (decision 2 of 2026-10-28 on PR #1449, as revised
-//     on #1262 the same day): on 40 ms frames a leg 30 ms late, or 15 ms early
-//     on the map the reference moved, is inside it and loses nothing; a frame
-//     late, or 30 ms early, it is outside and refused.
+//     a frame, the cut rule's (#1262, #1449): on 40 ms frames a leg 30 ms late,
+//     or 15 ms early on the map the reference moved, is inside it and loses
+//     nothing; a frame late, or 30 ms early, it is outside and refused.
 //
 // #1106's legs stamped on their own millisecond clocks are
 // TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder.
@@ -1903,17 +1900,16 @@ func TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder(t *testing.T) {
 }
 
 // TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder is #1106's
-// residual (#1262 criterion 1): two legs stamped independently on a 1 kHz
-// clock, one RTMP publish per rung, each frame of each leg ±1 ms on its own
-// draw from the third frame on, as PR #1105's W probe drew them. #1257's
-// nearest-slot placement took the half where an IDR stamped 1 ms early lost
-// its position; what was left was the sibling veto reading which leg's units
-// of one instant came first, so the same feed opened a different number of
-// Intervals and lost different positions in each order (2,681
-// of 6,880 row pairs). Only the reference moving the map, the channel's
-// Intervals, each leg's lost positions and its refused units are the same
-// whichever leg's units come first. The jitter itself is #1101's trade
-// (JudgeFrames one frame), not this row's.
+// residual (#1262): two legs stamped independently on a 1 kHz clock, one RTMP
+// publish per rung, each frame of each leg ±1 ms on its own draw from the
+// third frame on, as PR #1105 drew them. #1257's nearest-slot placement took
+// the half where an IDR stamped 1 ms early lost its position; what was left
+// was the sibling veto reading which leg's units of one instant came first, so
+// the same feed opened a different number of Intervals and lost different
+// positions in each order (2,681 of 6,880 row pairs). Only the reference
+// moving the map, the channel's Intervals, each leg's lost positions and its
+// refused units are the same whichever leg's units come first. The jitter
+// itself is #1101's trade (JudgeFrames one frame), not this row's.
 func TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder(t *testing.T) {
 	t.Parallel()
 	independent := func(r *rand.Rand) func(n int64) int64 {

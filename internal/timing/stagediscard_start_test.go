@@ -15,7 +15,7 @@ import (
 // stream's end drops. Each test counts the units that went missing itself and
 // holds the edge to that number, and ReanchorEdge to none.
 
-// TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind is #658's (d). The
+// TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind is #658. The
 // feed is joined mid-GOP: the video frames ahead of the first IDR are a
 // partial GOP no segment can open on, and the audio timestamped before that
 // IDR maps below the anchor taken from it. Both used to be dropped on no
@@ -71,7 +71,7 @@ func TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind(t *testing.T) {
 	}
 }
 
-// TestAStreamsEndCountsThePacersTail is #658's (a). The feed's last second is
+// TestAStreamsEndCountsThePacersTail is #658. The feed's last second is
 // delivered at once, ahead of the wall clock, so the pacer still holds it when
 // the input closes, and a stream's end drops what the clock never reached.
 func TestAStreamsEndCountsThePacersTail(t *testing.T) {
@@ -99,12 +99,12 @@ func TestAStreamsEndCountsThePacersTail(t *testing.T) {
 	}
 }
 
-// TestAStageStoppedByItsContextCountsWhatItHeld is #658's review: a channel
-// stopped by cancelling its pipeline's context, as a stop or a reload does,
-// returned without flushing, so what the pacer still held ahead of the clock
-// went on no series. The last second of a paced feed is delivered at once and
-// the context is cancelled with the input still open; every unit the stage
-// did not emit is counted on StageEdge.
+// TestAStageStoppedByItsContextCountsWhatItHeld (#658): a channel stopped by
+// cancelling its pipeline's context, as a stop or a reload does, returned
+// without flushing, so what the pacer still held ahead of the clock went on no
+// series. The last second of a paced feed is delivered at once and the context
+// is cancelled with the input still open; every unit the stage did not emit is
+// counted on StageEdge.
 func TestAStageStoppedByItsContextCountsWhatItHeld(t *testing.T) {
 	t.Parallel()
 	const frames, burst = 400, 25
@@ -149,9 +149,9 @@ func TestAStageStoppedByItsContextCountsWhatItHeld(t *testing.T) {
 	}
 }
 
-// TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld is #658's review: a
-// stream that ends before any IDR could anchor it leaves what the stage held
-// waiting for one, and that was dropped on no series.
+// TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld (#658): a stream that
+// ends before any IDR could anchor it leaves what the stage held waiting for
+// one, and that was dropped on no series.
 func TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld(t *testing.T) {
 	t.Parallel()
 	var units []api.MediaUnit
@@ -169,13 +169,13 @@ func TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld(t *testing.T) {
 	}
 }
 
-// TestAStageWhoseSendFailsCountsWhatWasInFlight is #658's review: a stage
-// blocked handing a unit downstream when its context ends stops mid-send, and
-// what it held and what was in flight — the unit it could not hand on, the rest
-// of the run or replay it was part of, and the pacer's queue — used to go on no
-// series. Downstream reads a few units and stops reading; the context is then
-// cancelled with the stage blocked. Every unit the stage took in and did not
-// hand on is counted on StageEdge, paced and unpaced.
+// TestAStageWhoseSendFailsCountsWhatWasInFlight (#658): a stage blocked handing
+// a unit downstream when its context ends stops mid-send, and what it held and
+// what was in flight — the unit it could not hand on, the rest of the run or
+// replay it was part of, and the pacer's queue — used to go on no series.
+// Downstream reads a few units and stops reading; the context is then cancelled
+// with the stage blocked. Every unit the stage took in and did not hand on is
+// counted on StageEdge, paced and unpaced.
 func TestAStageWhoseSendFailsCountsWhatWasInFlight(t *testing.T) {
 	t.Parallel()
 	const frames, read = 400, 30

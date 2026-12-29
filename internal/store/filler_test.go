@@ -9,11 +9,11 @@ import (
 	"time"
 )
 
-// This file is AD-6's write edge: what a marked position does and, more to the
-// point, what it does not do. The tier arithmetic it runs on is spill_test.go's
-// — testD, testPartition, spilling, packPathIn — because a second set of
-// numbers for one set of boundaries is how two tiers start disagreeing about
-// where a segment lives.
+// This file is the write edge of filler.go's rule: what a marked position does
+// and, more to the point, what it does not do. The tier arithmetic it runs on
+// is spill_test.go's — testD, testPartition, spilling, packPathIn — because a
+// second set of numbers for one set of boundaries is how two tiers start
+// disagreeing about where a segment lives.
 
 // writeSpan writes [from, to) the way writeSegments does, marking each position
 // as filler or not before its first chunk — which is the ordering the mark
@@ -34,9 +34,9 @@ func writeSpan(t *testing.T, session *session, from, to int64, filler bool) {
 	}
 }
 
-// TestNoFilledPositionIsOnDiskAfterASpilledFillerSpan is the acceptance
-// criterion read literally: run a filler span through a store that is spilling,
-// and then look at the volume.
+// TestNoFilledPositionIsOnDiskAfterASpilledFillerSpan reads the rule literally:
+// run a filler span through a store that is spilling, and then look at the
+// volume.
 //
 // It looks at the volume rather than at Spill.Get, and the difference matters.
 // Get answers from the pack's index, so a tier that wrote the bytes and left
@@ -60,7 +60,7 @@ func TestNoFilledPositionIsOnDiskAfterASpilledFillerSpan(t *testing.T) {
 	onDisk := readVolume(t, dir)
 	for seg := int64(testPartition); seg < 2*testPartition; seg++ {
 		if bytes.Contains(onDisk, bytesFor(seg)) {
-			t.Errorf("filled position %d's bytes are on the volume; the archive holds real content only (AD-6)", seg)
+			t.Errorf("filled position %d's bytes are on the volume; the archive holds real content only", seg)
 		}
 	}
 	// The other half of the same assertion, and the reason it is here: a
@@ -101,10 +101,10 @@ func readVolume(t *testing.T, dir string) []byte {
 	return all
 }
 
-// TestTheLiveTierStillHoldsAFilledPosition is the other half of AD-6, and the
-// half a refusal placed one call earlier would have broken: the live window has
-// to serve slate, because materialising it on the grid is the whole reason the
-// span is not a hole.
+// TestTheLiveTierStillHoldsAFilledPosition is the other half of the rule, and
+// the half a refusal placed one call earlier would have broken: the live window
+// has to serve slate, because materialising it on the grid is the whole reason
+// the span is not a hole.
 func TestTheLiveTierStillHoldsAFilledPosition(t *testing.T) {
 	memStore, _, _ := spilling(t, 40*time.Second, 0, nil)
 	session := openSession(t, memStore, 0).(*session)

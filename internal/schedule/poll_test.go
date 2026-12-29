@@ -17,8 +17,7 @@ import (
 // A read of the file that never returns delays no reader: NowNext,
 // Observed and a table's For answer from the last good read while a poll hangs
 // inside the read, and the poll's rewrite is picked up once the read returns
-// (#1402 criterion 1, PRD NFR-3). The read is the seam a stalled mount would
-// hang in.
+// (#1402). The read is the seam a stalled mount would hang in.
 func TestAHungReadDelaysNoReader(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "svt1.xml")
 	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), scheduleA)

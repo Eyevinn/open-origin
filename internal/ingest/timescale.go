@@ -10,13 +10,10 @@ import (
 // The timescale an input's timestamps arrive counted in — a static property of
 // the transport, not of the stream.
 //
-// timing.StageOptions.SourceTimescale has existed since M1 and nothing has ever
-// set it, because every transport this build reads is MPEG-2 transport stream on
-// a 90 kHz clock and 90 kHz is the field's own default. That stops being true the
-// moment a non-TS producer lands: Enhanced RTMP counts in milliseconds, and
-// CMAF-Ingest counts in whatever its init mdhd declares. So the value is plumbed
-// here, once, statically, while every answer is still the default one and the
-// plumbing can be proved to change nothing.
+// timing.StageOptions.SourceTimescale defaults to 90 kHz, the clock of an MPEG-2
+// transport stream. A producer that is not one counts otherwise: Enhanced RTMP
+// counts in milliseconds, and CMAF-Ingest counts in whatever its init mdhd
+// declares. So the value is stated here, once, statically.
 //
 // It is per *transport* rather than per stream because the stage holds one value
 // for the whole channel, which is what makes a channel whose inputs disagree a

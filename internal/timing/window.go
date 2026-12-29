@@ -16,7 +16,7 @@ import (
 // It is also the d an hls-pull input counts while its source's d is unread
 // (internal/channel's playlistEntries, internal/ingest's playlist refusal): the
 // smallest d any channel can have, so a bound taken at it never refuses what
-// the read value would admit (decision 3 on #1248).
+// the read value would admit (#1248).
 const MinSegmentDuration = time.Second
 
 // MinimumWindow is the shortest live window a grid of segment duration d may

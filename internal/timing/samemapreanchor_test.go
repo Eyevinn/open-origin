@@ -174,16 +174,16 @@ func audioOffItsVideo(placed []GridUnit) int {
 	return off
 }
 
-// TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap is review B1
-// on #1430. A same-map release re-measures every track's Interval offset, as a
-// re-anchor does, and a re-anchor's new Interval measures it from units at or
-// past its boundary. Measured instead from the audio that returned ahead of the
-// IDR, 3.55 s late where the IDR, 19 frames on, was 2.65 s late, the audio's
-// offset sat about 0.9 s off the video's, and the next late return (#233's
-// override, judged from it) put 259 audio units more than 100 ms off their
-// video. Three cuts, each returning late (the seed 98, without its jitter): the
-// first moves the map by d, the second lands its IDR on the map in force, and
-// the third returns 2 s late.
+// TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap (#1430): a
+// same-map release re-measures every track's Interval offset, as a re-anchor
+// does, and a re-anchor's new Interval measures it from units at or past its
+// boundary. Measured instead from the audio that returned ahead of the IDR,
+// 3.55 s late where the IDR, 19 frames on, was 2.65 s late, the audio's offset
+// sat about 0.9 s off the video's, and the next late return (#233's override,
+// judged from it) put 259 audio units more than 100 ms off their video. Three
+// cuts, each returning late (the seed 98, without its jitter): the first moves
+// the map by d, the second lands its IDR on the map in force, and the third
+// returns 2 s late.
 func TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap(t *testing.T) {
 	t.Parallel()
 	options := twoTracks()
@@ -256,7 +256,7 @@ func TestARateChangeOnTheMapInForceStillOpensAConfiguration(t *testing.T) {
 // video in a feed never more than 3.64 s late (the seed 242, without its
 // jitter). A unit on an override records as the re-anchor did, at once. The
 // audio still sits 1.88 s off here, on the override its first return was given,
-// as at the epic's base, where the re-anchor left the same override.
+// as before same-map releases, where the re-anchor left the same override.
 func TestAnAudioOverrideAfterASameMapReleaseStaysWithinTheFeedsLateness(t *testing.T) {
 	t.Parallel()
 	const latest = 3640 * time.Millisecond
@@ -286,16 +286,16 @@ func TestAnAudioOverrideAfterASameMapReleaseStaysWithinTheFeedsLateness(t *testi
 	}
 }
 
-// TestALateReturnAfterARestartBelowASameMapReleaseIsStillHeld is review N5 on
-// #1430: the re-measure a same-map release starts is tied to the anchor it
-// released on. Here the release is at the IDR's PTS P (28 s), and an encoder
-// restarted from zero 40.5 s into the channel re-anchors with a timeline that
-// runs below P. Its next cut returns 1.9 s late: more than DriftTolerance past
-// the restart's own offset, so #253's backward half holds it and its IDR moves
-// the map by d, as at the epic's base. Untied, no track would record its
-// offset under the restart's anchor until its PTS passed P, so the return was
-// judged from zero, inside a segment plus the tolerance, and placed late on
-// the restart's anchor.
+// TestALateReturnAfterARestartBelowASameMapReleaseIsStillHeld (#1430): the
+// re-measure a same-map release starts is tied to the anchor it released on.
+// Here the release is at the IDR's PTS P (28 s), and an encoder restarted from
+// zero 40.5 s into the channel re-anchors with a timeline that runs below P.
+// Its next cut returns 1.9 s late: more than DriftTolerance past the restart's
+// own offset, so #253's backward half holds it and its IDR moves the map by d,
+// as before same-map releases. Untied, no track would record its offset under
+// the restart's anchor until its PTS passed P, so the return was judged from
+// zero, inside a segment plus the tolerance, and placed late on the restart's
+// anchor.
 func TestALateReturnAfterARestartBelowASameMapReleaseIsStillHeld(t *testing.T) {
 	t.Parallel()
 	options := twoTracks()
@@ -326,10 +326,10 @@ func TestALateReturnAfterARestartBelowASameMapReleaseIsStillHeld(t *testing.T) {
 // is not in it when frame 688 reads inside the tolerance again and releases the
 // run onto the anchor in force (send), so breakAnchor never ran and nothing
 // cleared the override: every returning audio unit sat 1.3 s off its video
-// (1556 of 1556 at the epic's base). The release clears every override, as a
-// same-map one does (#1430), and the audio is back on its video's map from the
-// video's release on. What the audio placed during the
-// hold stays where the override put it, and no returning unit is refused.
+// (1556 of 1556). The release clears every override, as a same-map one does
+// (#1430), and the audio is back on its video's map from the video's release on.
+// What the audio placed during the hold stays where the override put it, and no
+// returning unit is refused.
 func TestALateReturnWithNoIDRInItsHoldPutsTheAudioBackOnItsVideosMap(t *testing.T) {
 	t.Parallel()
 	for _, end := range []int{670, 680} {
@@ -360,14 +360,13 @@ func TestALateReturnWithNoIDRInItsHoldPutsTheAudioBackOnItsVideosMap(t *testing.
 }
 
 // TestAnOnTimeReturnAfterANoIDRReleaseIsPlacedWhereItBelongs pins what the
-// no-IDR release keeps (#1429, the user's narrowing of 2026-10-27): the
-// overrides go and the Interval offsets stay. The anchor did not move, and an
-// offset recorded again at the release reads the lateness at that instant: the
-// video's at the run's first unit, 1.3 s late, against the 0.6 s the snap left
-// it. A later cut whose return is on time then reads 1.3 s ahead of that offset,
-// more than DriftTolerance, and was held as a forward break: its video before
-// the next IDR was dropped. Kept, the offset the Interval began with judges the
-// on-time return as the continuation it is.
+// no-IDR release keeps (#1429): the overrides go and the Interval offsets stay.
+// The anchor did not move, and an offset recorded again at the release reads the
+// lateness at that instant: the video's at the run's first unit, 1.3 s late,
+// against the 0.6 s the snap left it. A later cut whose return is on time then
+// reads 1.3 s ahead of that offset, more than DriftTolerance, and was held as a
+// forward break: its video before the next IDR was dropped. Kept, the offset the
+// Interval began with judges the on-time return as the continuation it is.
 func TestAnOnTimeReturnAfterANoIDRReleaseIsPlacedWhereItBelongs(t *testing.T) {
 	t.Parallel()
 	options := twoTracks()

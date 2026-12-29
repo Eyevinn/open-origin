@@ -12,8 +12,7 @@ import (
 // dead-input stop tests beside it do not reach: in both of them the stop is asked
 // for before the fill has begun, so the boundary is closed by the fill taking
 // the next position over, and finishedBoundary's generated-position rule is never
-// the rule that ends the stop. No live lane drains a filling channel either (the
-// M3 close-out audit's probe N3, which survived every test).
+// the rule that ends the stop. No live lane drains a filling channel either.
 //
 // The fill writes a position whole and in one go, and the packager then holds it
 // open waiting for a unit of the next position that is never coming. So the

@@ -136,13 +136,13 @@ func TestARestartIsJudgedAgainstTheDriftItsMapOpenedWith(t *testing.T) {
 	}
 }
 
-// TestARestartAfterASameMapReleaseIsJudgedAgainstTheDriftItReadAgain is review
-// r2's blocking 3 on #2260. A return 1.3 s late on the same map (#1421) keeps
-// the anchor and reads the video's drift again, -1.727 s against the -0.6 s
-// the Interval opened with, and live gaps are judged from the new reading. A
-// restart whose feed sits 1.7 s behind its old arrivals is within the
-// tolerance of that and outside it of the opening drift: it keeps the map only
-// if the run's units carry the new reading for the log to record.
+// TestARestartAfterASameMapReleaseIsJudgedAgainstTheDriftItReadAgain (#2260):
+// a return 1.3 s late on the same map (#1421) keeps the anchor and reads the
+// video's drift again, -1.727 s against the -0.6 s the Interval opened with,
+// and live gaps are judged from the new reading. A restart whose feed sits
+// 1.7 s behind its old arrivals is within the tolerance of that and outside it
+// of the opening drift: it keeps the map only if the run's units carry the new
+// reading for the log to record.
 func TestARestartAfterASameMapReleaseIsJudgedAgainstTheDriftItReadAgain(t *testing.T) {
 	t.Parallel()
 	options := twoTracks()
@@ -216,7 +216,7 @@ func TestAGapInAnAdoptedRunIsJudgedAgainstTheDriftItsMapOpenedWith(t *testing.T)
 // own timestamps (ffmpeg at 0.06x under load) and had caught up by the time
 // the taker read it, so the feed sits 2.3 s off the drift the map opened with.
 // Three refusals share one line, told apart by its drift, sameGrid and arrival
-// keys (SM12.F3 and F4 of the machines audit, #2667).
+// keys (SM12.F3 and F4, #2667).
 func TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap(t *testing.T) {
 	t.Parallel()
 	run := runStage(t, resumedFeed(0, 0, 2300*time.Millisecond), adoptOptions(Adoptable{}))
@@ -326,19 +326,18 @@ func TestOnlyATakeoverSparesTheKeptMapsFirstUnitTheDriftJudgment(t *testing.T) {
 	if !s.takenOver(idr) {
 		t.Fatal("a takeover's first unit on the kept map is judged on drift")
 	}
-	// SM12.C1 (#2667, probe SMtP4): a takeover whose adopt refused the map, or
-	// that re-anchored since, is not on the kept map, and its first unit is
-	// judged as any is.
+	// SM12.C1 (#2667): a takeover whose adopt refused the map, or that re-anchored
+	// since, is not on the kept map, and its first unit is judged as any is.
 	if s.anchorDrift.kept = false; s.takenOver(idr) {
 		t.Error("a takeover off the kept map spares its first unit the drift judgment")
 	}
 }
 
-// TestASameMapReleaseEndsATakeoversKeptMap is SM12.M9 of the machines audit
-// (#2667, probe SMtP2): a same-map release (#1421) reads the anchoring track's
-// drift again and records it (remeasured), and the map is then no longer the
-// one the running node left as it was kept: a video leg whose first unit comes
-// after it is judged on its drift, as on any map.
+// TestASameMapReleaseEndsATakeoversKeptMap is SM12.M9 (#2667): a same-map
+// release (#1421) reads the anchoring track's drift again and records it
+// (remeasured), and the map is then no longer the one the running node left as
+// it was kept: a video leg whose first unit comes after it is judged on its
+// drift, as on any map.
 func TestASameMapReleaseEndsATakeoversKeptMap(t *testing.T) {
 	t.Parallel()
 	s := &stage{grid: mustGrid(t, 25, 1), takeover: true, options: StageOptions{Tracks: map[api.TrackID]Track{
@@ -475,12 +474,11 @@ func TestATakeoverAnchoredOffTheReferenceLegKeepsTheMap(t *testing.T) {
 }
 
 // TestALateReferenceIDRMidPositionReanchorsATakeoverOnce pins #2481, a known
-// limit the user kept (option (a), 2026-12-01; ADR-0017): the fallback arm of
-// the test above with hi, the reference, joining at frame 365, so its first IDR
-// is frame 375, mid-position on the kept map. It re-anchors the channel once
-// (#1262 O1, strays), and every unit from it on leaves the running node's map,
-// which the same-cut gate then refuses. Joining at 340, its first IDR opens a
-// position and nothing leaves the map.
+// limit (ADR-0017): the fallback arm of the test above with hi, the reference,
+// joining at frame 365, so its first IDR is frame 375, mid-position on the kept
+// map. It re-anchors the channel once (#1262 O1, strays), and every unit from
+// it on leaves the running node's map, which the same-cut gate then refuses.
+// Joining at 340, its first IDR opens a position and nothing leaves the map.
 func TestALateReferenceIDRMidPositionReanchorsATakeoverOnce(t *testing.T) {
 	t.Parallel()
 	options := func(left Adoptable) StageOptions {

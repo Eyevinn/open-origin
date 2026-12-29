@@ -26,11 +26,11 @@ func openTimeline(t *testing.T, dir string) *timeline.InProcess {
 }
 
 // TestAStaleTermReadBackFromTheDatabaseFileRefusesTheWriteAndTheCommit is HA-3's
-// one-node fence on the real file (#2792, the close-out audit's gap 15): two
-// processes, each with its own Spill and its own timeline.Open of the segdir's
-// database, so the only place the old writer can learn of the taker's term is
-// the file. Once the taker takes the term, the old writer's next Put returns
-// api.ErrStaleTerm and its pack grows by no byte, and its commit writes nothing.
+// one-node fence on the real file (#2792): two processes, each with its own
+// Spill and its own timeline.Open of the segdir's database, so the only place
+// the old writer can learn of the taker's term is the file. Once the taker takes
+// the term, the old writer's next Put returns api.ErrStaleTerm and its pack
+// grows by no byte, and its commit writes nothing.
 func TestAStaleTermReadBackFromTheDatabaseFileRefusesTheWriteAndTheCommit(t *testing.T) {
 	for _, refused := range []string{"write", "commit"} {
 		t.Run(refused, func(t *testing.T) {

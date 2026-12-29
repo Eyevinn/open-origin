@@ -231,10 +231,9 @@ func TestAnUndeclaredBandwidthFallsBackToTheNominalFigure(t *testing.T) {
 
 // TestTheMeasuredPeakRaisesADeclarationItExceeds. @bandwidth is a claim about
 // what a client must be able to pull, and a declaration is what the encoder was
-// asked for rather than what it sent. Decision 7 predicted the gap and Apple's
-// mediastreamvalidator measured it at 10.58% on the other protocol; a
-// Representation whose @bandwidth sat under its playlist's BANDWIDTH would be
-// one track described two ways.
+// asked for rather than what it sent. Apple's mediastreamvalidator measured the
+// gap at 10.58% on the other protocol; a Representation whose @bandwidth sat
+// under its playlist's BANDWIDTH would be one track described two ways.
 //
 // The declaration stays the floor, which is the half a renderer taking the
 // measurement alone would lose, so both directions are asserted: a measurement
@@ -314,8 +313,8 @@ func TestAChannelWithNoConfigurationCannotBeRendered(t *testing.T) {
 }
 
 // TestATrackWhoseCodecIsNotPackagedIsRefusedByName: the detection table is broader
-// than what M1 packages (DEMUX-2), so a codec that reached a manifest is reported
-// rather than emitted as an empty Representation.
+// than what this node packages (DEMUX-2), so a codec that reached a manifest is
+// reported rather than emitted as an empty Representation.
 func TestATrackWhoseCodecIsNotPackagedIsRefusedByName(t *testing.T) {
 	in := input(renderEpoch.Add(6 * time.Second))
 	in.Inits = map[api.TrackID]api.InitRef{

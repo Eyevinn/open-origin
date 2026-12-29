@@ -12,9 +12,9 @@ import (
 // It is a sentinel rather than a formatted error because the caller's response
 // is categorical: a channel whose video codec has no slate backend does not fill
 // that track at all, and the honest thing to do is hold the last frame and alarm
-// (GEN-7, TRANS-2) rather than retry. M2 ships the AVC backend, so HEVC and AV1
-// arrive here; M3 fills them in behind this same seam and the sentinel stops
-// being reachable for them without any caller changing.
+// (GEN-7, TRANS-2) rather than retry. internal/slate has backends for AVC and
+// HEVC, so AV1 arrives here; a backend added behind this same seam makes the
+// sentinel unreachable for its codec without any caller changing.
 //
 // A generator returns it from Generate exactly when Supports would have returned
 // false, so a caller that skipped the Supports call still gets a refusal it can
@@ -96,8 +96,8 @@ type SlateTarget struct {
 // regenerability (a catch-up view rendering the same span next week must produce
 // the same bytes) and HA-4's byte-identity (two nodes filling the same segment
 // must not disagree by the millisecond that separated their clock reads). So the
-// elapsed time is an argument, the generator holds no clock, and AD-3's "slate
-// is a pure function" is enforced by there being nothing else to read.
+// elapsed time is an argument, the generator holds no clock, and that slate is a
+// pure function is enforced by there being nothing else to read.
 //
 // Stability: frozen
 //

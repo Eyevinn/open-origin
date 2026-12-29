@@ -70,8 +70,8 @@ func TestRecognizedButUnmappedPIDsAreLoggedOnceAndOtherwiseUntouched(t *testing.
 			psiPacket(0, round&0x0F, patSection(1, craftedPMTPID)),
 			psiPacket(craftedPMTPID, round&0x0F, pmtSection(1, 0, craftedVideoPID, streams)),
 			// Payload on the unmapped PIDs. Whatever it is, nothing may come of
-			// it: an SCTE-35 section and a teletext page are both things this
-			// milestone names and does not carry.
+			// it: an SCTE-35 section and a teletext page are both things the demuxer
+			// names and does not carry.
 			pesPacket(craftedSCTEPID, round&0x0F, true, []byte{0xFC, 0x30, 0x11, 0x00}),
 			pesPacket(craftedTTXPID, round&0x0F, true, []byte{0x00, 0x00, 0x01, 0xBD, 0x00, 0x04, 0x80, 0x00, 0x00}),
 		} {

@@ -36,10 +36,10 @@ type planeSamples struct {
 	y, cb, cr     func(x, y int) uint8
 }
 
-// TestASolidSlateDrawsTheOperatorsColour is `pattern: solid` (CX FR-1 in the M3
-// re-grade, #423): the picture a solid slate decodes to is the operator's
-// colour, converted under the colour space and range the target's own parameter
-// sets declare, on both video backends.
+// TestASolidSlateDrawsTheOperatorsColour is `pattern: solid` (#423): the
+// picture a solid slate decodes to is the operator's colour, converted under
+// the colour space and range the target's own parameter sets declare, on both
+// video backends.
 //
 // The expected triple is derived here with hi264's converter rather than
 // committed as numbers, and the colour space and range are stated per case from

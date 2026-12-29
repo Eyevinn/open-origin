@@ -17,7 +17,7 @@ import (
 )
 
 // NFR-11's freeze discipline is a doc-comment convention, and a convention that
-// rests on review attention is one a busy milestone loses. This file makes it
+// rests on review attention is one a busy period loses. This file makes it
 // structural: adding an exported type to pkg/api without declaring its stability
 // fails the build.
 //
@@ -376,7 +376,7 @@ func checkStability(name, doc string) string {
 		}
 	default:
 		return fmt.Sprintf("exported type %s declares Stability: %s;\n"+
-			"  the values are %q and %q, the second for a type a later milestone may still reshape (NFR-11)",
+			"  the values are %q and %q, the second for a type later work may still reshape (NFR-11)",
 			name, value, frozenValue, provisionalValue)
 	}
 	return ""

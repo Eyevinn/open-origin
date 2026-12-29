@@ -143,7 +143,7 @@ type SRTListenerConfig struct {
 
 	// ReadTimeout is the door-wide override of each connection's payload
 	// clock, and nil when the document wrote none: each connection then takes
-	// the lossTimeout of the channel its route admits it to (#2677 row 11).
+	// the lossTimeout of the channel its route admits it to (#2677).
 	// "0s" still switches the clock off. It shadows ListenerConfig's field,
 	// which is never decoded for this door, because an absent value and "0s"
 	// mean different things here and nowhere else.
@@ -342,9 +342,9 @@ type NodeConfig struct {
 	MaxUnits int `json:"maxUnits"`
 
 	// Restart is the supervised-restart policy (NFR-4). It is a node-level
-	// setting at M0: no requirement has yet asked for one channel to be more
-	// patient than another, and a per-channel override would have to be folded
-	// into ChannelConfig.Hash to avoid changing silently.
+	// setting: no requirement has yet asked for one channel to be more patient
+	// than another, and a per-channel override would have to be folded into
+	// ChannelConfig.Hash to avoid changing silently.
 	Restart RestartConfig `json:"restart"`
 
 	// SegDir is the disk spill tier's directory, empty when the node is
@@ -362,7 +362,7 @@ type NodeConfig struct {
 	SegDirQuota Bytes `json:"segdirQuota,omitempty"`
 
 	// Postgres is nil in the standalone profile. When it is set the node still
-	// runs standalone at M0 — see HAProfile.
+	// runs standalone — see HAProfile.
 	Postgres *PostgresConfig `json:"postgres,omitempty"`
 
 	// TimingInvariants turns on the timing stage's invariant check on every
@@ -403,7 +403,7 @@ type RestartConfig struct {
 
 // HA profile values reported to operators and to monitoring. They are strings
 // rather than a bool because a third profile (an actually-running HA node)
-// arrives in Milestone HA, and a bool would have to be reinterpreted then.
+// arrives when HA is built, and a bool would have to be reinterpreted then.
 const (
 	// haProfileStandalone is a node with no postgres block: ADR-0002 semantics,
 	// single writer, WriteScope.Term 0.
@@ -415,7 +415,7 @@ const (
 )
 
 // HAProfile reports which deployment profile this configuration describes
-// (HA-1). At M0 the answer never changes what the node does; it changes what the
+// (HA-1). The answer never changes what the node does; it changes what the
 // node says about itself.
 func (n NodeConfig) HAProfile() string {
 	if n.Postgres == nil {
@@ -424,7 +424,7 @@ func (n NodeConfig) HAProfile() string {
 	return HAProfileConfiguredInert
 }
 
-// Readiness policy values (MON-14, PRD A-1). They are constants here rather
+// Readiness policy values (MON-14). They are constants here rather
 // than string literals in internal/monitor for the reason the auth modes above
 // are: the schema names the set, and one package owning the words is what keeps
 // a policy from being spelt two ways in two files.
@@ -487,7 +487,7 @@ type PreviewConfig struct {
 }
 
 // PostgresConfig is the HA profile's connection settings: accepted, validated,
-// and ignored at M0.
+// and not used yet.
 type PostgresConfig struct {
 	DSN      SecretRef `json:"dsn"`
 	LeaseTTL Duration  `json:"leaseTTL"`

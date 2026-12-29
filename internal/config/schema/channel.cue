@@ -22,7 +22,7 @@ import "time"
 	template?: string
 
 	// heartbeatInterval is how often the channel's source reports that it is
-	// alive. At M0 the null source has nothing else to report, so this is the
+	// alive. It is the
 	// cadence /api/streams' heartbeat_age_ms and the per-channel Prometheus
 	// gauge move at.
 	//
@@ -232,8 +232,8 @@ import "time"
 	// "inband" writes avc3 and hev1 with no parameter sets required in the
 	// decoder configuration: the sets ride in every sync sample instead, so an
 	// encoder that re-emits SPS/PPS on a bitrate adjustment costs no new
-	// Configuration when nothing init-defining changed (TIME-6,
-	// m3-contribution AD-8). It is the resilient-live path, for contribution
+	// Configuration when nothing init-defining changed (TIME-6).
+	// It is the resilient-live path, for contribution
 	// feeds from publishers that restate their parameter sets.
 	//
 	// The rule this schema cannot yet enforce: "inband" must be refused for a
@@ -241,8 +241,7 @@ import "time"
 	// PKG-1 reserves avc1/hvc1 for. There is no encryption field in this
 	// configuration to key the refusal on — SRT's passphrase is a door's
 	// encryption and not the content's — so the rule is stated here and the
-	// loader refusal is owed to the DRM epic, which is the milestone that
-	// introduces the field it has to read.
+	// loader refusal comes with DRM, which introduces the field it has to read.
 	carriage: *"out-of-band" | "inband"
 
 	// filler is the always-on-channel policy (GEN-7, GEN-1, GEN-8): how long a
@@ -269,7 +268,7 @@ import "time"
 	}
 
 	// switchBack is what the redundancy arbiter does once a failed active input
-	// is healthy again (ING-13, m3-contribution AD-5). "manual" stays on the
+	// is healthy again (ING-13). "manual" stays on the
 	// standby until an operator restarts the channel, which is what an operator
 	// who wants to look at the failed leg before trusting it again wants. No
 	// endpoint or field moves a running channel back: a DELETE then PUT of the
@@ -308,7 +307,7 @@ import "time"
 	// channel has one. It is a live field, as window is (on an hls-pull channel a
 	// window edit stops the channel for a new first read, a schedule edit does
 	// not): editing, adding or removing it restarts nothing, and the running channel reads the new
-	// source within one poll (decision, user, 2026-10-27, #1423).
+	// source within one poll (#1423).
 	schedule?: #Schedule
 
 	// Positivity of the durations above, and the relation between chunkDuration
@@ -489,15 +488,15 @@ import "time"
 	//
 	// It is the one part of the picture that is not a pure function of the
 	// Configuration, so it takes the clock as a parameter rather than reading one
-	// (AD-3) — which is what keeps a filler span regenerable byte-for-byte.
+	// — which is what keeps a filler span regenerable byte-for-byte.
 	overlay: *true | bool
 }
 
 // #ChannelTemplate is a reusable ChannelConfig that channels are built from
-// (ADR-0011) — the mechanism M6's FAST templates and fleet-wide channel
-// definitions reuse.
+// (ADR-0011) — the mechanism that FAST templates and fleet-wide channel
+// definitions are to reuse.
 //
-// A template is not itself a channel: it names no template of its own. M0
+// A template is not itself a channel: it names no template of its own. The node
 // resolves exactly one layer, and a chain would need a cycle check that no
 // requirement has asked for.
 #ChannelTemplate: #ChannelConfig & {

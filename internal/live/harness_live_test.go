@@ -186,7 +186,7 @@ type Harness struct {
 	// starts second.
 	//
 	// It is the one door whose feeder this repository *ships*: test/cmafposter,
-	// rather than ffmpeg, because task #159's two-node lane needs one poster
+	// rather than ffmpeg, because the two-node lane (#159) needs one poster
 	// feeding two nodes. The lane runs ffmpeg's dash muxer at the same door as
 	// its second feeder (see cmafIngestFFmpegArgs), which is what makes the
 	// receiver's two accepted POST shapes both measured rather than one
@@ -241,7 +241,7 @@ type Harness struct {
 }
 
 // feedChoice is the small set of things a scenario may pin about its own feed,
-// and its zero value is what every M1 and M2 scenario has always had: the video
+// and its zero value is what a scenario that pins nothing gets: the video
 // encoder LIVE_VIDEO_ENCODER resolves to, AAC audio at 96 kb/s on every leg, and
 // the feed started and producing frames before the node is started at all.
 //
@@ -303,8 +303,8 @@ type feedChoice struct {
 	// leg adds after the encoder's own, and setting it puts the pair on one
 	// timeline: no standbyClockOffset, so a switch continues the anchor in force
 	// and is a Configuration change when these arguments change the sets. That
-	// is #718's case C1, locked encoders whose SPS differ (#762). Empty is the
-	// ordinary pair, two clocks and identical sets.
+	// is #718's locked encoders whose SPS differ (#762). Empty is the ordinary
+	// pair, two clocks and identical sets.
 	lockedStandby []string
 
 	// oneEncoder feeds the redundancy pair from one encoder over two paths
@@ -1843,8 +1843,7 @@ const srtLanePassphrase = "open-origin-srt-lane-passphrase"
 //
 // What is *not* carried over is any expectation about the reorder window: cutLeg
 // says "the two counters #79 was about are untouched", and on SRT there is no
-// window at all to be untouched (FR-6), so the sentence would be true and
-// meaningless.
+// window at all to be untouched, so the sentence would be true and meaningless.
 func (h *Harness) cutSRTFeed() time.Time {
 	h.t.Helper()
 

@@ -306,7 +306,7 @@ func TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored(t *testing.T) {
 // unless the outage ends on a whole number of GOPs, its IDRs miss their
 // positions' boundaries, and the channel re-anchors at the first IDR of the
 // first position that opened off a sync unit (#1073, #1077): one Interval.
-// Before those decisions it continued on the old anchor, and every later video
+// Before those two it continued on the old anchor, and every later video
 // position opened on the previous GOP's last frames and was lost at the
 // packager. Every unit is placed either way.
 func TestAnEncoderRestartedOnTheWallClockContinuesOnItsAnchor(t *testing.T) {
@@ -402,11 +402,11 @@ func TestARepeatedIDRIsNotARestart(t *testing.T) {
 	}
 }
 
-// TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas is the probe delta 6
-// asked for (#955): a span of frames shorter than a GOP delivered again, as one
-// burst, beginning on an IDR and ending at the last unit placed, with the
-// original timeline carrying on after it. By its decode times it is an encoder
-// restarted that many frames behind with no outage, the shape
+// TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas (#955): a span of frames
+// shorter than a GOP delivered again, as one burst, beginning on an IDR and
+// ending at the last unit placed, with the original timeline carrying on after
+// it. By its decode times it is an encoder restarted that many frames behind
+// with no outage, the shape
 // TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored re-anchors: each unit
 // of the span is its predecessor's next frame, and so is the first original
 // after it, so holdingRestart (#755) holds it as a restart and it may open an
@@ -566,7 +566,7 @@ func TestAReturningTrackNeverReachesThePlausibilityClamp(t *testing.T) {
 // caught on its second run: both tracks keep running, and the audio track
 // alone steps its own timeline — a reconnecting feeder that skipped the
 // fragment its last request died in (test/cmafposter's feeder.run does exactly
-// that, and so does §6.2 item 5's source that does not resend).
+// that, and so does a source that does not resend).
 type jumpFixture struct {
 	before, after time.Duration
 
@@ -654,9 +654,9 @@ func (f jumpFixture) run(t *testing.T) (video, audio int, worstAV time.Duration)
 
 // lipSyncBound is the promise worstAV is held to, written as its number and not
 // as maxTrackAnchorAVSkew: no map more than max(20 ms, half a frame) off the
-// audio, 20 ms at these fixtures' 25 fps (the timing-contract PRD's law 5, the
-// user guide's "Input requirements"). Compared by the constant's name, widening
-// the constant widened every row with it (#1478).
+// audio, 20 ms at these fixtures' 25 fps (law 5, the user guide's "Input
+// requirements"). Compared by the constant's name, widening the constant
+// widened every row with it (#1478).
 const lipSyncBound = 20 * time.Millisecond
 
 // worstAVOffset is the furthest the audio track was ever placed from where the
@@ -1378,8 +1378,7 @@ func (f periodicOutage) cadence(t *testing.T) (gop time.Duration, steps int) {
 }
 
 // TestAPeriodicOutageNeverLocksItsOwnPeriodAsTheCadence is the regression test
-// that would have caught this without a six-branch merge, and the reason it did
-// not exist is the finding.
+// for an outage whose breaks the demux does not flag.
 //
 // #73's fix is `torn`, set from the demux's discontinuity flag — and over
 // MPEG-2 transport stream that flag comes from a **four-bit** continuity

@@ -32,10 +32,9 @@ import (
 // TestARunThatSettledAtANewRateOpensAConfiguration — and it states why such a
 // run reaches classify in the first place.
 
-// TestASettledFrameRateMintsAConfigurationAndNoInterval is the criterion: a new
-// ConfigID whose grid carries the new rate, exactly one more
-// ConfigurationOpened row, one format adoption counted as "rate", and
-// open_origin_reanchors_total flat.
+// TestASettledFrameRateMintsAConfigurationAndNoInterval: a new ConfigID whose
+// grid carries the new rate, exactly one more ConfigurationOpened row, one
+// format adoption counted as "rate", and open_origin_reanchors_total flat.
 func TestASettledFrameRateMintsAConfigurationAndNoInterval(t *testing.T) {
 	t.Parallel()
 	assertRerated(t, rerateUnits(sinkEpoch), 3)
@@ -109,9 +108,9 @@ func TestAFrameRateChangeWhoseSetsMovedIsAbsorbedOnceIntoTheNewConfiguration(t *
 	}
 }
 
-// assertRerated drains units under the given debounce, asserts the criterion
-// above, and returns what was stored, the ConfigurationOpened rows and the
-// exported metrics.
+// assertRerated drains units under the given debounce, asserts what
+// TestASettledFrameRateMintsAConfigurationAndNoInterval states, and returns
+// what was stored, the ConfigurationOpened rows and the exported metrics.
 func assertRerated(t *testing.T, units []api.MediaUnit, debounce int) (*store.Memory, []api.ConfigurationOpened, string) {
 	t.Helper()
 	segments := store.NewMemory(store.Options{})
@@ -164,9 +163,9 @@ func assertRerated(t *testing.T, units []api.MediaUnit, debounce int) (*store.Me
 	}
 	// One Interval per Configuration and not one more. Every Configuration
 	// opens with an Interval — that is what an Interval is — so what a rate
-	// change must not add is a *third*: a broken anchor under the Configuration
-	// it just minted. open_origin_reanchors_total below is the same statement
-	// from the operator's side, and it is the one the criterion names.
+	// change must not add is a *third*: a broken anchor under the Configuration it
+	// just minted. open_origin_reanchors_total below is the same statement from
+	// the operator's side.
 	if intervals != len(opened) {
 		t.Errorf("a settled rate change left %d Intervals against %d Configurations,"+
 			" want one each: a Configuration change is not a broken anchor (TIME-8)",

@@ -6,12 +6,12 @@
 // generation (NFR-4, MON-9, OPS-1, ADR-0011, ADR-0013).
 //
 // It does not own any stage. The pipeline is two function types — Source and
-// Sink — and the supervisor never learns what a demuxer is: M1 swaps
-// implementations by changing the arguments to buildPipeline, and nothing here
-// moves. It does not own the configuration either (internal/config validates and
-// stamps it; this package reacts to a snapshot), nor what the node says about
-// itself (internal/monitor reads the state this package publishes and never
-// mutates it).
+// Sink — and the supervisor never learns what a demuxer is: swapping an
+// implementation changes the arguments to buildPipeline, and nothing here moves.
+// It does not own the configuration either (internal/config validates and stamps
+// it; this package reacts to a snapshot), nor what the node says about itself
+// (internal/monitor reads the state this package publishes and never mutates
+// it).
 //
 // Two properties are load-bearing and easy to lose:
 //

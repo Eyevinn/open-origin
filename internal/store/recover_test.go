@@ -150,10 +150,10 @@ func equalInts(a, b []int64) bool {
 	return true
 }
 
-// TestAFooterlessPackCutAtEveryByteOfItsLastSegmentKeepsTheWholeOnesBeforeIt is
-// criterion 3: a crash can stop the last write at any byte of the marker or the
-// segment behind it, and each cut keeps exactly the whole segments before it.
-// Uncut, the pack keeps all of them.
+// TestAFooterlessPackCutAtEveryByteOfItsLastSegmentKeepsTheWholeOnesBeforeIt: a
+// crash can stop the last write at any byte of the marker or the segment behind
+// it, and each cut keeps exactly the whole segments before it. Uncut, the pack
+// keeps all of them.
 func TestAFooterlessPackCutAtEveryByteOfItsLastSegmentKeepsTheWholeOnesBeforeIt(t *testing.T) {
 	order := []int64{5, 6, 7, 8}
 	segments := map[int64][]byte{}
@@ -191,9 +191,8 @@ func TestAFooterlessPackCutAtEveryByteOfItsLastSegmentKeepsTheWholeOnesBeforeIt(
 	}
 }
 
-// TestAZeroedPageInsideTheLastSegmentFailsItsCRC is criterion 5: the length
-// fits, so only the CRC can refuse the segment, and recovery keeps the ones
-// before it.
+// TestAZeroedPageInsideTheLastSegmentFailsItsCRC: the length fits, so only the
+// CRC can refuse the segment, and recovery keeps the ones before it.
 func TestAZeroedPageInsideTheLastSegmentFailsItsCRC(t *testing.T) {
 	order := []int64{5, 6, 7}
 	segments := map[int64][]byte{5: gridSegment(t, 5, 8), 6: gridSegment(t, 6, 8), 7: gridSegment(t, 7, 4096)}
@@ -213,10 +212,9 @@ func TestAZeroedPageInsideTheLastSegmentFailsItsCRC(t *testing.T) {
 	assertRecovered(t, spill, path, segments, order[:2])
 }
 
-// TestASegmentWhoseMfhdDisagreesWithItsMarkerStopsRecovery is the user's rule
-// for the position check (2026-11-21): a marker that says position 7 over a
-// segment the packager numbered as 8 stops recovery there, as a failed CRC does,
-// though its CRC passes.
+// TestASegmentWhoseMfhdDisagreesWithItsMarkerStopsRecovery is the position
+// check: a marker that says position 7 over a segment the packager numbered as
+// 8 stops recovery there, as a failed CRC does, though its CRC passes.
 func TestASegmentWhoseMfhdDisagreesWithItsMarkerStopsRecovery(t *testing.T) {
 	order := []int64{5, 6, 7, 8}
 	segments := map[int64][]byte{5: gridSegment(t, 5, 8), 6: gridSegment(t, 6, 8), 7: gridSegment(t, 8, 8),
@@ -230,11 +228,11 @@ func TestASegmentWhoseMfhdDisagreesWithItsMarkerStopsRecovery(t *testing.T) {
 	assertRecovered(t, spill, path, segments, order[:2])
 }
 
-// TestAFLXPACK2PackStillReadsAndAFooterlessOneRecoversNothing is criterion 4
-// and the other half of HA-10: testdata/flxpack2.pack is a pack the previous
-// version committed (three segments at positions 0 to 2), which this version
-// serves byte for byte, and the same pack with its footer cut has no markers,
-// so the sweep unlinks it as it did.
+// TestAFLXPACK2PackStillReadsAndAFooterlessOneRecoversNothing is the other half
+// of HA-10: testdata/flxpack2.pack is a pack the previous version committed
+// (three segments at positions 0 to 2), which this version serves byte for
+// byte, and the same pack with its footer cut has no markers, so the sweep
+// unlinks it as it did.
 func TestAFLXPACK2PackStillReadsAndAFooterlessOneRecoversNothing(t *testing.T) {
 	raw, err := os.ReadFile("testdata/flxpack2.pack")
 	if err != nil {

@@ -71,10 +71,10 @@ func fileSize(t *testing.T, file *os.File) int64 {
 	return info.Size()
 }
 
-// TestAWriteOrCommitUnderAStaleTermIsRefusedAndNothingReachesTheFile is #2262's
-// first criterion: once another process takes the channel's term, the old
-// writer's next Put returns api.ErrStaleTerm and its pack grows by no byte, and
-// its commit writes no index or footer.
+// TestAWriteOrCommitUnderAStaleTermIsRefusedAndNothingReachesTheFile (#2262):
+// once another process takes the channel's term, the old writer's next Put
+// returns api.ErrStaleTerm and its pack grows by no byte, and its commit writes
+// no index or footer.
 func TestAWriteOrCommitUnderAStaleTermIsRefusedAndNothingReachesTheFile(t *testing.T) {
 	for _, refused := range []string{"write", "commit"} {
 		t.Run(refused, func(t *testing.T) {
@@ -118,9 +118,9 @@ func TestAWriteOrCommitUnderAStaleTermIsRefusedAndNothingReachesTheFile(t *testi
 	}
 }
 
-// TestTwoStoresOnOneSegdirNeverWriteOnePack is #2262's second criterion: while
-// one process's pack is uncommitted, a second on the same segdir refuses the
-// partition rather than truncate the pack and write into it.
+// TestTwoStoresOnOneSegdirNeverWriteOnePack (#2262): while one process's pack
+// is uncommitted, a second on the same segdir refuses the partition rather than
+// truncate the pack and write into it.
 func TestTwoStoresOnOneSegdirNeverWriteOnePack(t *testing.T) {
 	dir := t.TempDir()
 	first := newSpillWith(t, dir, 40*time.Second, 0, nil)
@@ -192,10 +192,10 @@ func TestTheSweepLeavesAPackAnotherProcessIsWriting(t *testing.T) {
 	runtime.KeepAlive(running)
 }
 
-// TestATakerStartsAfterTheLastCommittedPack is #2262's third criterion:
-// the committed packs a process finds after taking the term end where the old
-// writer's last commit before the fence did, so its first position is the one
-// after them, and the old writer's later positions are nowhere on the volume.
+// TestATakerStartsAfterTheLastCommittedPack (#2262): the committed packs a
+// process finds after taking the term end where the old writer's last commit
+// before the fence did, so its first position is the one after them, and the
+// old writer's later positions are nowhere on the volume.
 func TestATakerStartsAfterTheLastCommittedPack(t *testing.T) {
 	dir := t.TempDir()
 	terms := newSharedTerms()
@@ -229,10 +229,10 @@ func TestATakerStartsAfterTheLastCommittedPack(t *testing.T) {
 	}
 }
 
-// TestTheSweepLeavesAPackAWriterReplacedUnderIt is review r1's N2 on #2262: a
-// writer that unlinks a pack between the sweep's open and its lock, and creates
-// the path again as its own locked pack, is not swept: the sweep acts by path,
-// so it checks that the file it locked is still the one there.
+// TestTheSweepLeavesAPackAWriterReplacedUnderIt (#2262): a writer that unlinks
+// a pack between the sweep's open and its lock, and creates the path again as
+// its own locked pack, is not swept: the sweep acts by path, so it checks that
+// the file it locked is still the one there.
 func TestTheSweepLeavesAPackAWriterReplacedUnderIt(t *testing.T) {
 	dir := t.TempDir()
 	markSegDir(t, dir)
@@ -271,11 +271,11 @@ func TestTheSweepLeavesAPackAWriterReplacedUnderIt(t *testing.T) {
 	}
 }
 
-// TestTheSegdirLockIsAFileOpenForWritingAndNoSweepCountsIt is review r1's N3 on
-// #2262: HoldSegDir locks a regular file opened for writing, which an
-// exclusive lock needs where flock is a whole-file fcntl lock (Linux NFS), and
-// neither the adopting sweep of a fresh volume nor a later one counts that file
-// as content, so a start logs what it logged before.
+// TestTheSegdirLockIsAFileOpenForWritingAndNoSweepCountsIt (#2262): HoldSegDir
+// locks a regular file opened for writing, which an exclusive lock needs where
+// flock is a whole-file fcntl lock (Linux NFS), and neither the adopting sweep
+// of a fresh volume nor a later one counts that file as content, so a start
+// logs what it logged before.
 func TestTheSegdirLockIsAFileOpenForWritingAndNoSweepCountsIt(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "segdir")
 	release, err := HoldSegDir(dir, false)

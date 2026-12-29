@@ -15,12 +15,11 @@ import (
 )
 
 // A channel whose inputs *all* die is the case the leading-edge comparison cannot
-// see, and success criterion #4 is about exactly it: kill a live channel's input
-// and both segment_freshness_seconds and channel_state move within one segment
-// duration of the last media the channel accepted (#1081): not of the last
-// arrival, which a paced stage's held media can trail by its lead. One rendition
-// dying moves both (10-manual-verification-phase-3.md);
-// the whole ladder dying used to move only the first.
+// see: kill a live channel's input and both segment_freshness_seconds and
+// channel_state have to move within one segment duration of the last media the
+// channel accepted (#1081): not of the last arrival, which a paced stage's held
+// media can trail by its lead. One rendition dying moves both; the whole ladder
+// dying used to move only the first.
 //
 // These run the sink live rather than draining a fixture to completion, because
 // starvation is the one content condition that is a statement about time passing:
@@ -270,8 +269,8 @@ const (
 // lastArrival is when the capture stops. The fixture is six seconds of media.
 const lastArrival = 6 * time.Second
 
-// TestAChannelWhoseWholeLadderStopsIsDegraded is success criterion #4 for the case
-// it actually describes: every input dies at once.
+// TestAChannelWhoseWholeLadderStopsIsDegraded is the case where every input dies
+// at once.
 //
 // Nothing relative can see this. The leading edge stops with the tracks, so no
 // track falls behind, and before the absolute clause the channel read LIVE with
@@ -304,9 +303,9 @@ func TestAChannelWhoseWholeLadderStopsIsDegraded(t *testing.T) {
 			"before it stopped", run.states.states[0], monitor.ChannelLive)
 	}
 
-	// The criterion is a latency, so it is measured rather than assumed. The
-	// injected ticker runs every d/2; the threshold is d minus that cadence, and
-	// this fixture's final arrival lands exactly on a tick.
+	// The bound is a latency, so it is measured rather than assumed. The injected
+	// ticker runs every d/2; the threshold is d minus that cadence, and this
+	// fixture's final arrival lands exactly on a tick.
 	deadline := sinkEpoch.Add(lastArrival + sinkSegment)
 	earliest := sinkEpoch.Add(lastArrival + sinkSegment - pollStep)
 	if degradedAt.Before(earliest) || degradedAt.After(deadline) {

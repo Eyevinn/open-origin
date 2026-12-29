@@ -24,17 +24,16 @@ func (f Feed) SegmentTicks(timescale int64) (int64, bool) {
 }
 
 // Exhaustive is the shape count from which the make switch also enumerates the
-// bound (decision 23): `make test ORACLE_SHAPES=100000`.
+// bound: `make test ORACLE_SHAPES=100000`.
 const Exhaustive = 100000
 
-// Seed is the fixed seed every run draws from unless ORACLE_SEED names another
-// (the decision of 2026-10-21): a fixed seed logged by the test.
+// Seed is the fixed seed every run draws from unless ORACLE_SEED names
+// another. The test logs it.
 const Seed = 1256
 
 // Budget is the shapes per law and the seed, from the environment the Makefile
 // passes ORACLE_SHAPES and ORACLE_SEED through: 1,000 shapes per law and Seed
-// when unset (the decision of 2026-10-21). The caller logs both, so a red run
-// is replayed with them.
+// when unset. The caller logs both, so a red run is replayed with them.
 func Budget() (shapes int, seed int64, err error) {
 	shapes, seed = 1000, Seed
 	if v := os.Getenv("ORACLE_SHAPES"); v != "" {

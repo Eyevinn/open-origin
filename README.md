@@ -340,8 +340,9 @@ What changed, release by release, is in [`CHANGELOG.md`](CHANGELOG.md).
 question it answers, the question it **refuses**, and its audience — and the rule for placing a new
 paragraph, which is the same map read backwards.
 
-A number written `#NNNN` in a code comment is an issue or pull request in the tracker the project used
-before it was public. That tracker is not open, and the comment says what matters without it.
+A `dev-NNNN` in a code comment or a commit message is an issue or pull request in the tracker the
+project used before it was public. That tracker is not open, and the comment says what matters without
+it.
 
 ## Contributing
 

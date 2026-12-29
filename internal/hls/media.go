@@ -29,11 +29,10 @@ import (
 // A segment the packager never produced would otherwise be listed and 404, which
 // is DASH's mechanism (ADR-0012) but not a safe one for HLS: a playlist entry that
 // 404s tells a client nothing, so both reference players observed retrying the
-// same dead segment forever rather than considering another rendition — see
-// 12-manual-verification-players.md. EXT-X-GAP is the fix: a segment inside a
-// api.SegmentsMissing span is still listed, with the duration the grid says it
-// should have had, but flagged so a client skips it and is free to switch away
-// from the rendition carrying it.
+// same dead segment forever rather than considering another rendition. EXT-X-GAP
+// is the fix: a segment inside a api.SegmentsMissing span is still listed, with
+// the duration the grid says it should have had, but flagged so a client skips it
+// and is free to switch away from the rendition carrying it.
 //
 // A discontinuity is the second thing this file states from the events rather
 // than computes from the grid: every Interval beyond a Configuration's first is
@@ -99,8 +98,8 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// so every figure below is stated on in.Grid. A programme keeps every grid
 	// its [From, To) spans (#1501), so each run's boundaries are stated on its
 	// own grid and the target is the largest d listed. If d rises while a
-	// programme airs, the target rises with it once: the user's accepted
-	// deviation from RFC 8216 §6.2.1.
+	// programme airs, the target rises with it once: an accepted deviation from
+	// RFC 8216 §6.2.1.
 	gridOf := func(run mediaRun) api.GridConfig {
 		if programme {
 			return run.span.Grid
@@ -229,9 +228,8 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 			// EXT-X-GAP: the packager's deadline backstop completed this span
 			// short or not at all, and the bytes at this number 404. Stated
 			// rather than simply omitted, because omitting it is what left both
-			// reference players retrying a dead rendition forever
-			// (12-manual-verification-players.md) — a client that is told to
-			// skip a gap is free to consider another variant instead.
+			// reference players retrying a dead rendition forever — a client that is
+			// told to skip a gap is free to consider another variant instead.
 			if run.gaps[seg] {
 				if err := playlist.SetGap(); err != nil {
 					return nil, "", fmt.Errorf("hls: marking segment %d of %s a gap: %w", seg, ref.Track, err)
@@ -288,10 +286,10 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// A programme's playlist is an EVENT playlist, the start-over one, and it
 	// closes by appending EXT-X-ENDLIST once it has ended and is wholly
 	// accounted for: RFC 8216 §6.2.1 lets a server add ENDLIST between reloads
-	// and no other tag, so it is never retyped VOD (decision, user 2026-11-02,
-	// #1501). RebaseToZero changes nothing here: a playlist carries no
-	// presentation offset, and EXT-X-PROGRAM-DATE-TIME stays as the one
-	// wall-clock link the viewer has (#1501).
+	// and no other tag, so it is never retyped VOD (#1501). RebaseToZero changes
+	// nothing here: a playlist carries no presentation offset, and
+	// EXT-X-PROGRAM-DATE-TIME stays as the one wall-clock link the viewer has
+	// (#1501).
 	if !in.Window.To.IsZero() {
 		playlist.MediaType = m3u8.EVENT
 		if closed(in, runs, chain, ref.Track) {
@@ -319,8 +317,8 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 // own, so it counts as packaged only once the in-force watermark (track's) is
 // at or past the in-force handover: a retired writer stops at the handover, so
 // the new grid's first position packaged is the first fact that the old run is
-// finished (#1502, review-1520-r3 B2). An unclaimed watermark keeps
-// PackagedThrough's meaning: nobody is claiming.
+// finished (#1502). An unclaimed watermark keeps PackagedThrough's meaning:
+// nobody is claiming.
 func closed(in api.ManifestInput, runs []mediaRun, chain []timing.ConfigSpan, track api.TrackID) bool {
 	if in.Window.To.IsZero() || in.Window.To.After(viewInstant(in)) {
 		return false
@@ -409,12 +407,12 @@ type mediaRun struct {
 // spent. Applying one floor to the document as a whole is worse: a Configuration
 // that started ten seconds ago reports a floor ten seconds back, which is its own
 // handover, so a document-wide floor would drop the retired Configuration
-// entirely and undo this change at every boundary. That is the same rule
-// internal/dash's timeShiftBufferDepth follows and for the same reason. What it
-// costs is the case where a node has genuinely let go of a newer Configuration's
-// own early positions while an older one is still listed — a spill volume that
-// filled within one window of a reconfiguration — where those positions are
-// listed and 404 until the older Configuration leaves the window.
+// entirely at every boundary. That is the same rule internal/dash's
+// timeShiftBufferDepth follows and for the same reason. What it costs is the case
+// where a node has genuinely let go of a newer Configuration's own early
+// positions while an older one is still listed — a spill volume that filled
+// within one window of a reconfiguration — where those positions are listed and
+// 404 until the older Configuration leaves the window.
 //
 // The sequence number is the first position listed. With nothing listed at all
 // there is no playlist to number (#338): mediaRuns returns no run, and

@@ -1,9 +1,7 @@
 // A hot/standby pair on the *inherited* anchor: two CMAF-Ingest inputs on one
-// door, on one channel, whose fragments carry the same `tfdt` (ING-13, ING-14,
-// m3-contribution AD-5 and AD-6).
+// door, on one channel, whose fragments carry the same `tfdt` (ING-13, ING-14).
 //
-// It is the epic's second cross-task assertion and the one neither task could
-// make. #162's redundancy lane is deliberately the opposite scenario — two
+// It joins redundancy and the inherited anchor, which no other lane does. #162's redundancy lane is deliberately the opposite scenario — two
 // *independent encoders* on arrival-time, two clocks, so a switch is a genuine
 // re-anchor and opens an Interval, which is what that lane counts. This one is
 // the case that produces no Interval at all, and it needs #159's inherited

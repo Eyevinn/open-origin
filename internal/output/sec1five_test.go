@@ -14,8 +14,8 @@ import (
 //
 // `listeners.cue` opens with "SEC-1 expressed as a type: a open-origin node has a
 // public delivery listener and a control listener, and there is no way to write
-// a configuration that gives them one port." Three contribution doors arrived
-// with this epic, and the sentence has to stay true of five.
+// a configuration that gives them one port." There are three contribution doors
+// beside them, and the sentence has to stay true of five.
 //
 // The two walks above are SEC-1 read over a route tree, and they can only be
 // written where there is one. Two of the three new listeners have none — the

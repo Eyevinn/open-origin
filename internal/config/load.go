@@ -101,7 +101,7 @@ func (s Source) Writable() Source {
 // one's bytes or error. A chain held across a load is the chain that load read
 // whatever its files hold since, which is how the first read of an hls-pull
 // channel re-applies the running generation without reading the disk again
-// (#1248, B7 of its review).
+// (#1248).
 func (s Source) Held() Source {
 	read := s.read
 	var once sync.Once
@@ -116,7 +116,7 @@ func (s Source) Held() Source {
 
 // RunningTier is the disk tier the node runs with, as a layer that sets no
 // field: true when it opened a spill tier at start. defaultWindows defaults an
-// unwritten window from it (#1523, decision), and a chain without one takes the
+// unwritten window from it (#1523), and a chain without one takes the
 // document's own node.segdir, which is the tier a node starting on that
 // document opens. A running node adds it to every chain it loads after the
 // start, because node.segdir takes effect only on restart: a reload that adds a
@@ -259,7 +259,7 @@ func Load(sources ...Source) (*Config, error) {
 
 // loadSchema builds the definition files into one CUE package and returns
 // #Config. The files are a package, so cross-file references resolve natively
-// and a later milestone's file needs no registration here.
+// and a new file needs no registration here.
 func loadSchema(ctx *cue.Context) (cue.Value, error) {
 	pkg, err := schemaPackage(ctx)
 	if err != nil {
@@ -1677,8 +1677,8 @@ func checkChannels(cfg *Config, skipped skips) error {
 		case channel.AnchorSource == AnchorHLSProgramDateTime &&
 			(pulledInputs(channel) == 0 || pulledInputs(channel) != len(channel.Inputs)):
 			// The anchor reads each segment's EXT-X-PROGRAM-DATE-TIME, which only
-			// a pulled playlist carries (PRD F5, F8): a pushed input cannot
-			// supply one, and a channel with no input has nothing to read it from.
+			// a pulled playlist carries (ING-15): a pushed input cannot supply one,
+			// and a channel with no input has nothing to read it from.
 			out.Fields = append(out.Fields, FieldError{
 				Path: prefix + "anchorSource",
 				Msg: fmt.Sprintf("%q places each segment by its playlist's EXT-X-PROGRAM-DATE-TIME, "+
@@ -1687,8 +1687,8 @@ func checkChannels(cfg *Config, skipped skips) error {
 					channel.AnchorSource, ingest.TransportHLSPull, ingest.TransportHLSPull, AnchorArrivalTime),
 			})
 		case channel.AnchorSource == AnchorCMAFIngestTfdt && pulledInputs(channel) > 0:
-			// #1247 (lead, auto-accepted): this anchor is a CMAF-Ingest door's
-			// own tfdt, and a pulled source's raw tfdt is not wall-clock.
+			// #1247: this anchor is a CMAF-Ingest door's own tfdt, and a pulled
+			// source's raw tfdt is not wall-clock.
 			out.Fields = append(out.Fields, FieldError{
 				Path: prefix + "anchorSource",
 				Msg: fmt.Sprintf("%q anchors on a CMAF-Ingest encoder's own tfdt, and an %q input's "+
@@ -1881,9 +1881,9 @@ func (c *Config) FirstReadChecks() map[api.ChannelID][]string {
 // channel's rate is the stream's, which the loader never sees. CUE cannot hold
 // it, since the field is a ratio string.
 func checkFrameRate(channel ChannelConfig, prefix string) []FieldError {
-	// minFrameRate is the user's floor (decision 2026-11-03, #1623), not derived:
-	// below about 3.12 fps the residual arithmetic overflows int64
-	// (timing.Grid.residual), and the node supports no rate under 20 fps.
+	// minFrameRate is a chosen floor (#1623), not a derived one: below about 3.12
+	// fps the residual arithmetic overflows int64 (timing.Grid.residual), and the
+	// node supports no rate under 20 fps.
 	const minFrameRate = 20
 	rate, declared := channel.Rate()
 	if !declared && channel.FrameRate != "" {
@@ -2047,7 +2047,7 @@ func checkFiller(filler Filler, prefix string) []FieldError {
 
 // checkArrivalSilence refuses a lossTimeout at or under the transport-stream
 // demux's arrival-silence bound, demux.MaxArrivalSilence, on a channel with a
-// UDP, RTP or SRT input (#2677 row 12). The demux stamps a tear on the media
+// UDP, RTP or SRT input (#2677). The demux stamps a tear on the media
 // that resumes after that silence; a loss timeout no longer than it declares
 // the input lost first, and the session the tear belonged to is rebuilt before
 // it can be stamped. No default reaches it: lossTimeout defaults to 2·d, and d
@@ -2328,7 +2328,7 @@ func checkTracks(channel ChannelConfig, prefix string) []FieldError {
 			}
 			// A transport that binds its tracks by name never reads a pid:
 			// CMAF-Ingest by the POST's path, hls-pull by the rendition's URI
-			// (#1247, the decision posted from #1245).
+			// (#1247, #1245).
 			bindsByName := input.Address.Transport == ingest.TransportCMAFIngest || pulled
 			if kinds[track.Kind] > 1 && track.PID == nil && !bindsByName {
 				out = append(out, FieldError{
@@ -2367,7 +2367,7 @@ func article(kind string) string {
 // otherwise looks healthy.
 //
 // PKG-12's I-frame track is the second writer that can arrive on one key, and it
-// arrives without an operator having typed it (AD-3) — see derivedName.
+// arrives without an operator having typed it — see derivedName.
 //
 // It is checked across the whole channel rather than per input, which is why it is
 // separate from checkTracks: the duplicate is invisible from inside either input.
@@ -2938,8 +2938,8 @@ func spilling(sources []Source, document cue.Value) bool {
 // node that spills (#1523), and with thumbnails on at least
 // timing.MinimumThumbnailWindow of its segmentDuration, the least window whose
 // image playlist lists three target durations, which checkChannels would refuse
-// "60s" below (#1162, decided 2026-10-19). A written window is kept, and refused
-// there when it is below the minimum.
+// "60s" below (#1162). A written window is kept, and refused there when it is
+// below the minimum.
 //
 // It reads the document before the schema is unified with it, for the reason
 // checkListenerLatencies reads presence: once unified, the default and a written
@@ -3099,19 +3099,19 @@ func checkTimescales(channel ChannelConfig, prefix string, timescale func(transp
 
 // checkRateNaming refuses a channel on a millisecond clock whose stage would
 // hold DefaultMaxHeld units before it could name its frame rate, and so would
-// stop at every start with nothing placed (#1873; user 2026-11-11, option (b),
-// with DefaultMaxHeld kept at 512). A 1 kHz clock names only 25 and 50 fps in
-// two steps and waits maxRateSteps frames for the rest, holding every unit;
-// the declaration does not say which rate a feed carries, so the channel is
-// judged at the slowest it waits for, which holds the most audio frames to a
-// picture (timing.HeldToNameRate). Its tracks are counted once by name, as the
-// stage is given them, and an audio track at AAC's 1024-sample frame unless it
-// declares ac3, whose 1536-sample frame the stage holds fewer of: the
-// declaration is the only place the loader can learn the codec, and an
-// undeclared AC-3 track is refused rather than assumed ("Count as AAC,
-// refuse"). A declared frameRate is the grid's at once (TIME-3), so such a
-// channel waits for nothing; half a declaration is checkColdStart's to refuse.
-// A channel whose inputs mix clocks is checkTimescales'.
+// stop at every start with nothing placed (#1873; DefaultMaxHeld is 512). A 1
+// kHz clock names only 25 and 50 fps in two steps and waits maxRateSteps
+// frames for the rest, holding every unit; the declaration does not say which
+// rate a feed carries, so the channel is judged at the slowest it waits for,
+// which holds the most audio frames to a picture (timing.HeldToNameRate). Its
+// tracks are counted once by name, as the stage is given them, and an audio
+// track at AAC's 1024-sample frame unless it declares ac3, whose 1536-sample
+// frame the stage holds fewer of: the declaration is the only place the loader
+// can learn the codec, and an undeclared AC-3 track is refused rather than
+// assumed ("Count as AAC, refuse"). A declared frameRate is the grid's at once
+// (TIME-3), so such a channel waits for nothing; half a declaration is
+// checkColdStart's to refuse. A channel whose inputs mix clocks is
+// checkTimescales'.
 func checkRateNaming(channel ChannelConfig, prefix string) []FieldError {
 	if _, declared := channel.Rate(); declared {
 		return nil
@@ -3187,15 +3187,15 @@ func pulledInputs(channel ChannelConfig) int {
 // (#2357). A lone "." or a second leading dot names no domain and is refused;
 // a wildcard stays refused.
 //
-// A URL carrying userinfo is refused too (#1247, lead, auto-accepted): the URL
-// is folded into the config hash and may reach a log line as written, so a
-// credential in it would leave the process. No refusal of the URL repeats one,
-// malformed or not: it shows the URL with its user part removed, or, when the
-// URL did not parse or parsed as opaque ("user:pw@host" with no scheme reads
-// as scheme "user"), it shows none of it.
+// A URL carrying userinfo is refused too (#1247): the URL is folded into the
+// config hash and may reach a log line as written, so a credential in it would
+// leave the process. No refusal of the URL repeats one, malformed or not: it
+// shows the URL with its user part removed, or, when the URL did not parse or
+// parsed as opaque ("user:pw@host" with no scheme reads as scheme "user"), it
+// shows none of it.
 //
-// An allowHosts entry may also be an IPv6 literal in brackets, "[::1]" (#1247,
-// lead, auto-accepted), matched against the URL's host without them.
+// An allowHosts entry may also be an IPv6 literal in brackets, "[::1]"
+// (#1247), matched against the URL's host without them.
 func checkPull(channel ChannelConfig, prefix string) []FieldError {
 	var out []FieldError
 	// ADR-0015 puts failover across two hls-pull inputs out of scope (ING-13;

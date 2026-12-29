@@ -22,9 +22,9 @@ import (
 //
 // # Why the join matters more than the bound
 //
-// The bound is the criterion, and it is the less interesting half: a declared
-// channel opens its Configuration from the declaration, so publishing slate
-// inside ten seconds is arithmetic on a loss timeout. The finding is what
+// The bound is what the lane requires, and it is the less interesting half: a
+// declared channel opens its Configuration from the declaration, so publishing
+// slate inside ten seconds is arithmetic on a loss timeout. The finding is what
 // happens when the real encoder finally arrives, and it is invisible at the join
 // itself — the playlist shows an ordinary discontinuity and a new EXT-X-MAP,
 // which is expected and correct. It becomes visible at the *next input loss*,
@@ -47,7 +47,7 @@ import (
 // the same machine by the same runtime. Taking the harness's own start would
 // also charge the template render and three tap binds to the product's bound,
 // and would turn the newHarness retry — which restarts the node with fresh ports
-// — into a spurious failure of a criterion it has nothing to do with.
+// — into a spurious failure of a bound it has nothing to do with.
 const coldStartBound = 10 * time.Second
 
 // nodeLogInstant is the timestamp of the node's first log line: the earliest
@@ -124,8 +124,8 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 	//
 	// Slate that is *published* rather than slate that is decided: filler.opened
 	// says the channel chose to fill, and a playlist with a fetchable position
-	// in it says a player could have seen something. The criterion is about a
-	// channel being on air, so it is the second.
+	// in it says a player could have seen something. The claim is about a channel
+	// being on air, so it is the second.
 	waitForFillerState(t, h)
 	waitForFilledSegments(t, h, tracks...)
 	waitForPublishedHLSPlaylists(t, h)
@@ -232,9 +232,9 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 // The AVC cold start's shared pieces
 // ---------------------------------------------------------------------------
 //
-// The lane above is HEVC, from the codecs epic. The shape an operator actually
-// copies is AVC — `examples/cold-start.cue`, the user guide's scenario 14 — and
-// it runs in the transport matrix (matrix_live_test.go's
+// The lane above is HEVC. The shape an operator actually copies is AVC —
+// `examples/cold-start.cue`, the user guide's scenario 14 — and it runs in the
+// transport matrix (matrix_live_test.go's
 // TestAColdStartedChannelServesSlateAndAdoptsItsEncoder), on every transport,
 // with the declarations and helpers below. The unit tests over the
 // decision are `internal/channel/coldstart_test.go`.
@@ -277,9 +277,9 @@ const strictStartDeadline = 5 * coldStartSegment
 //
 // The HEVC lane guards against running on the AVC path under an HEVC name. This
 // one guards against the reverse, which is the likelier accident: a declaration
-// copied from the HEVC template, or a LIVE_VIDEO_ENCODER pinned to libx265, would put the codecs epic's subject
-// under this lane's name and every assertion below would pass. Read from the
-// manifest a player reads, for the reason that one gives.
+// copied from the HEVC template, or a LIVE_VIDEO_ENCODER pinned to libx265,
+// would put HEVC under this lane's name and every assertion below would pass.
+// Read from the manifest a player reads, for the reason that one gives.
 func assertVideoIsAVCOnTheWire(t *testing.T, h *Harness) {
 	t.Helper()
 	body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/hls/index.m3u8")
@@ -300,9 +300,9 @@ func assertVideoIsAVCOnTheWire(t *testing.T, h *Harness) {
 	t.Logf("codec on the wire: %s", found[0][1])
 }
 
-// resolutionAttribute and frameRateAttribute are the two values M2's Phase 1
-// recorded off a cold-started channel's multivariant playlist and said in so
-// many words came "from the declaration and from nothing else".
+// resolutionAttribute and frameRateAttribute are the two values on a
+// cold-started channel's multivariant playlist that come from the declaration
+// and from nothing else.
 var (
 	resolutionAttribute = regexp.MustCompile(`RESOLUTION=(\d+x\d+)`)
 	frameRateAttribute  = regexp.MustCompile(`FRAME-RATE=([0-9.]+)`)
@@ -312,10 +312,10 @@ var (
 // off the multivariant playlist, and it is called on **both** sides of the join
 // for two different reasons.
 //
-// Before the join it is Phase 1's observation, re-run: a channel with no feed
-// advertises a format it was told rather than one it discovered, and a build
-// that quietly advertised nothing, or its own slate's idea of a size, would be
-// serving a manifest an ABR player picks its first rendition from.
+// Before the join, a channel with no feed advertises a format it was told
+// rather than one it discovered, and a build that quietly advertised nothing,
+// or its own slate's idea of a size, would be serving a manifest an ABR player
+// picks its first rendition from.
 //
 // After the join it is #77's lesson as an assertion, and it is the one thing in
 // this lane that a *contradicting* feed fails. The declaration and the feed

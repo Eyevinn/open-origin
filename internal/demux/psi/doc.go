@@ -32,9 +32,9 @@
 // than facts about a section. Nor does it own what a parsed service name or event
 // is *for*: a parse carries the instant it happened and nothing else, and whether
 // a name is stale, whether it matches the configured channel, and how it reaches
-// an operator are the monitor's (MON-5, task #33). A parser that decided when its
-// own output had expired would be a parser that has to remember, and a parser
-// that remembers can be stale. It does not own transport either: it never sees a
+// an operator are the monitor's (MON-5, #33). A parser that decided when its own
+// output had expired would be a parser that has to remember, and a parser that
+// remembers can be stale. It does not own transport either: it never sees a
 // 188-byte packet, only the payload bytes one was carrying and whether that
 // payload started a new section.
 //

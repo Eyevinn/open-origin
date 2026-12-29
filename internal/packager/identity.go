@@ -6,27 +6,27 @@ import (
 )
 
 // The output's two identities, checked at runtime as each position completes
-// (task #1259: a position's tfdt is the previous one's plus its duration inside
+// (#1259: a position's tfdt is the previous one's plus its duration inside
 // an Interval, and a playlist's EXTINF sum matches the media within one frame;
 // Apple HLS authoring 7.3 and 8.1). A position that breaks one with no timeline
 // row recording why is a WARN and an increment of
 // open_origin_output_identity_violations_total; nothing is changed, since the
 // bytes are already in the store.
 //
-// Only what no row records is counted (decisions 4 and 5 on #1259). The chain
-// is read within one anchor, from one position to the next, as decision 4 words
-// it: the previous tfdt plus its duration plus the shortfall the rows record.
-// With no row on either side the chain is exact. With one, a position GEN-8
-// completed short, padded or spliced breaks it by design (a lost tail is not
-// decoded; a policy's run ends past the boundary by up to a frame), and so does
-// one that opened late, whose row states the head; the break is held to within
-// a frame of the two rows' shortfalls. A re-anchor or a track's own re-map
-// restarts the chain at d·N. A padded or spliced position is listed at nominal
-// (internal/hls's mediaRuns), and is short by a head it opened late on (an
-// accepted departure), which its row's shortfall records, so it is not counted.
-// A tail its generator returned nothing for is recorded short, and is held to
-// nominal less the shortfall like any short position (#1412). A packager with
-// no row recorder has nothing that could record a break, so it checks nothing.
+// Only what no row records is counted (#1259). The chain is read within one
+// anchor, from one position to the next: the previous tfdt plus its duration
+// plus the shortfall the rows record. With no row on either side the chain is
+// exact. With one, a position GEN-8 completed short, padded or spliced breaks
+// it by design (a lost tail is not decoded; a policy's run ends past the
+// boundary by up to a frame), and so does one that opened late, whose row
+// states the head; the break is held to within a frame of the two rows'
+// shortfalls. A re-anchor or a track's own re-map restarts the chain at d·N. A
+// padded or spliced position is listed at nominal (internal/hls's mediaRuns),
+// and is short by a head it opened late on (an accepted departure), which its
+// row's shortfall records, so it is not counted. A tail its generator returned
+// nothing for is recorded short, and is held to nominal less the shortfall like
+// any short position (#1412). A packager with no row recorder has nothing that
+// could record a break, so it checks nothing.
 const (
 	// IdentityTFDTChain is a position's tfdt not being the previous position's
 	// plus that position's duration, inside one Interval (TIME-3).
@@ -60,8 +60,7 @@ func (f *fragmenter) checkCompleted() {
 	}
 	f.chainSeg, f.chainEnd, f.chainShort, f.chainAnchor = f.openSeg, end, short, f.segAnchor
 	// The chain starts from every completed position, a one-sample position
-	// with no frame measured yet among them (decision 4); only the checks
-	// below need a frame.
+	// with no frame measured yet among them; only the checks below need a frame.
 	trackGrid, err := f.grid.Track(f.spec.Timescale)
 	if err != nil || f.frameDuration <= 0 {
 		return

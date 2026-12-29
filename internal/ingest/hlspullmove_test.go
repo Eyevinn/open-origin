@@ -14,12 +14,12 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// TestAudioIsMovedByWhatItsVideoWasMoved is #2354's criterion 1 on its shape
-// (skynewsarabia, trial #2353): at d = 4 s the video PDT is printed in whole
-// seconds, one second before each grid line, and the audio's to the
-// millisecond, both at the same media time. place moves the video 1 s onto the
-// grid line and the audio by the same second, so the two end where the source
-// put them against each other, 0.0000 s apart, both 1.0000 s on.
+// TestAudioIsMovedByWhatItsVideoWasMoved is #2354 on the shape it was found on
+// (skynewsarabia, #2353): at d = 4 s the video PDT is printed in whole seconds,
+// one second before each grid line, and the audio's to the millisecond, both at
+// the same media time. place moves the video 1 s onto the grid line and the
+// audio by the same second, so the two end where the source put them against
+// each other, 0.0000 s apart, both 1.0000 s on.
 func TestAudioIsMovedByWhatItsVideoWasMoved(t *testing.T) {
 	p := newPDTSession(t)
 	pdt := onTheGridShape(p, p.f.s, &trackMoves{})
@@ -42,11 +42,11 @@ func TestAudioIsMovedByWhatItsVideoWasMoved(t *testing.T) {
 	}
 }
 
-// TestRenditionsMovedOtherwiseAtOnePositionAreRefused is #2354's decision
-// (comment of 2026-11-25): renditions must agree on the move, since the audio
-// follows one. A second video rendition whose PDT at the same position is
-// moved half a second where the first was moved one is refused pdt-off-grid by
-// name; at the next position, moved as the first, it is placed.
+// TestRenditionsMovedOtherwiseAtOnePositionAreRefused (#2354): renditions must
+// agree on the move, since the audio follows one. A second video rendition
+// whose PDT at the same position is moved half a second where the first was
+// moved one is refused pdt-off-grid by name; at the next position, moved as the
+// first, it is placed.
 func TestRenditionsMovedOtherwiseAtOnePositionAreRefused(t *testing.T) {
 	p := newPDTSession(t)
 	pdt := onTheGridShape(p, p.f.s, &trackMoves{})
@@ -66,7 +66,7 @@ func TestRenditionsMovedOtherwiseAtOnePositionAreRefused(t *testing.T) {
 	if got := p.refusals.count(TransportHLSPull, RefusedPDTOffGrid); got != 1 {
 		t.Errorf("refused pdt-off-grid %d times, want 1", got)
 	}
-	// The user's option 1 (2026-11-25): the detail names the other rendition and both moves.
+	// The detail names the other rendition and both moves.
 	for _, want := range []string{"renditions must agree", "rendition v", "the video 500ms", "moved 1s"} {
 		if !strings.Contains(p.logged.String(), want) {
 			t.Errorf("the refusal's detail does not say %q:\n%s", want, p.logged)
@@ -77,11 +77,11 @@ func TestRenditionsMovedOtherwiseAtOnePositionAreRefused(t *testing.T) {
 	}
 }
 
-// TestRenditionsAtTwoTimescalesAreBothPlacedUnderOnePDT is #2681's criterion
-// 1: one PDT 1 ms before a 2 s grid line, printed to the millisecond, is rounded
-// by place to each rendition's own ticks, 90 at 90 kHz and 15 (0.977 ms) at
-// 15360 Hz. The two moves are one within that rounding, so the rendition placed
-// second is placed too, at every other timescale and with the PDT on the grid.
+// TestRenditionsAtTwoTimescalesAreBothPlacedUnderOnePDT (#2681): one PDT 1 ms
+// before a 2 s grid line, printed to the millisecond, is rounded by place to
+// each rendition's own ticks, 90 at 90 kHz and 15 (0.977 ms) at 15360 Hz. The
+// two moves are one within that rounding, so the rendition placed second is
+// placed too, at every other timescale and with the PDT on the grid.
 func TestRenditionsAtTwoTimescalesAreBothPlacedUnderOnePDT(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -111,13 +111,13 @@ func TestRenditionsAtTwoTimescalesAreBothPlacedUnderOnePDT(t *testing.T) {
 	}
 }
 
-// TestRenditionsMovedBeyondTheirRoundingAreRefused is #2681's criterion 2: the
-// agreement is no wider than place's rounding, which takes a fraction in
-// [k − ½, k + ½) of a tick to k, so two moves from one PDT differ by less than
-// half a tick of each scale. Against a 90 kHz move of 90 ticks (1 ms), a 15360 Hz
-// move of 15 ticks (0.977 ms) is placed, and one a tick either side (0.911 ms,
-// 1.042 ms) is refused as moved otherwise; at one timescale, where one PDT
-// rounds alike, a move one tick apart (91 at 90 kHz) is refused too.
+// TestRenditionsMovedBeyondTheirRoundingAreRefused (#2681): the agreement is no
+// wider than place's rounding, which takes a fraction in [k − ½, k + ½) of a tick
+// to k, so two moves from one PDT differ by less than half a tick of each scale.
+// Against a 90 kHz move of 90 ticks (1 ms), a 15360 Hz move of 15 ticks (0.977
+// ms) is placed, and one a tick either side (0.911 ms, 1.042 ms) is refused as
+// moved otherwise; at one timescale, where one PDT rounds alike, a move one tick
+// apart (91 at 90 kHz) is refused too.
 func TestRenditionsMovedBeyondTheirRoundingAreRefused(t *testing.T) {
 	for _, c := range []struct {
 		ticks, scale int64
@@ -148,10 +148,10 @@ func productionEntries(s *hlsSession) int {
 	return int(60*time.Second/s.branch.options.SegmentDuration) + 3
 }
 
-// TestThePositionsHeldAreBoundedWhileARenditionDisagrees is B2 of #2428's
-// second review: a rendition that agrees once and then disagrees at every
-// position stays served, so not idle, and must not hold every position since.
-// After 60 positions the session holds at most PlaylistEntries + 1 of them.
+// TestThePositionsHeldAreBoundedWhileARenditionDisagrees (#2428): a rendition
+// that agrees once and then disagrees at every position stays served, so not
+// idle, and must not hold every position since. After 60 positions the session
+// holds at most PlaylistEntries + 1 of them.
 func TestThePositionsHeldAreBoundedWhileARenditionDisagrees(t *testing.T) {
 	p := newPDTSession(t)
 	pdt := onTheGridShape(p, p.f.s, &trackMoves{})
@@ -185,13 +185,13 @@ func TestThePositionsHeldAreBoundedWhileARenditionDisagrees(t *testing.T) {
 	}
 }
 
-// TestARenditionBehindIsJudgedAgainstThePositionItPlaces is N1 of #2428's
-// review: whichever rendition is ahead, one that places a position the other
-// already placed is judged against that position's move, not the other's
-// latest. The first rendition places two positions moved 1 s; the second, a
-// position behind, places the first of them moved 0.5 s and is refused. The
-// input's PlaylistEntries is the production value for this shape, so the
-// first position is still held.
+// TestARenditionBehindIsJudgedAgainstThePositionItPlaces (#2428): whichever
+// rendition is ahead, one that places a position the other already placed is
+// judged against that position's move, not the other's latest. The first
+// rendition places two positions moved 1 s; the second, a position behind,
+// places the first of them moved 0.5 s and is refused. The input's
+// PlaylistEntries is the production value for this shape, so the first position
+// is still held.
 func TestARenditionBehindIsJudgedAgainstThePositionItPlaces(t *testing.T) {
 	p := newPDTSession(t)
 	pdt := onTheGridShape(p, p.f.s, &trackMoves{})
@@ -216,10 +216,9 @@ func TestARenditionBehindIsJudgedAgainstThePositionItPlaces(t *testing.T) {
 	}
 }
 
-// TestAudioWaitsForTheFirstVideoPlacement is #2354's decision (comment of
-// 2026-11-25): an audio track on the PDT anchor loads its playlist but joins it,
-// and fetches nothing, until its session has placed a video segment, so its
-// first segment is moved as its video.
+// TestAudioWaitsForTheFirstVideoPlacement (#2354): an audio track on the PDT
+// anchor loads its playlist but joins it, and fetches nothing, until its session
+// has placed a video segment, so its first segment is moved as its video.
 func TestAudioWaitsForTheFirstVideoPlacement(t *testing.T) {
 	origin := newPullOrigin(t)
 	server := httptest.NewServer(origin)
@@ -245,8 +244,8 @@ func TestAudioWaitsForTheFirstVideoPlacement(t *testing.T) {
 		t.Errorf("the audio playlist was loaded %d times, want 1", origin.served("/audio/media.m3u8"))
 	}
 
-	// N2 of #2428's review: the origin serves the audio's playlist while it
-	// waits, so however long the video takes, the audio is not idle.
+	// The origin serves the audio's playlist while it waits, so however long the
+	// video takes, the audio is not idle (#2428).
 	refusals := &recordingRefusals{}
 	s.branch.options.Refusals = refusals
 	clock := timing.NewScriptedClock(time.Now())
@@ -276,11 +275,10 @@ func TestAudioWaitsForTheFirstVideoPlacement(t *testing.T) {
 	}
 }
 
-// TestAnInputWhoseVideoIsNeverServedIsReportedGoneThoughItsAudioWaits is B3 of
-// #2428's second review: an origin that serves the audio's playlist but never
-// the video's leaves the audio waiting. The waiting audio goes quiet, uncounted,
-// so once the video is idle too the input is reported gone, as at the base;
-// only the video is counted idle.
+// TestAnInputWhoseVideoIsNeverServedIsReportedGoneThoughItsAudioWaits (#2428):
+// an origin that serves the audio's playlist but never the video's leaves the
+// audio waiting. The waiting audio goes quiet, uncounted, so once the video is
+// idle too the input is reported gone; only the video is counted idle.
 func TestAnInputWhoseVideoIsNeverServedIsReportedGoneThoughItsAudioWaits(t *testing.T) {
 	origin := newPullOrigin(t)
 	server := httptest.NewServer(origin)
@@ -316,7 +314,7 @@ func TestAnInputWhoseVideoIsNeverServedIsReportedGoneThoughItsAudioWaits(t *test
 }
 
 // A waiting audio whose own playlist then fails is no longer served: its
-// silence is counted idle like any track's (#2428's third review).
+// silence is counted idle like any track's (#2428).
 func TestAWaitingAudioWhosePlaylistFailsIsCountedIdle(t *testing.T) {
 	origin := newPullOrigin(t)
 	server := httptest.NewServer(origin)

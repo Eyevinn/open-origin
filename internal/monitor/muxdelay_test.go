@@ -11,10 +11,10 @@ import (
 )
 
 // TestTheMuxDelayIsAHistogramPerInputOnTheDecisionsBuckets is MON-17's export
-// (#1662): one histogram per channel and input, on the user's buckets of
-// 2026-11-12, 0.05 s steps from 0.1 to 2 s. The samples are the committed
-// capture's shape, an IDR at 0.70 s and the frame behind it at 0.62 s, and one
-// past the last bound, which only +Inf counts.
+// (#1662): one histogram per channel and input, on buckets of 0.05 s steps
+// from 0.1 to 2 s. The samples are the committed capture's shape, an IDR at
+// 0.70 s and the frame behind it at 0.62 s, and one past the last bound, which
+// only +Inf counts.
 func TestTheMuxDelayIsAHistogramPerInputOnTheDecisionsBuckets(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	reporter := health.Channel("ch-a")
@@ -34,11 +34,11 @@ func TestTheMuxDelayIsAHistogramPerInputOnTheDecisionsBuckets(t *testing.T) {
 	for twentieths := 2; twentieths <= 40; twentieths++ {
 		le := fmt.Sprintf(`le="%v"`, float64(twentieths)/20)
 		if !strings.Contains(exported, le) {
-			t.Errorf("the bucket %s of the decision's 0.05 s steps from 0.1 to 2 s is not exported", le)
+			t.Errorf("the bucket %s of the 0.05 s steps from 0.1 to 2 s is not exported", le)
 		}
 	}
 	if got := strings.Count(exported, "open_origin_ingest_mux_delay_seconds_bucket{"); got != 40 {
-		t.Errorf("exported %d buckets, want the decision's 39 and +Inf", got)
+		t.Errorf("exported %d buckets, want 39 and +Inf", got)
 	}
 	if want := `open_origin_ingest_mux_delay_seconds_count{channel="ch-a",input="hi"} 4`; !strings.Contains(exported, want) {
 		t.Errorf("missing %s:\n%s", want, exported)

@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASessionClosedUnderAPOSTCountsWhatItDropped is #658's (f). A CMAF-Ingest
+// TestASessionClosedUnderAPOSTCountsWhatItDropped is #658. A CMAF-Ingest
 // fragment in flight to a stopping channel's session is answered 200 with
 // Connection: close, and what the session had buffered, with the rest of the
 // fragment being delivered, never reaches the channel. Those units are counted

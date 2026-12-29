@@ -401,11 +401,11 @@ channels: twoencoders: {
 }
 `
 
-// TestTwoEncoderLadderLegsKeepTheirOwnOffset is criterion 2 of #1255: the rig
-// starts two encoders into one channel, the lo leg 30 ms late, each jittering
-// ±1 ms on its own seed, and each leg's realised offset is read back from what
-// it stamped. Late and not early, #1104's shape: an early leg's IDR lands in the
-// position before its boundary.
+// TestTwoEncoderLadderLegsKeepTheirOwnOffset is #1255: the rig starts two
+// encoders into one channel, the lo leg 30 ms late, each jittering ±1 ms on its
+// own seed, and each leg's realised offset is read back from what it stamped.
+// Late and not early, #1104's shape: an early leg's IDR lands in the position
+// before its boundary.
 //
 // The legs' senders start together, and lo reaches the node only once the
 // channel has placed hi's video (startLadderHiThenLo). With nothing held, the

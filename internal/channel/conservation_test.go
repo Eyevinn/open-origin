@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The conservation balance (#729 item 1, #764): every unit that enters a channel
+// The conservation balance (#729, #764): every unit that enters a channel
 // either reaches a published segment or is dropped on purpose and counted on
 // open_origin_dropped_units_total under the edge of the stage that dropped it.
 //

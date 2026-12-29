@@ -10,9 +10,8 @@ import (
 
 // Three fields of a channel document that reach internal/ingest through this
 // package's translation and through nothing else. Until #368 each was held only
-// by a default `make live` lane, and `make check` does not run the live suite, so
-// a copy dropped here passed every gate a commit is held to (the M3 close-out
-// audit, probes A2, B1 and B3).
+// by a default `make live` lane, and `make check` does not run the live suite,
+// so a copy dropped here passed every gate a commit is held to.
 //
 // Each test reads the value off what this package hands the ingest side, the
 // way TestADocumentsRepublishPolicyReachesTheDoor reads republish, and each goes

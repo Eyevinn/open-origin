@@ -34,9 +34,9 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 	body = strings.Replace(body, `window:      "20s"`, `window:      "60s"
 	hlsWindow:   "60s"`, 1)
 	h := pullHarness(t, []byte(body))
-	// The user's decision of 2026-11-23 on #2271: the restarted run rejoins the
-	// origin inside a cell the volume holds, keeps that position's served bytes,
-	// and drops the returning feed's units there, counted on the sink edge.
+	// The rule is #2271's: the restarted run rejoins the origin inside a cell the
+	// volume holds, keeps that position's served bytes, and drops the returning
+	// feed's units there, counted on the sink edge.
 	h.expectsDiscards("sink", "the restarted run rejoins the origin inside the newest position the "+
 		"volume holds, which keeps its served bytes, so the feed's units there are dropped (#2271)")
 	tracks := []string{"v4000", "v2000", "v1000", "a0", "a1"}
@@ -111,9 +111,9 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 	}
 	// Down for downtime·d before the start, so the origin moves past what the
 	// volume holds: a restart within one d rejoins inside the newest position it
-	// holds, and a run with no catch-up then lists no gap either (the lead's
-	// probe on #2526). The origin lists 10 segments, and the catch-up reaches
-	// back to its oldest + 2·d (#2520), so 4·d stays inside it.
+	// holds, and a run with no catch-up then lists no gap either (measured on
+	// #2526). The origin lists 10 segments, and the catch-up reaches back to its
+	// oldest + 2·d (#2520), so 4·d stays inside it.
 	const downtime = 4
 	time.Sleep(downtime * claim.Duration)
 	// The wall clock's position as the node comes back: the downtime lies

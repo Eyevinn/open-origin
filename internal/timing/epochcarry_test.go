@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #945, #718's option (b): one black-box invariant over every
+// This file is #945 (#718): one black-box invariant over every
 // path where the stage declines a unit. The stage keeps a track's parameter
 // sets right by a convention: a path that declines a unit calls drop, and
 // carry hands what drop kept to the next unit of the track placed. #562 was a

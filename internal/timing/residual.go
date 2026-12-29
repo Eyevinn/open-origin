@@ -7,21 +7,20 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The input's shape, reported and never acted on (#1254 decision 15, task
-// #1259): each placed video frame's residual against the grid's frame lattice,
-// the frame-to-frame noise those residuals carry, and the judged jumps that noise
-// would have absorbed. Nothing here moves a position, a judgement or an Interval;
-// it says, before any position is lost, how close a track's input runs to the
-// half frame the cut rule can tell jitter from a jump by.
+// The input's shape, reported and never acted on (#1254, #1259): each placed
+// video frame's residual against the grid's frame lattice, the frame-to-frame
+// noise those residuals carry, and the judged jumps that noise would have
+// absorbed. Nothing here moves a position, a judgement or an Interval; it says,
+// before any position is lost, how close a track's input runs to the half frame
+// the cut rule can tell jitter from a jump by.
 //
-// Video tracks only (decision 1 on #1259): the lattice is the video frame grid,
-// and no source gives an audio track one. An audio series pinned at 0 would read
-// as clean whatever the audio did; A/V is open_origin_av_drift_seconds.
+// Video tracks only (#1259): the lattice is the video frame grid, and no source
+// gives an audio track one. An audio series pinned at 0 would read as clean
+// whatever the audio did; A/V is open_origin_av_drift_seconds.
 
 // noiseWeight is the EWMA weight of the noise estimator, 1/256: about ten seconds
-// of frames at 25 fps. It is the estimator decision 15's measured numbers (0 on a
-// clean feed, 0.38 ms on OBS 59.94, 0.036 ms on the camera) came from, ported as
-// it was run (the timing study's judge-n-noise.diff; decision 2 on #1259).
+// of frames at 25 fps. With it σ measured 0 on a clean feed, 0.38 ms on OBS 59.94
+// and 0.036 ms on the camera (#1254, #1259).
 const noiseWeight = 256
 
 // noise is one video track's estimator state: its last residual and the running
@@ -60,9 +59,8 @@ func (g Grid) halfFrame() (time.Duration, bool) {
 
 // observeResidual reports a placed video frame's residual and its track's noise,
 // and states the noise alarm when 3σ first reaches half a frame and when it falls
-// back (decision 3 on #1259: a WARN, as the cadence change is, and no series of
-// its own). gridTime is the frame's presentation on the grid, in trackGrid's
-// timescale.
+// back (#1259: a WARN, as the cadence change is, and no series of its own).
+// gridTime is the frame's presentation on the grid, in trackGrid's timescale.
 func (s *stage) observeResidual(track api.TrackID, trackGrid TrackGrid, gridTime int64) {
 	if !s.options.Tracks[track].Video {
 		return
@@ -115,9 +113,9 @@ func (n *noise) sigma() time.Duration {
 }
 
 // withinNoise reports whether a jump judge decided on held would have been
-// absorbed by its track's noise band (decision 15's shadow counter): the mean
-// distance of the frames judged from the baseline's lattice is within 3σ/√N, N
-// the frames judged. It decides nothing; judge counts it and goes on.
+// absorbed by its track's noise band (the shadow counter): the mean distance
+// of the frames judged from the baseline's lattice is within 3σ/√N, N the
+// frames judged. It decides nothing; judge counts it and goes on.
 func (s *stage) withinNoise(held *judgement, unit api.MediaUnit, trackGrid TrackGrid) bool {
 	sigma := s.noise[unit.TrackID].sigma()
 	anchor := held.anchor

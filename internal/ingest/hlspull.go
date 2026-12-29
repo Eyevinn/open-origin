@@ -39,58 +39,55 @@ import (
 //
 //   - The first read (ReadFirst) is the composition root's: it selects the
 //     declared tracks the cap and the AUDIO groups take, and reads the source's
-//     segment duration, before the channel is admitted (#1248, the lead's
-//     decisions 1 and 2, and O2). A session therefore pulls every track it is
-//     given and binds it again only to find its playlist.
+//     segment duration, before the channel is admitted (#1248). A session
+//     therefore pulls every track it is given and binds it again only to find
+//     its playlist.
 //   - The join is the newest listed segment (an audio track's first in a
 //     session is at its video's first position, withVideo), and reloads follow the bridge's
 //     pacing: the newest segment's PDT plus twice its EXTINF after a load that
 //     found one, half the target duration after one that did not, clamped to
 //     [0, T] (ADR-0015, "Pulling"; test/cmafposter/bridge.go).
 //   - A request for a segment still in time is bounded by its position's
-//     deadline alone (#1325), and a failed attempt is
-//     retried every T/2 until that deadline (decision 4); one already past its
-//     deadline has its headers within T/2 and the whole within T (#1286,
-//     below). A playlist request has the whole of it within T and no bound on
-//     its headers alone, the bridge's bound (#1327).
-//     Either, with no headers after T/2, is sent again on a new connection
-//     beside the first, the first to succeed used and the other cancelled and
-//     logged: a hung request on the shared connection otherwise costs its
-//     position (the user's decision of 2026-10-30, after the hls-pull
-//     pre-trials). Before T is known, every request is bounded by 8 s,
-//     whatever a CMAF-Ingest door declares (#2677), and a failure retried
-//     after the branch's redial delay (decision 9).
+//     deadline alone (#1325), and a failed attempt is retried every T/2 until
+//     that deadline; one already past its deadline has its headers within T/2
+//     and the whole within T (#1286, below). A playlist request has the whole
+//     of it within T and no bound on its headers alone, the bridge's bound
+//     (#1327). Either, with no headers after T/2, is sent again on a new
+//     connection beside the first, the first to succeed used and the other
+//     cancelled and logged: a hung request on the shared connection otherwise
+//     costs its position. Before T is known, every request is bounded by 8 s,
+//     whatever a CMAF-Ingest door declares (#2677), and a failure retried after
+//     the branch's redial delay.
 //   - A position's deadline is d·(N+1) plus the 2·d grace on the
 //     hls-program-date-time anchor, N from the segment's PDT. Elsewhere, or with
 //     no PDT, it is the instant the segment was first listed plus 2·EXTINF, on
 //     the node's clock only: arrival-time does not trust the source's clock, so
-//     its PDT is never read there (the lead's O3, revised for B1).
+//     its PDT is never read there.
 //   - A segment that completes after its deadline is decoded and its units
-//     counted on the hls-pull edge, never offered (decision 6); one whose
-//     deadline passed before its first request is requested once, its
-//     headers within T/2 and the whole within T, after the load's segments still in time, and counted
-//     there too (#1286). One the origin never
-//     served is counted on open_origin_pull_fetch_failures_total per failed
-//     request (decision 5) and costs its position, which concealment or the
-//     filler covers. Nothing here re-anchors. A segment lying wholly on media
-//     the track already offered, a backward step's overlap, given up at its
-//     deadline is expected: its units would be dropped as overlap anyway, so
-//     the attempt that gives it up is not counted and nothing is said (#1361).
+//     counted on the hls-pull edge, never offered; one whose deadline passed
+//     before its first request is requested once, its headers within T/2 and
+//     the whole within T, after the load's segments still in time, and counted
+//     there too (#1286). One the origin never served is counted on
+//     open_origin_pull_fetch_failures_total per failed request and costs its
+//     position, which concealment or the filler covers. Nothing here
+//     re-anchors. A segment lying wholly on media the track already offered, a
+//     backward step's overlap, given up at its deadline is expected: its units
+//     would be dropped as overlap anyway, so the attempt that gives it up is
+//     not counted and nothing is said (#1361).
 //   - On the PDT anchor, every video segment is placed by itself, with nothing
-//     carried from the segments before it (the user's decision of 2026-10-23 on
-//     #1314, ADR-0015 behaviour 2). A video segment's position is PDT / d: within
-//     R, the PDT text's printed resolution plus one tick, of a whole d it is
-//     placed on that d, and otherwise refused pdt-off-grid. An audio segment is
-//     placed at its own offset, PDT − tfdt, moved by what its session's latest
-//     placed video was moved, the one thing carried (ADR-0015's 2026-11-25
-//     amendment, #2354). A PDT off the track's own ticks is refused
-//     pdt-off-grid on either (the user's (b) on #1249). The units after a
+//     carried from the segments before it (#1314, ADR-0015 behaviour 2). A video
+//     segment's position is PDT / d: within R, the PDT text's printed resolution
+//     plus one tick, of a whole d it is placed on that d, and otherwise refused
+//     pdt-off-grid. An audio segment is placed at its own offset, PDT − tfdt,
+//     moved by what its session's latest placed video was moved, the one thing
+//     carried (ADR-0015's 2026-11-25 amendment, #2354). A PDT off the track's own
+//     ticks is refused pdt-off-grid on either (#1249). The units after a
 //     segment's first keep their tfdt spacing. A step is told to the timeline
 //     when a segment's offset differs by more than the larger R of the two from
 //     the one placed before it in media-sequence order, which moves nothing; a
 //     segment fetched after a later one (#1286's late ones) tells nothing. A
-//     segment listed with no PDT takes the nearest stamped one's before it in
-//     the same read plus the EXTINFs between, its R grown by half each EXTINF's
+//     segment listed with no PDT takes the nearest stamped one's before it in the
+//     same read plus the EXTINFs between, its R grown by half each EXTINF's
 //     printed resolution and capped at d/2 (#2360); with no stamp before it in
 //     the read it is refused pdt-missing unfetched.
 //   - Media follows PDT and nothing re-anchors: a forward step leaves its
@@ -109,7 +106,7 @@ import (
 //     for it.
 //   - A trun whose samples disagree with the segment's EXTINF by more than
 //     EXTINF's printed resolution is placed by the sample table and named once
-//     per track (decision 7).
+//     per track.
 //
 // # The host rule
 //
@@ -119,16 +116,15 @@ import (
 // with a leading dot (".example.com") admits that domain's subdomains, not the
 // domain itself, as NO_PROXY does (#2357). The master's renditions resolve
 // against the URL its final response came from, after every redirect hop (RFC
-// 3986 section 5.1.3, #2357). The
-// environment's proxy is never read (decision 8), so the rule judges the host
-// the node actually connects to.
+// 3986 section 5.1.3, #2357). The environment's proxy is never read, so the
+// rule judges the host the node actually connects to.
 //
 // # Bounds (ING-12)
 //
-// Every object fetched is held to the door's per-fragment budget, 16 MiB, and
-// a media playlist's segment count to the input's PlaylistEntries before the
-// parser sees it (decision 3). hls-m3u8 v0.7.0 reads a line of any length, so a
-// byte bound per line would bound nothing it does not already.
+// Every object fetched is held to the door's per-fragment budget, 16 MiB, and a
+// media playlist's segment count to the input's PlaylistEntries before the
+// parser sees it. hls-m3u8 v0.7.0 reads a line of any length, so a byte bound
+// per line would bound nothing it does not already.
 
 // TransportHLSPull is the transport name, as the schema spells it (input.cue's
 // #Address disjunction).
@@ -137,7 +133,7 @@ const TransportHLSPull = "hls-pull"
 // HLSPullEdge is the open_origin_dropped_units_total edge an hls-pull input
 // counts on: a segment that completed after its position's deadline, decoded
 // and never offered, and what a closing session still held. A segment never
-// fetched has no units and is not counted here (decision 6 on #1248).
+// fetched has no units and is not counted here (#1248).
 const HLSPullEdge = TransportHLSPull
 
 // The refusals an hls-pull input adds to open_origin_ingest_refusals_total
@@ -167,30 +163,30 @@ const (
 	RefusedRenditionUnknown   = "rendition-unknown"
 	RefusedRenditionAmbiguous = "rendition-ambiguous"
 
-	// RefusedExtinfUnequal is a first read whose selected video renditions do
-	// not list one EXTINF (PRD F6a).
+	// RefusedExtinfUnequal is a first read whose selected video renditions do not
+	// list one EXTINF.
 	RefusedExtinfUnequal = "extinf-unequal"
 
 	// RefusedSegmentDurationOffGrid is a written segmentDuration that does not
-	// divide the source's (PRD F6a).
+	// divide the source's.
 	RefusedSegmentDurationOffGrid = "segment-duration-off-grid"
 
 	// RefusedPDTMissing is a segment listed with no EXT-X-PROGRAM-DATE-TIME,
 	// and no stamped segment before it in the same read to derive one from
-	// (#2360), on the hls-program-date-time anchor (PRD F8), refused unfetched.
+	// (#2360), on the hls-program-date-time anchor, refused unfetched.
 	RefusedPDTMissing = "pdt-missing"
 
 	// RefusedPDTOffGrid is a segment whose PDT is not a whole number of the
 	// track's ticks within the PDT text's printed resolution, or, on a video
-	// track, not within R of a whole number of d, R that resolution plus one
-	// tick (PRD F7; the user's (b) on #1249, and #1314); or a video rendition
-	// moved onto the grid otherwise than another at the same position (#2354).
+	// track, not within R of a whole number of d, R that resolution plus one tick
+	// (#1249, #1314); or a video rendition moved onto the grid otherwise than
+	// another at the same position (#2354).
 	RefusedPDTOffGrid = "pdt-off-grid"
 )
 
 // What an hls-pull input's SourceLost and SourceReconnected carry as their
-// Detail (ADR-0015, "Names"): the user's event names, so the input-loss
-// detector runs on them unchanged and an operator reads which fact it was.
+// Detail (ADR-0015, "Names"): event names, so the input-loss detector runs on
+// them unchanged and an operator reads which fact it was.
 const (
 	PlaylistUnreachable = "playlist.unreachable"
 	PlaylistRecovered   = "playlist.recovered"
@@ -217,9 +213,9 @@ type PullSpec struct {
 	Renditions map[api.TrackID]string
 
 	// PlaylistEntries is the most segments the input's media playlist may list:
-	// the channel's window over its d, plus the three of the live-edge rule (the
-	// user's bound, #1248), with d the loader's 1 s floor while the source's is
-	// unread. Zero bounds nothing.
+	// the channel's window over its d, plus the three of the live-edge rule
+	// (#1248), with d the loader's 1 s floor while the source's is unread. Zero
+	// bounds nothing.
 	PlaylistEntries int
 
 	// SegmentDuration is the channel's d, or zero while the first read has not
@@ -343,11 +339,11 @@ const (
 	HedgeNeither = "neither" // both failed: the first one's failure is counted
 )
 
-// pullRequestBound is decision 9's bound on a request made before the
-// playlist's target duration is known: listeners.cmafIngest.sourceIdleTimeout's
-// schema default, "the one configured bound for an input said nothing". It does
-// not follow a declared door's sourceIdleTimeout: that is the door's, and an
-// hls-pull input is not behind it (#2677, group D).
+// pullRequestBound is the bound on a request made before the playlist's target
+// duration is known: listeners.cmafIngest.sourceIdleTimeout's schema default,
+// "the one configured bound for an input said nothing". It does not follow a
+// declared door's sourceIdleTimeout: that is the door's, and an hls-pull input
+// is not behind it (#2677).
 const pullRequestBound = 8 * time.Second
 
 // errFetchFailed is one request the origin did not serve.
@@ -369,7 +365,7 @@ func RefusedReason(err error) (string, bool) {
 
 // shownURI is an origin's URI as a refusal detail or a log line prints it:
 // scheme://host/path, with no userinfo, query or fragment, since a query can
-// carry a signed token (the lead's N4 on #1248).
+// carry a signed token (#1248).
 func shownURI(u *url.URL) string { return u.Scheme + "://" + u.Host + u.EscapedPath() }
 
 // shown is a URI this input fetches as a fetch detail or a refusal prints it
@@ -424,8 +420,7 @@ func shownReference(reference string) string {
 	return shown
 }
 
-// refusePull is refuse, naming hls-pull rather than the door (the lead's N3
-// on #1248).
+// refusePull is refuse, naming hls-pull rather than the door (#1248).
 func refusePull(reason, format string, args ...any) error {
 	return &errIngestRefused{reason: reason, detail: fmt.Sprintf(format, args...), transport: TransportHLSPull}
 }
@@ -494,7 +489,7 @@ func newPuller(address Address, tracks int) (*puller, error) {
 	}
 	rule := newHostRule(master, address.AllowHosts)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil // decision 8: the rule judges the host connected to
+	transport.Proxy = nil // never the environment's: the rule judges the host connected to
 	transport.MaxIdleConnsPerHost = tracks
 	redirect := func(next *http.Request, via []*http.Request) error {
 		if len(via) >= maxRedirects {
@@ -714,9 +709,9 @@ func (p *puller) send(ctx context.Context, client *http.Client, ask request, ans
 }
 
 // listed is one segment's EXTINF and PDT as its playlist writes them: the text,
-// because its resolution is what decision 7's tolerance is. A PDT derived from
-// an earlier stamp (derivePDTs) carries that stamp's text, and slack, half the
-// printed resolution of each EXTINF summed into it, which its R grows by.
+// because its resolution is the tolerance checkExtinf judges by. A PDT derived
+// from an earlier stamp (derivePDTs) carries that stamp's text, and slack, half
+// the printed resolution of each EXTINF summed into it, which its R grows by.
 type listed struct {
 	extinf, pdt string
 	slack       time.Duration
@@ -807,14 +802,13 @@ func parseMedia(body []byte, limit int, d time.Duration) (*m3u8.MediaPlaylist, m
 
 // derivePDTs gives each segment listed with no PDT the PDT of the nearest
 // stamped segment before it in this read plus the EXTINFs between them (RFC
-// 8216's extrapolation; the user's decision of 2026-11-25 on #2360). Its R is
-// the stamp's plus half the printed resolution of each EXTINF summed (the
-// user's option (a) on #2360), so rounded audio EXTINFs tell no step; place
-// caps it at d/2. The derivation stops at an EXTINF that does not read
+// 8216's extrapolation; #2360). Its R is the stamp's plus half the printed
+// resolution of each EXTINF summed, so rounded audio EXTINFs tell no step;
+// place caps it at d/2. The derivation stops at an EXTINF that does not read
 // exactly (seconds), and the segments after it keep no PDT until the next
-// stamp (#2360, N4). Nothing is carried from another read, so every node
-// reading the same playlist derives alike, and a segment with no stamp before
-// it in the read keeps none.
+// stamp. Nothing is carried from another read, so every node reading the same
+// playlist derives alike, and a segment with no stamp before it in the read
+// keeps none.
 func derivePDTs(segments []*m3u8.MediaSegment, texts map[string]listed) {
 	for i := 1; i < len(segments); i++ {
 		previous, segment := segments[i-1], segments[i]
@@ -982,9 +976,8 @@ type FirstRead struct {
 	// rendition lists.
 	SegmentDuration time.Duration
 
-	// Selected is, per input, the declared tracks the cap and the AUDIO
-	// groups select, in declared order. A declared track missing from it is
-	// not built (the lead's decision 2).
+	// Selected is, per input, the declared tracks the cap and the AUDIO groups
+	// select, in declared order. A declared track missing from it is not built.
 	Selected map[string][]api.TrackID
 
 	// Target is the longest EXT-X-TARGETDURATION read, or zero: what a retry
@@ -1000,9 +993,8 @@ type FirstRead struct {
 }
 
 // RetryFirstRead is how long a failed first read waits before the next: half
-// the target duration once a playlist has said it, after a refusal, as
-// ADR-0015 retries the read "at the reload pacing"; otherwise the branch's
-// redial delay, decision 9's.
+// the target duration once a playlist has said it, after a refusal, as ADR-0015
+// retries the read "at the reload pacing"; otherwise the branch's redial delay.
 func RetryFirstRead(read FirstRead, err error) time.Duration {
 	if _, refused := RefusedReason(err); refused && read.Target > 0 {
 		return read.Target / 2
@@ -1020,13 +1012,12 @@ var errNothingListed = errors.New("ingest: no selected video rendition of the hl
 // the channel wrote its own d, a multiple of it (segment-duration-off-grid).
 // Both refusals are the inherited timeline's, where the source sets the segment
 // length (ADR-0015): on arrival-time a written d is the channel's own, so
-// neither applies there (the lead's B6 on #1248). An arrival-time channel that
-// wrote none (declared zero) takes the source's, so unequal EXTINFs are refused
-// there too, asking for segmentDuration (#2362). Inputs of other transports are
-// skipped.
+// neither applies there (#1248). An arrival-time channel that wrote none
+// (declared zero) takes the source's, so unequal EXTINFs are refused there too,
+// asking for segmentDuration (#2362). Inputs of other transports are skipped.
 //
-// Each request is bounded as decision 9 bounds one made before T is known.
-// The error is a refusal (RefusedReason), a failed fetch, or errNothingListed;
+// Each request is bounded by pullRequestBound, since T is not known yet. The
+// error is a refusal (RefusedReason), a failed fetch, or errNothingListed;
 // Target is filled as far as the read got.
 func ReadFirst(ctx context.Context, inputs []InputSpec, declared time.Duration, clock timing.Clock) (
 	FirstRead, error) {
@@ -1169,10 +1160,10 @@ type hlsSession struct {
 
 // dialHLSPull binds an hls-pull input: the master read and every track bound
 // to its rendition, then a follower per track. A failure here ends the dial, so
-// the branch reports the input lost and redials after redialDelay (decision 9).
-// Once bound the session never ends on a failed fetch: a track the origin
-// stops serving is the channel's to fill, and the session tells the input lost
-// and recovered itself (idle).
+// the branch reports the input lost and redials after redialDelay. Once bound
+// the session never ends on a failed fetch: a track the origin stops serving is
+// the channel's to fill, and the session tells the input lost and recovered
+// itself (idle).
 func dialHLSPull(ctx context.Context, b *branch) (session, error) {
 	p, err := newPuller(b.input.Address, len(b.input.Tracks))
 	if err != nil {
@@ -1406,8 +1397,8 @@ type follower struct {
 
 	// last is the offset the last segment placed in media-sequence order was
 	// placed by, and judged its media sequence, which tell compares the next
-	// against to name a step. They tell and never place: a segment's offset is
-	// its own (place, the user's decision of 2026-10-23 on #1314).
+	// against to name a step. They tell and never place: a segment's offset is its
+	// own (place, #1314).
 	last   int64
 	lastR  int64 // the R the last segment was placed within, in its ticks
 	judged uint64
@@ -1486,8 +1477,8 @@ func (f *follower) wake() <-chan struct{} {
 // headers is hedged.
 func (f *follower) half() time.Duration { return f.target / 2 }
 
-// retry is how long a failed request waits: T/2 once T is known, the
-// branch's redial delay before (decisions 4 and 9).
+// retry is how long a failed request waits: T/2 once T is known, the branch's
+// redial delay before.
 func (f *follower) retry() time.Duration {
 	if f.target > 0 {
 		return f.half()
@@ -1594,15 +1585,15 @@ func (f *follower) step(ctx context.Context) time.Duration {
 	}
 	if newest := playlist.SeqNo + uint64(len(segments)); len(segments) > 0 && newest < f.next {
 		// An origin that restarted its sequence: everything it lists is behind
-		// what this track fetched, so it fetches nothing until the sequence
-		// passes it again. Said once per track (the lead's N6 on #1248).
+		// what this track fetched, so it fetches nothing until the sequence passes it
+		// again. Said once per track (#1248).
 		s.branch.once("hls-sequence-back-"+string(f.track),
 			"an hls-pull media playlist's sequence went backwards; the track fetches nothing until it "+
 				"passes the last sequence fetched", "track", string(f.track), "fetched", f.next-1, "newest", newest-1)
 	}
 	// A segment already past its deadline when its turn comes is fetched after
 	// the load's others, so no segment still deliverable waits behind one only
-	// counted late (#1286, the lead's revised decision).
+	// counted late (#1286).
 	fetched := false
 	var late []*m3u8.MediaSegment
 	sequences := map[*m3u8.MediaSegment]uint64{}
@@ -1719,9 +1710,9 @@ func extinfOf(segment *m3u8.MediaSegment, text listed) time.Duration {
 // the inherited anchor, d·(N+1) plus the 2·d grace with N from its PDT, on the
 // channel's clock (Frontier, #1342) and so moved by how far the origin's edge
 // stands behind the node's when the segment is listed; and otherwise the
-// instant it was first listed plus 2·EXTINF, on the node's clock alone (the
-// lead's O3 on #1248, revised for B1: an origin whose PDT runs behind the
-// node's clock must not put every deadline in the past).
+// instant it was first listed plus 2·EXTINF, on the node's clock alone (#1248:
+// an origin whose PDT runs behind the node's clock must not put every deadline
+// in the past).
 //
 // The lag is the listings' own, not the sink's: the sink's clock is bounded by
 // the media it was handed as well (FrontierView), so it is at or behind this
@@ -1801,8 +1792,8 @@ func (f *follower) segment(ctx context.Context, segment *m3u8.MediaSegment, text
 }
 
 // pdtMissing refuses a segment listed with no PDT on the PDT anchor, and tells
-// the timeline once per transition (the user's (c) on #1249). The origin
-// served the playlist that listed it, so the track is not idle for it.
+// the timeline once per transition (#1249). The origin served the playlist that
+// listed it, so the track is not idle for it.
 func (f *follower) pdtMissing(sequence uint64) {
 	s := f.s
 	now := s.branch.options.Clock.Now()
@@ -1828,14 +1819,12 @@ func (f *follower) served(now time.Time) {
 
 // idle is ADR-0015's per-track idle, checked by the track's own follower before
 // each playlist load, which runs at least every T while the origin answers and
-// every T/2 to 1.5·T while it does not. A track the origin served nothing for
-// 3·T (decision 9's bound, 3 × pullRequestBound, 24 s, before T is known) is
-// counted refusals{reason="idle"} once per silence and joins its playlist
-// again at the newest segment. A segment refused, pdt-off-grid
-// included, was served, so only real silence is idle (the user's decision of
-// 2026-10-23 on #1314, superseding #1249's B3). An audio track waiting for its session's
-// first video (#2354, #2528) goes quiet the same way but is not counted or
-// warned of: its playlist was served. When every track is quiet the
+// every T/2 to 1.5·T while it does not. A track the origin served nothing for 3·T (3 ×
+// pullRequestBound, 24 s, before T is known) is counted refusals{reason="idle"} once per
+// silence and joins its playlist again at the newest segment. A segment refused,
+// pdt-off-grid included, was served, so only real silence is idle (#1314). An audio
+// track waiting for its session's first video (#2354, #2528) goes quiet the same way but
+// is not counted or warned of: its playlist was served. When every track is quiet the
 // input is told lost, once, until a track delivers.
 func (f *follower) idle() {
 	s := f.s
@@ -1907,14 +1896,13 @@ type pulled struct {
 // fetch is one object's attempts: each bounded by the position's deadline
 // alone, so an origin slow to answer is waited for while its answer can still
 // be offered (#1325), and a failed one retried every T/2 while a retry can
-// still finish before it (decision 4). A refusal is not retried: the origin
-// served it. One whose deadline passed before its first request is requested
-// once, its headers within T/2 and the whole within T, and deliver counts its
-// units as late (#1286). A repeat, a segment lying wholly on media the track
-// already offered, is bounded by its position's deadline like any segment, and
-// given up at that deadline it is expected: its units would be dropped as
-// overlap anyway, so the attempt that gives it up counts no fetch failure and
-// nothing is said (#1361, the user's decision of 2026-10-26).
+// still finish before it. A refusal is not retried: the origin served it. One
+// whose deadline passed before its first request is requested once, its headers
+// within T/2 and the whole within T, and deliver counts its units as late
+// (#1286). A repeat, a segment lying wholly on media the track already offered,
+// is bounded by its position's deadline like any segment, and given up at that
+// deadline it is expected: its units would be dropped as overlap anyway, so the
+// attempt that gives it up counts no fetch failure and nothing is said (#1361).
 func (f *follower) fetch(ctx context.Context, target *url.URL, deadline time.Time, repeat bool) ([]byte, bool) {
 	s := f.s
 	clock := s.branch.options.Clock
@@ -2092,15 +2080,14 @@ func (f *follower) shift(fragment *mp4.Fragment, seg pulled) error {
 }
 
 // place is the offset a segment whose first fragment is at tfdt is placed by,
-// in the track's ticks of scale, decided by the segment alone (the user's
-// decision of 2026-10-23 on #1314, ADR-0015 behaviour 2): nothing carried from
-// another segment moves a video one, so every node computes it alike from the
-// same playlist. An audio one is moved by its session's latest video move
-// (#2354), below.
+// in the track's ticks of scale, decided by the segment alone (#1314, ADR-0015
+// behaviour 2): nothing carried from another segment moves a video one, so
+// every node computes it alike from the same playlist. An audio one is moved by
+// its session's latest video move (#2354), below.
 //
 //   - The PDT must be a whole number of the track's ticks within R, the PDT
-//     text's printed resolution (#1244's tolerance; the user's (b) on #1249),
-//     or the segment is refused pdt-off-grid.
+//     text's printed resolution (#1244, #1249), or the segment is refused
+//     pdt-off-grid.
 //   - A video segment's position is PDT / d. Within R plus one tick of a whole
 //     d, its first unit is placed on that d; otherwise it is refused
 //     pdt-off-grid, a gap the channel fills.
@@ -2266,13 +2253,12 @@ func (f *follower) followsVideo(segments []*m3u8.MediaSegment) bool {
 // first join in a session, its video placed: the earliest listed segment that,
 // moved as its video was, ends after the start of the session's first placed
 // position and whose deadline is more than the session's margin away, so audio
-// and video start at the same position on every start, restart and redial (the
-// user's option 2 on #2428, 2026-11-25), and nothing is fetched only to be
-// dropped (review r4's B4). The margin is how long the fetch that placed the
-// session's first video took, measured on this rig, not tuned (#2536): a
-// segment due sooner would land late, so it is skipped as one past its deadline
-// is. Not ok for a later join, after idle, or when no listed segment is both:
-// the track joins at its newest as before.
+// and video start at the same position on every start, restart and redial
+// (#2428), and nothing is fetched only to be dropped. The margin is how long
+// the fetch that placed the session's first video took, measured on this rig,
+// not tuned (#2536): a segment due sooner would land late, so it is skipped as
+// one past its deadline is. Not ok for a later join, after idle, or when no
+// listed segment is both: the track joins at its newest as before.
 func (f *follower) withVideo(seqNo uint64, segments []*m3u8.MediaSegment, texts map[string]listed,
 	began time.Time) (uint64, bool) {
 	s := f.s
@@ -2352,11 +2338,11 @@ func (s *hlsSession) movedOffPDT(track api.TrackID, move time.Duration) {
 
 // tell names a step: a segment whose offset differs by more than r ticks, the
 // larger R of the two (#2360), from the one placed before it in media-sequence
-// order (ADR-0015 behaviour 1, the user's (c) on #1249). It tells only and
-// moves nothing. A step within r of a whole number of d is told as that many
-// d, so audio's text rounding does not make the forward step the channel
-// fills look fractional. A segment fetched after a later one (#1286) judges
-// nothing, so the order a load was fetched in tells no step.
+// order (ADR-0015 behaviour 1, #1249). It tells only and moves nothing. A step
+// within r of a whole number of d is told as that many d, so audio's text
+// rounding does not make the forward step the channel fills look fractional. A
+// segment fetched after a later one (#1286) judges nothing, so the order a load
+// was fetched in tells no step.
 func (f *follower) tell(offset, at, scale, r int64, sequence uint64) {
 	b := f.s.branch
 	if f.told && sequence < f.judged {
@@ -2418,8 +2404,8 @@ func (f *follower) positionOf(ticks, scale int64) int64 {
 }
 
 // checkExtinf names once per track a segment whose samples last longer or
-// shorter than its EXTINF by more than the EXTINF's printed resolution
-// (decision 7). The units are placed by the sample table either way.
+// shorter than its EXTINF by more than the EXTINF's printed resolution. The
+// units are placed by the sample table either way.
 func (f *follower) checkExtinf(span int64, extinf time.Duration, digits int) {
 	samples := time.Duration(span * int64(time.Second) / deliveredTimescale)
 	resolution := time.Second / time.Duration(math.Pow10(digits))

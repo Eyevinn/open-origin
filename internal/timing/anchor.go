@@ -28,8 +28,8 @@ import (
 // neither knows the other exists.
 //
 // It also does not decide *when* to re-anchor. That is ADR-0008's classification,
-// which arrives with the evidence buffer in Phase 4; this file answers only "given
-// that we are anchoring on this unit, where does the grid land".
+// made on the evidence buffer (classify.go, evidence.go); this file answers only
+// "given that we are anchoring on this unit, where does the grid land".
 
 // ErrNotGOPStart reports that a unit cannot anchor an Interval because it is not
 // a random-access point. It is a sentinel because the caller's response is

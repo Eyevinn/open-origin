@@ -13,8 +13,8 @@ import (
 // internal/output (a TLS private key, read at bind) and one in
 // internal/monitor (the control-plane bearer token, read at startup) — and the
 // note beside them said the duplication was waiting for a third caller before
-// it earned a home. m3-contribution is that caller three times over: an SRT
-// passphrase, an eRTMP stream key and a CMAF-Ingest credential are all
+// it earned a home. The contribution doors are that caller three times over:
+// an SRT passphrase, an eRTMP stream key and a CMAF-Ingest credential are all
 // #SecretRefs, and each of the three doors needs the value resolved once, at
 // bind, by the composition root.
 //

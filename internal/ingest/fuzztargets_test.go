@@ -35,16 +35,16 @@ import (
 
 // fuzzTargetFloor is how many native Go fuzz targets this repository has.
 //
-// Twenty at this tip: thirteen over the transport-stream demux and the preview
-// decoder, which predate this epic; six in this package, one per new parser plus
-// FuzzRTPDepacketize; and one over the mp4ff parameter-set wrap, which #158
-// found was where the allocations mp4ff v0.56.0 bounded are actually reached.
-// Twenty-one since FuzzPreviewImage, over the decode-to-image half a thumbnail
-// tile is made from (#479). Twenty-four since #1090's three law targets, which
-// search a property over generated inputs rather than a parser over bytes, and
-// twenty-five since its fourth, law 1's, which landed with the fix it exposed
-// (#1239). Twenty-six since FuzzHLSPlaylist, over hls-pull's playlist parser (#1248), and
-// twenty-seven since FuzzHLSPullPlace, over hls-pull's PDT placement (#1335).
+// Twenty at first: thirteen over the transport-stream demux and the preview decoder; six
+// in this package, one per parser of its doors plus FuzzRTPDepacketize; and one over the
+// mp4ff parameter-set wrap, which #158 found was where the allocations mp4ff v0.56.0
+// bounded are actually reached. Twenty-one since FuzzPreviewImage, over the
+// decode-to-image half a thumbnail tile is made from (#479). Twenty-four since #1090's
+// three law targets, which search a property over generated inputs rather than a parser
+// over bytes, and twenty-five since its fourth, law 1's, which landed with the fix it
+// exposed (#1239). Twenty-six since FuzzHLSPlaylist, over hls-pull's playlist parser
+// (#1248), and twenty-seven since FuzzHLSPullPlace, over hls-pull's PDT placement
+// (#1335).
 const fuzzTargetFloor = 27
 
 // ingestFuzzTargets is every fuzz target in this package, named.
@@ -65,7 +65,7 @@ var ingestFuzzTargets = []string{
 	"FuzzRTPDepacketize",
 }
 
-// TestEveryNewParserIsAFuzzTargetAndTheFloorNeverDrops is the criterion
+// TestEveryNewParserIsAFuzzTargetAndTheFloorNeverDrops is what
 // `make fuzz-targets` cannot assert about itself.
 func TestEveryNewParserIsAFuzzTargetAndTheFloorNeverDrops(t *testing.T) {
 	t.Parallel()
@@ -113,13 +113,12 @@ func TestEveryNewParserIsAFuzzTargetAndTheFloorNeverDrops(t *testing.T) {
 	}
 }
 
-// contributionFuzzTargets are the targets this epic added, mapped to the
+// contributionFuzzTargets are the contribution doors' targets, mapped to the
 // package each lives in.
 //
 // The four that arrived with the three doors, the paramset wrap #158 found was
-// uncovered, and FuzzRTPDepacketize — which predates the epic and is here
-// because it is the layout the criterion names and the one every new corpus
-// copies.
+// uncovered, and FuzzRTPDepacketize — which is older than the doors and is here
+// because its layout is the one every new corpus copies.
 var contributionFuzzTargets = map[string]string{
 	"FuzzParseStreamID":         "internal/ingest",
 	"FuzzERTMPVideoTag":         "internal/ingest",
@@ -136,10 +135,10 @@ var contributionFuzzTargets = map[string]string{
 // of what every developer's gate exercises, and a target with an empty one is a
 // target the gate does not reach.
 //
-// It is scoped to this epic's targets rather than the tree's: four of the twelve
-// that predate it seed themselves in code only, which is a gap worth closing and
-// not this task's to close. Naming the set here keeps the assertion honest about
-// which targets it speaks for.
+// It is scoped to the contribution doors' targets rather than the tree's: four
+// of the twelve older ones seed themselves in code only, which is a gap worth
+// closing. Naming the set here keeps the assertion honest about which targets it
+// speaks for.
 func TestEveryContributionFuzzTargetCarriesACommittedSeedCorpus(t *testing.T) {
 	t.Parallel()
 
@@ -173,7 +172,7 @@ func TestEveryContributionFuzzTargetCarriesACommittedSeedCorpus(t *testing.T) {
 }
 
 // TestTheFragmentCorpusCarriesEveryAllocationShapeTheBumpBounded pins the seeds
-// AD-9 names by the shape they are, rather than by counting files.
+// by the shape they are, rather than by counting files.
 //
 // Four shapes came out of the mp4ff v0.56.0 changelog — a malformed SPS, a
 // malformed PPS, a malformed VPS, and a header missing a box the receiver reads

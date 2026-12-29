@@ -80,11 +80,11 @@ func TestARunningNodeRefusesATakerOfAnotherProtocolVersionBeforeTheSeal(t *testi
 	}
 }
 
-// TestARunningNodeRefusesASilentTakerItForwardsNothingTo is review-2352-r1 B1
-// (#2348): a taker that sends nothing, on a node with no track to cut, never
-// sent a version, which is version 0 and differs. At the same cut's bound it is
-// refused before the seal with one ERROR naming both versions, and the node
-// serves on, its tier never asked to seal.
+// TestARunningNodeRefusesASilentTakerItForwardsNothingTo is #2348: a taker that
+// sends nothing, on a node with no track to cut, never sent a version, which is
+// version 0 and differs. At the same cut's bound it is refused before the seal
+// with one ERROR naming both versions, and the node serves on, its tier never
+// asked to seal.
 func TestARunningNodeRefusesASilentTakerItForwardsNothingTo(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	sameCutIn(cfg, time.Second) // what the run waits out

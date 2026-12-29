@@ -18,8 +18,7 @@ import (
 )
 
 // The timeline's read side, and the one sentence per event the console prints:
-// its timeline bar and recent-events list over GET /api/channels/{id}/events
-// (operator console FR-3, FR-4).
+// its timeline bar and recent-events list over GET /api/channels/{id}/events.
 
 // historyWindow is how far back the per-channel event history reaches.
 //
@@ -198,11 +197,11 @@ func unkeptGroups(events []api.TimelineEvent, rows []int) (groups map[int][]api.
 // a track not in it yet, since a track rolls once per partition, and positions
 // near the group's first media span's, or its first span's when it has none.
 // One roll's media tracks let go the same partition, and the next roll's begin
-// where these end, so two media spans must overlap (#2577 r3 B3). A thumbnail
+// where these end, so two media spans must overlap (#2577). A thumbnail
 // track rolls once a sheet, and the sheets it lets go lie in the partition the
 // same roll's media tracks let go or the one below it, since a sheet spans at
 // most three partitions, so a sheet and a media span join when the sheet lies in
-// that span or one span's width below it (#2577 r4 B4, r5 B5).
+// that span or one span's width below it (#2577).
 func joinsRoll(group []api.SegmentsMissing, e api.SegmentsMissing) bool {
 	if group[0].ConfigID != e.ConfigID ||
 		slices.ContainsFunc(group, func(g api.SegmentsMissing) bool { return g.Track == e.Track }) {
@@ -287,7 +286,7 @@ func recordOf(event api.TimelineEvent, join bool) (eventRecord, error) {
 }
 
 // eventsRoute is GET /api/channels/{id}/events?from=&to=&exclude=&limit=, one
-// channel's timeline events in [from, to), as JSON (operator console FR-3).
+// channel's timeline events in [from, to), as JSON.
 //
 // Both bounds are RFC 3339 and both may be left out: to defaults to now, and
 // from to the channel's window before to, capped at historyWindow (#1509), so
@@ -379,7 +378,7 @@ func (h *controlHandler) eventsRoute(w http.ResponseWriter, r *http.Request) {
 // inForce reads what was in force at from:
 //
 //   - the programme from the channel's planned schedule asked at from (the
-//     programme-schedule epic's source, the one /api/streams asks at now);
+//     source /api/streams asks at now);
 //   - the state from the last state change in the look-back, or, with none
 //     there, the content state when it has held since before from;
 //   - each filler span the look-back opened and did not close.

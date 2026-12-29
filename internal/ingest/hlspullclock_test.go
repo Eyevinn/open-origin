@@ -36,10 +36,10 @@ type sessionClock struct {
 	changed chan struct{}
 }
 
-// newSessionClock starts a session clock at the wall clock's now, so a
-// context deadline taken off it, which stays on the wall clock (#1433's
-// decision 4), starts level with it. The scripted waits then carry it ahead, and the
-// setup's and each request's wall time take some of that lead away.
+// newSessionClock starts a session clock at the wall clock's now, so a context
+// deadline taken off it, which stays on the wall clock (#1433), starts level with
+// it. The scripted waits then carry it ahead, and the setup's and each request's
+// wall time take some of that lead away.
 func newSessionClock(t *testing.T) *sessionClock {
 	c := &sessionClock{ScriptedClock: timing.NewScriptedClock(time.Now()), waits: map[*sessionTicker]bool{},
 		changed: make(chan struct{}, 1)}

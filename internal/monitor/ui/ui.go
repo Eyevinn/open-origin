@@ -7,8 +7,7 @@ import (
 
 // App is the operator console, rooted at app/: plain ES modules, one stylesheet
 // and the shell that loads them, with no build step and nothing fetched from
-// anywhere but this listener (operator console FR-1). The modules' tests are
-// not embedded.
+// anywhere but this listener. The modules' tests are not embedded.
 //
 // app/favicon.svg is the repository's images/favico.svg, copied: the open-origin
 // gopher (adapted from the Go gopher by Renée French, CC BY 4.0, as its own

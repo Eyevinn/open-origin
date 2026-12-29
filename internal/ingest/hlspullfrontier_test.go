@@ -15,14 +15,13 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// TestAFollowersListedEdgeIsTheNewestPDTPlusItsEXTINF is the audit's gap 1 on
-// #1369 (probe P8): one load of a playlist whose newest segment starts at P and
-// lasts 1 s records the track's edge as P + 1 s (ADR-0015, "Each load records
-// the track's newest listed edge"), so the channel's lag read at the load is the
-// load's instant less P + 1 s. The edge at P alone would run the channel one
-// segment further behind, inside the cap, where no other test sees it. The load's
-// instant is the channel's clock, a scripted one here, so the lag is exact
-// (#1826).
+// TestAFollowersListedEdgeIsTheNewestPDTPlusItsEXTINF (#1369): one load of a
+// playlist whose newest segment starts at P and lasts 1 s records the track's
+// edge as P + 1 s (ADR-0015, "Each load records the track's newest listed edge"),
+// so the channel's lag read at the load is the load's instant less P + 1 s. The
+// edge at P alone would run the channel one segment further behind, inside the
+// cap, where no other test sees it. The load's instant is the channel's clock, a
+// scripted one here, so the lag is exact (#1826).
 func TestAFollowersListedEdgeIsTheNewestPDTPlusItsEXTINF(t *testing.T) {
 	clock := timing.NewScriptedClock(time.Now().Truncate(time.Millisecond))
 	pdt := clock.Now().Add(-3 * time.Second)

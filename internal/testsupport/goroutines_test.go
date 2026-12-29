@@ -68,13 +68,13 @@ func TestAGoroutineThatExitsOnItsChannelIsNotReportedAsALeak(t *testing.T) {
 	}
 }
 
-// TestTheCheckerReportsAStackWhenAGoroutineDoesNotExit is the plan's required
-// intentional-failure case: without this, AssertNoGoroutineGrowth could
-// degrade to "never fails" and every consumer's leak check would be
-// decorative. The leaking goroutine here is scoped to this test alone — it is
-// released and confirmed exited before the test returns, via a second,
-// ordinary call to AssertNoGoroutineGrowth against the real t — so this file
-// adds no goroutine that outlives it.
+// TestTheCheckerReportsAStackWhenAGoroutineDoesNotExit is the
+// intentional-failure case: without this, AssertNoGoroutineGrowth could degrade
+// to "never fails" and every consumer's leak check would be decorative. The
+// leaking goroutine here is scoped to this test alone — it is released and
+// confirmed exited before the test returns, via a second, ordinary call to
+// AssertNoGoroutineGrowth against the real t — so this file adds no goroutine
+// that outlives it.
 func TestTheCheckerReportsAStackWhenAGoroutineDoesNotExit(t *testing.T) {
 	baseline := SettledGoroutineCount(t, selfTestOptions)
 

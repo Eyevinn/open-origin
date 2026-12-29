@@ -74,10 +74,10 @@ func TestADoorRefusalIsCountedWithNoChannelOnTheNode(t *testing.T) {
 	}
 }
 
-// TestTheRefusalHelpTextNamesTheLimitersThreeReasonsAndSaysTheSetIsClosed
-// pins the help text, because the text is the contract between three parallel
-// tasks: each adds reasons of its own in its own file and none of them edits
-// this description, so the description has to say that the set is closed and
+// TestTheRefusalHelpTextNamesTheLimitersThreeReasonsAndSaysTheSetIsClosed pins
+// the help text, because the text is the contract between the three doors: each
+// adds reasons of its own in its own file and none of them edits this
+// description, so the description has to say that the set is closed and
 // declared elsewhere rather than enumerate it.
 func TestTheRefusalHelpTextNamesTheLimitersThreeReasonsAndSaysTheSetIsClosed(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))

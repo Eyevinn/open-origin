@@ -104,7 +104,7 @@ PLAY_SCRIPT = (
     "return null;"
 )
 
-# Verified on this machine (see the Phase 5 handover): the real binary is
+# On macOS the real binary is
 # here, and /usr/bin/safaridriver is a symlink to it. PATH is checked first
 # in case a more conventional layout is ever true elsewhere; these two are
 # the fallback rather than the only answer.
@@ -257,7 +257,7 @@ class WebDriverClient:
             # urllib wraps errors it hits while *establishing* the connection
             # in URLError, but a timeout on the socket read afterwards
             # propagates raw -- socket.timeout is a bare OSError subclass, not
-            # a URLError. Phase 6's composed macOS lane found this the
+            # a URLError. The composed macOS lane found this the
             # expensive way: driving Safari concurrently with three PTS relay
             # goroutines, mediastreamvalidator following the live edge and a
             # headless Chrome run made execute_script's read time out, and

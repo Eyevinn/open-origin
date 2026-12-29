@@ -121,14 +121,14 @@ test('every event but programme entries is a glyph of its type; near ones merge 
 });
 
 test('the bar lists no event by name: each mark names its own, only in its tooltip', () => {
-  // The event legend under the timeline went (#1550 sitting 2): the state
+  // The event legend under the timeline went (#1550): the state
   // legend in the head is the bar's only legend.
   const shown = bar({ at, zoom: 1, past, future }).replace(/<[^>]*>/g, ' ');
   assert.doesNotMatch(shown, /opened|closed|change|missing|concealed|PDT|events/);
 });
 
 test('no glyph takes a class the page styles or looks up for something else, so no poll hides a mark', () => {
-  // The segments-missing glyph was .missing (#1550 sitting): the stylesheet's
+  // The segments-missing glyph was .missing (#1550): the stylesheet's
   // "no such channel" rule gave it 48 px margins, and channel.js's poll found
   // it with $('.missing') and hid it, until the timeline's poll drew it again.
   const source = (name) => readFileSync(new URL(name, import.meta.url), 'utf8');

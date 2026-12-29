@@ -1014,8 +1014,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 				// after the first run's. Inside d, with the first run past its
 				// first boundary, its head is for the position before the one the
 				// track holds open, and the packager refuses it (#869): 2 of about
-				// 190 archived runs, both under contention, returning 1.97 s after
-				// (#2432; the user's decision of 2026-11-25).
+				// 190 archived runs, both under contention, returning 1.97 s after (#2432).
 				r.expectsWarning(settledRefusalWarning, "a restarted per-fragment encoder whose audio returns "+
 					"less than d after the first run's lands its head in a settled position (#2432)")
 			}
@@ -1471,7 +1470,7 @@ func mustScrape(t *testing.T, h *Harness) []byte {
 //     because the door's lines are rate-limited per reason and route (#1153)
 //     and the counter carries every refusal: when the watchdog's own idle line
 //     has just spoken for the same route, the 408's line is folded into it
-//     (#1276, run 3 of its gate).
+//     (#1276).
 //   - **It is reported as a loss.** "the input went away; rebinding" follows,
 //     which is what the branch turns into a SourceLost and what the fill
 //     decision is made on.
@@ -1566,8 +1565,8 @@ func theWholeRequestDeadlineIsNotAnIdleBound(t *testing.T, r *matrixRun, fill ti
 //
 // **The claims, one sentence each for all four:** a source whose path to the
 // node comes and goes does not take the channel down and up with it — at most
-// the milestone's allowance of six transitions, and no channel restart — and a
-// door that counts attempts refuses a source that reconnects too often.
+// six transitions into or out of FILLER, and no channel restart — and a door
+// that counts attempts refuses a source that reconnects too often.
 //
 // **What a flap *is* differs, and that is the scenario's second subject.** On
 // UDP and SRT the encoder survives its own connection: the path can be severed
@@ -1607,12 +1606,11 @@ func theWholeRequestDeadlineIsNotAnIdleBound(t *testing.T, r *matrixRun, fill ti
 // span the matrix sender's stop opened (the dots are the Configuration changes
 // the relay's capture brings and, sometimes, a DEGRADED while its second track
 // catches up — neither is a transition into or out of FILLER). That is one
-// transition, or three on SRT, against the milestone's allowance of six. A
-// channel without the debounce ends the fill on the first units of every
-// admitted reconnect and opens it again at the next cut: with the channel's
-// hysteresis forced to zero every door arm recorded eight transitions into
-// FILLER, seven out and seven or eight spans, and failed here (#362,
-// measured 2026-09-25).
+// transition, or three on SRT, against the allowance of six. A channel without
+// the debounce ends the fill on the first units of every admitted reconnect and
+// opens it again at the next cut: with the channel's hysteresis forced to zero
+// every door arm recorded eight transitions into FILLER, seven out and seven or
+// eight spans, and failed here (#362, measured 2026-09-25).
 func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
@@ -1795,10 +1793,9 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 					"%v\n%s", arm.name, reasons, body)
 			}
 
-			// The channel did not flap with its source. The allowance is the
-			// milestone's six; the exact counts are recorded beside it,
-			// because reporting only the allowance would let a regression from
-			// one span to five read as a pass.
+			// The channel did not flap with its source. The allowance is six; the exact
+			// counts are recorded beside it, because reporting only the allowance would
+			// let a regression from one span to five read as a pass.
 			records := timelineRecords(t, r.Harness)
 			spans := recordsOfType(withoutFillerJoins(records), "filler.opened")
 			closed := recordsOfType(withoutFillerJoins(records), "filler.closed")

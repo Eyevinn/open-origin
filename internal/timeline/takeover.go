@@ -155,12 +155,12 @@ func (t *InProcess) ReleaseServing(fromVolume, serves func(api.TrackRef, int64) 
 // names left out. The caller holds t.mu.
 //
 // serves is asked once per position, so a span's two rows split alike even if
-// the taker's ring lets a position go between them (review-2601-r2 N2). It
-// runs under t.mu, and the taker's serves is a store read, which waits for a
-// commit in flight on the position's partition, and that commit's fence takes
-// t.mu (WriterTerm): a cycle. It is unreachable while the taker commits only
-// past the volume's top and an adopted position lies at or below it, in a
-// partition the running node let go unwritten (review-2601-r2 N3).
+// the taker's ring lets a position go between them. It runs under t.mu, and
+// the taker's serves is a store read, which waits for a commit in flight on
+// the position's partition, and that commit's fence takes t.mu (WriterTerm):
+// a cycle. It is unreachable while the taker commits only past the volume's
+// top and an adopted position lies at or below it, in a partition the running
+// node let go unwritten.
 func (t *InProcess) adoptUnkept(from, to int, serves func(api.TrackRef, int64) bool) error {
 	type position struct {
 		ref api.TrackRef
@@ -259,7 +259,7 @@ func (t *InProcess) WriteUnkept() error {
 	t.file.next = newest + 1
 	// A closed span is two equal rows, appended one at a time: a row whose
 	// twin is not held yet stays held, so the file never holds one row alone,
-	// which every reader takes for an open span (review-2601-r2 N1).
+	// which every reader takes for an open span.
 	type twin struct {
 		scope api.WriteScope
 		row   api.SegmentsMissing

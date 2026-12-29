@@ -14,22 +14,22 @@ import (
 
 // The HEVC floor this package will encode against, asserted at compile time.
 //
-// hi265 v0.5.0 entered go.mod before anything imported it, because the epic
-// that adds the HEVC slate wanted the module graph, go.sum and `make api-deps`
-// settled by one commit rather than by the commit that also writes an encoder
-// (#100). A module nothing imports is a module `go mod tidy` deletes, so this
-// file is the importer — and rather than import hi265 for nothing, it pins the
-// exact surface the epic was planned against.
+// hi265 v0.5.0 entered go.mod before anything imported it, because the HEVC
+// slate needed the module graph, go.sum and `make api-deps` settled by one
+// commit rather than by the commit that also writes an encoder (#100). A
+// module nothing imports is a module `go mod tidy` deletes, so this file is
+// the importer — and rather than import hi265 for nothing, it pins the exact
+// surface the HEVC slate is built on.
 //
-// So this is not a test of hi265. It is a test of the assumptions the plans for
-// #101, #102 and #104 rest on: that an IDR can be coded against a *parsed* SPS
-// and PPS rather than against parameters of hi265's choosing (which is what
-// GEN-4's shared-init rule requires of any slate backend), that a P_Skip can
-// continue a given picture order count, that a gray IDR needs no grid at all,
-// and that a Time Code SEI can be built without the SPS VUI having promised
-// anything. If a hi265 bump moves one of those, `make check` says so here, in
-// the package that would have to change, rather than the change being
-// discovered halfway through the task that depends on it.
+// So this is not a test of hi265. It is a test of the assumptions #101, #102
+// and #104 rest on: that an IDR can be coded against a *parsed* SPS and PPS
+// rather than against parameters of hi265's choosing (which is what GEN-4's
+// shared-init rule requires of any slate backend), that a P_Skip can continue a
+// given picture order count, that a gray IDR needs no grid at all, and that a
+// Time Code SEI can be built without the SPS VUI having promised anything. If a
+// hi265 bump moves one of those, `make check` says so here, in the package that
+// would have to change, rather than the change being discovered halfway through
+// the work that depends on it.
 var (
 	_ func(*hevc.SPS, *hevc.PPS, *yuv.Grid, yuv.ColorMap) ([]byte, error) = h265.EncodeIDRSliceFromSPSPPS
 	_ func(*hevc.SPS, *hevc.PPS, int) ([]byte, error)                     = h265.EncodePSkipSliceFromSPSPPS
@@ -39,13 +39,13 @@ var (
 	_ func(int64, int, bool) (int, int, int, int, bool)                   = timecode.Components
 )
 
-// TestTheHEVCFloorIsWhatTheEpicPlannedAgainst reads the hi265 facts the epic's
-// task files state as given, so a bump that keeps the signatures but changes the
+// TestTheHEVCFloorIsWhatTheSlateIsBuiltAgainst reads the hi265 facts the HEVC
+// slate takes as given, so a bump that keeps the signatures but changes the
 // answers is caught too.
 //
-// Only facts a later task builds on are here. Everything about how a slate
-// *looks* belongs to the task that draws one.
-func TestTheHEVCFloorIsWhatTheEpicPlannedAgainst(t *testing.T) {
+// Only facts the slate builds on are here. Everything about how a slate
+// *looks* belongs to the tests of the code that draws one.
+func TestTheHEVCFloorIsWhatTheSlateIsBuiltAgainst(t *testing.T) {
 	sets, err := h265.GenerateVPSSPSPPS(h265.EncodeParams{
 		Width:      64,
 		Height:     64,
@@ -88,7 +88,7 @@ func TestTheHEVCFloorIsWhatTheEpicPlannedAgainst(t *testing.T) {
 
 	// A time code needs no parameter-set prerequisite: HEVC carries the clock in
 	// its own SEI rather than in pic_timing behind a VUI flag. #104's inband
-	// timecode is planned on exactly that.
+	// timecode rests on exactly that.
 	nalu, err := h265.BuildTimeCodeSEINALU(h265.TimeCode{
 		Hours:     23,
 		Minutes:   59,

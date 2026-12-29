@@ -32,12 +32,11 @@ import (
 // is placed in the run and the drain so that it stops accepting with delivery
 // and can never take delivery down by dying (NFR-4).
 
-// TestADeclaredDoorIsBoundAndAnswersNothing is what this epic actually ships:
-// a document may declare a door for a transport no constructor has registered
-// for, and the port is taken anyway. Binding it is what makes a port conflict a
-// startup failure instead of a surprise arriving when the first encoder
-// connects, and it is what lets an operator see the door they configured in the
-// start line.
+// TestADeclaredDoorIsBoundAndAnswersNothing: a document may declare a door for
+// a transport no constructor has registered for, and the port is taken anyway.
+// Binding it is what makes a port conflict a startup failure instead of a
+// surprise arriving when the first encoder connects, and it is what lets an
+// operator see the door they configured in the start line.
 //
 // "Answers nothing" is the half that has to be asserted rather than assumed. An
 // http.Server built with a nil Handler serves http.DefaultServeMux — a route set

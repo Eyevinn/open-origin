@@ -15,9 +15,9 @@ import (
 // which order a map happened to be walked in.
 //
 // The renderer needed no change for any of it — grouping by kind, sorting by
-// TrackID and looping the group were written in Phase 1 — which is exactly why the
-// tests belong here. A property that holds by accident and a property that holds by
-// design read the same until something is asserted about it.
+// TrackID and looping the group were there from the start — which is exactly why
+// the tests belong here. A property that holds by accident and a property that
+// holds by design read the same until something is asserted about it.
 //
 // internal/channel's ladder_test.go (same basename) asks the layer below: that
 // the trunk's independently fragmented renditions agree on what a segment number
@@ -196,7 +196,7 @@ func ladder(at time.Time) api.ManifestInput {
 //
 // DASH gets silence rather than a rendering, and that is a decision rather than an
 // omission: trick mode here would be an EssentialProperty and an AdaptationSet of
-// its own, AD-3 emits it only if the derived-track design makes it free, and it
+// its own, worth emitting only if the derived-track design made it free, and it
 // does not. The right DASH answer to "where is the I-frame track" is that this
 // packager does not publish one; the wrong one is a rung that is simply wrong.
 func TestAnIFrameTrackIsNotARepresentation(t *testing.T) {

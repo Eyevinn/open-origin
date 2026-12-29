@@ -155,11 +155,10 @@ var absent = stamp{size: -1}
 // missing, cannot be read or does not parse leaves the last good read in place,
 // and is tried again at the next poll. Such a poll logs one WARN line per file
 // stamp, a missing file's included, so a broken file costs one line per rewrite
-// and a missing one a line per absence rather than one per poll (decisions, user,
-// 2026-10-26, #1294, and 2026-10-27, #1422). A good read that gives the channel
-// no programme logs one WARN line of its own, once per stamp since a stamp read
-// good is not read again (#1422). Two poll loops of one schedule, a stopping
-// run's and its restart's, take turns.
+// and a missing one a line per absence rather than one per poll (#1294, #1422). A
+// good read that gives the channel no programme logs one WARN line of its own,
+// once per stamp since a stamp read good is not read again (#1422). Two poll
+// loops of one schedule, a stopping run's and its restart's, take turns.
 func (s *Schedule) poll(at time.Time) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -200,11 +200,11 @@ func judgeScript(s edgeScript, phase, tick, fetch time.Duration) edgeVerdicts {
 	return edgeVerdicts{produced: keys(produced), filled: keys(filled), missing: keys(missing)}
 }
 
-// TestTwoNodesAtDifferentPollPhasesJudgeEveryPositionAlike is the owed proof of
-// the design's SC2 claim (§2 of its review): the clock carries per-node state,
-// the instant each node first listed an edge, and two nodes polling one origin
-// at different phases must still produce, fill and miss the same positions
-// across a backward step of two and an outage.
+// TestTwoNodesAtDifferentPollPhasesJudgeEveryPositionAlike holds the clock to
+// one answer on every node: it carries per-node state, the instant each node
+// first listed an edge, and two nodes polling one origin at different phases
+// must still produce, fill and miss the same positions across a backward step
+// of two and an outage.
 //
 // The rows are where per-node state could show. An outage past the fallback.
 // And one whose origin returns between the two nodes' fallbacks as they would
@@ -212,8 +212,8 @@ func judgeScript(s edgeScript, phase, tick, fetch time.Duration) edgeVerdicts {
 // (node b's first listing is 0.27 s before a's, and the return is listed
 // 0.5 s off its cadence, after b's would-be fallback and before a's poll): one
 // node then fills over the return and the other plays it. Taken from the edge
-// against the wall clock (B5), both nodes fall back at the same instant, after
-// both have listed the return.
+// against the wall clock, both nodes fall back at the same instant, after both
+// have listed the return.
 //
 // A segment's own slack is the same on every node by construction: its
 // deadline is moved by the lag at the poll that listed it, so a later poll
@@ -267,13 +267,13 @@ func TestTwoNodesAtDifferentPollPhasesJudgeEveryPositionAlike(t *testing.T) {
 	}
 }
 
-// TestASteppedLegIsNotFailedOverOnTheRepeatsItDropped is B3 of the design's
-// review: the redundancy arbiter judges its legs' silence on the channel's
-// clock. A backward step of 2 on the active leg leaves it silent for 3·d on the
-// wall clock, while its follower drops the two repeats; on the wall clock that
-// is past the 2.5·d silence and the 2·d loss timeout and the channel fails over
-// to a standby with nothing wrong. On the channel's clock the leg is quiet for d,
-// and the origin's forward step after it fails nothing over either.
+// TestASteppedLegIsNotFailedOverOnTheRepeatsItDropped: the redundancy arbiter
+// judges its legs' silence on the channel's clock. A backward step of 2 on the
+// active leg leaves it silent for 3·d on the wall clock, while its follower drops
+// the two repeats; on the wall clock that is past the 2.5·d silence and the 2·d
+// loss timeout and the channel fails over to a standby with nothing wrong. On the
+// channel's clock the leg is quiet for d, and the origin's forward step after it
+// fails nothing over either.
 func TestASteppedLegIsNotFailedOverOnTheRepeatsItDropped(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -328,10 +328,9 @@ func TestASteppedLegIsNotFailedOverOnTheRepeatsItDropped(t *testing.T) {
 				step(p, p, p+2)
 			}
 			// Then the origin's forward step of 2: main's next segment lands on
-			// 114, listed on time, and the standby's own segment is in before
-			// main's stepped body is fetched. The arbiter's view waits for that
-			// body (B1), so the leg is not silent on a clock its media has not
-			// reached.
+			// 114, listed on time, and the standby's own segment is in before main's
+			// stepped body is fetched. The arbiter's view waits for that body, so the
+			// leg is not silent on a clock its media has not reached.
 			clock.Advance(edgeD / 2)
 			a.observed("", api.SourceEvent{Kind: api.SourceHeartbeat, At: clock.Now()})
 			clock.Advance(edgeD / 2)

@@ -61,10 +61,10 @@ func identityRunOn(t *testing.T, placed []timing.GridUnit, policy Policy, track 
 	return report, logged.String()
 }
 
-// TestTheOutputIdentitiesHoldOnEveryRecordedPath is criterion 2's other side
-// (decisions 4 and 5 on #1259): a clean capture, a reordered one, a hole GEN-8
-// completed short, padded or spliced, and a lost head, raise no WARN and no
-// count, since every break in them is one a segment.concealed row records.
+// TestTheOutputIdentitiesHoldOnEveryRecordedPath (#1259): a clean capture, a
+// reordered one, a hole GEN-8 completed short, padded or spliced, and a lost
+// head, raise no WARN and no count, since every break in them is one a
+// segment.concealed row records.
 func TestTheOutputIdentitiesHoldOnEveryRecordedPath(t *testing.T) {
 	healthy := readUnitFixture(t, healthyFixture)
 	lostHead, _ := loseTheHead(t)
@@ -112,11 +112,11 @@ func TestAPadItsGeneratorLeftShortIsHeldToItsShortfall(t *testing.T) {
 	}
 }
 
-// TestABrokenOutputIdentityIsWarnedAndCountedOnce is criterion 2: a position
-// whose decode time advanced by one tick more than its samples last breaks the
-// tfdt chain to the next, and one whose media runs two frames past its EXTINF
-// breaks the EXTINF sum; each raises one WARN and one count, on its own
-// identity, and nothing else does.
+// TestABrokenOutputIdentityIsWarnedAndCountedOnce: a position whose decode
+// time advanced by one tick more than its samples last breaks the tfdt chain
+// to the next, and one whose media runs two frames past its EXTINF breaks the
+// EXTINF sum; each raises one WARN and one count, on its own identity, and
+// nothing else does.
 func TestABrokenOutputIdentityIsWarnedAndCountedOnce(t *testing.T) {
 	placed := placeOnTheGrid(t, readUnitFixture(t, healthyFixture))
 	// A unit of v720 well inside its second position.
@@ -164,12 +164,12 @@ func TestABrokenOutputIdentityIsWarnedAndCountedOnce(t *testing.T) {
 	}
 }
 
-// TestTheTFDTChainIsHeldInsideOneAnchor pins the chain's anchor clause (#1473,
-// probe B1 of the milestone #4 close-out audit): TIME-3 chains a position's tfdt
-// to the previous one's end inside one Interval, so a position opening on a new
-// Interval's anchor starts a chain of its own. The one-tick break above, with
-// every v720 position after the broken one moved onto a new anchor that maps
-// each unit to the same grid time, is counted nowhere.
+// TestTheTFDTChainIsHeldInsideOneAnchor pins the chain's anchor clause (#1473):
+// TIME-3 chains a position's tfdt to the previous one's end inside one Interval,
+// so a position opening on a new Interval's anchor starts a chain of its own.
+// The one-tick break above, with every v720 position after the broken one moved
+// onto a new anchor that maps each unit to the same grid time, is counted
+// nowhere.
 func TestTheTFDTChainIsHeldInsideOneAnchor(t *testing.T) {
 	placed := placeOnTheGrid(t, readUnitFixture(t, healthyFixture))
 	at, first, moved := -1, int64(-1), false
@@ -206,13 +206,13 @@ func TestTheTFDTChainIsHeldInsideOneAnchor(t *testing.T) {
 	}
 }
 
-// TestAOneSamplePositionStartsTheChain is N9 on #1420 (#1259 decision 4): a
-// track's first position holding one sample, which the deadline backstop
-// completes before any step measures a frame, has no frame to hold its own
-// identities to, but it still starts the chain, so the next position's tfdt is
-// read from its end. Completed as it is, short by all but its sample, its row
-// records the gap and nothing is counted; one whose decode time ran a frame and
-// more past the next position's tfdt breaks the chain there, once.
+// TestAOneSamplePositionStartsTheChain (#1420, #1259): a track's first position
+// holding one sample, which the deadline backstop completes before any step
+// measures a frame, has no frame to hold its own identities to, but it still
+// starts the chain, so the next position's tfdt is read from its end. Completed
+// as it is, short by all but its sample, its row records the gap and nothing is
+// counted; one whose decode time ran a frame and more past the next position's
+// tfdt breaks the chain there, once.
 func TestAOneSamplePositionStartsTheChain(t *testing.T) {
 	var placed []timing.GridUnit
 	first := int64(noSegment)
@@ -258,15 +258,15 @@ func TestAOneSamplePositionStartsTheChain(t *testing.T) {
 	}
 }
 
-// TestFiveIntervalsOpeningInsideOnePositionAreReadAsItsSeam is #1632's
-// criterion 2: five Intervals open while v720's second position is open, each
-// on the a-main unit that carries its Boundary, and the rest of the position
-// comes on the first of them with none, as a unit the closed Interval carries
-// does. Each anchor maps every unit to the grid time it had. Marked on an
-// Interval's anchor, the position holds a re-anchor's seam, so its media two
-// frames past the EXTINF is counted nowhere; marked a track's own re-map, it is
-// held to the EXTINF and counted once. A memory of the last four anchors had
-// lost the first by the fifth and counted the seam.
+// TestFiveIntervalsOpeningInsideOnePositionAreReadAsItsSeam (#1632): five
+// Intervals open while v720's second position is open, each on the a-main unit
+// that carries its Boundary, and the rest of the position comes on the first of
+// them with none, as a unit the closed Interval carries does. Each anchor maps
+// every unit to the grid time it had. Marked on an Interval's anchor, the
+// position holds a re-anchor's seam, so its media two frames past the EXTINF is
+// counted nowhere; marked a track's own re-map, it is held to the EXTINF and
+// counted once. A memory of the last four anchors had lost the first by the
+// fifth and counted the seam.
 func TestFiveIntervalsOpeningInsideOnePositionAreReadAsItsSeam(t *testing.T) {
 	healthy := placeOnTheGrid(t, readUnitFixture(t, healthyFixture))
 	base := healthy[0].Anchor
@@ -385,7 +385,7 @@ func TestAReturnOntoABreaksMapAfterAnOwnOverrideIsHeldToTheEXTINF(t *testing.T) 
 	}
 }
 
-// Laws 3 and 7 of the timing oracle (#1254, task #1256), over what the
+// Laws 3 and 7 of the timing oracle (#1254, #1256), over what the
 // packager writes for the oracle's shapes: internal/timing's oracle_test.go
 // holds the stage's laws, and these drive timing.Stage into a packager because
 // loseHead is the packager's and the packager imports internal/timing. Each
@@ -522,19 +522,19 @@ func lawNoOrphanedFrame(t *testing.T, f timingshapes.Feed, w *recordingWriter) [
 }
 
 // lawTFDTChain is law 7 (Apple HLS authoring 7.3): inside one Interval, each
-// completed position's tfdt is the previous one's plus its duration. As #1259's
-// decision 4 reads it, that is exact where no segment.concealed row sits on
-// either side; a row records a break by design (a lost tail is not decoded, a
-// policy's run ends up to a frame past the boundary, a late head is short), and
-// the break is then held to within a frame of the two rows' shortfalls, a frame
-// being the cadence or a longer boundary-straddling step, up to two. A track's
-// chain restarts where an Interval opens: at a position holding a Boundary unit
-// or opening on another anchor than the one before it. A track the stage
-// refused units of is held to it like any other (#1256). A lost head's spliced
-// slate is held exactly, across an Interval too: it ends at the next position's
-// tfdt whenever that tfdt lies within a frame past d·(N+1), the next unit being
-// in hand when push closes the slate (#1799). Every chain break is a violation
-// of its own.
+// completed position's tfdt is the previous one's plus its duration. As #1259
+// reads it, that is exact where no segment.concealed row sits on either side; a
+// row records a break by design (a lost tail is not decoded, a policy's run
+// ends up to a frame past the boundary, a late head is short), and the break is
+// then held to within a frame of the two rows' shortfalls, a frame being the
+// cadence or a longer boundary-straddling step, up to two. A track's chain
+// restarts where an Interval opens: at a position holding a Boundary unit or
+// opening on another anchor than the one before it. A track the stage refused
+// units of is held to it like any other (#1256). A lost head's spliced slate is
+// held exactly, across an Interval too: it ends at the next position's tfdt
+// whenever that tfdt lies within a frame past d·(N+1), the next unit being in
+// hand when push closes the slate (#1799). Every chain break is a violation of
+// its own.
 func lawTFDTChain(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w *recordingWriter) []string {
 	t.Helper()
 	var out []string
@@ -600,7 +600,7 @@ func lawTFDTChain(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w
 				positions[track][prevSeg] != nil && positions[track][prevSeg].anchor == p.anchor
 			gap := tfdt - prevEnd
 			// A frame is the cadence, or the step straddling the boundary
-			// where it was longer, up to two (#1259's choice 4).
+			// where it was longer, up to two (#1259).
 			slack := max(frame, min(max(last, prevLast), 2*frame))
 			boundary := trackGrid.PresentationStart(seg)
 			slate := have && seg == prevSeg+1 && spliced[prevSeg] && positions[track][prevSeg] != nil &&

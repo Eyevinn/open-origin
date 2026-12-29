@@ -24,7 +24,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #781 (#750 item 2, decided (a)): a key rotated live ends the
+// This file is #781 (#750): a key rotated live ends the
 // sessions admitted with the old one.
 //
 // The operator's remedy for a leaked contribution key is the runbook's: rewrite

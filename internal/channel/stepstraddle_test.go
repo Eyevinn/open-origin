@@ -22,9 +22,8 @@ const straddleK = 2
 // stepped position before any video's. The audio's segments are not a whole
 // number of d, so its media straddles the first skipped position, P−k, and its
 // fill starts at P−k+1. Each video track's step still fills exactly [P−k, P)
-// under the one span, with no missing span over it (the user's decision of
-// 2026-10-23 on #1249), and audio's straddled position stays concealed, never
-// half filler.
+// under the one span, with no missing span over it (#1249), and audio's
+// straddled position stays concealed, never half filler.
 func TestAForwardStepWhoseAudioLandsFirstLeavesEveryVideoPositionFilled(t *testing.T) {
 	t.Parallel()
 	run, events, resumed, instant := runStraddledStep(t, map[api.TrackID]int64{
@@ -70,16 +69,16 @@ func TestAStepNeverMovesASpanAVideoTrackIsFilledIn(t *testing.T) {
 	}
 }
 
-// TestAStepNeverMovesASpanBelowTheEndOfTheOneThatClosed is review r1 B1 of
-// #1345: the span this Configuration last closed ended at P−k+1, with the
-// audio filled at P−k under it (a lagging rendition the fill ran ahead of),
-// so the step's span opens at that end (#1082). A video track's step reaching
-// below it keeps #603's floor: a row dated below the closed span's end would
-// sort ahead of its close, and every in-order reader would take the video
-// track as joining the closed span. The closed span is the audio's alone,
-// opened and closed through the sink's own openFillerSpan and closeFillerSpan,
-// since generated holds only the audio's highest position once the open span
-// fills it, which is what hid that span.
+// TestAStepNeverMovesASpanBelowTheEndOfTheOneThatClosed (#1345): the span this
+// Configuration last closed ended at P−k+1, with the audio filled at P−k under
+// it (a lagging rendition the fill ran ahead of), so the step's span opens at
+// that end (#1082). A video track's step reaching below it keeps #603's floor:
+// a row dated below the closed span's end would sort ahead of its close, and
+// every in-order reader would take the video track as joining the closed span.
+// The closed span is the audio's alone, opened and closed through the sink's
+// own openFillerSpan and closeFillerSpan, since generated holds only the
+// audio's highest position once the open span fills it, which is what hid that
+// span.
 func TestAStepNeverMovesASpanBelowTheEndOfTheOneThatClosed(t *testing.T) {
 	t.Parallel()
 	run, events, resumed, instant := runStraddledStep(t, map[api.TrackID]int64{

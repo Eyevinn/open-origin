@@ -34,9 +34,8 @@ import (
 //
 // Both tests below run over a real segdir because the floor is a fact about a
 // directory, and both feed real media through the sink because slate is written
-// to the ring and to nothing below it (AD-6) — a channel that only ever filled
-// spills nothing, so it could not collide with anything and would prove nothing
-// here.
+// to the ring and to nothing below it — a channel that only ever filled spills
+// nothing, so it could not collide with anything and would prove nothing here.
 //
 // internal/store's TestTheHighestSpilledConfigIDIsReadBackFromTheDirectoryNames
 // is the other half: that the floor read off those names is the right number.

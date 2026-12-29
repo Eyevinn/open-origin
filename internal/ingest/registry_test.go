@@ -14,9 +14,9 @@ import (
 //
 // It is the "declared, not built" line in one place. The schema declares five
 // transports so that SRT, eRTMP and CMAF-Ingest need no schema change when they
-// land, and this is what says which of them exist today — so a task that lands a
-// reader adds one name here and the change is visible in a diff, and a task that
-// declares a transport without landing one cannot make it look implemented.
+// land, and this is what says which of them exist today — so a change that lands
+// a reader adds one name here, visible in a diff, and a change that declares a
+// transport without landing one cannot make it look implemented.
 //
 // One name per landed reader, and that one line is the only shared thing a
 // transport's arrival touches: udp.go and rtp.go registered the first two,
@@ -35,7 +35,7 @@ func TestThisBuildImplementsTheTransportsWhoseReadersHaveLanded(t *testing.T) {
 	// Names outside the schema's vocabulary entirely. A transport that *is* in
 	// the vocabulary and has no reader needs no entry here — the equality above
 	// is already what says the registry holds nothing else — and listing them
-	// would be a second place every parallel transport task had to edit.
+	// would be a second place every new transport had to edit.
 	for _, transport := range []string{"moq", "rist", ""} {
 		if Implemented(transport) {
 			t.Errorf("%q is implemented by a build that has no reader for it", transport)
@@ -52,9 +52,9 @@ func TestThisBuildImplementsTheTransportsWhoseReadersHaveLanded(t *testing.T) {
 // the first should never meet a differently-worded second, which is why the
 // message is minted once.
 func TestAnUnimplementedTransportIsRefusedInOneWording(t *testing.T) {
-	// A name the schema does not carry, so the assertion survives every
-	// transport this epic lands: a test pinned to one of the five would have to
-	// be moved by whichever task implemented it next.
+	// A name the schema does not carry, so the assertion survives every transport
+	// that lands: a test pinned to one of the schema's own would have to be moved
+	// when that one was implemented.
 	message := UnimplementedTransport("moq")
 	for _, want := range []string{`"moq"`, "does not implement"} {
 		if !strings.Contains(message, want) {

@@ -39,10 +39,9 @@ import (
 // same segdir, then reads pack/footer/segment-range facts back off disk to prove
 // the footer-less pack's whole segments were recovered and committed, its torn
 // tail discarded, and the committed pack left byte for byte (#2261) — this is
-// the scenario that found the crash-recovery premise error the Phase 4 closing
-// assessment describes (reclaimSegDir deleting every previous run's packs
-// because resumability was projected from an in-process log that a restart
-// empties).
+// the scenario that found a crash-recovery premise error (reclaimSegDir
+// deleting every previous run's packs because resumability was projected from
+// an in-process log that a restart empties).
 
 // livePackMagic is "FLXPACK3". A committed pack is its segments, each behind a
 // marker, a free box holding the index and this footer, and an mfra last, whose

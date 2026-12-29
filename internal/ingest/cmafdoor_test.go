@@ -877,11 +877,11 @@ func TestTheLimitersReasonIsReadBackFromItsError(t *testing.T) {
 // field ING-14 says Describe exists for — and it says it from its channel's
 // anchor, on every transport, never from the transport itself (#248).
 //
-// The transport was the answer here for two milestones, and it is the wrong
-// question asked on both halves. A cmaf-ingest input on a channel that declared
-// no anchorSource is anchored from arrival like any other and used to report the
-// opposite of its own timing stage; an input on any other door of a channel that
-// *did* declare the anchor is not estimated either, and used to say it was.
+// The transport used to be the answer here, and it is the wrong question asked
+// on both halves. A cmaf-ingest input on a channel that declared no anchorSource
+// is anchored from arrival like any other and used to report the opposite of its
+// own timing stage; an input on any other door of a channel that *did* declare
+// the anchor is not estimated either, and used to say it was.
 //
 // It is still answered from a declaration and not from anything the wire said,
 // which is the invariant the transport reading was there to keep: an
@@ -1122,7 +1122,7 @@ func TestTheDashManifestIsAcceptedAndDropped(t *testing.T) {
 }
 
 // A fragment that panics the decoder costs one request, is named, is counted,
-// and the door goes on accepting (AD-9, NFR-4).
+// and the door goes on accepting (NFR-4).
 //
 // The body is the exact input FuzzCMAFIngestFragment found — a moov whose boxes
 // are valid headers around the letter "0" — and it is committed as a corpus seed
@@ -1872,12 +1872,11 @@ func TestAWholeRequestDeadlineIsRefusedAndNotReportedAsALoss(t *testing.T) {
 //
 // §6.2 item 8 has an ingest source use a parallel connection per CMAF track, so
 // half an encoder failing is a shape this door actually meets. Under #235 it
-// was reported as the whole input gone, which on the bridge spike's
-// seven-track pulled ladder turned each late segment into a rebind, a no-init
-// refusal on every track and three to five positions of filler on every track.
-// The user's decision on #1246: the quiet track goes to filler alone, by the
-// channel's own starvation rule, and the input is gone only when every track
-// is idle.
+// was reported as the whole input gone, which on a seven-track pulled ladder
+// turned each late segment into a rebind, a no-init refusal on every track and
+// three to five positions of filler on every track. So the quiet track goes to
+// filler alone, by the channel's own starvation rule, and the input is gone
+// only when every track is idle (#1246).
 func TestOneQuietTrackUnderALiveOneIsCountedAndTheInputIsGoneOnlyWhenEveryTrackIs(t *testing.T) {
 	const idle = 8 * time.Second
 	door, refusals, clock := testIdleDoor(t, idle)
@@ -2590,10 +2589,10 @@ var (
 	}
 )
 
-// refusedAndNotLost is the user's answer on #1960 for a POST cut inside a
-// fragment by an HTTP/2 reset or drop, by the node's own close, or by the peer
-// while the node drains: refused fragment-malformed once, which is deny's WARN
-// "a cmaf-ingest request was refused", and nothing told to the branch.
+// refusedAndNotLost is the answer (#1960) to a POST cut inside a fragment by an
+// HTTP/2 reset or drop, by the node's own close, or by the peer while the node
+// drains: refused fragment-malformed once, which is deny's WARN "a cmaf-ingest
+// request was refused", and nothing told to the branch.
 func refusedAndNotLost(t *testing.T, refusals *recordingRefusals, session *cmafSession, err error) {
 	t.Helper()
 	t.Logf("the body's last read error: %T: %v", err, err)
@@ -2610,11 +2609,11 @@ func refusedAndNotLost(t *testing.T, refusals *recordingRefusals, session *cmafS
 }
 
 // Over HTTP/2 a POST reset or dropped inside a fragment, with or without a
-// Content-Length, is refused fragment-malformed and is not a loss (row 1,
-// #1960). Go's h2 server body reports a RST_STREAM as an http2StreamError and a
-// dropped connection as "client disconnected", neither io.ErrUnexpectedEOF nor
-// ECONNRESET. An h2 encoder that dies mid-POST gets no immediate SourceLost;
-// the user accepted that.
+// Content-Length, is refused fragment-malformed and is not a loss (#1960). Go's
+// h2 server body reports a RST_STREAM as an http2StreamError and a dropped
+// connection as "client disconnected", neither io.ErrUnexpectedEOF nor
+// ECONNRESET. An h2 encoder that dies mid-POST gets no immediate SourceLost,
+// which is accepted.
 func TestOverHTTP2APostResetOrDroppedInsideAFragmentIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -2662,11 +2661,11 @@ func TestOverHTTP2ABodyShortOfItsContentLengthIsALoss(t *testing.T) {
 // Over HTTP/2 a POST whose DATA runs past the Content-Length it declared is the
 // peer's malformed request (RFC 9113 §8.1.1), not an input that went away: Go's
 // h2 server stops the body with an error of its own and resets the stream
-// PROTOCOL_ERROR, and the door refuses it fragment-malformed (decision on #1790:
-// only a body short of its Content-Length is a loss).
-// Go's client will not send past a declared length, so this row speaks raw
-// frames: HEADERS with a content-length, then DATA carrying most of a fragment,
-// then DATA with END_STREAM that crosses the declared length.
+// PROTOCOL_ERROR, and the door refuses it fragment-malformed (#1790: only a body
+// short of its Content-Length is a loss). Go's client will not send past a
+// declared length, so this row speaks raw frames: HEADERS with a content-length,
+// then DATA carrying most of a fragment, then DATA with END_STREAM that crosses
+// the declared length.
 func TestOverHTTP2ABodyLongerThanItsContentLengthIsRefused(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
@@ -2740,8 +2739,8 @@ func TestOverHTTP2ABodyLongerThanItsContentLengthIsRefused(t *testing.T) {
 // At node shutdown the node closes the door's connections under any POST still
 // being read (Drain, then output.Listeners.CloseIngest). That POST is refused
 // fragment-malformed and is not a loss, over HTTP/1, where the read sees
-// net.ErrClosed, and over HTTP/2 (row 3, #1960: "Refuse, declare WARN"). The
-// drain and restart live lanes declare the WARN.
+// net.ErrClosed, and over HTTP/2 (#1960). The drain and restart live lanes
+// declare the WARN.
 func TestAPostTheNodeClosesAtShutdownIsRefused(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
 		t.Run(map[bool]string{false: "HTTP/1", true: "HTTP/2"}[h2], func(t *testing.T) {
@@ -2762,8 +2761,8 @@ func TestAPostTheNodeClosesAtShutdownIsRefused(t *testing.T) {
 
 // Outside a drain the node closes a door's connections only on Serve's failure
 // path. An HTTP/1 POST it closes there reads net.ErrClosed, and is refused
-// fragment-malformed and not a loss (row 4, #1960), unlike the peer's own
-// reset or mid-box EOF, which is a loss (#1491).
+// fragment-malformed and not a loss (#1960), unlike the peer's own reset or
+// mid-box EOF, which is a loss (#1491).
 func TestOverHTTP1APostTheNodeClosesOutsideADrainIsRefused(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
@@ -2776,8 +2775,7 @@ func TestOverHTTP1APostTheNodeClosesOutsideADrainIsRefused(t *testing.T) {
 
 // A peer's cut inside a fragment in the window between Drain and CloseIngest is
 // refused fragment-malformed and is not a loss, over HTTP/1 and HTTP/2 alike
-// (row 5, #1960: "Refuse both, declare WARN"). Over HTTP/1 the same cut outside
-// a drain is a loss (#1491).
+// (#1960). Over HTTP/1 the same cut outside a drain is a loss (#1491).
 func TestAPeersCutWhileTheNodeDrainsIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

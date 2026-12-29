@@ -64,10 +64,10 @@ func serveOffer(t *testing.T, path string, offer func() Offer) {
 	}
 }
 
-// TestATCPListenerPassedMidAcceptDropsNoQueuedConnection is #2263's criterion
-// 2: connections queued on a listener while the old process accepts part of
-// them, then hands the listener over and closes its own descriptor, are
-// accepted by the new process, as is one arriving after; none is lost.
+// TestATCPListenerPassedMidAcceptDropsNoQueuedConnection (#2263): connections
+// queued on a listener while the old process accepts part of them, then hands
+// the listener over and closes its own descriptor, are accepted by the new
+// process, as is one arriving after; none is lost.
 func TestATCPListenerPassedMidAcceptDropsNoQueuedConnection(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -138,9 +138,9 @@ func TestATCPListenerPassedMidAcceptDropsNoQueuedConnection(t *testing.T) {
 	}
 }
 
-// TestAHandoffPathLongerThanSunPathIsRefusedByName is the decision of
-// 2026-11-22: a path a Unix socket address cannot hold is refused by both
-// halves with an error naming it, never bound truncated.
+// TestAHandoffPathLongerThanSunPathIsRefusedByName: a path a Unix socket
+// address cannot hold is refused by both halves with an error naming it, never
+// bound truncated.
 func TestAHandoffPathLongerThanSunPathIsRefusedByName(t *testing.T) {
 	path := "/tmp/" + strings.Repeat("a", 120) + "/.state/handoff.sock"
 	if _, err := Listen(path); !errors.Is(err, ErrPathTooLong) || !strings.Contains(err.Error(), path) {
@@ -197,10 +197,10 @@ func waitFor(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid is #2264's step 4 (task 002,
-// restored): the running node seals only once the taker cut a position on every track as it did,
-// and a position cut differently ends the takeover before the seal, the taker told. The taker's
-// first position per track began before the forwarding did, so it is never compared.
+// TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid (#2264): the running node seals
+// only once the taker cut a position on every track as it did, and a position cut differently
+// ends the takeover before the seal, the taker told. The taker's first position per track began
+// before the forwarding did, so it is never compared.
 func TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid(t *testing.T) {
 	track := api.TrackRef{Channel: "one", ConfigID: 1, Track: "video"}
 	other := api.TrackRef{Channel: "one", ConfigID: 1, Track: "audio"}
@@ -325,10 +325,10 @@ func TestTheGateWaitsForEveryTrackItGatesNotOnlyThoseThisNodeHasPackaged(t *test
 	}
 }
 
-// TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeToTakeBack is #2264's
-// rule f at the hand-off: a taker that closes after the seal without
-// answering is read as gone, the running node's cue to take the writer role
-// back.
+// TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeToTakeBack is
+// ADR-0017's rule (f) at the hand-off (#2264): a taker that closes after the
+// seal without answering is read as gone, the running node's cue to take the
+// writer role back.
 func TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeToTakeBack(t *testing.T) {
 	h, taking := takingOver(t, func() map[string]*os.File { return nil })
 	if err := h.Seal(nil); err != nil {
@@ -412,10 +412,10 @@ func boundSocket(t *testing.T) (key string, conn *net.UDPConn) {
 	return key, conn
 }
 
-// TestAStallAfterTheAnswerEndsWithTheReadsStopped is decision (3) of #2314: a
-// taker that stopped reading after it answered is not waited for. End stops
-// this node's reads, then closes the connection rather than send 'E', and the
-// taker reads that end after the seal as its cue to read its sockets.
+// TestAStallAfterTheAnswerEndsWithTheReadsStopped (#2314): a taker that stopped
+// reading after it answered is not waited for. End stops this node's reads,
+// then closes the connection rather than send 'E', and the taker reads that end
+// after the seal as its cue to read its sockets.
 func TestAStallAfterTheAnswerEndsWithTheReadsStopped(t *testing.T) {
 	key, _ := boundSocket(t)
 	h, taking := pausedTakeover(t, onlySocket(key))
@@ -463,12 +463,11 @@ func TestAStallAfterTheAnswerEndsWithTheReadsStopped(t *testing.T) {
 	}
 }
 
-// TestEndSizesTheDatagramsItDiscards is #2689's decision: End sizes what a
-// stall after the seal kept and the taker was not sent, counting only the
-// datagrams whose frames the connection did not take whole, since a short
-// write delivers its head. The taker frees a little of the connection, so
-// End's write is short, and every datagram forwarded is either read whole by
-// the taker or counted.
+// TestEndSizesTheDatagramsItDiscards (#2689): End sizes what a stall after the
+// seal kept and the taker was not sent, counting only the datagrams whose
+// frames the connection did not take whole, since a short write delivers its
+// head. The taker frees a little of the connection, so End's write is short,
+// and every datagram forwarded is either read whole by the taker or counted.
 func TestEndSizesTheDatagramsItDiscards(t *testing.T) {
 	key, _ := boundSocket(t)
 	h, taking := pausedTakeover(t, onlySocket(key))

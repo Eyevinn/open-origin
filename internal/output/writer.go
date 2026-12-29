@@ -43,10 +43,10 @@ const firstInterval api.IntervalID = 1
 // WriterOptions are the writer's dependencies and the Configuration it opens.
 //
 // Every media fact here was observed from the stream before the writer was built:
-// that is what the lazily-built generation buys. M0's placeholder wrote an empty
-// grid on purpose, because "a plausible-looking 240000/2s would be a number nobody
-// chose"; this writer never has to, because it is not constructed until the stream
-// has said what it is.
+// that is what the lazily-built generation buys. An earlier placeholder wrote an
+// empty grid on purpose, because "a plausible-looking 240000/2s would be a number
+// nobody chose"; this writer never has to, because it is not constructed until the
+// stream has said what it is.
 type WriterOptions struct {
 	// Channel is the channel being written.
 	Channel api.ChannelID
@@ -494,8 +494,7 @@ func (w *Writer) open(o WriterOptions) error {
 // them the instant their nominal ends pass. If the encoder dies across that
 // boundary, every one of those positions is advertised before anything has
 // written a byte into the new namespace and long before any deadline can fire —
-// which is exactly how a resolution change froze hls.js on a bare 404
-// (17-manual-verification-players-phase-4.md, item 2).
+// which is exactly how a resolution change froze hls.js on a bare 404.
 //
 // Without this, an absent watermark would read as "no evidence" and the renderer
 // would fall back to predicting, so the newest Configuration — the one at the
@@ -708,12 +707,12 @@ func (w *Writer) PublishFiller(filling bool, at time.Time, tracks ...api.TrackID
 	return w.record(api.FillerClosed{ConfigID: w.configID, To: at, Tracks: tracks})
 }
 
-// fillerMarker is the store's half of AD-6, declared here rather than imported:
-// the frozen api.SegmentWriteSession has no filler verb and must not grow one,
-// so the concrete hot tier carries the method and this package names the slice
-// of it that it calls. internal/store's filler.go argues why the mark is a
-// position rather than a scope, and origin_test asserts that the real store
-// still answers to this name.
+// fillerMarker is the store's half of keeping slate out of the durable tiers,
+// declared here rather than imported: the frozen api.SegmentWriteSession has no
+// filler verb and must not grow one, so the concrete hot tier carries the
+// method and this package names the slice of it that it calls. internal/store's
+// filler.go argues why the mark is a position rather than a scope, and
+// origin_test asserts that the real store still answers to this name.
 //
 // A store that does not implement it keeps every position, which is the honest
 // behaviour for a tier that was never told which ones were generated — a
@@ -723,7 +722,7 @@ type fillerMarker interface {
 }
 
 // MarkFiller declares that a grid position about to be written carries
-// generated slate, so the durable tiers refuse it (AD-6, ARC-2) and a read of
+// generated slate, so the durable tiers refuse it (ARC-2) and a read of
 // the span regenerates it from the Configuration instead (ARC-3).
 //
 // It returns nothing, for the reason internal/store's MarkFiller does: the mark
@@ -893,8 +892,8 @@ func (w *Writer) RecordDrift(event api.IntervalDriftMeasured) error {
 // holds a row for it (DEMUX-12, #1293). Only the Programme on air: one that
 // started and ended while the channel was not writing gets no row, since no
 // media covers it, and one not yet started is never appended ahead of its From
-// (decisions on #1291 and #1293). The row is stamped at its From, through this
-// generation's fenced appender, so a superseded term's append is refused with
+// (#1291, #1293). The row is stamped at its From, through this generation's
+// fenced appender, so a superseded term's append is refused with
 // api.ErrStaleTerm (HA-3).
 //
 // The schedule answers from its last good read and never reads its file here
@@ -1125,7 +1124,7 @@ func (w *Writer) Close() error {
 // abandoned, so none of them reaches a pack. A drain that ran out of time ends a
 // channel this way (#2318), so the next process holds the position it was
 // building as missing (internal/channel's killedBuilding) rather than serving it
-// half-built (the user's decision of 2026-11-24 on #2315).
+// half-built (#2315).
 func (w *Writer) Abandon() error {
 	w.mu.Lock()
 	if w.closed {

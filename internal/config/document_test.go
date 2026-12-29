@@ -631,11 +631,11 @@ func TestTheETagDescribesTheLoadedGenerationAndNotTheDisk(t *testing.T) {
 	}
 }
 
-// TestLoadWritesNothing is the negative half of the task: giving the package a
-// write direction must not give Load one. Opening the file read-only would prove
-// nothing on a Unix — a reader does not exclude a writer — so the assertion is
-// made with the mode bits instead: neither the file nor the directory a rename
-// would need is writable for the duration of the Load.
+// TestLoadWritesNothing: giving the package a write direction must not give Load
+// one. Opening the file read-only would prove nothing on a Unix — a reader does
+// not exclude a writer — so the assertion is made with the mode bits instead:
+// neither the file nor the directory a rename would need is writable for the
+// duration of the Load.
 func TestLoadWritesNothing(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores the mode bits this test sets")

@@ -167,7 +167,7 @@ func TestADoorCarryingACredentialOffLoopbackWithNoTLSIsWarnedAbout(t *testing.T)
 	}
 }
 
-// #774, decided on #732 (c): each contribution door bound off loopback with no
+// #774 (#732): each contribution door bound off loopback with no
 // attemptsPerMinute is one line naming the field, and stays silent on loopback
 // or with a bound. CMAF-Ingest's line also says a bound must be at least 2.
 func TestADoorOffLoopbackWithNoAttemptBoundIsWarnedAbout(t *testing.T) {

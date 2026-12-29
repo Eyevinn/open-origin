@@ -11,9 +11,8 @@ import (
 )
 
 // TestTheChannelDocumentsCarriageReachesTheInitBytes is the one assertion that
-// spans the whole chain this task adds: an operator writes one word in a
-// channel document, and the init a player fetches carries a different sample
-// entry.
+// spans the whole chain: an operator writes one word in a channel document, and
+// the init a player fetches carries a different sample entry.
 //
 // It is a single test rather than four because each link is already pinned
 // where it lives — internal/config asserts the default and the vocabulary,

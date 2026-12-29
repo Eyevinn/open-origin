@@ -8,12 +8,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestTheFrameCacheIsBounded is the bound m3-codecs-hdr CX NFR-3 keeps: the
-// generator's cache of prepared backends is bounded per channel. Nothing else in
-// the tree opens more fingerprints than the bound on one generator — no lane does
-// either — so an unbounded cache passed every test (the M3 close-out audit's
-// probe C1). A channel's generator lives as long as the channel, and every
-// reconfiguration is a new fingerprint, so unbounded is a slow leak over a
+// TestTheFrameCacheIsBounded: the generator's cache of prepared backends is
+// bounded per channel. Nothing else in the tree opens more fingerprints than the
+// bound on one generator — no lane does either — so an unbounded cache passed
+// every other test. A channel's generator lives as long as the channel, and
+// every reconfiguration is a new fingerprint, so unbounded is a slow leak over a
 // channel that reconfigures for weeks.
 //
 // The bound is twice the channel's fill targets (#667), written out here

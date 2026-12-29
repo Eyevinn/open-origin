@@ -16,11 +16,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file holds AD-6's read edge to the one standard that means anything: the
-// bytes a catch-up read produces are compared against bytes captured while the
-// span was live, from a run that actually filled — a real generator, the real
-// packager, the real writer, the real store — rather than against a second call
-// to the generator, which would prove only that a pure function is pure.
+// This file holds the read side of a filler span to the one standard that means
+// anything: the bytes a catch-up read produces are compared against bytes
+// captured while the span was live, from a run that actually filled — a real
+// generator, the real packager, the real writer, the real store — rather than
+// against a second call to the generator, which would prove only that a pure
+// function is pure.
 //
 // The comparison is made across two nodes, not two moments on one. The live run
 // keeps its store; the read is served by a second Origin over an *empty* store
@@ -132,11 +133,11 @@ func fillLiveAnnouncing(t *testing.T, joined int64, extra ...Init) filledChannel
 				Ref:  api.InitRef{Track: "v720", Version: 1, ParamSets: slateParamSets},
 				Data: []byte("video-init-bytes"),
 			},
-			// The I-frame track the packager derives from v720 (PKG-12, AD-3).
-			// It is announced in Inits and not in Tracks, exactly as
-			// internal/channel announces it, because Inits is what the origin
-			// narrows by the {track} path parameter and what configurationOf
-			// reads a regeneration's parameter sets out of.
+			// The I-frame track the packager derives from v720 (PKG-12). It is
+			// announced in Inits and not in Tracks, exactly as internal/channel
+			// announces it, because Inits is what the origin narrows by the {track}
+			// path parameter and what configurationOf reads a regeneration's parameter
+			// sets out of.
 			{
 				Ref:  api.InitRef{Track: iframeTrack, Version: 1, ParamSets: slateParamSets},
 				Data: []byte("iframe-init-bytes"),
@@ -310,7 +311,7 @@ func (f filledChannel) capturedOn(t *testing.T, track api.TrackID, seg int64) []
 }
 
 // TestAPastFillerSpanIsRegeneratedByteIdenticalToWhatWasServedLive is the
-// acceptance criterion.
+// claim this file exists to hold.
 //
 // Every byte is compared and every differing one is located rather than counted.
 // There is no excused offset: a sample byte, a tfdt, a trun duration, a styp and

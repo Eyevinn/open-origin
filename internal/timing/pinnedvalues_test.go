@@ -28,16 +28,17 @@ func (r *noiseSeries) FrameNoise(track api.TrackID, sigma time.Duration) {
 }
 
 // TestTheNoiseGaugeSettlesOverTheWindowOfTheEstimatorsWeight pins noiseWeight's
-// 1/256 (KBP2: 128 survived, because residual_test.go accepts any σ within 10 %
-// of the injected one and the steady state does not depend on the weight).
+// 1/256 (with 128 every other test passed, because residual_test.go accepts any
+// σ within 10 % of the injected one and the steady state does not depend on the
+// weight).
 //
 // What does is how fast σ moves. A step of s moves the residual once, so the
 // estimator takes one moving range of s: variance rises by (s²/2)/256 and σ
 // reads s/√512 on the frame after it. With nothing more moving it then falls as
 // variance falls, by 255/256 a frame, so σ falls by √(255/256) a frame: 256
 // frames on, it stands at (255/256)^128 = 0.606 of where it was. Both numbers
-// are the 256 of decision 2 on #1259 and decision 15 on #1254, written here as
-// the literals they derive from.
+// are noiseWeight's 256 (#1254, #1259), written here as the literals they
+// derive from.
 //
 // The feed is clean 25 fps with one −10 ms step at frame 301, mid-GOP: σ rises
 // there, rises again when the stage re-anchors at the next IDR (a −10 ms step
@@ -86,12 +87,12 @@ func TestTheNoiseGaugeSettlesOverTheWindowOfTheEstimatorsWeight(t *testing.T) {
 }
 
 // TestAUnitThirtyOneSecondsAheadIsTakenAndOneSixtyOneSecondsAheadIsRefused pins
-// defaultPlausibilityTolerance's 60 s (group B of the audit; KBP3: 30 s
-// survived). The clamp refuses a unit whose PTS-implied grid position sits more
-// than that from its own arrival, and the only way to put an ordinary unit
-// there without a step is a source clock that runs fast: the same timestamps
-// delivered sooner in wall time, so each unit leads its arrival by a little more
-// than the last (skewedVideoUnits, which is how test/tsfeed.py --ppm does it).
+// defaultPlausibilityTolerance's 60 s (with 30 s every other test passed). The
+// clamp refuses a unit whose PTS-implied grid position sits more than that from
+// its own arrival, and the only way to put an ordinary unit there without a step
+// is a source clock that runs fast: the same timestamps delivered sooner in wall
+// time, so each unit leads its arrival by a little more than the last
+// (skewedVideoUnits, which is how test/tsfeed.py --ppm does it).
 //
 // Two feeds of 9000 frames, 360 s, with the skew set so that the last unit leads
 // its arrival by about 31 s and about 61 s. The grid puts the map somewhere in a
@@ -155,8 +156,8 @@ func TestAUnitThirtyOneSecondsAheadIsTakenAndOneSixtyOneSecondsAheadIsRefused(t 
 }
 
 // TestACadenceThatAgreesOnlyAfterEightStepsLocksAndAfterNineDoesNot pins
-// maxGOPSteps' 8 (group B of the audit; KBP1: 16 survived, and gop_live_test.go
-// would catch a lowering only). The stage measures at most eight steps between
+// maxGOPSteps' 8 (with 16 every other test passed, and gop_live_test.go would
+// catch a lowering only). The stage measures at most eight steps between
 // random-access points looking for two that agree, and past them a cadence that
 // never repeated is not looked for again, so the check that reads it stays quiet.
 //
@@ -198,7 +199,7 @@ func TestACadenceThatAgreesOnlyAfterEightStepsLocksAndAfterNineDoesNot(t *testin
 
 // TestTheTimestampClockAndTheAnchorsResidueBoundAreTheirSources pins two values
 // every other test reads through the symbol on both sides, so a change to either
-// moved the test with it (the audit's item 6).
+// moved the test with it.
 //
 // FLVTimescale is the millisecond clock of an FLV tag's timestamp (FLV E.4.1:
 // the timestamp is in milliseconds), 1000 ticks a second. maxTrackAnchorAVSkew

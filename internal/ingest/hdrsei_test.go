@@ -379,10 +379,10 @@ func cmafHDRBody(t *testing.T, units []api.MediaUnit, vps, sps, pps, switched []
 // #557: an encoder that switches its transfer mid-publish. The capture runs as
 // x265 wrote it to unit 60; there the door is handed a new decoder
 // configuration whose SPS is the capture's own with its colour description
-// rewritten, and from there on the access units carry no SEI 137 or 144 —
-// which is what an HDR10 encoder switched to SDR sends. The user's decision of
-// 2026-10-01: the carried records end when the new SPS names neither PQ nor
-// HLG, and carry forward when it names either.
+// rewritten, and from there on the access units carry no SEI 137 or 144 — which
+// is what an HDR10 encoder switched to SDR sends. The rule: the carried records
+// end when the new SPS names neither PQ nor HLG, and carry forward when it
+// names either.
 var hdrSwitches = []struct {
 	name                        string
 	primaries, transfer, matrix byte

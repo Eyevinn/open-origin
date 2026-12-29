@@ -266,10 +266,10 @@ func TestAPersistentlyMisalignedChannelStillFailsPermanently(t *testing.T) {
 // TestThreeMisalignedSegmentStartsStopTheChannelAndTwoDoNot holds the count
 // itself, as a literal. The tests above size their streams as
 // sapMissesForDefect plus a constant, so raising the constant lengthens every
-// stream with it and all of them stay green (KBP4: 3 -> 6 survived). defect.go's
-// derivation is the source of the 3: a burst spanning a segment boundary costs
-// two segment starts and no more, so two are one disturbance and three are the
-// first count that cannot be.
+// stream with it and all of them stay green. defect.go's derivation is the
+// source of the 3: a burst spanning a segment boundary costs two segment starts
+// and no more, so two are one disturbance and three are the first count that
+// cannot be.
 //
 // The first segment start is the channel's own join and is not judged, so a
 // stream of n+1 segments carries n misaligned starts that are. phase 3 is never

@@ -18,9 +18,8 @@ import (
 // session and one jitter estimator, paid continuously so that a failover is a
 // decision and not a connection setup. So hub.Weigh prices it by
 // weightForTransport and weightForTrack like any other, and that is why a
-// standby is not routed through the hub as a second channel — the rejected
-// option in m3-contribution AD-5, which would have doubled a redundant
-// channel's admission weight to buy nothing.
+// standby is not routed through the hub as a second channel — a design that
+// would have doubled a redundant channel's admission weight to buy nothing.
 const (
 	noRoleAnywhere = `channels: news: inputs: {
 	main: {

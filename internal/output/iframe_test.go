@@ -13,11 +13,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// AD-3's payoff is measured here rather than argued: because the I-frame track is
-// a track, its playlist, its init and its segments are served by the routes and
-// handlers this origin already had, and a filled position of it regenerates on
-// read the way its parent's does. Both are properties of the origin, and both are
-// the reason no per-segment byte fact had to enter pkg/api.
+// What a derived I-frame track buys is measured here rather than argued: because
+// the I-frame track is a track, its playlist, its init and its segments are
+// served by the routes and handlers this origin already had, and a filled
+// position of it regenerates on read the way its parent's does. Both are
+// properties of the origin, and both are the reason no per-segment byte fact had
+// to enter pkg/api.
 
 // TestTheIFrameDocumentsNeedNoNewRouteOrHandler.
 //
@@ -152,13 +153,13 @@ func TestAThumbnailTrackIsNeverRegenerated(t *testing.T) {
 	}
 }
 
-// TestFilledPositionRefusesAThumbnailTrack is #478 criterion 5's guard asserted
-// where it lives (#1006). Over HTTP, stream refuses any .m4s on a thumbnail track
-// before regenerate is reached (#482), so the test above cannot see this
-// refusal: mapping the thumbnail kind onto its parent here stayed green behind
-// that one. filledPosition is asked directly, beside the I-frame track it does
-// fill under the same span, so the refusal is the kind and not a missing init or
-// a position outside the span.
+// TestFilledPositionRefusesAThumbnailTrack is #478's guard asserted where it
+// lives (#1006). Over HTTP, stream refuses any .m4s on a thumbnail track before
+// regenerate is reached (#482), so the test above cannot see this refusal:
+// mapping the thumbnail kind onto its parent here stayed green behind that one.
+// filledPosition is asked directly, beside the I-frame track it does fill under
+// the same span, so the refusal is the kind and not a missing init or a position
+// outside the span.
 func TestFilledPositionRefusesAThumbnailTrack(t *testing.T) {
 	const thumbnails = api.TrackID("v720-thumbs")
 	live := fillLiveAnnouncing(t, spanFrom, Init{

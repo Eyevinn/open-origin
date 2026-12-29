@@ -106,8 +106,9 @@ func TestTheTrunkProducesPlayableBytes(t *testing.T) {
 	}
 }
 
-// TestTheConfigurationIsOpenedFromWhatTheStreamSaid: no generation exists before the
-// stream has described itself, which is what retires M0's placeholder empty grid.
+// TestTheConfigurationIsOpenedFromWhatTheStreamSaid: no generation exists before
+// the stream has described itself, which is why there is no placeholder empty
+// grid.
 func TestTheConfigurationIsOpenedFromWhatTheStreamSaid(t *testing.T) {
 	t.Parallel()
 	written := runTrunk(t)
@@ -132,10 +133,10 @@ func TestTheConfigurationIsOpenedFromWhatTheStreamSaid(t *testing.T) {
 			lock.Grid.AvailabilityStart, timing.Epoch())
 	}
 	// Three inits for two declared tracks: the capture's video and audio, plus
-	// the I-frame track the packager derives from the video one (PKG-12, AD-3).
-	// It is announced here and nowhere else — ConfigurationOpened.Tracks stays
-	// the operator's set — because Inits is what the origin narrows by the
-	// {track} path parameter and what both renderers read.
+	// the I-frame track the packager derives from the video one (PKG-12). It is
+	// announced here and nowhere else — ConfigurationOpened.Tracks stays the
+	// operator's set — because Inits is what the origin narrows by the {track}
+	// path parameter and what both renderers read.
 	if got, want := len(lock.Inits), 3; got != want {
 		t.Errorf("the Configuration carries %d inits, want %d", got, want)
 	}

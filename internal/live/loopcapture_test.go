@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// The looping senders' capture (#1394, decision 34 on #1257).
+// The looping senders' capture (#1394, #1257).
 //
 // The lanes that replay internal/channel/testdata/capture.ts without end do it
 // with ffmpeg's -stream_loop and -c copy, and -stream_loop offsets each lap by

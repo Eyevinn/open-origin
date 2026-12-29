@@ -63,7 +63,7 @@ func TestARestartIsPressedOnceAndOnlyWithAJSONBody(t *testing.T) {
 
 // /api/streams carries the serving process's pid and start time, and the last
 // press's outcome with a refusal's reason, absent before the first press
-// (#2397, criterion 4).
+// (#2397).
 func TestStreamsCarriesThePidStartAndLastRestart(t *testing.T) {
 	press := &pressed{}
 	handler, _ := control(t, config.Load, nil, func(o *Options) { o.Restart = press })

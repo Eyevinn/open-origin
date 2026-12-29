@@ -105,11 +105,11 @@ func withCodec(track trackSpec, codec string) trackSpec {
 	return track
 }
 
-// TestADeclaringHEVCChannelIsOnAirWithinTheSameBound is the AVC half's first
-// criterion asked of the HEVC half: a channel that declared `codec: hevc` and is
-// fed by nobody is serving a completed segment on every declared track within
-// the ten seconds GEN-5 asks for, reporting FILLER from its first row and never
-// LIVE.
+// TestADeclaringHEVCChannelIsOnAirWithinTheSameBound asks of the HEVC half what
+// TestADeclaringChannelIsOnAirWithinTenSecondsOfStart asks of the AVC one: a
+// channel that declared `codec: hevc` and is fed by nobody is serving a
+// completed segment on every declared track within the ten seconds GEN-5 asks
+// for, reporting FILLER from its first row and never LIVE.
 //
 // It is a separate test rather than a table row on the AVC one because the two
 // answer different questions. That one is about the cold start; this one is

@@ -187,12 +187,11 @@ func listedPeriods(in api.ManifestInput, lock api.TimingLock, spans []periodSpan
 // shape, or a lossTimeout longer than the window) lists no S while its siblings
 // play on. The live Period then leaves both documents, and the channel answers
 // 404 over DASH until the track returns, while HLS carries the hole as
-// EXT-X-GAP (#565). The gate stays anyway, by decision (2026-10-02): keeping
-// the Period would hand dash.js 4.7.4 that empty S run in a Period it is
-// playing, and it throws on the same S.length read and wedges, with no error
-// event and no recovery once the S come back. It did so 3 of 3 times against
-// test/player: after the throw it fetched neither a segment nor the document
-// again.
+// EXT-X-GAP (#565). The gate stays anyway: keeping the Period would hand
+// dash.js 4.7.4 that empty S run in a Period it is playing, and it throws on
+// the same S.length read and wedges, with no error event and no recovery once
+// the S come back. It did so 3 of 3 times against test/player: after the throw
+// it fetched neither a segment nor the document again.
 //
 // When no Period is left there is no document to give: an MPD needs a Period,
 // and the one there is has nothing to address. That is a channel's first
@@ -270,10 +269,10 @@ func timelineWindow(in api.ManifestInput, span periodSpan, now time.Time) timing
 // dash.js 4.7.4 does not read S@n anywhere — it derives the number as
 // startNumber + the entry's index — so with the epoch-anchored numbering
 // ADR-0002 fixes, it asked for segment 28 while the real numbers were around
-// 893788121 and 404ed on every one. It had never played this document
-// (17-manual-verification-players-phase-4.md). $Time$ carries S@t, which every
-// client reads because it is also what a seek is computed from, so the
-// addressing cannot drift from the timeline that states it.
+// 893788121 and 404ed on every one. It had never played this document. $Time$
+// carries S@t, which every client reads because it is also what a seek is
+// computed from, so the addressing cannot drift from the timeline that states
+// it.
 //
 // @timescale is the *grid's*, not the track's, and the S values are grid ticks.
 // Under $Time$ these numbers are addresses in a URL space shared by every track

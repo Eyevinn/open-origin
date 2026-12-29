@@ -174,15 +174,14 @@ func svtJoin(t *testing.T, server string, origin *svtOrigin, silence time.Durati
 	return a - v, origin.firstAt["a"].Sub(s.opened), logged.String()
 }
 
-// TestAudioAndVideoStartAtTheSamePositionOnEveryDial is the user's option 2 on
-// #2428 (2026-11-25): after its wait for the first video placement, an audio
-// track joins at the segment its video first placed, not at its newest listed,
-// so a restart scheduled from the operator page starts audio and video at the
-// same position. Every start, restart and redial is a new session (dialHLSPull),
-// so each is a session opened on SVT's shape: a start at every phase of d in
-// 100 ms steps, a restart as a second session on the same origin, and a redial
-// whose video playlist fails for 10 s after it opens. It logs the time to the
-// first audio segment, the measurement row 3 of the PR's table gives.
+// TestAudioAndVideoStartAtTheSamePositionOnEveryDial (#2428): after its wait for
+// the first video placement, an audio track joins at the segment its video first
+// placed, not at its newest listed, so a restart scheduled from the operator
+// page starts audio and video at the same position. Every start, restart and
+// redial is a new session (dialHLSPull), so each is a session opened on SVT's
+// shape: a start at every phase of d in 100 ms steps, a restart as a second
+// session on the same origin, and a redial whose video playlist fails for 10 s
+// after it opens. It logs the time to the first audio segment.
 func TestAudioAndVideoStartAtTheSamePositionOnEveryDial(t *testing.T) {
 	// On a grid line just past the wall clock, so every run sweeps the same phases.
 	clock := timing.NewScriptedClock(time.Unix(0, time.Now().UnixNano()/int64(svtD)*int64(svtD)).Add(svtD))
@@ -224,8 +223,8 @@ func TestAudioAndVideoStartAtTheSamePositionOnEveryDial(t *testing.T) {
 	origin.videoUntil = time.Time{}
 
 	// A start whose first audio load fails, the video placing before its retry:
-	// the audio's first join in the session is at its video's first position
-	// all the same (review r4 on #2428, its (a)).
+	// the audio's first join in the session is at its video's first position all
+	// the same (#2428).
 	apart = 0
 	for phase := range phases {
 		clock.Advance(svtD + 100*time.Millisecond)
@@ -293,12 +292,12 @@ var (
 )
 
 // TestAnAudioWithNoVideoToFollowJoinsOnItsFirstLoad is #2354's "nothing to wait
-// for" (#2390's coverage gap 2, probe B4): an audio track waits for its
-// session's first video placement only when the session declares a video track
-// and its playlist lists a PDT. An audio-only session on a PDT playlist joins on
-// its first load; an audio whose playlist lists no PDT, beside a declared video,
-// joins on its first load too, and its segments are refused pdt-missing, told
-// rather than waited on in silence.
+// for" (#2390): an audio track waits for its session's first video placement
+// only when the session declares a video track and its playlist lists a PDT. An
+// audio-only session on a PDT playlist joins on its first load; an audio whose
+// playlist lists no PDT, beside a declared video, joins on its first load too,
+// and its segments are refused pdt-missing, told rather than waited on in
+// silence.
 func TestAnAudioWithNoVideoToFollowJoinsOnItsFirstLoad(t *testing.T) {
 	origin := newPullOrigin(t)
 	server := httptest.NewServer(origin)
@@ -348,10 +347,10 @@ func idleWarns(logged *bytes.Buffer, track string) int {
 }
 
 // TestAWaitingAudioIsWarnedOfOnlyOnceItsPlaylistFails is #2354's idle rule for a
-// waiting audio (#2390's coverage gap 7): an audio waiting for its video is
-// served its playlist, so past its idle bound of 3·T it goes quiet with no idle
-// WARN; an audio that waited, for less than, exactly or more than 3·T, and whose
-// playlist then fails is warned of and counted idle once, as any track is (#2452).
+// waiting audio (#2390): an audio waiting for its video is served its playlist, so
+// past its idle bound of 3·T it goes quiet with no idle WARN; an audio that
+// waited, for less than, exactly or more than 3·T, and whose playlist then fails
+// is warned of and counted idle once, as any track is (#2452).
 func TestAWaitingAudioIsWarnedOfOnlyOnceItsPlaylistFails(t *testing.T) {
 	origin := newPullOrigin(t)
 	server := httptest.NewServer(origin)
@@ -393,11 +392,11 @@ func TestAWaitingAudioIsWarnedOfOnlyOnceItsPlaylistFails(t *testing.T) {
 }
 
 // TestWithNoListedSegmentInTimeTheAudioJoinsAtItsNewest is withVideo's fallback
-// (#2390's coverage gap 8): an audio whose video has placed joins at the
-// earliest listed segment that ends after the video's first position and is
-// still in time; when every listed segment is past its deadline, none
-// qualifies, and it joins at its newest listed. The origin's playlist is held
-// at one instant while the session's clock is 30 s past it.
+// (#2390): an audio whose video has placed joins at the earliest listed segment
+// that ends after the video's first position and is still in time; when every
+// listed segment is past its deadline, none qualifies, and it joins at its
+// newest listed. The origin's playlist is held at one instant while the
+// session's clock is 30 s past it.
 func TestWithNoListedSegmentInTimeTheAudioJoinsAtItsNewest(t *testing.T) {
 	listedAt := time.Now()
 	origin := newPullOriginOn(t, func() time.Time { return listedAt })

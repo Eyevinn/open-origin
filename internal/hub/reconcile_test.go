@@ -85,7 +85,7 @@ channels: {
 	assertNoGoroutineGrowth(t, baseline)
 }
 
-// TestAWindowEditIsAnUpdateAndTheChannelStaysUp is Phase 5's "window is a knob
+// TestAWindowEditIsAnUpdateAndTheChannelStaysUp is the rule "window is a knob
 // and not a restart", observed the same way the test above observes isolation:
 // as a trace with no lifecycle events in it.
 //

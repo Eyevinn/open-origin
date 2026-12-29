@@ -39,7 +39,7 @@ test('the layout: player, timeline, trends, then the four sections folded in ord
   assert.deepEqual([...html.matchAll(/<details data-key="(\w+)"( open)?><summary><h2>([^<]+)<\/h2>/g)].map((m) => [m[1], Boolean(m[2]), m[3]]),
     [['programme', false, 'Programme and service'], ['inputs', false, 'Inputs and tracks'],
       ['recent', false, 'Recent events'], ['details', false, 'Details']]);
-  // No health block and no picture panel (user decision, #1550).
+  // No health block and no picture panel (#1550).
   assert.doesNotMatch(html, /status|picture/);
   // The open state this viewer left is kept.
   assert.match(layout('ch-a', { recent: true }), /<details data-key="recent" open>/);

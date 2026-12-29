@@ -87,8 +87,8 @@ func TestATakerOpensBesideARunningPredecessorWithNoGap(t *testing.T) {
 // ertmp-takeover red on #2340: the encoder's connection dies with the running
 // node and ffmpeg restarts its timestamps from the top, so the taker's first IDR
 // carries the anchor's own PTS 20 s late. The drift test is skipped only while
-// the predecessor still runs when that IDR is adopted (user, 2026-11-24 on
-// #2333), not whenever it ran when the channel started.
+// the predecessor still runs when that IDR is adopted (#2333), not whenever it
+// ran when the channel started.
 func TestATakerWhosePredecessorStoppedJudgesARestartedFeedOnItsDrift(t *testing.T) {
 	t.Parallel()
 	units := readFixture(t)
@@ -377,11 +377,11 @@ func TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime(t *te
 // channel cuts; no row or byte is set by hand.
 //
 // On the arrival-time arm the concealed position is in the taker's ring, which
-// gives it up. On the PDT arm (#2491, blocking 2) the taker conceals a
-// position below the first it may write (generation.go's held), so it never
-// holds it, and the volume's bytes are served while its row was kept. That
-// arm's grid counts from the Unix epoch, so its arrivals and clocks are put
-// there, as a PDT that is the wall clock puts them.
+// gives it up. On the PDT arm (#2491) the taker conceals a position below the
+// first it may write (generation.go's held), so it never holds it, and the
+// volume's bytes are served while its row was kept. That arm's grid counts from
+// the Unix epoch, so its arrivals and clocks are put there, as a PDT that is
+// the wall clock puts them.
 func TestATakerServesTheVolumesBytesForAPositionTheRunningNodeCommitted(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {

@@ -106,10 +106,10 @@ func TestAChannelThatEvictsNothingClaimsNoFloor(t *testing.T) {
 
 // TestTheFloorIsTheNodesDepthAndNotTheRings is the direction the floor must not
 // get wrong, and it is the opposite one from the defect that motivated it.
-// Attaching a disk tier makes the ring keep the hot tail and nothing more
-// (Decision 11), so a floor that read the ring alone would advertise sixty
-// seconds on a node serving a window of minutes — turning a fix for a manifest
-// that promises too much into a manifest that promises far too little.
+// Attaching a disk tier makes the ring keep the hot tail and nothing more, so a
+// floor that read the ring alone would advertise sixty seconds on a node
+// serving a window of minutes — turning a fix for a manifest that promises too
+// much into a manifest that promises far too little.
 //
 // The half that catches it is the position just below the floor: it has to miss.
 // A floor that only ever overstates satisfies every "is what I listed there"
@@ -186,10 +186,9 @@ func TestARefusedPackRaisesTheFloorAboveThePacksBelowIt(t *testing.T) {
 	}
 }
 
-// TestARefusalCostsDepthWhenTheRingLetsGoAndNotBefore is the timing half of
-// Decision 14's "a refusal costs seekable depth, never liveness", and it is the
-// property commitLocked raises the cursor on the roll for rather than in
-// refuseLocked.
+// TestARefusalCostsDepthWhenTheRingLetsGoAndNotBefore is the timing half of "a
+// refusal costs seekable depth, never liveness", and it is the property
+// commitLocked raises the cursor on the roll for rather than in refuseLocked.
 //
 // A pack is always refused while its own partition is the one being written, so
 // at that instant every position in it is in the hot tail and a client can fetch

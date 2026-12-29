@@ -16,12 +16,12 @@ import (
 )
 
 // A channel restarted under a connected encoder admits that encoder's return on
-// every transport (#792, #730 item 3): the route takeover of #452, #495 and #556
+// every transport (#792, #730): the route takeover of #452, #495 and #556
 // end to end, with the outage bounded by the encoder. The clauses are held at
 // unit level by internal/ingest's routetakeover_test.go. Live tag only.
 
 // TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport is the user
-// guide's "a restart disconnects a door's encoder" (#792, #730 item 3), on every
+// guide's "a restart disconnects a door's encoder" (#792, #730), on every
 // transport and every sender that can carry it.
 //
 // **The claim:** a channel restarted under a connected encoder, here by a reload
@@ -215,9 +215,9 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 			}
 
 			// The outage is the encoder's: one held position, the one the
-			// successor holds until the return's first IDR, and the sender's GOP,
-			// which puts that IDR at most one GOP away (D4.4 on #955). The GOP is
-			// read off the sender's own command, not assumed to be d.
+			// successor holds until the return's first IDR, and the sender's GOP, which
+			// puts that IDR at most one GOP away (#955). The GOP is read off the
+			// sender's own command, not assumed to be d.
 			outage, bound := opened.Logged.Sub(returned), d+r.senderGOP(arm.feed)
 			if outage > bound {
 				t.Errorf("%s: the new Interval opened %s after the return, more than one held position "+
@@ -295,11 +295,11 @@ type relaunchingSender struct {
 }
 
 // senderGOP is the GOP of the arm's sender, read off the command that encodes
-// it as legGOP reads the redundant legs' (D4.4 on #955): ffmpeg's -g or
-// GStreamer's key-int-max, over the feed's rate. tsduck replays a file, so its
-// GOP is read off the Makefile recipe that encodes that file. The chunked
-// poster replays a capture cut into fragments of d, each opening on an IDR, so
-// its GOP is at most d.
+// it as legGOP reads the redundant legs' (#955): ffmpeg's -g or GStreamer's
+// key-int-max, over the feed's rate. tsduck replays a file, so its GOP is read
+// off the Makefile recipe that encodes that file. The chunked poster replays a
+// capture cut into fragments of d, each opening on an IDR, so its GOP is at
+// most d.
 func (r *matrixRun) senderGOP(feed matrixFeed) time.Duration {
 	r.t.Helper()
 	if r.transport == "cmaf-ingest" && feed.chunked {

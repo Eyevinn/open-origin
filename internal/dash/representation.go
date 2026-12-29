@@ -94,9 +94,9 @@ func adaptationSets(inits map[api.TrackID]api.InitRef) []adaptationSet {
 			// as one picture every two seconds. HLS has a tag that says what such
 			// a track is and DASH, here, has none: trick mode would be a
 			// @schemeIdUri, an EssentialProperty and an AdaptationSet of its own,
-			// and AD-3 emits it only if this design makes it free. It does not, so
-			// the honest DASH rendering of an I-frame track is silence rather than
-			// a rung that is simply wrong.
+			// worth emitting only if this design made it free. It does not, so the
+			// honest DASH rendering of an I-frame track is silence rather than a rung
+			// that is simply wrong.
 			continue
 		case iframe.KindNone:
 		}
@@ -309,10 +309,10 @@ func renderRepresentation(
 // through api.InitRef.Bandwidth, which internal/channel folded the
 // configuration's declaration into when it announced the Configuration — so the
 // figure in the MPD is the figure in the operator's file until the bytes say
-// otherwise. The PRD fixes the declaration as the one manifest field an operator
-// states, because "you built the ladder, you know its bitrates".
+// otherwise. The declaration is the one manifest field an operator states,
+// because "you built the ladder, you know its bitrates".
 //
-// What the PRD rejected was a *PCR-derived* measurement, which differs run to
+// What was rejected was a *PCR-derived* measurement, which differs run to
 // run and node to node and would fight byte-identical manifests. The measurement
 // this folds in is not that one. It is the weight of the segments the packager
 // wrote, published by the leader through the timeline's checkpoint and read back

@@ -88,7 +88,7 @@ type IntervalBoundary struct {
 //
 // Designed against: OUT-4 (WriteInit, chunk-append plus segment-complete,
 // partial-readable, period/discontinuity boundaries, segment removal, Manifest —
-// the full downstream set, so M0 does not freeze a happy-path interface), OUT-3
+// the full downstream set, so that no happy-path interface is frozen), OUT-3
 // (chunked transfer of an in-progress segment needs chunk granularity here),
 // AD-3/AD-10/AD-12 (ad-break and programme boundaries), DRM-6 (key-rotation period
 // change), PKG-7 (several renditions grouped under one grid and one writer),

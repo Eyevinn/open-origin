@@ -16,13 +16,13 @@ import (
 // — so both cadences end up with positions under one namespace (#499).
 const changedChunk = time.Second
 
-// TestAFillerPositionIsRegeneratedAtTheCadenceItWasServedAtAfterAChunkChange is
-// #499's criterion. The live run fills [spanFrom, spanTo) at 500 ms chunks; the
-// channel restarts with chunkDuration 1 s, resumes ConfigID 1 and fills a second
-// span at the new cadence. The regenerating node's snapshot says 1 s, and it did
-// not package either span: a view node, or this node after a process restart
-// over the surviving log. Every position of both spans must come back
-// byte-identical to what was served live.
+// TestAFillerPositionIsRegeneratedAtTheCadenceItWasServedAtAfterAChunkChange
+// (#499): the live run fills [spanFrom, spanTo) at 500 ms chunks; the channel
+// restarts with chunkDuration 1 s, resumes ConfigID 1 and fills a second span at
+// the new cadence. The regenerating node's snapshot says 1 s, and it did not
+// package either span: a view node, or this node after a process restart over
+// the surviving log. Every position of both spans must come back byte-identical
+// to what was served live.
 func TestAFillerPositionIsRegeneratedAtTheCadenceItWasServedAtAfterAChunkChange(t *testing.T) {
 	live := fillLive(t)
 

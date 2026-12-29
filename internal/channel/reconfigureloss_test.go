@@ -13,8 +13,8 @@ import (
 
 // A Configuration boundary and an input loss at the same instant is the one
 // combination that used to leave a channel reporting LIVE while producing
-// nothing — the failure the m2-operability milestone is named for, found in a
-// live run at 1-in-13 and reproduced here in scripted time (#63).
+// nothing — a failure found in a live run at 1-in-13 and reproduced here in
+// scripted time (#63).
 //
 // # What made it reachable
 //
@@ -541,10 +541,10 @@ func intervalAnchors(t *testing.T, run *starvedRun) []time.Time {
 // stated as a time rather than as a state.
 //
 // Two polls after it the threshold has passed and the channel must say so. That
-// is the silent-LIVE half, and it is the failure this milestone is named for: a
-// Configuration that opens having received nothing has no arrival for any of the
-// three clauses to measure against, so without the seed it reads LIVE with every
-// track flagged present for as long as it is left running.
+// is the silent-LIVE half: a Configuration that opens having received nothing
+// has no arrival for any of the three clauses to measure against, so without the
+// seed it reads LIVE with every track flagged present for as long as it is left
+// running.
 //
 // Both are read after Drain has returned rather than between the polls, because
 // the reporter is written on the sink's goroutine (see recordingStates.clk).

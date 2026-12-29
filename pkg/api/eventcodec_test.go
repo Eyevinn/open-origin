@@ -360,10 +360,10 @@ func sortedSampleNames() []string {
 	return names
 }
 
-// TestAConfigurationsReferenceVideoIsOnTheWireOnlyWhenDeclared is #1664's
-// criterion 3 for the codec: a row stating a reference carries it and decodes
-// with it, and a row that states none writes the bytes it wrote before the field
-// existed, so every row on disk and every golden stay as they were.
+// TestAConfigurationsReferenceVideoIsOnTheWireOnlyWhenDeclared is #1664 for the
+// codec: a row stating a reference carries it and decodes with it, and a row
+// that states none writes the bytes it wrote before the field existed, so every
+// row on disk and every golden stay as they were.
 func TestAConfigurationsReferenceVideoIsOnTheWireOnlyWhenDeclared(t *testing.T) {
 	for _, reference := range []TrackID{"v540", ""} {
 		row := ConfigurationOpened{ConfigID: 2, Tracks: []TrackID{"v1080", "v540"}, Opened: codecEpoch,

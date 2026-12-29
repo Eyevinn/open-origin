@@ -23,7 +23,7 @@ func filledNow(run *lossRun, verdict fill) int {
 	return n
 }
 
-// The two kinds M3's contribution transports add — a republish and a source
+// The two kinds the contribution transports add — a republish and a source
 // switch — must reach this detector and change nothing.
 //
 // That is not an oversight to be tidied up later. Both are re-anchors, and a

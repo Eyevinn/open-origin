@@ -583,8 +583,8 @@ func TestTheMacOSPlayerStepVerdictComesFromTheSlotsNotTheDriverSummary(t *testin
 // for these -- "findings that are artifacts of a test ladder are configuration,
 // not defects, and are excluded by naming them -- never by softening the gate"
 // -- so each one carries the exact text hlsreport renders and the reason it is
-// configuration. Both were withdrawn as product findings at the M1 close and
-// have been re-measured unchanged in every macOS run since (#95).
+// configuration. Both were withdrawn as product findings and have been
+// re-measured unchanged in every macOS run since (#95).
 //
 // Naming them is what makes the exclusion auditable: a finding that is not on
 // this list fails the step, an excluded one is still printed in the step's
@@ -637,10 +637,10 @@ func parseHLSReportMustFix(html string) []string {
 }
 
 // hlsreportItemNumber is hlsreport's own numbering, which is not stable: the
-// same cellular-bandwidth MUST rendered as "16." in M1's run and as "13." and
-// "14." in two runs on 2026-09-11, because the numbers close up as the items
-// above them are fixed. Matching on the text without it is the only match that
-// survives fixing something else.
+// same cellular-bandwidth MUST rendered as "16." in an earlier run and as "13."
+// and "14." in two runs on 2026-09-11, because the numbers close up as the
+// items above them are fixed. Matching on the text without it is the only match
+// that survives fixing something else.
 var hlsreportItemNumber = regexp.MustCompile(`^\s*\d+\.\s*`)
 
 func hlsreportFindingText(finding string) string {
@@ -735,7 +735,7 @@ func TestTheLadderArtifactsAreExcludedByNameAndNothingElseIs(t *testing.T) {
 		},
 		{
 			name: "hlsreport's numbering moves and the match must not",
-			// The same two artifacts, numbered as M1 rendered them.
+			// The same two artifacts, numbered as an earlier run rendered them.
 			findings:        []string{"1. " + stereo, "16. " + cellular},
 			wantOwned:       nil,
 			wantExcluded:    []string{stereo, cellular},

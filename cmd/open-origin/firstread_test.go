@@ -135,14 +135,13 @@ func awaitReapply(t *testing.T, reapplied <-chan bool) bool {
 	}
 }
 
-// TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited is
-// review-1274 Q1 item 2 and the lead's O2 on #1248: a channel with an hls-pull
-// input loads held out until its first read; the read writes the source's d and
-// drops the track the cap leaves out; every load after it applies that, so a
-// reload never loads the channel unresolved again; and an edit of the pulled
-// half reads the origin again: its inputs, and its window, anchor or d (#1248
-// B5, pulledKey), each on its own, and once the node runs the edit, it asks
-// the origin again.
+// TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited is #1248: a
+// channel with an hls-pull input loads held out until its first read; the read
+// writes the source's d and drops the track the cap leaves out; every load
+// after it applies that, so a reload never loads the channel unresolved again;
+// and an edit of the pulled half reads the origin again: its inputs, and its
+// window, anchor or d (#1248, pulledKey), each on its own, and once the node
+// runs the edit, it asks the origin again.
 func TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited(t *testing.T) {
 	origin, masters := firstReadOrigin(t, 4, "3.200")
 	const pdt = "hls-program-date-time"
@@ -224,10 +223,10 @@ func TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited(t *testin
 	})
 }
 
-// TestALoadTheNodeNeverRunsLeavesAWaitingChannelReading is B3 of #1284's
-// review: a transaction or a SIGHUP refused after its load (at resolve, at the
-// write) must not end the read of a channel the running generation still holds
-// out, and a re-apply that is refused leaves the read going until one applies.
+// TestALoadTheNodeNeverRunsLeavesAWaitingChannelReading is #1284: a transaction
+// or a SIGHUP refused after its load (at resolve, at the write) must not end
+// the read of a channel the running generation still holds out, and a re-apply
+// that is refused leaves the read going until one applies.
 func TestALoadTheNodeNeverRunsLeavesAWaitingChannelReading(t *testing.T) {
 	origin, _ := firstReadOrigin(t, 1, "3.200")
 	reads := newFirstReads()
@@ -255,10 +254,10 @@ func TestALoadTheNodeNeverRunsLeavesAWaitingChannelReading(t *testing.T) {
 	}
 }
 
-// TestAReadIsReappliedFromTheChainTheNodeRunsNotFromTheDisk is the user's B7
-// on #1248: what a resolved read re-applies is the chain the running generation
-// was loaded from, held in memory, so an edit of the file nobody has applied
-// does not land with it.
+// TestAReadIsReappliedFromTheChainTheNodeRunsNotFromTheDisk is #1248: what a
+// resolved read re-applies is the chain the running generation was loaded from,
+// held in memory, so an edit of the file nobody has applied does not land with
+// it.
 func TestAReadIsReappliedFromTheChainTheNodeRunsNotFromTheDisk(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.cue")
 	if err := os.WriteFile(path, []byte("channels: {}\n"), 0o600); err != nil {
@@ -278,9 +277,9 @@ func TestAReadIsReappliedFromTheChainTheNodeRunsNotFromTheDisk(t *testing.T) {
 	}
 }
 
-// TestTheDryRunsLoadAppliesAHeldRead is M1 of #1635 at the load the dry run is
-// given (check): a candidate config.Load accepts with d unresolved is refused
-// on the 3.2 s a kept read writes, in the transaction's sentence.
+// TestTheDryRunsLoadAppliesAHeldRead is #1635 at the load the dry run is given
+// (check): a candidate config.Load accepts with d unresolved is refused on the
+// 3.2 s a kept read writes, in the transaction's sentence.
 func TestTheDryRunsLoadAppliesAHeldRead(t *testing.T) {
 	origin, _ := firstReadOrigin(t, 4, "3.200")
 	reads := newFirstReads()
@@ -320,11 +319,11 @@ func TestADryRunDuringATransactionVoidsNotItsCommit(t *testing.T) {
 	}
 }
 
-// TestAnArrivalTimeChannelOnAnOffGridOriginStarts is B6 of #1284's review: an
-// arrival-time channel with d written as 2 s, on an origin of 3.2 s segments
-// (SVT's shape), is resolved and re-applied, since a written d is its own
-// there. With none written it takes the source's 3.2 s at the read, as the PDT
-// anchor does (#2362).
+// TestAnArrivalTimeChannelOnAnOffGridOriginStarts is #1284: an arrival-time
+// channel with d written as 2 s, on an origin of 3.2 s segments (SVT's shape),
+// is resolved and re-applied, since a written d is its own there. With none
+// written it takes the source's 3.2 s at the read, as the PDT anchor does
+// (#2362).
 func TestAnArrivalTimeChannelOnAnOffGridOriginStarts(t *testing.T) {
 	for written, want := range map[string]time.Duration{`segmentDuration: "2s"`: 2 * time.Second,
 		"": 3200 * time.Millisecond} {
@@ -347,9 +346,8 @@ func TestAnArrivalTimeChannelOnAnOffGridOriginStarts(t *testing.T) {
 	}
 }
 
-// TestARemovedChannelForgetsItsRead is N8 of #1284's review: a channel removed
-// and declared again reads its origin again rather than reuse a read kept for
-// it before.
+// TestARemovedChannelForgetsItsRead is #1284: a channel removed and declared
+// again reads its origin again rather than reuse a read kept for it before.
 func TestARemovedChannelForgetsItsRead(t *testing.T) {
 	origin, _ := firstReadOrigin(t, 4, "3.200")
 	document := pulledChannel(origin.URL, "hls-program-date-time", 0, "")
@@ -367,12 +365,12 @@ func TestARemovedChannelForgetsItsRead(t *testing.T) {
 	}
 }
 
-// TestAStandbyTheCapLeavesPartOfTheVideoSetIsRefusedByName is B2 of #1284's
-// review, and N9: a read whose selection leaves a standby part of its actives'
-// video set is refused with the loader's own words, the channel keeps waiting,
-// and the read is retried at T/2 like the read's own refusals. The channel
-// takes one hls-pull input (#1379), so the standby is the pulled one and the
-// active is a udp input; both are 90 kHz, which arrival-time admits.
+// TestAStandbyTheCapLeavesPartOfTheVideoSetIsRefusedByName is #1284: a read
+// whose selection leaves a standby part of its actives' video set is refused
+// with the loader's own words, the channel keeps waiting, and the read is
+// retried at T/2 like the read's own refusals. The channel takes one hls-pull
+// input (#1379), so the standby is the pulled one and the active is a udp
+// input; both are 90 kHz, which arrival-time admits.
 func TestAStandbyTheCapLeavesPartOfTheVideoSetIsRefusedByName(t *testing.T) {
 	origin, masters := firstReadOrigin(t, 6, "3.200")
 	reads := newFirstReads()
@@ -586,11 +584,11 @@ func TestAHeldOutChannelHoldsItsReadsLastFailureUntilAReadIsKept(t *testing.T) {
 }
 
 // TestAFailedFirstReadOfARedirectedMasterNamesTheFetchWithoutTheCDNsPath is
-// #2444 (the coverage audit's gap 10) on the user's format B of #2405: a master
-// redirected to a CDN that carries a token in its path, whose media playlist
-// answers 404, leaves its channel awaiting_first_read holding a failure, and
-// logging a WARN, that name the fetch relative to the URL the master was read
-// from, beside the configured master, and never the CDN's path.
+// #2444, in the format of #2405: a master redirected to a CDN that carries a
+// token in its path, whose media playlist answers 404, leaves its channel
+// awaiting_first_read holding a failure, and logging a WARN, that name the
+// fetch relative to the URL the master was read from, beside the configured
+// master, and never the CDN's path.
 func TestAFailedFirstReadOfARedirectedMasterNamesTheFetchWithoutTheCDNsPath(t *testing.T) {
 	const token = "PATH-TOKEN"
 	cdn := "/bpk-token/" + token + "/live/"

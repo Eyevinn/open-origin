@@ -21,10 +21,9 @@ import (
 // availabilityStartTime unmoved. Measured under Chrome 141, dash.js froze at the
 // boundary and never recovered on 3 of 3 runs — while fetching the new init and
 // every one of the new Configuration's segments with a 200 and appending none of
-// them, because the document had told it nothing had begun
-// (23-manual-verification-players-phase-6.md). hls.js passed the same boundary 3
-// of 3 on the same channel, which is what isolates this to the document rather
-// than to the media.
+// them, because the document had told it nothing had begun. hls.js passed the
+// same boundary 3 of 3 on the same channel, which is what isolates this to the
+// document rather than to the media.
 //
 // So the document is a sequence of Periods, one per Configuration whose span
 // reaches into the advertised window. The chain itself — which Configuration

@@ -95,7 +95,7 @@ func TestADocumentWithNoRTMPDoorGetsNoEngine(t *testing.T) {
 }
 
 // A declared door gets an engine, and `announceUnserved` therefore says nothing
-// — which is the line the placeholder logged until this task existed.
+// — the line it logs is for a door nothing has registered to serve.
 func TestADeclaredRTMPDoorIsServedAndNoLongerAnnouncedAsUnserved(t *testing.T) {
 	t.Setenv("OPEN_ORIGIN_TEST_RTMP_KEY", "a-real-stream-key")
 

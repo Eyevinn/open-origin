@@ -7,8 +7,8 @@ import (
 
 // A lossTimeout at or under the transport-stream demux's 1 s arrival-silence
 // bound is refused on a channel with a UDP, RTP or SRT input, and only there
-// (#2677 row 12): the demux marks a tear only after that silence, so a shorter
-// loss timeout declares the input lost first. A CMAF-Ingest, Enhanced RTMP or
+// (#2677): the demux marks a tear only after that silence, so a shorter loss
+// timeout declares the input lost first. A CMAF-Ingest, Enhanced RTMP or
 // hls-pull input never meets the clause, and its channel loads at 1 s.
 func TestALossTimeoutAtTheArrivalSilenceBoundIsRefusedOnlyOnATransportStreamChannel(t *testing.T) {
 	const (

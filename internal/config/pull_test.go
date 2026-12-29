@@ -83,10 +83,10 @@ func requireLoads(t *testing.T, sources ...Source) *Config {
 	return cfg
 }
 
-// TestAPulledInputIsValidatedAndAdmitted: #1247's criteria 1 and 4, with the
-// reader registered (#1248). A url, a cap, an allowHosts entry and a rendition
-// per track pass every rule, two video tracks with no pid among them, and the
-// channel loads with its d left to the source.
+// TestAPulledInputIsValidatedAndAdmitted (#1247), with the reader registered
+// (#1248): a url, a cap, an allowHosts entry and a rendition per track pass
+// every rule, two video tracks with no pid among them, and the channel loads
+// with its d left to the source.
 func TestAPulledInputIsValidatedAndAdmitted(t *testing.T) {
 	channel := requireLoads(t, FromBytes("config.cue", []byte(pullChannel))).Channels["news"]
 	address := channel.Inputs["svt"].Address
@@ -97,9 +97,8 @@ func TestAPulledInputIsValidatedAndAdmitted(t *testing.T) {
 	}
 }
 
-// TestTheProgramDateTimeAnchorIsRefusedUnlessEveryInputIsPulled: criterion 2.
-// Both ways out are named, and a channel with no input has nothing to read a
-// PDT from.
+// TestTheProgramDateTimeAnchorIsRefusedUnlessEveryInputIsPulled. Both ways
+// out are named, and a channel with no input has nothing to read a PDT from.
 func TestTheProgramDateTimeAnchorIsRefusedUnlessEveryInputIsPulled(t *testing.T) {
 	cases := map[string]string{
 		"a pushed input beside the pulled one": strings.Replace(pullChannel, "	inputs: svt: {", `	inputs: udp: {
@@ -122,8 +121,8 @@ func TestTheProgramDateTimeAnchorIsRefusedUnlessEveryInputIsPulled(t *testing.T)
 	}
 }
 
-// TestAPulledInputIsRefusedUnderTheTfdtAnchorAndAdmittedUnderArrivalTime: the
-// lead's decision on #1247. The refusal names the anchor to use.
+// TestAPulledInputIsRefusedUnderTheTfdtAnchorAndAdmittedUnderArrivalTime
+// (#1247). The refusal names the anchor to use.
 func TestAPulledInputIsRefusedUnderTheTfdtAnchorAndAdmittedUnderArrivalTime(t *testing.T) {
 	tfdt := strings.Replace(pullChannel, `"hls-program-date-time"`, `"cmaf-ingest-tfdt"`, 1)
 	msg := refusals(t, FromBytes("config.cue", []byte(tfdt)))["channels.news.anchorSource"]
@@ -135,11 +134,11 @@ func TestAPulledInputIsRefusedUnderTheTfdtAnchorAndAdmittedUnderArrivalTime(t *t
 	requireLoads(t, FromBytes("config.cue", []byte(arrival)))
 }
 
-// TestAnArrivalTimePulledChannelLeavesItsSegmentDurationToTheSource: #2362,
-// the user's decision. With no segmentDuration written, an arrival-time
-// channel with an hls-pull input takes the source's at its first read, as the
-// PDT anchor does, so the schema gives it no default; a written value wins, and
-// a channel with no pulled input keeps the schema's 2 s.
+// TestAnArrivalTimePulledChannelLeavesItsSegmentDurationToTheSource (#2362).
+// With no segmentDuration written, an arrival-time channel with an hls-pull
+// input takes the source's at its first read, as the PDT anchor does, so the
+// schema gives it no default; a written value wins, and a channel with no
+// pulled input keeps the schema's 2 s.
 func TestAnArrivalTimePulledChannelLeavesItsSegmentDurationToTheSource(t *testing.T) {
 	declared := strings.Replace(pullChannel, `anchorSource: "hls-program-date-time"`, `anchorSource: "arrival-time"`, 1)
 	defaulted := strings.Replace(pullChannel, `anchorSource: "hls-program-date-time"`, ``, 1)
@@ -216,10 +215,10 @@ func readersOfD() []struct{ reader, edit, d, refusedAt string } {
 	}
 }
 
-// TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead: criterion 3,
-// one row per load-time check that reads d. Each row's document is admitted
-// while d is the source's to state, and refused by that check once the first
-// read writes a d the check refuses.
+// TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead has one row
+// per load-time check that reads d. Each row's document is admitted while d is
+// the source's to state, and refused by that check once the first read writes a
+// d the check refuses.
 func TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead(t *testing.T) {
 	for _, c := range readersOfD() {
 		t.Run(c.reader, func(t *testing.T) {
@@ -238,13 +237,12 @@ func TestEachReaderOfAnUnresolvedSegmentDurationWaitsForTheFirstRead(t *testing.
 }
 
 // TestEveryRuleTheFirstReadRefusesIsNamedBeforeIt is the guard under #1635's
-// warning, whose list the user decided is derived from the rules that skip an
-// unresolved d (2026-11-09): FirstReadChecks names only the rules whose gate is
-// skips.readsD, so a rule that reads d past it would leave the list unnoticed.
-// For each reader's document, and for each d the first read could write over a
-// range, every path the load with that d refuses is named while d is unresolved.
-// The range runs past the default readiness.freshnessBound (10s), which a 10 s
-// origin meets.
+// warning, whose list is derived from the rules that skip an unresolved d:
+// FirstReadChecks names only the rules whose gate is skips.readsD, so a rule
+// that reads d past it would leave the list unnoticed. For each reader's
+// document, and for each d the first read could write over a range, every path
+// the load with that d refuses is named while d is unresolved. The range runs
+// past the default readiness.freshnessBound (10s), which a 10 s origin meets.
 func TestEveryRuleTheFirstReadRefusesIsNamedBeforeIt(t *testing.T) {
 	ds := []string{"0s", "0.5s", "0.8s", "3.22s"} // a written zero, below the floor, off the grid
 	for d := time.Second; d <= 12*time.Second; d += time.Second {
@@ -309,8 +307,8 @@ func TestAPresentationDelayIsBoundedOnTheDTheFirstReadWrites(t *testing.T) {
 	}
 }
 
-// TestTheFirstReadDerivesWhatTheSchemaDerivesFromD: the schema's half of
-// criterion 3. A template is not a channel, so nothing refuses its transport,
+// TestTheFirstReadDerivesWhatTheSchemaDerivesFromD: the schema's half of the
+// first read. A template is not a channel, so nothing refuses its transport,
 // and it shows what decodes: no d, no lossTimeout default and no thumbnail
 // window while the source has not stated d, and each derived from the d the
 // first read writes.
@@ -365,10 +363,9 @@ func TestTheDigestRefusesAnUnresolvedSegmentDuration(t *testing.T) {
 	_ = resolved.Hash()
 }
 
-// TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField: criterion 1's
-// refusals. A url that is not absolute http or https, an allowHosts entry that
-// is not a bare host or a leading-dot domain, a track with no rendition, and a rendition on a track of
-// another transport.
+// TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField: a url that is not absolute http or
+// https, an allowHosts entry that is not a bare host or a leading-dot domain, a track with no
+// rendition, and a rendition on a track of another transport.
 func TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField(t *testing.T) {
 	broken := strings.NewReplacer(
 		`"https://origin.example/live/master.m3u8"`, `"origin.example/live/master.m3u8"`,
@@ -400,9 +397,9 @@ func TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField(t *testing.T) {
 			t.Errorf("%s was not refused: got %v", path, got)
 		}
 	}
-	// A host name, an IPv6 literal in brackets (#1247, lead, auto-accepted): the
-	// bracketed form is matched against the URL's host without them, and a
-	// domain with one leading dot, its subdomains (#2357).
+	// A host name, an IPv6 literal in brackets (#1247): the bracketed form is
+	// matched against the URL's host without them, and a domain with one leading
+	// dot, its subdomains (#2357).
 	for _, admitted := range []string{"allowHosts[8]", "allowHosts[9]", "allowHosts[13]"} {
 		if msg, ok := got["channels.news.inputs.svt.address."+admitted]; ok {
 			t.Errorf("%s was refused: %s", admitted, msg)
@@ -418,15 +415,13 @@ func TestAPulledAddressTheFetcherCouldNotUseIsRefusedByField(t *testing.T) {
 	}
 }
 
-// TestAPulledURLWithCredentialsIsRefusedWithoutRepeatingThem: the lead's
-// decision on #1247 (N2). The URL is folded into the config hash and may be
-// logged, so a user or password in it is refused at load, and the refusal
-// does not carry it either.
+// TestAPulledURLWithCredentialsIsRefusedWithoutRepeatingThem (#1247). The URL
+// is folded into the config hash and may be logged, so a user or password in
+// it is refused at load, and the refusal does not carry it either.
 //
 // A URL that is malformed besides is refused by the scheme, host or parse rule
 // instead, and that refusal must not repeat them either. Neither repeats a
-// query or a fragment, where an origin's token would ride (the user's #2538 on
-// #2538).
+// query or a fragment, where an origin's token would ride (#2538).
 func TestAPulledURLWithCredentialsIsRefusedWithoutRepeatingThem(t *testing.T) {
 	for _, raw := range []string{
 		"https://operator:s3cret@origin.example/live/master.m3u8",
@@ -453,9 +448,9 @@ func TestAPulledURLWithCredentialsIsRefusedWithoutRepeatingThem(t *testing.T) {
 	}
 }
 
-// TestTracksBoundByNameNeedNoPid: the decision posted on #1247 from #1245's
-// check. Two video tracks on a CMAF-Ingest input load without a pid; on a
-// transport stream they still need one.
+// TestTracksBoundByNameNeedNoPid (#1247, #1245). Two video tracks on a
+// CMAF-Ingest input load without a pid; on a transport stream they still need
+// one.
 func TestTracksBoundByNameNeedNoPid(t *testing.T) {
 	ladder := func(transport, address string) string {
 		return `listeners: cmafIngest: {host: "127.0.0.1", port: 9000}

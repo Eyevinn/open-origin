@@ -69,11 +69,11 @@ var dolbyShapes = []struct {
 	},
 }
 
-// TestTheCommittedDolbySilenceIsWhatTheMatrixClaims is the criterion that makes
-// the two binary assets reviewable: their bytes are read back through
-// internal/demux/es's framer — the same code that will meet a live syncframe on
-// the way in — and every field the fill matches on is compared against a literal
-// taken from the capture.
+// TestTheCommittedDolbySilenceIsWhatTheMatrixClaims is what makes the two binary
+// assets reviewable: their bytes are read back through internal/demux/es's
+// framer — the same code that will meet a live syncframe on the way in — and
+// every field the fill matches on is compared against a literal taken from the
+// capture.
 //
 // Reading them back through the framer rather than through gen_dolby.go's own
 // reader is the point. The tool asserts what ffmpeg produced, in the syntax's
@@ -316,7 +316,7 @@ func TestTheFilledDolbySamplesAreTheCommittedSyncframe(t *testing.T) {
 }
 
 // TestADolbySpanIsOneSilenceFrame is the O(1) claim, and the determinism claim
-// beside it (AD-3): a filler span's buffers are one frame's whatever the span's
+// beside it: a filler span's buffers are one frame's whatever the span's
 // length, and two backends asked the same question hand out the same bytes.
 //
 // Pointer identity rather than an allocation count, for the reason the video
@@ -459,8 +459,8 @@ func TestADolbyTrackSlateCannotFillIsRefusedByName(t *testing.T) {
 		},
 		// lfeon is the one field the two cases above leave equal to a committed
 		// row, and it is a channel: the 5.1 frame under a 5.0 init is six
-		// channels where the init describes five (probe C5 of the M3 close-out
-		// audit). The AC-3 row is the same field on the other record.
+		// channels where the init describes five. The AC-3 row is the same
+		// field on the other record.
 		"5.0 E-AC-3 at 384 kbps, which carries no LFE channel": {
 			sets: api.ParamSets{Codec: api.CodecEAC3, Records: [][]byte{dec3(t, 0, 7, 0, 16, 384)}},
 			says: []string{"lfeon 0", "eac3-silence-5.1-384k.ec3"},

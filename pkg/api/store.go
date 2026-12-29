@@ -61,7 +61,7 @@ var ErrUnwritable = errors.New("api: write refused, these bytes contradict what 
 //
 // Term 0 means unfenced — the standalone profile, where ADR-0002's
 // single-writer semantics come from there being one process rather than from a
-// lease. The value exists at M0 with no election behind it precisely so that
+// lease. The value exists with no election behind it yet, precisely so that
 // adding the election later is not a change to a frozen contract.
 //
 // Stability: frozen

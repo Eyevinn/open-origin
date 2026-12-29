@@ -21,8 +21,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// An encoder restart is the other half of Phase 4's channel-level criterion, and
-// it is the half that has to be true for the *same* Configuration: a restart that
+// An encoder restart is the other half of reconfigure_test.go's rule, and it is
+// the half that has to be true for the *same* Configuration: a restart that
 // changed nothing about the format is not a new Configuration, so the ConfigID,
 // the storage namespace, the grid and availabilityStartTime all stay and only the
 // Interval and its anchor move (ADR-0004, TIME-1).
@@ -312,9 +312,8 @@ func TestAReanchorIsNotTheChannelStopping(t *testing.T) {
 
 // TestTheReanchorCounterMoves closes the trap monitor.Reanchored was in: declared,
 // implemented, and called from nothing, which is exactly the shape
-// monitor.ChannelDegraded had before Phase 3 and reads on a dashboard as a healthy
-// zero. It is the counter the manual verification checks, so a channel-level
-// re-anchor that did not move it would be unverifiable from outside.
+// monitor.ChannelDegraded once had and reads on a dashboard as a healthy zero. A
+// channel-level re-anchor that did not move it would be unverifiable from outside.
 func TestTheReanchorCounterMoves(t *testing.T) {
 	t.Parallel()
 	segments := store.NewMemory(store.Options{})
@@ -438,11 +437,11 @@ func (c *countingReanchors) Reanchored(intervalID uint64, cause timing.ReanchorC
 	c.intervals = intervalID
 }
 
-// TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline is D4.5 on #955:
-// the anchoring stage stamps a cause on every boundary it opens (#759), so one
-// with none is that promise broken. The sink counts it under timeline and says
-// it once, as an ERROR naming the channel and the track whose unit opened it;
-// a boundary with a cause is counted under it and says nothing.
+// TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline (#955): the
+// anchoring stage stamps a cause on every boundary it opens (#759), so one with
+// none is that promise broken. The sink counts it under timeline and says it
+// once, as an ERROR naming the channel and the track whose unit opened it; a
+// boundary with a cause is counted under it and says nothing.
 func TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

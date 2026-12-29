@@ -30,15 +30,15 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Enhanced RTMP (ING-5, MEDIA-2, FR-2): the first access-unit producer behind
-// the seam, and the engine behind the node's RTMP door.
+// Enhanced RTMP (ING-5, MEDIA-2): the first access-unit producer behind the
+// seam, and the engine behind the node's RTMP door.
 //
 // An Enhanced RTMP publisher delivers access units already framed, so nothing
 // in this file builds or reads a transport stream: FLV tags become
-// api.MediaUnits directly (m3-contribution AD-2's second producer shape) and
-// the sequence header's parameter sets become an epoch's records. There is no
-// demux.Session anywhere in the path, which is the structural half of what
-// makes an eRTMP channel cheaper than a TS one rather than merely different.
+// api.MediaUnits directly and the sequence header's parameter sets become an
+// epoch's records. There is no demux.Session anywhere in the path, which is the
+// structural half of what makes an eRTMP channel cheaper than a TS one rather
+// than merely different.
 //
 // Three shapes of this transport decide the design, and none of them is what
 // "run an RTMP server" suggests.
@@ -146,9 +146,9 @@ func fourCCName(c message.FourCC) string {
 	return string([]byte{byte(c >> 24), byte(c >> 16), byte(c >> 8), byte(c)})
 }
 
-// refusedFourCCs are the four an ingest cannot advertise, by the 2026-09-09 M3
-// decision and ING-5's own rule: a codec this packager cannot carry is never
-// accepted, so it is never advertised either.
+// refusedFourCCs are the four an ingest cannot advertise, by ING-5's own rule:
+// a codec this packager cannot carry is never accepted, so it is never
+// advertised either.
 //
 // They are named rather than derived because that is what the connect gate has:
 // a list of strings a publisher sent, with no track and no bitstream behind it.
@@ -356,7 +356,7 @@ var (
 // router's lock: CloseRotatedERTMP sweeps under that lock and cuts only the
 // publishes already held, so a key installed between the door's routeForKey and
 // here would else leave this one on the old key until it next disconnects
-// (#1149, #750 item 2). Under the lock, either keyed sees the new key or the
+// (#1149, #750). Under the lock, either keyed sees the new key or the
 // sweep comes after and cuts the publish.
 func (r *ertmpRouter) deliver(id ertmpRouteID, publisher *ertmpPublisher, keyed func() bool) error {
 	if r.delivering != nil {
@@ -432,11 +432,11 @@ func RotatedERTMP(keys []ERTMPKey) []ERTMPKey {
 }
 
 // CloseRotatedERTMP hangs up every live publish on the node's door whose route
-// keys holds with a key other than the one it was routed by: the decision on
-// #750 item 2, that a key rotated live ends the sessions using the old one. The
-// encoder publishes again with the new key. A publish whose key did not change
-// is untouched, and so is one whose route keys does not hold: that input was
-// removed, and the reconcile ends it.
+// keys holds with a key other than the one it was routed by: a key rotated live
+// ends the sessions using the old one (#750). The encoder publishes
+// again with the new key. A publish whose key did not change is untouched, and
+// so is one whose route keys does not hold: that input was removed, and the
+// reconcile ends it.
 //
 // It does not block, because it runs inside a generation's install, before the
 // reconcile and outside its bound (#751): each route is released under the
@@ -588,7 +588,7 @@ func (p *ertmpPublisher) hangUp() {
 }
 
 // budget is the connection this publisher is read through: the socket with the
-// door's byte bound counting every byte off it (AD-9, ING-12).
+// door's byte bound counting every byte off it (ING-12).
 //
 // **It is a reader and not a check, because the cost this bound protects is the
 // cost of parsing.** A publisher sending faster than its declared bitrate spends
@@ -721,7 +721,7 @@ type ERTMPDoorOptions struct {
 	// door with no input behind it.
 	Keys func() []ERTMPKey
 
-	// Limits are the door's bounds (AD-9). Zero on any of them is no limit.
+	// Limits are the door's bounds. Zero on any of them is no limit.
 	Limits Limits
 
 	// IdleTimeout is how long an admitted publisher may deliver nothing before
@@ -736,9 +736,9 @@ type ERTMPDoorOptions struct {
 
 	// ReadHeaderTimeout bounds the whole of connect, publish and the routing
 	// decision (listeners.rtmp.readHeaderTimeout, #285). A peer that completes
-	// the handshake and then says nothing holds a connection slot, and the slot
-	// is the memory bound the door limiter exists to protect (AD-9). Zero is no
-	// bound; the loader refuses one.
+	// the handshake and then says nothing holds a connection slot, and the slot is
+	// the memory bound the door limiter exists to protect. Zero is no bound; the
+	// loader refuses one.
 	//
 	// It is real time and not the injected clock's, because a net.Conn deadline
 	// is an absolute wall instant the kernel enforces and no scripted clock can
@@ -1869,8 +1869,7 @@ func ertmpVideoUnit(
 
 // The NAL unit types this file has an opinion about, restated from
 // internal/demux/es rather than imported: this path shares no code with the
-// demuxer by design (AD-2), and the two numbers are the standards' and not the
-// tree's.
+// demuxer by design, and the two numbers are the standards' and not the tree's.
 const (
 	avcNALSliceIDR    = 5
 	avcNALSliceNonIDR = 1

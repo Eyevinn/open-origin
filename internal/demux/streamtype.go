@@ -20,7 +20,7 @@ const (
 	KindVideo Kind = "video"
 	KindAudio Kind = "audio"
 
-	// KindData is everything a channel carries and this milestone does not map:
+	// KindData is everything a channel carries and this package does not map:
 	// SCTE-35, teletext, DVB subtitles, SMPTE-2038 VANC. They are named in the
 	// log once and otherwise untouched.
 	KindData Kind = "data"

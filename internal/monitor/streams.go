@@ -420,7 +420,7 @@ func (h *controlHandler) snapshot() streamsResponse {
 // sentence after it, through sanitise like the other free text here (#1639). The
 // hub's State.Reason stays the token: only this body carries the sentence.
 // Either shows the channel's hls-pull masters as their hosts alone, as the
-// endpoint does (the user's #2538 on #2538); the logs keep the path.
+// endpoint does (#2538); the logs keep the path.
 func (h *controlHandler) reason(state hub.State, channel config.ChannelConfig) string {
 	var masters []string
 	for _, input := range channel.Inputs {
@@ -691,8 +691,8 @@ func ContentStateOf(content map[api.ChannelID]ContentHealth, id api.ChannelID) a
 // It reads the content axis and not the supervision one. A channel generating
 // slate for a dead input is lifecycle running, so a node with five dead inputs
 // serving five slates used to report itself ready — and a rolling deploy would
-// then drain the one node that still had live content. The first half of M2 made
-// that more likely rather than less: filler is what keeps the surface green.
+// then drain the one node that still had live content. Filler makes that more
+// likely rather than less: it is what keeps the surface green.
 //
 // The lifecycle is still read for one thing: only admitted channels are judged. A
 // channel rejected for shard ownership — normal under HA — or for capacity — an
@@ -703,12 +703,12 @@ func ContentStateOf(content map[api.ChannelID]ContentHealth, id api.ChannelID) a
 // nothing else needs to be: a channel that is not running cannot be live, and its
 // freshness climbs on its own.
 //
-// Zero admitted channels is not ready. That reverses M0's answer, which was that
-// a node with nothing to run has nothing that could fail to run — true, and the
-// wrong question. Readiness is whether to send this node traffic, and there is no
-// traffic a node with no channels can serve; a freshly started node stays out of
-// rotation until its first channel is actually on the grid, which is the same
-// answer it gives while that channel is still coming up.
+// Zero admitted channels is not ready. That reverses an earlier answer, which was
+// that a node with nothing to run has nothing that could fail to run — true, and
+// the wrong question. Readiness is whether to send this node traffic, and there
+// is no traffic a node with no channels can serve; a freshly started node stays
+// out of rotation until its first channel is actually on the grid, which is the
+// same answer it gives while that channel is still coming up.
 func notReady(
 	policy config.ReadinessConfig, states []hub.State, content map[api.ChannelID]ContentHealth,
 ) string {

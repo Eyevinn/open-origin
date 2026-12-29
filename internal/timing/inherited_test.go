@@ -14,10 +14,10 @@ import (
 
 // The second anchor (ING-14): an encoder that owns its own timeline states where
 // its fragments sit, so the anchor is arithmetic on the fragment's tfdt and
-// nothing else. These tests hold it to the three properties the epic's
-// byte-identity claim rests on — it reads no arrival stamp, it refuses rather
-// than rounds, and the map it establishes does not depend on which fragment
-// happened to anchor it.
+// nothing else. These tests hold it to the three properties the byte-identity
+// claim (HA-4) rests on — it reads no arrival stamp, it refuses rather than
+// rounds, and the map it establishes does not depend on which fragment happened
+// to anchor it.
 
 // inheritedGrid is the 2 s grid at 25 fps every test here runs, counted from the
 // epoch. d is 480000 ticks of 240000 and 180000 ticks of the 90 kHz the
@@ -174,8 +174,8 @@ func TestTheInheritedSegmentIsADivisionOfTwoIntegersTheEncoderChose(t *testing.T
 	}
 }
 
-// TestTheInheritedAnchorPlacesEveryUnitAtItsOwnTimestampOverD is the criterion
-// that no new grid arithmetic is added: with the anchor pinned this way,
+// TestTheInheritedAnchorPlacesEveryUnitAtItsOwnTimestampOverD holds that no
+// new grid arithmetic is added: with the anchor pinned this way,
 // Anchor.GridTime and TrackGrid.Segment — both untouched — already put every
 // unit at floor(pts / d) in the source's own timescale.
 //
@@ -316,12 +316,12 @@ func inheritedFeed(positions int) []api.MediaUnit {
 	return units
 }
 
-// TestAnInheritedTimelineReachesNoEstimationAndTheArrivalPathStillDoes is the
-// criterion that the three bypasses are one branch. The grid is built in
-// newStage from the declared rate, so `built` is true before the first unit and
-// the rate lock, the IDR cadence and — through observeRate — the arrival snap
-// are never called. The same feed on the arrival-time path enters all three,
-// which is what makes this a bypass rather than a removal.
+// TestAnInheritedTimelineReachesNoEstimationAndTheArrivalPathStillDoes holds
+// the three bypasses to one branch. The grid is built in newStage from the
+// declared rate, so `built` is true before the first unit and the rate lock,
+// the IDR cadence and — through observeRate — the arrival snap are never
+// called. The same feed on the arrival-time path enters all three, which is
+// what makes this a bypass rather than a removal.
 func TestAnInheritedTimelineReachesNoEstimationAndTheArrivalPathStillDoes(t *testing.T) {
 	t.Parallel()
 	feed := inheritedFeed(3)
@@ -389,13 +389,13 @@ func TestAnInheritedTimelinePlacesEveryUnitAtItsOwnTimestampOverD(t *testing.T) 
 	}
 }
 
-// TestACleanInheritedFeedReportsAResidualOfZero is the user's decision on
-// #2242 (2026-11-19): open_origin_ingest_pts_residual_seconds stays on an inherited
-// timeline (hls-pull, cmaf-ingest-tfdt), where no cut rule reads it and it says
-// only how the encoder's own stamps sit on the declared rate's lattice. Unlike
-// A/V drift, which the stage leaves out there (#1672), it is reported for every
-// placed video frame, and a feed whose every frame is on its slot reads 0, with
-// a noise of 0, and nothing for an audio track.
+// TestACleanInheritedFeedReportsAResidualOfZero is #2242:
+// open_origin_ingest_pts_residual_seconds stays on an inherited timeline (hls-pull,
+// cmaf-ingest-tfdt), where no cut rule reads it and it says only how the encoder's
+// own stamps sit on the declared rate's lattice. Unlike A/V drift, which the stage
+// leaves out there (#1672), it is reported for every placed video frame, and a feed
+// whose every frame is on its slot reads 0, with a noise of 0, and nothing for an
+// audio track.
 func TestACleanInheritedFeedReportsAResidualOfZero(t *testing.T) {
 	t.Parallel()
 	report := &recordingReporter{}

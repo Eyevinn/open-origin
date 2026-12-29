@@ -173,7 +173,7 @@ type arbiter struct {
 	lost map[string]bool
 
 	// video is each leg's declared video tracks, which a preferred switch-back
-	// waits on once it is decided (#825, #718 item 2's option b): the actives
+	// waits on once it is decided (#825, #718): the actives
 	// are believed back, and the standby keeps the channel until an active
 	// delivers a unit that opens it (reassess's opener). A unit opens it
 	// when it is a random-access unit on one of that active's declared video

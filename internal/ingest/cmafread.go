@@ -48,10 +48,10 @@ import (
 // The rounding argument, which is the reason this is defensible rather than a
 // shortcut:
 //
-//   - The conversion the task file warned about — 90000 → 240000, ×8/3, not
-//     integer — is the *stage's output* conversion into the Configuration's
-//     timescale (timing.VideoTimescale). It happens to every input on this node
-//     already and this decision neither adds nor removes it.
+//   - The conversion that is not by an integer factor — 90000 → 240000, ×8/3 —
+//     is the *stage's output* conversion into the Configuration's timescale
+//     (timing.VideoTimescale). It happens to every input on this node already
+//     and this decision neither adds nor removes it.
 //   - The inbound conversions this adds are exact on both feeders the lane runs.
 //     Video arrives in 90000 and the conversion is the identity, so the video
 //     tfdt reaches the stage **verbatim** — which is the half that matters,
@@ -64,8 +64,8 @@ import (
 //     timescale divides 90000 times the sample count, which holds for every
 //     frame-rate-multiple timescale §6.3 item 2 recommends at 25, 30, 50 and 60
 //     fps. Where it does not — 44.1 kHz audio, or 24000/1001 video — the residue
-//     is the same one an MPEG-2 transport stream has imposed on this pipeline
-//     since M1, because a TS timestamp is itself a 90 kHz quantisation of the
+//     is the same one an MPEG-2 transport stream has always imposed on this
+//     pipeline, because a TS timestamp is itself a 90 kHz quantisation of the
 //     encoder's clock. A conversion that is not exact is counted and named once
 //     (see rescaleTicks) rather than being silent.
 //   - §6.3 item 4 ("Media tracks SHOULD use a timescale for video streams based
@@ -126,9 +126,9 @@ const (
 	// RefusedFragmentTooLarge is a fragment over the per-fragment byte budget,
 	// however it got there: an mdat bigger than the whole budget, boxes that
 	// together outgrow what the budget has left, or bytes read past it. A
-	// request's declared Content-Length is not one of them (#553). This is
-	// AD-9's bound, and it is one reason across all three shapes because it is the one an operator can act on — the fragment this
-	// encoder is sending is bigger than this door accepts.
+	// request's declared Content-Length is not one of them (#553). It is one
+	// reason across all three shapes because it is the one an operator can act on
+	// — the fragment this encoder is sending is bigger than this door accepts.
 	RefusedFragmentTooLarge = "fragment-too-large"
 
 	// RefusedBoxTooLarge is a box that is not an mdat and is bigger than
@@ -318,9 +318,8 @@ const (
 // This is a *fifth* allocation of the class v0.56.0 bounded four of, and the
 // v0.56.0 `alst` fix is the reason it is easy to miss: that fix stopped the
 // *underflow* when the mandatory part is larger than the description, and left
-// the case where the description is larger than the box. So the epic's premise
-// that the four fixes are this decoder's whole hostile surface is not right, and
-// the bound has to be ours.
+// the case where the description is larger than the box. So the four fixes are
+// not this decoder's whole hostile surface, and the bound has to be ours.
 //
 // **Why a denylist and not an allowlist.** An allowlist of the boxes this
 // receiver reads would close the whole class rather than one decoder, and it is
@@ -451,7 +450,7 @@ func scanIngestBoxes(body []byte, depth int) error {
 
 // fragmentSamples bounds what a fragment may cost in *units*, which is the cost
 // the byte budget cannot see, on a reader that waits at most ceiling for a
-// fragment (#2677; recommended, awaiting).
+// fragment (#2677).
 //
 // It is that ceiling times the fastest unit rate a reader takes: E-AC-3 at 48
 // kHz with one block per syncframe, 256 samples a unit (the shortest audio
@@ -460,9 +459,8 @@ func scanIngestBoxes(body []byte, depth int) error {
 // is listeners.cmafIngest.sourceIdleTimeout, the bound past which the door
 // takes a track to be gone, so a fragment it waits for is one it can take:
 // 1500 at the default 8 s, and more for an operator who raised it for longer
-// fragments, up to uncappedSamplesPerFragment from about 21.8 s (#2731;
-// recommended, awaiting), so no sourceIdleTimeout reopens the amplification
-// below.
+// fragments, up to uncappedSamplesPerFragment from about 21.8 s (#2731), so no
+// sourceIdleTimeout reopens the amplification below.
 //
 // A reader nothing caps keeps uncappedSamplesPerFragment, the bound every
 // reader had before: hls-pull, whose segment is one moof as long as the
@@ -480,8 +478,8 @@ func fragmentSamples(ceiling time.Duration) int {
 	return int(int64(ceiling) * eac3SampleRate / eac3UnitSamples / int64(time.Second))
 }
 
-// uncappedSamplesPerFragment is fragmentSamples on a reader nothing caps:
-// 4096, unchanged and with no source (#2677, owed).
+// uncappedSamplesPerFragment is fragmentSamples on a reader nothing caps: 4096,
+// a chosen value that nothing derives (#2677).
 const uncappedSamplesPerFragment = 4096
 
 // eac3SampleRate and eac3UnitSamples are fragmentSamples' fastest unit rate.
@@ -496,14 +494,14 @@ const sourceIdleDefault = 8 * time.Second
 
 // budgetReader is the per-fragment byte budget, and it is the reader.
 //
-// This is the whole of AD-9's CMAF answer and the reason it is a type rather
-// than a comparison: http.Request.Body on a chunked request yields bytes until
-// the client stops and ContentLength is -1, so a budget applied *after* reading
-// a fragment has already allocated it, and a decoder handed the body directly
-// can be asked for as much memory as the peer feels like sending. This sits
-// between the body and the box decoder, counts the fragment in progress, and
-// refuses the moment the budget would be exceeded — so the decoder is never
-// handed a reader that can outrun it.
+// This is the CMAF door's whole answer to an oversized fragment, and a type
+// rather than a comparison for this reason: http.Request.Body on a chunked
+// request yields bytes until the client stops and ContentLength is -1, so a
+// budget applied *after* reading a fragment has already allocated it, and a
+// decoder handed the body directly can be asked for as much memory as the peer
+// feels like sending. This sits between the body and the box decoder, counts
+// the fragment in progress, and refuses the moment the budget would be exceeded
+// — so the decoder is never handed a reader that can outrun it.
 //
 // It also truncates the caller's buffer to what the budget leaves, which is
 // what makes the refusal exact rather than approximate: mp4ff reads a box body
@@ -1053,10 +1051,10 @@ func rescaleTicks(value, from, to int64) (int64, bool) {
 // (branch.judged) the first fragment of an inherited timeline may sit, counted
 // in grid positions, on a channel whose packager's deadline backstop is
 // backstop positions (CompositeOptions.DeadlineBackstop): the backstop itself,
-// the window's positions as the channel was started (#2677; awaiting), 30 at
-// the defaults, 60 s. It was 10000 from the wall clock, 5.6 hours at d = 2 s,
-// an order of magnitude inside a backstop of 100000. Zero, a session no
-// channel built, bounds nothing.
+// the window's positions as the channel was started (#2677), 30 at the
+// defaults, 60 s. It was 10000 from the wall clock, 5.6 hours at d = 2 s, an
+// order of magnitude inside a backstop of 100000. Zero, a session no channel
+// built, bounds nothing.
 //
 // It is measured on the channel's clock and not the wall's because that is the
 // clock the restart loop below runs on, and because a resumed
@@ -1283,12 +1281,12 @@ type cmafTrack struct {
 // (#317), or zero.
 //
 // On the inherited anchor the packager writes every video position's offsets
-// less its IDR's, so the IDR presents at d·N (internal/packager's normOf, the
-// user decision of 2026-09-24). A writer that gives its IDR a positive offset
-// and carries an elst of it on video means exactly that, and loses nothing.
-// One that carries no elst meant its first picture that much later against its
-// audio, and is now shown that much earlier. Only the encoder's header can tell
-// the two apart, and the door is the one place that reads it.
+// less its IDR's, so the IDR presents at d·N (internal/packager's normOf). A
+// writer that gives its IDR a positive offset and carries an elst of it on
+// video means exactly that, and loses nothing. One that carries no elst meant
+// its first picture that much later against its audio, and is now shown that
+// much earlier. Only the encoder's header can tell the two apart, and the door
+// is the one place that reads it.
 //
 // It reads the first fragment after a header and no other, because that is the
 // encoder's stated shape; the caller says it once per track either way.
@@ -1318,9 +1316,8 @@ func (t *cmafTrack) undisplacedOffset(units []api.MediaUnit) time.Duration {
 // that end: the track was quiet, the backstop closed the open position in the
 // gap, and the fragment is measured against its own (#1275). The arrival
 // anchors absorb an encoder's delivery delay in the anchor; this one cannot,
-// so an encoder running further behind than the grace loses the channel for
-// as long as it runs. Behaviour is not changed for it — the user's decision on
-// #346 is to name it.
+// so an encoder running further behind than the grace loses the channel for as
+// long as it runs. Behaviour is not changed for it; the door names it (#346).
 func (t *cmafTrack) behind(units []api.MediaUnit, arrival time.Time) (lag, bound time.Duration) {
 	if t.grid == 0 || len(units) == 0 {
 		return 0, 0
@@ -1431,14 +1428,13 @@ func readInitSegment(init *mp4.InitSegment) (timescale int64, trex *mp4.TrexBox,
 // **Why the door and not two packages later.** internal/paramsets is what turns
 // an epoch into the things a manifest and an init segment need — a codec
 // string, a coded size, a channel count — and it bounds what it will answer
-// for: an AudioSpecificConfig outside the audio M1 packages is refused by name
-// (boundedAACConfig), as is a coded size that does not fit its fields
+// for: an AudioSpecificConfig outside the audio this build packages is refused
+// by name (boundedAACConfig), as is a coded size that does not fit its fields
 // (boundedDimensions). Until this call existed, this receiver never asked. Such
-// an epoch was accepted here, reached internal/channel, failed in
-// describeTrack → InitSegment → describeAudio, and the sink's answer was
-// s.unpackageable: **that track's units were dropped silently**, with no
-// counter and no log at that site. The channel ran without its audio and
-// nothing said why.
+// an epoch was accepted here, reached internal/channel, failed in describeTrack
+// → InitSegment → describeAudio, and the sink's answer was s.unpackageable:
+// **that track's units were dropped silently**, with no counter and no log at
+// that site. The channel ran without its audio and nothing said why.
 //
 // Asking here changes nothing about the media — those units were never going to
 // be packaged — and everything about the operator: one counter under a closed
@@ -1664,8 +1660,8 @@ func (t *cmafTrack) rescale(value int64) (int64, bool) {
 //     muxer produces and therefore what the lane measures. mp4ff's
 //     GetFullSamples accumulates from the tfdt's baseMediaDecodeTime and adds
 //     each trun sample duration in turn, so the first sample's DecodeTime *is*
-//     the tfdt and the rest are the trun's durations, which is exactly what
-//     AD-6's anchor needs.
+//     the tfdt and the rest are the trun's durations, which is exactly what the
+//     inherited anchor needs.
 //   - **RandomAccess comes off the sample flags and nothing else.** A sample is
 //     a random-access point when it is not marked non-sync, which is the
 //     ISOBMFF meaning and is true of every AAC frame and of a video IDR.

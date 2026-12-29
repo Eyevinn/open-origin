@@ -35,7 +35,7 @@ const testPartition = 5 // partitionSize(testD)
 // framework) and recording only what an assertion reads. The eight methods are
 // the janitor's three, the spill tier's four and the release; a test that cares
 // about one of them still has to satisfy all eight, which is the compile-time
-// drift check Decision 6 buys.
+// drift check the one interface buys.
 type recordingReporter struct {
 	mu sync.Mutex
 
@@ -135,8 +135,8 @@ func (r *recordingReporter) residentBytes(track api.TrackID) int64 {
 
 // spilling builds a hot tier over a fresh spill directory, wired the way a
 // composition root wires it: the *Spill goes into WriteThrough and the Durable
-// half comes with it (Decision 12), so a test cannot accidentally exercise a
-// store with read-back and no write-through, or the reverse.
+// half comes with it, so a test cannot accidentally exercise a store with
+// read-back and no write-through, or the reverse.
 func spilling(t *testing.T, window time.Duration, quota int64, reporter Reporter) (*Memory, *Spill, string) {
 	t.Helper()
 
@@ -248,9 +248,9 @@ func TestAPackRoundTripsThroughTheSameReadAPI(t *testing.T) {
 	}
 }
 
-// TestTheRingKeepsOnlyTheHotTailOnceADurableTierIsAttached is Decision 11: the
-// same window, the same writes, and the ring holds a different amount depending
-// on whether the depth has somewhere else to live.
+// TestTheRingKeepsOnlyTheHotTailOnceADurableTierIsAttached: the same window,
+// the same writes, and the ring holds a different amount depending on whether
+// the depth has somewhere else to live.
 //
 // It is asserted as a contrast rather than by reaching into trackState, because
 // what an operator cares about is which tier answers — and the observable for
@@ -317,9 +317,9 @@ func TestAPartitionThatLeavesTheWindowIsUnlinked(t *testing.T) {
 }
 
 // TestATruncatedPackWithNoFooterIsDiscarded is the crash case the footer exists
-// for (Decision 13). A pack whose footer never reached the volume reads as an
-// absent segment — not as an error an operator has to triage — because that is
-// what it is: bytes nothing ever committed to.
+// for. A pack whose footer never reached the volume reads as an absent segment
+// — not as an error an operator has to triage — because that is what it is:
+// bytes nothing ever committed to.
 //
 // The footer and the mfra are one write, and a crash can cut it anywhere. Cut
 // at the mfra, the footer is last in the file, where a FLXPACK1 pack's is; the
@@ -359,8 +359,8 @@ func TestATruncatedPackWithNoFooterIsDiscarded(t *testing.T) {
 	}
 }
 
-// TestACommittedPackThatDoesNotReadBackIsNotAMiss is the other half of
-// Decision 13, and the half that is easy to get wrong: once the footer is
+// TestACommittedPackThatDoesNotReadBackIsNotAMiss is the other half of the
+// footer's rule, and the half that is easy to get wrong: once the footer is
 // there, the pack claimed to be complete, so a disagreement inside it is a
 // broken volume. Reporting it as ErrNotFound would let a failing disk read as a
 // working eviction policy.
@@ -393,9 +393,10 @@ func TestACommittedPackThatDoesNotReadBackIsNotAMiss(t *testing.T) {
 	}
 }
 
-// TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging is Decision 14. The
-// quota is set below one pack's worth, so every roll is refused, and the two
-// things that must not happen are a failed CompleteSegment and a silent one.
+// TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging: a full volume must
+// not stop a channel. The quota is set below one pack's worth, so every roll is
+// refused, and the two things that must not happen are a failed CompleteSegment
+// and a silent one.
 func TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging(t *testing.T) {
 	reporter := newRecordingReporter()
 	// One segment is 4 bytes; a partition is 5 of them. A 12-byte quota fills
@@ -646,8 +647,8 @@ func TestADeepReadDoesNotWaitForTheLiveEdge(t *testing.T) {
 // assertions below are the three states that partition passes through, and the
 // middle one is the defect: before the seal a fresh tier over the same volume —
 // which is what the next process is — cannot read a position that is plainly on
-// the disk, because the format's answer to "no footer" is "not there"
-// (Decision 13). After the seal it can.
+// the disk, because the format's answer to "no footer" is "not there". After
+// the seal it can.
 //
 // The read is done through a *second* Spill rather than through the one that
 // wrote the pack, and that is the whole point rather than tidiness: the writing
@@ -735,8 +736,8 @@ func TestSealingIsIdempotentAndSaysNothingAboutARefusedPartition(t *testing.T) {
 		t.Fatalf("%s is still on the volume; a refused partition is unlinked at the refusal",
 			packPathIn(dir, 1))
 	}
-	// Nor does the seal's bound count it (#2462 item 6): it has nothing to
-	// commit, so the seal does not wait for it. Partition 0's roll has landed.
+	// Nor does the seal's bound count it (#2462): it has nothing to commit, so
+	// the seal does not wait for it. Partition 0's roll has landed.
 	spill.Settle()
 	if bound, _, packs := spill.SealBound(time.Second); packs != 0 || bound != time.Second {
 		t.Fatalf("SealBound over a refused open partition = %v, %d packs; want the floor and 0 packs", bound, packs)
@@ -839,9 +840,9 @@ func rollTrialShape(t *testing.T, spill *Spill, refs []api.TrackRef) {
 	spill.Settle()
 }
 
-// TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor is the user's
-// decision of 2026-11-25 (#2359): the seal's bound is the cost per pack this
-// run measured times the packs a seal waits for, never below drainTimeout.
+// TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor (#2359): the
+// seal's bound is the cost per pack this run measured times the packs a seal
+// waits for, never below drainTimeout.
 func TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor(t *testing.T) {
 	spill := newSpillIn(t, t.TempDir())
 	refs := trialShape(t, spill)
@@ -864,10 +865,10 @@ func TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor(t *testing.T
 	}
 }
 
-// TestTheSealBoundForgetsAStallAtTheTracksNextCommit is the user's decision of
-// 2026-11-25 (#2409): each track remembers only its latest commit's cost, so a
-// stall is gone once that track rolls again; a commit the fence refused writes
-// nothing and leaves the cost alone; a released track takes its cost with it.
+// TestTheSealBoundForgetsAStallAtTheTracksNextCommit (#2409): each track
+// remembers only its latest commit's cost, so a stall is gone once that track
+// rolls again; a commit the fence refused writes nothing and leaves the cost
+// alone; a released track takes its cost with it.
 func TestTheSealBoundForgetsAStallAtTheTracksNextCommit(t *testing.T) {
 	const stall = 300 * time.Millisecond // per sync; a commit is two
 	terms := newSharedTerms()

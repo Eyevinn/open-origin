@@ -16,14 +16,13 @@ import (
 // The effective configuration is rendered from the validated CUE value rather
 // than re-marshaled from the Go structs. That is the whole point of keeping CUE
 // in the process: what an operator reads back is what the evaluator resolved —
-// built-in defaults, every layer of the precedence chain, and (from the next
-// milestone) template unification — instead of a second rendering that can
-// disagree with the first.
+// built-in defaults, every layer of the precedence chain, and template
+// unification — instead of a second rendering that can disagree with the first.
 //
 // There is no redaction pass here, and that is a property of the schema rather
 // than an oversight: a secret can only enter as a #SecretRef (OPS-5), so the
 // effective rendering shows where a secret comes from and never holds a value
-// to hide. The first field a later milestone accepts inline is where a
+// to hide. The first field a later version accepts inline is where a
 // redaction walk comes back.
 
 // syntaxOptions are the options every rendering uses. They are listed in one

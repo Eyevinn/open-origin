@@ -20,12 +20,12 @@ import (
 // A concern file: the channel's stage owns its schedule's poll loop, starting
 // it with the sink and stopping it when the sink returns (#1402).
 
-// TestTheSchedulePollRunsWithItsChannelAndStopsWithIt is #1402's criterion 4:
-// the stage a node builds starts the channel's schedule poll loop, which reads the
-// file while the sink runs, and the sink returning stops it, so no goroutine
-// outlives the channel. The sink returns here because its input ended, with the
-// node's context still live: what stops the poll loop is the sink's return, not
-// a shutdown.
+// TestTheSchedulePollRunsWithItsChannelAndStopsWithIt (#1402): the stage a node
+// builds starts the channel's schedule poll loop, which reads the file while
+// the sink runs, and the sink returning stops it, so no goroutine outlives the
+// channel. The sink returns here because its input ended, with the node's
+// context still live: what stops the poll loop is the sink's return, not a
+// shutdown.
 func TestTheSchedulePollRunsWithItsChannelAndStopsWithIt(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "guide.xml")
 	if err := os.WriteFile(file, []byte(`<tv><programme channel="c" start="20260814100000 +0000" stop="20260814120000 +0000"><title>On air</title></programme></tv>`), 0o600); err != nil {
@@ -63,12 +63,12 @@ channels: b: {
 	assertNoGoroutineGrowth(t, baseline)
 }
 
-// TestAScheduleEditIsFollowedWithinOnePollAndStopsTheOldLoop is #1423's
-// criteria 2 and 3: a running channel whose live configuration moves its
-// schedule to another file reads the new file within one poll, and the table
-// /api/streams reads holds it; a removed schedule puts it on the hourly
-// default; and each swap stops the loop it replaced, so a running channel holds
-// as many goroutines after an edit as before it.
+// TestAScheduleEditIsFollowedWithinOnePollAndStopsTheOldLoop (#1423): a running
+// channel whose live configuration moves its schedule to another file reads the
+// new file within one poll, and the table /api/streams reads holds it; a
+// removed schedule puts it on the hourly default; and each swap stops the loop
+// it replaced, so a running channel holds as many goroutines after an edit as
+// before it.
 func TestAScheduleEditIsFollowedWithinOnePollAndStopsTheOldLoop(t *testing.T) {
 	dir := t.TempDir()
 	guide := func(name, title string) *config.Schedule {

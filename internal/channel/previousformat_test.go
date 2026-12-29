@@ -55,12 +55,11 @@ func previousFormatServed(t *testing.T) map[string]string {
 	return served
 }
 
-// TestTheHeadRestartedOverAPreviousFormatSegdirServesWhatItHeld is #2367's
-// first criterion: the head, restarted over the previous format's volume with
-// no surviving log, resumes the Configuration its .configuration names, so
-// every v720 and a-main segment the previous binary served is served again at
-// its URL byte for byte, listed in the playlist, and no position it held is
-// marked missing.
+// TestTheHeadRestartedOverAPreviousFormatSegdirServesWhatItHeld (#2367): the
+// head, restarted over the previous format's volume with no surviving log,
+// resumes the Configuration its .configuration names, so every v720 and a-main
+// segment the previous binary served is served again at its URL byte for byte,
+// listed in the playlist, and no position it held is marked missing.
 func TestTheHeadRestartedOverAPreviousFormatSegdirServesWhatItHeld(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

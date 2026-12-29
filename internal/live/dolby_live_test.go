@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// This file is the filler lane's Dolby arm, owed here by #108.
+// This file is the filler lane's Dolby arm (#108).
 //
 // #108 committed an AC-3 and an E-AC-3 silence syncframe and a backend that
 // matches a live `dac3` or `dec3` record field for field before it will use one.

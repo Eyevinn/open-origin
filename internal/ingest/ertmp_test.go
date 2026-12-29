@@ -752,13 +752,13 @@ func TestASequenceHeaderNoReaderCanUseIsRefusedAtTheDoor(t *testing.T) {
 	}
 }
 
-// TestAParameterSetRecordIsBoundByWhatAnAvcCCanCarry is #2677's group D:
-// eRTMP bounds one parameter-set record by paramsets.MaxRecord, the 16-bit
-// length an avcC or hvcC writes, the bound internal/demux/es holds a transport
-// stream's to (TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry). A
-// record at the bound is taken; one past it, and one at the 1 MiB this door held
-// alone until #2677, are refused. Each is an SPS the readers take, padded, so
-// only the bound decides.
+// TestAParameterSetRecordIsBoundByWhatAnAvcCCanCarry (#2677): eRTMP bounds one
+// parameter-set record by paramsets.MaxRecord, the 16-bit length an avcC or hvcC
+// writes, the bound internal/demux/es holds a transport stream's to
+// (TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry). A record at the
+// bound is taken; one past it, and one at the 1 MiB this door held alone until
+// #2677, are refused. Each is an SPS the readers take, padded, so only the bound
+// decides.
 func TestAParameterSetRecordIsBoundByWhatAnAvcCCanCarry(t *testing.T) {
 	if paramsets.MaxRecord != 65535 {
 		t.Fatalf("paramsets.MaxRecord is %d; ISO/IEC 14496-15's 16-bit length field carries 65535", paramsets.MaxRecord)
@@ -1623,9 +1623,8 @@ func TestTheDoorsConnectionBoundRefusesAndIsCountedByTheLimiter(t *testing.T) {
 		refusals.counted(), RefusedConnections)
 }
 
-// The door's byte bound is the parser bound of AD-9, and it is wired to the
-// bytes this transport actually reads (#163's limit-case table found it wired to
-// nothing).
+// The door's byte bound protects the parser, and it is wired to the bytes this
+// transport actually reads (#163's limit-case table found it wired to nothing).
 //
 // **The refusal has to happen before the parse, which is why it is a reader and
 // not a check.** The cost this bound protects is the cost of parsing — a

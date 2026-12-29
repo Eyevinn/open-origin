@@ -16,8 +16,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The first read of a channel's hls-pull inputs (ADR-0015, #1248, 1 and 2
-// and O2 on that issue).
+// The first read of a channel's hls-pull inputs (ADR-0015, #1248).
 //
 // A channel with an hls-pull input is admitted only once the first read of its
 // origin has been applied: the source's segment duration where the document
@@ -28,23 +27,23 @@ import (
 // firstReads makes the read for each such channel, keeps what it found, and
 // applies it at every load that builds a generation, the startup's, a SIGHUP's
 // and a control transaction's alike, so a later reload does not load the
-// channel unresolved again (review-1274 Q1 item 2). Applying is a second
-// config.Load with one more layer, channels.<id>.segmentDuration, so every
-// load-time check that reads d runs on the read value, and then the unselected
-// tracks are dropped from the decoded channel, so its digest covers what it
-// packages. A read is kept against the channel's pulled half as the document
-// declares it, so an edit of that half reads the origin again.
+// channel unresolved again. Applying is a second config.Load with one more
+// layer, channels.<id>.segmentDuration, so every load-time check that reads d
+// runs on the read value, and then the unselected tracks are dropped from the
+// decoded channel, so its digest covers what it packages. A read is kept
+// against the channel's pulled half as the document declares it, so an edit of
+// that half reads the origin again.
 //
 // What a load finds is staged and committed only once its generation is the one
 // the node runs (applied), so a transaction or a SIGHUP refused after its load
 // neither ends a waiting channel's read nor changes the chain a read is checked
-// against (B3 of #1284).
+// against (#1284).
 //
 // A read that succeeds re-applies the generation the node runs, from the chain
-// its load read, held in memory, under the control plane's lock (reapply, the
-// user's B7): the config file is not read again, so an edit nobody applied does
-// not land with it. A re-apply that is refused leaves the channel waiting, and
-// its read is made and re-applied again until one is applied.
+// its load read, held in memory, under the control plane's lock (reapply): the
+// config file is not read again, so an edit nobody applied does not land with
+// it. A re-apply that is refused leaves the channel waiting, and its read is
+// made and re-applied again until one is applied.
 type firstReads struct {
 	mu      sync.Mutex
 	facts   map[api.ChannelID]firstRead
@@ -117,8 +116,8 @@ func (f *firstReads) start(ctx context.Context, logger *slog.Logger, refusals in
 // applied commits what the load of cfg staged, now that cfg is the generation
 // the node runs: the channels it holds out, whose reads begin, and its chain. A
 // read kept for a channel the generation no longer has is forgotten, so one
-// removed and declared again reads its origin again (N8). A cfg no load staged,
-// or a refused load's, changes nothing.
+// removed and declared again reads its origin again. A cfg no load staged, or a
+// refused load's, changes nothing.
 func (f *firstReads) applied(cfg *config.Config) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -334,7 +333,7 @@ func (f *firstReads) run(id api.ChannelID, key string, ch config.ChannelConfig) 
 		wait := ingest.RetryFirstRead(read, err)
 		if read.SegmentDuration > 0 && read.Target > 0 {
 			// A whole read that keep or the re-apply refused is paced as the
-			// read's own refusals are, at T/2 (N9).
+			// read's own refusals are, at T/2.
 			wait = read.Target / 2
 		}
 		select {
@@ -348,7 +347,7 @@ func (f *firstReads) run(id api.ChannelID, key string, ch config.ChannelConfig) 
 // keep checks a read against the running generation's chain, and keeps it: a
 // d the loader would refuse for this channel (its frame rate, its window) is
 // refused here, so a kept read can never make a later load fail, and so is a
-// selection that leaves a standby part of its actives' video set (B2).
+// selection that leaves a standby part of its actives' video set.
 func (f *firstReads) keep(id api.ChannelID, key string, ch config.ChannelConfig, read ingest.FirstRead) error {
 	if err := selected(ch, read).CheckSelection(string(id)); err != nil {
 		return err

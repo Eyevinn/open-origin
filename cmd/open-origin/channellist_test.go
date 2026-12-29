@@ -96,7 +96,7 @@ func TestARejectedChannelIsListedAsStopped(t *testing.T) {
 // (internal/monitor/axes_test.go's P2), until that pipeline ends; then it is
 // listed, STOPPED, as any rejected channel is. The list is newOrigin's, over a
 // real hub, so what it reads is hub.Snapshot's filter and not a stub's copy of
-// it (#2793, the close-out audit's gap 9).
+// it (#2793).
 func TestARejectedChannelIsNotListedWhileItsLeftoverRuns(t *testing.T) {
 	const document = `channels: "ch-a": heartbeatInterval: "1h"
 `

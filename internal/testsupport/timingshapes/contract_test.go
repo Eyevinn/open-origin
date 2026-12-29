@@ -110,13 +110,12 @@ func TestTheClauseIndexIsGathered(t *testing.T) {
 	}
 }
 
-// TestOutsideCitesTheUserGuidesClauses is TC-F6 (#1650): every clause of the
-// user guide that Outside cites is named in the guide's "Input requirements"
-// section, as a table row's first cell or a bold bullet. Only the names are
-// held, not the prose (the lead's decision of 2026-11-07 on #1650). It holds
-// guideClauses, the constants Outside's reasons are built from, not the
-// reasons' strings: a reason that cites a guide clause literally, without a
-// constant, is not held.
+// TestOutsideCitesTheUserGuidesClauses (#1650): every clause of the user guide
+// that Outside cites is named in the guide's "Input requirements" section, as
+// a table row's first cell or a bold bullet. Only the names are held, not the
+// prose. It holds guideClauses, the constants Outside's reasons are built
+// from, not the reasons' strings: a reason that cites a guide clause
+// literally, without a constant, is not held.
 func TestOutsideCitesTheUserGuidesClauses(t *testing.T) {
 	guide, err := os.ReadFile("../../../docs/user-guide.md")
 	if err != nil {

@@ -45,7 +45,7 @@
 // that cover it: short publishes none, and pad and splice ask the Concealer seam,
 // whose one implementation is internal/channel's over the same slate generator
 // the live↔filler switchover uses. This package therefore never learns that slate
-// exists, which is the same one-filler-path rule AD-1 states for the sink.
+// exists, which is the same one-filler-path rule the sink follows.
 //
 // oraclefiles.go is the one exception to that ownership list, and it is here
 // because it has nowhere else to be. oracle.go — the PKG-15 conformance lane's

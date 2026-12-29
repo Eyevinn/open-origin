@@ -10,10 +10,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The same-cut gate (#2260, OUT-8): two packagers given one anchor and one input
-// cut the same positions, byte for byte. It is what a takeover leans on (the
-// restart-without-loss epic's 006): a second process adopting the anchor the
-// first one published must not re-cut the positions it serves.
+// The same-cut gate (#2260, OUT-8): two packagers given one anchor and one
+// input cut the same positions, byte for byte. It is what a takeover leans on:
+// a second process adopting the anchor the first one published must not re-cut
+// the positions it serves.
 //
 // Each packager restarts over a log a first run left on the fixture, and is fed
 // the same feed after the restart: the same timestamps, its arrivals 100ms apart

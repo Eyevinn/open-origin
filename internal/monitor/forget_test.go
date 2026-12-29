@@ -16,9 +16,9 @@ import (
 // forgotten whole. Readiness, /api/streams and the scrape all read this store,
 // so each test below reads one of them rather than the maps.
 
-// TestARemovedRenditionDoesNotHoldReadinessDown is the self-review's D4
-// measurement: a restart drops v1080 from ch-a's ladder, and the channel that
-// then produces every track it declares has to be ready within one bound.
+// TestARemovedRenditionDoesNotHoldReadinessDown: a restart drops v1080 from
+// ch-a's ladder, and the channel that then produces every track it declares
+// has to be ready within one bound.
 func TestARemovedRenditionDoesNotHoldReadinessDown(t *testing.T) {
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte("\n")))
 	if err != nil {
@@ -83,9 +83,9 @@ func TestASupervisedRebuildKeepsEveryRemainingSeries(t *testing.T) {
 	}
 }
 
-// TestAForgottenChannelLeavesNoSeries is the second D4 measurement: a channel
-// the hub removed exported every series, freshness climbing past A5's line, and
-// nothing could remove them.
+// TestAForgottenChannelLeavesNoSeries: a channel the hub removed once exported
+// every series, freshness climbing past A5's line, and nothing could remove
+// them.
 func TestAForgottenChannelLeavesNoSeries(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)

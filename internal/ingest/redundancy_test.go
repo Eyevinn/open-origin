@@ -19,8 +19,8 @@ import (
 // The arbiter is four thresholds and one question — which declared input is
 // carrying the channel — and every one of them is a statement about time
 // passing, so these tests move an injected clock by hand and read the decision
-// off it (AD-4, NFR-5). The arbiter is driven here exactly as merge drives it:
-// saw for a unit, observed for a transport event, and nothing else.
+// off it (NFR-5). The arbiter is driven here exactly as merge drives it: saw
+// for a unit, observed for a transport event, and nothing else.
 //
 // What is not here is the composite. A lane that starts two encoders and cuts
 // one is internal/live's; this file stops at the verdict and the event.
@@ -443,9 +443,9 @@ func TestAStandbyThatIsAlreadyDownIsNotSwitchedTo(t *testing.T) {
 	}
 }
 
-// TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk is NFR-3's assertion
-// held across a failover, and it is the one this task could most easily have
-// broken: NFR-3 forbids dropping on the trunk edge, so a non-zero
+// TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk is NFR-3's assertion held
+// across a failover, and it is the one a standby could most easily break: NFR-3
+// forbids dropping on the trunk edge, so a non-zero
 // open_origin_dropped_units_total{edge="demux-trunk"} is a defect by definition,
 // and counting a standby's discarded units there would report the redundancy
 // working as one.
@@ -614,11 +614,11 @@ func TestAStandbysWithheldParameterSetsReachTheChannelOnItsFirstForwardedUnit(t 
 	}
 }
 
-// The cold-start rule (#554, refined 2026-10-02). A standby that has never
-// delivered is never a target. Before the active has delivered, a standby that
-// has may take the channel once the active has been silent for a full loss
-// timeout from the channel's start, and not before. After the active has
-// delivered, a failover is made on its detector's verdict, as it always was.
+// The cold-start rule (#554). A standby that has never delivered is never a
+// target. Before the active has delivered, a standby that has may take the
+// channel once the active has been silent for a full loss timeout from the
+// channel's start, and not before. After the active has delivered, a failover
+// is made on its detector's verdict, as it always was.
 
 // TestAStandbyUpFirstDoesNotWinTheRaceWithAnActiveStillStarting: the standby's
 // encoder is up first and the active's arrives inside the loss timeout. The
@@ -901,11 +901,11 @@ func (g *group) believedBack() {
 	}
 }
 
-// TestASwitchBackWaitsForTheReturningLegsIDRAndIsAnnouncedThereOnce is #825's
-// option (b) and its edge 5. Once the active is believed back the standby keeps
-// the channel, with nothing announced, until the active delivers a video
-// random-access unit; the switch is made on that unit, which is forwarded, and
-// is announced once — the event, the gauge — at the instant it is made.
+// TestASwitchBackWaitsForTheReturningLegsIDRAndIsAnnouncedThereOnce (#825):
+// once the active is believed back the standby keeps the channel, with nothing
+// announced, until the active delivers a video random-access unit; the switch
+// is made on that unit, which is forwarded, and is announced once — the event,
+// the gauge — at the instant it is made.
 func TestASwitchBackWaitsForTheReturningLegsIDRAndIsAnnouncedThereOnce(t *testing.T) {
 	g := newGroup(t, SwitchBackPreferred, pair("v1", "a1")...)
 	g.believedBack()
@@ -959,9 +959,9 @@ func TestASwitchBackWaitsForTheReturningLegsIDRAndIsAnnouncedThereOnce(t *testin
 	}
 }
 
-// TestASwitchBackToAnActiveWithNoVideoTrackIsMadeAtOnce is #825's edge 1: an
-// audio-only group has no IDR to wait for, so the return is made when the
-// active is believed back, on whatever evaluation reaches that.
+// TestASwitchBackToAnActiveWithNoVideoTrackIsMadeAtOnce (#825): an audio-only
+// group has no IDR to wait for, so the return is made when the active is
+// believed back, on whatever evaluation reaches that.
 func TestASwitchBackToAnActiveWithNoVideoTrackIsMadeAtOnce(t *testing.T) {
 	g := newGroup(t, SwitchBackPreferred, pair("a1")...)
 	g.believedBack()
@@ -970,10 +970,10 @@ func TestASwitchBackToAnActiveWithNoVideoTrackIsMadeAtOnce(t *testing.T) {
 	}
 }
 
-// TestASwitchBackOnSeveralVideoTracksIsMadeOnTheFirstIDROfAny is #825's edge 2.
-// The switch is made on the first video random-access unit to arrive on any
-// video track the active declared — here the second — and on nothing else: not
-// an audio frame, which is random-access too, and not an undeclared track.
+// TestASwitchBackOnSeveralVideoTracksIsMadeOnTheFirstIDROfAny (#825): the
+// switch is made on the first video random-access unit to arrive on any video
+// track the active declared — here the second — and on nothing else: not an
+// audio frame, which is random-access too, and not an undeclared track.
 func TestASwitchBackOnSeveralVideoTracksIsMadeOnTheFirstIDROfAny(t *testing.T) {
 	g := newGroup(t, SwitchBackPreferred, pair("v1", "v2", "a1")...)
 	g.believedBack()
@@ -991,10 +991,10 @@ func TestASwitchBackOnSeveralVideoTracksIsMadeOnTheFirstIDROfAny(t *testing.T) {
 }
 
 // TestAReturningLegThatStopsQualifyingBeforeItsIDRLeavesTheChannelOnTheStandby
-// is #825's edge 3: the pending switch-back is abandoned, the standby keeps the
-// channel, and the return has to be believed afresh — an IDR arriving the
-// moment the leg is back, while the verdict is still held by the hysteresis
-// spacing, does not make it.
+// (#825): the pending switch-back is abandoned, the standby keeps the channel,
+// and the return has to be believed afresh — an IDR arriving the moment the leg
+// is back, while the verdict is still held by the hysteresis spacing, does not
+// make it.
 func TestAReturningLegThatStopsQualifyingBeforeItsIDRLeavesTheChannelOnTheStandby(t *testing.T) {
 	for _, stop := range []struct {
 		name string
@@ -1039,12 +1039,12 @@ func TestAReturningLegThatStopsQualifyingBeforeItsIDRLeavesTheChannelOnTheStandb
 	}
 }
 
-// TestACMAFIngestLegsSwitchBackDoesNotWaitAnExtraFragment is #825's edge 4. A
-// CMAF-Ingest door's fragment opens on an IDR, and every unit of it carries the
-// POST's one arrival. A return believed on a fragment's first unit is made on
-// that unit; one believed between fragments, on a heartbeat or the standby's
-// unit, is made on the next fragment's first unit and stamped at its arrival.
-// Neither waits for the fragment after.
+// TestACMAFIngestLegsSwitchBackDoesNotWaitAnExtraFragment (#825): a CMAF-Ingest
+// door's fragment opens on an IDR, and every unit of it carries the POST's one
+// arrival. A return believed on a fragment's first unit is made on that unit;
+// one believed between fragments, on a heartbeat or the standby's unit, is made
+// on the next fragment's first unit and stamped at its arrival. Neither waits
+// for the fragment after.
 func TestACMAFIngestLegsSwitchBackDoesNotWaitAnExtraFragment(t *testing.T) {
 	for _, shape := range []struct {
 		name          string
@@ -1102,14 +1102,14 @@ func TestACMAFIngestLegsSwitchBackDoesNotWaitAnExtraFragment(t *testing.T) {
 	}
 }
 
-// The switch on one clock (#763, #742 item 1's option c). A pair fed by one
-// encoder over two paths carries the same DTS on both legs, so a switch
-// continues the anchor in force and the trunk has to carry every instant once,
-// in order: a standby a unit ahead has had the unit after the active's last
-// discarded, one a unit behind delivers again a unit the trunk carried, and the
-// packager cuts the rest of the position at either (GEN-8). These drive each
-// leg's forwarder by hand, one unit at a time, so every interleaving of the
-// switch with the two legs' units is a case and not a race.
+// The switch on one clock (#763, #742). A pair fed by one encoder over two
+// paths carries the same DTS on both legs, so a switch continues the anchor in
+// force and the trunk has to carry every instant once, in order: a standby a
+// unit ahead has had the unit after the active's last discarded, one a unit
+// behind delivers again a unit the trunk carried, and the packager cuts the
+// rest of the position at either (GEN-8). These drive each leg's forwarder by
+// hand, one unit at a time, so every interleaving of the switch with the two
+// legs' units is a case and not a race.
 
 // trunkRig is the trunk edge of a group, driven unit by unit.
 type trunkRig struct {
@@ -1236,11 +1236,11 @@ func failover(t *testing.T, lead int64, codeOrder bool, pts shape) []api.MediaUn
 	return f.carried()
 }
 
-// TestAFailoverOnOneClockCarriesEveryInstantOnceInOrder is the matrix the
-// issue owes: {lockstep, standby ahead, standby behind} × {loss mid-gap, loss
-// in code order} × {DTS = PTS, B-frames}. Whichever leg's unit was decided on
-// whichever side of the switch, the trunk carries DTS 1 to the standby's last,
-// each once and in order, and every unit's PTS is its own.
+// TestAFailoverOnOneClockCarriesEveryInstantOnceInOrder is the matrix:
+// {lockstep, standby ahead, standby behind} × {loss mid-gap, loss in code
+// order} × {DTS = PTS, B-frames}. Whichever leg's unit was decided on whichever
+// side of the switch, the trunk carries DTS 1 to the standby's last, each once
+// and in order, and every unit's PTS is its own.
 func TestAFailoverOnOneClockCarriesEveryInstantOnceInOrder(t *testing.T) {
 	for _, lead := range []struct {
 		name string
@@ -1356,11 +1356,10 @@ func TestATwoEncoderPairIsStillReAnchored(t *testing.T) {
 	}
 }
 
-// TestAGenlockedPairIsContinuedNotReAnchored is the risk the user accepted
-// (#742's decision, risk 1): two encoders genlocked to one timeline carry the
-// same DTS with their own bytes, and where they describe their media with the
-// same sets they are continued by DTS like one encoder over two paths, not
-// re-anchored.
+// TestAGenlockedPairIsContinuedNotReAnchored is the risk accepted in #742: two
+// encoders genlocked to one timeline carry the same DTS with their own bytes,
+// and where they describe their media with the same sets they are continued by
+// DTS like one encoder over two paths, not re-anchored.
 func TestAGenlockedPairIsContinuedNotReAnchored(t *testing.T) {
 	g := newGroup(t, SwitchBackManual)
 	f := g.forward(map[string]*api.ParamSets{
@@ -1382,13 +1381,13 @@ func TestAGenlockedPairIsContinuedNotReAnchored(t *testing.T) {
 	}
 }
 
-// TestAFailoverThatChangesTheConfigurationReplaysNothing is #855's gate
-// finding: a genlocked pair whose SPS differ (#762's lane) fails over into a
-// Configuration of its own. A unit replayed from the held window would open
-// that Configuration on media from before the switch, in a position the
-// Configuration being left had already concealed and published, so a takeover
-// whose sets differ from the trunk's forwards the standby's live units only, as
-// before #763, and the first of them carries its sets.
+// TestAFailoverThatChangesTheConfigurationReplaysNothing (#855): a genlocked
+// pair whose SPS differ (#762's lane) fails over into a Configuration of its
+// own. A unit replayed from the held window would open that Configuration on
+// media from before the switch, in a position the Configuration being left had
+// already concealed and published, so a takeover whose sets differ from the
+// trunk's forwards the standby's live units only, as before #763, and the first
+// of them carries its sets.
 func TestAFailoverThatChangesTheConfigurationReplaysNothing(t *testing.T) {
 	g := newGroup(t, SwitchBackManual)
 	f := g.forward(map[string]*api.ParamSets{
@@ -1408,13 +1407,13 @@ func TestAFailoverThatChangesTheConfigurationReplaysNothing(t *testing.T) {
 	}
 }
 
-// TestAFailoverThatChangesTheConfigurationOpensItOnTheStandbysIDR is #855's
-// third review (Q1): #762's locked pair fails over at once, the standby two
-// units behind, and its IDR is at an instant the trunk already carried from the
-// active. Skipped as a repeat, it left the new Configuration to open on a
-// P-frame, with no head to decode from (#719). A takeover that changes the
-// Configuration stops skipping a video track at its random-access unit, so the
-// standby's units are forwarded from its IDR, as before #763.
+// TestAFailoverThatChangesTheConfigurationOpensItOnTheStandbysIDR (#855):
+// #762's locked pair fails over at once, the standby two units behind, and its
+// IDR is at an instant the trunk already carried from the active. Skipped as a
+// repeat, it left the new Configuration to open on a P-frame, with no head to
+// decode from (#719). A takeover that changes the Configuration stops skipping
+// a video track at its random-access unit, so the standby's units are forwarded
+// from its IDR, as before #763.
 func TestAFailoverThatChangesTheConfigurationOpensItOnTheStandbysIDR(t *testing.T) {
 	g := newGroup(t, SwitchBackManual, pair("v1")...)
 	f := g.forward(map[string]*api.ParamSets{
@@ -1447,12 +1446,12 @@ func TestAFailoverThatChangesTheConfigurationOpensItOnTheStandbysIDR(t *testing.
 	}
 }
 
-// TestARecurrenceBelowAConfigurationsOpeningIsCounted is #1096's review
-// finding 1. A takeover that changes the Configuration opens it on the
-// standby's IDR, at DTS 5, which the trunk never carried; the standby's encoder
-// then restarts to base 1 inside the window. Its DTS 1 to 3 are ones the trunk
-// carried from the active before the opening, so they recur: the opening
-// excuses what continues it, DTS at or past its own, and nothing below.
+// TestARecurrenceBelowAConfigurationsOpeningIsCounted (#1096): a takeover that
+// changes the Configuration opens it on the standby's IDR, at DTS 5, which the
+// trunk never carried; the standby's encoder then restarts to base 1 inside the
+// window. Its DTS 1 to 3 are ones the trunk carried from the active before the
+// opening, so they recur: the opening excuses what continues it, DTS at or past
+// its own, and nothing below.
 func TestARecurrenceBelowAConfigurationsOpeningIsCounted(t *testing.T) {
 	g := newGroup(t, SwitchBackManual, pair("v1")...)
 	f := g.forward(map[string]*api.ParamSets{
@@ -1599,12 +1598,12 @@ func span(from, to int64) []int64 {
 	return dts
 }
 
-// TestAnEncoderRestartedAcrossAFailoverIsForwardedWhole is the review of PR
-// #855's first probe. The encoder behind a one-encoder pair restarts across a
-// failover, so the standby's new timeline starts near zero, far below every DTS
-// the trunk carried. None of it repeats a unit the trunk carried, so all of it
-// is forwarded: skipping by "at or below the trunk's last DTS" dropped every unit
-// of the new timeline, for as long as the encoder had been up.
+// TestAnEncoderRestartedAcrossAFailoverIsForwardedWhole (#855): the encoder
+// behind a one-encoder pair restarts across a failover, so the standby's new
+// timeline starts near zero, far below every DTS the trunk carried. None of it
+// repeats a unit the trunk carried, so all of it is forwarded: skipping by "at or
+// below the trunk's last DTS" dropped every unit of the new timeline, for as long
+// as the encoder had been up.
 func TestAnEncoderRestartedAcrossAFailoverIsForwardedWhole(t *testing.T) {
 	for _, silence := range []time.Duration{switchInterval, 60 * time.Second} {
 		t.Run("restarted "+silence.String()+" after the failover", func(t *testing.T) {
@@ -1624,10 +1623,10 @@ func TestAnEncoderRestartedAcrossAFailoverIsForwardedWhole(t *testing.T) {
 	}
 }
 
-// TestATimestampWrapAtAFailoverIsForwarded is the review's second probe: the
-// 33-bit MPEG-TS clock wraps just after the active's last unit, with the standby
-// behind. The standby's repeat of the active's last unit is skipped, and every
-// wrapped unit after it is forwarded.
+// TestATimestampWrapAtAFailoverIsForwarded: the 33-bit MPEG-TS clock wraps just
+// after the active's last unit, with the standby behind. The standby's repeat of
+// the active's last unit is skipped, and every wrapped unit after it is
+// forwarded.
 func TestATimestampWrapAtAFailoverIsForwarded(t *testing.T) {
 	g := newGroup(t, SwitchBackManual)
 	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
@@ -1651,8 +1650,8 @@ func TestATimestampWrapAtAFailoverIsForwarded(t *testing.T) {
 // IDR, so no video it sent before the IDR goes on air. Audio is not what the
 // switch waits for: with the standby behind, the active's audio that arrived
 // ahead of its IDR is past what the trunk carried, and is replayed, so the
-// audio track carries every instant once. Before, that audio was a hole — the
-// review's third probe, and the 464 ms of a-main the live lane measured.
+// audio track carries every instant once. Before, that audio was a hole, the
+// 464 ms of a-main the live lane measured.
 func TestASwitchBackReplaysTheReturningLegsAudioButNoVideoBeforeItsIDR(t *testing.T) {
 	sets := &api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{0x67}, {0x68}}}
 	carried, i := switchBackWithAudio(t, map[string]*api.ParamSets{"main": sets, "backup": sets})
@@ -1671,10 +1670,10 @@ func TestASwitchBackReplaysTheReturningLegsAudioButNoVideoBeforeItsIDR(t *testin
 }
 
 // TestASwitchBackThatChangesTheConfigurationReplaysNoAudio is the switch-back
-// half of #855's second review, which only a failover proved (#855's third
-// review): #762's locked pair, with audio, switches back into a Configuration
-// of its own. The audio the active sent ahead of its IDR is held as before, and
-// a held unit would open the Configuration on media from before the switch, so
+// half of the rule TestAFailoverThatChangesTheConfigurationReplaysNothing holds
+// (#855): #762's locked pair, with audio, switches back into a Configuration of
+// its own. The audio the active sent ahead of its IDR is held as before, and a
+// held unit would open the Configuration on media from before the switch, so
 // none of it is replayed: the active's audio starts with its first live unit
 // after the IDR, as before #763.
 func TestASwitchBackThatChangesTheConfigurationReplaysNoAudio(t *testing.T) {
@@ -1763,12 +1762,12 @@ var segmentGranular = loss.Policy{
 	LossTimeout: 2 * switchSegment, Hysteresis: 5 * time.Second, Silence: switchSegment/2 + 2*switchSegment,
 }
 
-// TestTheContinuityWindowHasNoHysteresisTerm is D4.8 on #955: the window is the
-// longer of the loss timeout and the silence threshold, and one silence
-// threshold more for a standby ahead of the active; the hysteresis is not a
-// term. On a 2 s grid at the defaults that is 5 s, where it was 6 s with the
-// hysteresis's 5 s standing in for the longer, and 10 s on a segment-granular
-// door, where the threshold was already the longer.
+// TestTheContinuityWindowHasNoHysteresisTerm (#955): the window is the longer
+// of the loss timeout and the silence threshold, and one silence threshold more
+// for a standby ahead of the active; the hysteresis is not a term. On a 2 s
+// grid at the defaults that is 5 s, where it was 6 s with the hysteresis's 5 s
+// standing in for the longer, and 10 s on a segment-granular door, where the
+// threshold was already the longer.
 func TestTheContinuityWindowHasNoHysteresisTerm(t *testing.T) {
 	plain := loss.Policy{LossTimeout: 2 * switchSegment, Hysteresis: 5 * time.Second, Silence: switchSegment / 2}
 	for _, row := range []struct {
@@ -1886,13 +1885,13 @@ func TestAStandbyHoldsOnlyFromItsCopyOfTheTrunksLastUnit(t *testing.T) {
 	}
 }
 
-// TestAStandbyAheadOfAnEncoderRestartedTwiceStillHoldsItsCopy is #979's first
-// review finding. The encoder restarts twice within a window to the same DTS
-// base, and the standby two units ahead is already in the third life: its
-// newest unit repeats a DTS the trunk carried in the second. That unit is not
-// the standby's copy of the trunk's last unit, which it holds two units
-// earlier, so the prune keeps the copy, and the failover replays the two units
-// past it, as takeOver anchors on the copy.
+// TestAStandbyAheadOfAnEncoderRestartedTwiceStillHoldsItsCopy (#979): the
+// encoder restarts twice within a window to the same DTS base, and the standby
+// two units ahead is already in the third life: its newest unit repeats a DTS
+// the trunk carried in the second. That unit is not the standby's copy of the
+// trunk's last unit, which it holds two units earlier, so the prune keeps the
+// copy, and the failover replays the two units past it, as takeOver anchors on
+// the copy.
 func TestAStandbyAheadOfAnEncoderRestartedTwiceStillHoldsItsCopy(t *testing.T) {
 	const lead = 2
 	dts := func(content int64) int64 {

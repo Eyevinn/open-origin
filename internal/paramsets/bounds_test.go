@@ -66,9 +66,9 @@ func TestAnAACSampleEntryTakesAnIntegerRateOfSixteenBitsAndNoMore(t *testing.T) 
 }
 
 // TestAnAACChannelConfigurationOfThreeIsRefused is the channel bound's upper
-// edge: M1 packages mono and stereo, the two channel sets internal/slate has
-// silence for. Configuration 6 is the one other refusal, which any bound up to 5
-// passes; 3 is the first past stereo.
+// edge: this build packages mono and stereo, the two channel sets internal/slate
+// has silence for. Configuration 6 is the one other refusal, which any bound up
+// to 5 passes; 3 is the first past stereo.
 func TestAnAACChannelConfigurationOfThreeIsRefused(t *testing.T) {
 	for _, c := range []struct {
 		channels uint

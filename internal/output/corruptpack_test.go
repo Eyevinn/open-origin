@@ -14,17 +14,17 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A corrupt committed spill pack inside a filler span (#783, #746 item 2): a
+// A corrupt committed spill pack inside a filler span (#783, #746): a
 // position some durable tier held is never regenerated as slate, so a pack
 // that committed and no longer reads back answers 404. The pack is broken in
 // its index checksum; a truncated one reads as uncommitted and still
 // regenerates.
 
-// TestACorruptPackInsideAFillerSpanIs404NotSlate is #783 (#746 item 2, decision
-// (a)): only a store that never held a position regenerates it. A filled
-// position is refused by every durable tier (AD-6), so a pack that committed
-// and then does not read back held real media; a span row that wrongly names
-// the track over it must not turn that into an hour of cached slate.
+// TestACorruptPackInsideAFillerSpanIs404NotSlate (#783, #746): only a store
+// that never held a position regenerates it. A filled position is refused by
+// every durable tier, so a pack that committed and then does not read
+// back held real media; a span row that wrongly names the track over it must
+// not turn that into an hour of cached slate.
 //
 // The pack is broken in its index checksum, not by truncation: a pack cut
 // short loses its footer magic and reads as uncommitted, which is a miss and

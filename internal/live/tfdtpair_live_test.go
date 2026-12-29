@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-// The identical-`tfdt` pair (ING-13, ING-14, PKG-15) — the second of the
-// epic's two cross-task assertions, and the one #162 stated in code for this
-// task to close.
+// The identical-`tfdt` pair (ING-13, ING-14, PKG-15), which #162 stated in code
+// and this lane asserts.
 //
 // **The claim.** A hot/standby pair whose two publishers hand the channel
 // fragments carrying the *same* `tfdt` switches with **zero** new
@@ -33,10 +32,10 @@ import (
 // two a deployment gets is a property of the anchor rather than of the
 // redundancy.
 //
-// **Why the assertion needed a third task.** #159 owns the inherited anchor and
-// #162 owns the arbiter; the claim is about the two together, and each task
-// could only have asserted it by reaching into the other's subject. #162 wrote
-// the expectation and its reason into `internal/channel/switch_test.go`'s header
+// **Why neither issue asserts it.** #159 owns the inherited anchor and #162
+// owns the arbiter; the claim is about the two together, and each could only
+// have asserted it by reaching into the other's subject. #162 wrote the
+// expectation and its reason into `internal/channel/switch_test.go`'s header
 // instead, which is what this lane closes.
 //
 // # Two publishers, and why not one fanned out to both

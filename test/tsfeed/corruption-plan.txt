@@ -1,4 +1,4 @@
-# Deterministic Phase 4 live scenario input for tsfeed.py.
+# Deterministic live scenario input for tsfeed.py.
 # Pass the one non-comment line as --plan and use --seed 20260820.
 # pts is the one phase whose damage passes the demuxer intact: it is what
 # reaches the timing stage (pts_implausible_total) and the packager's

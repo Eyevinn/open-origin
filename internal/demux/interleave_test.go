@@ -360,7 +360,7 @@ func TestAnEncoderRestartedOntoOtherPIDsIsFollowedAtItsFirstPMT(t *testing.T) {
 // track is bound to) is the sender's own reconfiguration and is adopted at
 // the PMT that announces it, with the capture's media still arriving. The
 // first version change is said once, naming both versions: DEMUX-10's PMT
-// version change, detected (#1479 gap 21).
+// version change, detected (#1479).
 func TestAPMTChangingTheStreamsInPlaceIsAdoptedAtOnce(t *testing.T) {
 	first := readCaptureAt(t, capturePath)
 	half := len(first) / 2 / packetsPerDatagram * packetsPerDatagram

@@ -160,9 +160,9 @@ func TestUnicodeSelectorsDecodeTheirOwnEncodings(t *testing.T) {
 	}
 }
 
-// TestAnUnreadableTableCostsACharacterPerByteAndNoMore is the acceptance
-// criterion's "never a silently truncated string" stated as an equality: the
-// output of a field this decoder cannot read still says how long the field was.
+// TestAnUnreadableTableCostsACharacterPerByteAndNoMore is "never a silently
+// truncated string" stated as an equality: the output of a field this decoder
+// cannot read still says how long the field was.
 func TestAnUnreadableTableCostsACharacterPerByteAndNoMore(t *testing.T) {
 	for name, decode := range map[string]struct {
 		raw  []byte

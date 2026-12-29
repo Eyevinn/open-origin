@@ -12,13 +12,13 @@ import (
 	"github.com/Eyevinn/open-origin/internal/ingest"
 )
 
-// This file is #733 (retro #732 item 5, #752 item 1): two Enhanced RTMP inputs
+// This file is #733 (#732, #752): two Enhanced RTMP inputs
 // that share an app and resolve to one stream key hold one routing pair, and the
 // door routes every publish for either to the first (routeForKey). The loader
 // refuses the pair by reference (internal/config's ertmp-pair-* cases). Here is
 // the pair by value: two references to two files that hold one key.
 //
-// Decided 2026-10-07: a start refuses it. A SIGHUP, a PUT and a dry run refuse a
+// A start refuses it. A SIGHUP, a PUT and a dry run refuse a
 // generation whose edit introduces it, and the running routing stays; one that
 // is pre-existing, or comes from values rotated behind unchanged references, is
 // a warning that the next start will refuse it, as #648 does for a reference.

@@ -133,13 +133,13 @@ func refusalReasonsDeclaredHere(t *testing.T) (map[string]string, []string) {
 	return reasons, computed
 }
 
-// TestTheRunbookNamesEveryRefusalReason is #2011: #1336's gap 13 for the
-// runbook, over the whole vocabulary rather than hls-pull's slice of it. Every
-// Refused* value this package declares is named in backticks in "Reading a
-// door's refusal reasons" or in the hls-pull section, so an operator who
-// reads a value off open_origin_ingest_refusals_total's reason label finds it
-// there. Only those two sections count: the SRT dial-rejection table is a
-// different metric, and a reason must not pass on its account.
+// TestTheRunbookNamesEveryRefusalReason is #2011, over the whole vocabulary
+// rather than hls-pull's slice of it (#1336). Every Refused* value this package
+// declares is named in backticks in "Reading a door's refusal reasons" or in
+// the hls-pull section, so an operator who reads a value off
+// open_origin_ingest_refusals_total's reason label finds it there. Only those
+// two sections count: the SRT dial-rejection table is a different metric, and a
+// reason must not pass on its account.
 func TestTheRunbookNamesEveryRefusalReason(t *testing.T) {
 	t.Parallel()
 

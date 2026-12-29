@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This is M0's load-bearing golden surface. The heartbeat trace below is
+// This is a load-bearing golden surface. The heartbeat trace below is
 // deterministic because the stage constructors took a scripted clock — which is
 // what proves the clock seam reaches *through* the stage chain, and that is the
 // property every later frozen-time gate rests on. There is no time.Sleep here

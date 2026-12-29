@@ -1,8 +1,8 @@
 // Runtime media scratch: @SEGDIR@
 //
 // The always-on channel's own scenario shape (GEN-7). It differs from
-// ladder.cue.tmpl in exactly one structural way, and the whole partial-loss
-// criterion rests on it: **video and audio arrive on separate inputs**, so the
+// ladder.cue.tmpl in exactly one structural way, and every partial-loss
+// assertion rests on it: **video and audio arrive on separate inputs**, so the
 // harness can cut one elementary stream and leave the other running. On the
 // ladder template `a-main` rides the hi leg beside v1080, so cutting audio there
 // cuts the picture with it and "video live while audio is filled" is a state
@@ -10,7 +10,7 @@
 //
 // Every filler value is left at its schema default on purpose. lossTimeout is
 // derived — two of *this* channel's segments, so 4 s on this 2 s grid — and the
-// acceptance criterion is written against 2·d, which means a written-down "4s"
+// lane asserts against 2·d, which means a written-down "4s"
 // here would be asserting a constant the schema is free to stop deriving.
 listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}

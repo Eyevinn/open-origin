@@ -9,7 +9,7 @@ import (
 
 // The user guide's clauses Outside cites, by the names its "Input
 // requirements" section gives them, a table row's first cell or a bold bullet:
-// TestOutsideCitesTheUserGuidesClauses holds them there (TC-F6, #1650).
+// TestOutsideCitesTheUserGuidesClauses holds them there (#1650).
 const (
 	jitterClause     = "Jitter"
 	videoAudioClause = "Video and audio share one timestamp alignment"
@@ -20,16 +20,16 @@ var guideClauses = []string{jitterClause, videoAudioClause, alignmentClause}
 
 // Outside says why a feed is outside the input contract, or "" when the
 // contract covers it: the domain of laws 1a, 1b, 4, 5 and 8, while laws 2, 3,
-// 6 and 7 and monotonic hold on every input (user, 2026-10-28 and 2026-10-29
-// on #1256; docs/user-guide.md "Input requirements"). Each reason is
-// a predicate on what the feed sent, never on what a run made of it, and
-// names the clause or the dated decision that puts the feed out. Accepted
-// limits a law states for itself (#1446's restarts, law 5) stay with that law.
+// 6 and 7 and monotonic hold on every input (#1256; docs/user-guide.md "Input
+// requirements"). Each reason is a predicate on what the feed sent, never on
+// what a run made of it, and names the clause or the issue that puts the feed
+// out. Accepted limits a law states for itself (#1446's restarts, law 5) stay
+// with that law.
 func (f Feed) Outside() string {
 	units := f.Units()
 	for _, u := range units {
 		if u.TrackID != Audio && 2*abs(u.Jitter) > f.LegFrameTicks(u.TrackID) {
-			return "a frame jittered past half a frame (the guide's " + jitterClause + " clause; decision 11)"
+			return "a frame jittered past half a frame (the guide's " + jitterClause + " clause)"
 		}
 	}
 	// The user guide's videoAudioClause, from ADR-0012's amendment of
@@ -51,14 +51,14 @@ func (f Feed) Outside() string {
 		for _, leg := range f.Legs[1:] {
 			if off := snap + f.Lag(leg.ID, 0) - ref; off >= 2*f.Segment || -off > f.Policy().DriftTolerance {
 				return "a rendition starting two segments or more behind its map, or more than half a segment ahead (the guide's " +
-					alignmentClause + " row; #1459, user 2026-11-10; #1794)"
+					alignmentClause + " row; #1459, #1794)"
 			}
 		}
 	}
 	// Audio ahead of its video is placed on the channel's first map up to one
 	// segment plus DriftTolerance, the anchor's margin (#1465).
 	if lead := f.audioLead(); f.Audio && (lead > f.Segment+f.Policy().DriftTolerance || -lead > f.Policy().DriftTolerance) {
-		return "audio arriving more than a segment and a half ahead of its video, or more than half a segment behind it (#1109, accepted on #1263; #1465)"
+		return "audio arriving more than a segment and a half ahead of its video, or more than half a segment behind it (#1109, #1263, #1465)"
 	}
 	return ""
 }

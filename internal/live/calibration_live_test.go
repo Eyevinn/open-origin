@@ -18,16 +18,16 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The calibration lane (OPS-1, FR-12): one transport at one channel count,
-// measured from outside the node, so that internal/hub/cost.go's per-input
-// terms are numbers with a run behind them rather than numbers priced ahead of
-// a transport's arrival.
+// The calibration lane (OPS-1): one transport at one channel count, measured
+// from outside the node, so that internal/hub/cost.go's per-input terms are
+// numbers with a run behind them rather than numbers priced ahead of a
+// transport's arrival.
 //
 // **Why this is a lane of its own and not an arm of `make scale-load`.** The
 // scale lanes measure a node: fifty channels, one encoder, a fan-out relay, and
 // a report whose subject is growth. This measures a *difference*: the same
 // reference channel over four transports, one arm at a time, on one machine in
-// one sitting. The two have almost nothing in common but the two functions that
+// one run. The two have almost nothing in common but the two functions that
 // take the reading — waitForSettledRSS and measurePerChannelCost — and this
 // lane reuses those rather than copying them, because a second copy of a
 // settle decision is a second thing to keep honest (#150's whole history).
@@ -35,8 +35,8 @@ import (
 // **Why one arm per process.** Four transports at two channel counts is eight
 // arms, and two arms in one process would share an RSS. The transport is named
 // by the environment and the recipe runs the eight in sequence, which is also
-// what makes the sitting auditable: eight report directories under
-// LIVE_REPORT_DIR, each with its own node.log, feed.log and report.json.
+// what makes the run auditable: eight report directories under LIVE_REPORT_DIR,
+// each with its own node.log, feed.log and report.json.
 //
 // **Why one feeder process for the fan-out arms.** Twenty ffmpegs measure
 // twenty encoders — the scale lane's own words. So the three transport-stream
@@ -448,7 +448,7 @@ func (r *calibrationRun) waitForEveryCalibrationChannel(timeout time.Duration) {
 		})
 }
 
-// TestThePerChannelCostOfOneTransport is one arm of the calibration sitting.
+// TestThePerChannelCostOfOneTransport is one arm of the calibration run.
 //
 // It asserts nothing about the numbers. That is the point, and it is #147's
 // own: a lane that failed when SRT cost more than a named figure would be a

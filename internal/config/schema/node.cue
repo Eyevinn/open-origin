@@ -1,9 +1,9 @@
 // One binary, roles by config (NFR-7, ADR-0013) — and one binary for both
 // deployment profiles (HA-1). The role is behavioral: it is the first check of
 // the admission gate, so a view node runs no channels rather than carrying a
-// field with no effect. The postgres block is accepted and inert at M0, so a
-// configuration written for the eventual HA deployment validates and runs from
-// the first commit, with the degradation visible as a startup warning and as a
+// field with no effect. The postgres block is accepted and inert, so a
+// configuration written for the eventual HA deployment validates and runs
+// today, with the degradation visible as a startup warning and as a
 // node fact in monitoring.
 package schema
 
@@ -53,7 +53,7 @@ package schema
 	//
 	// It does not change what an operator sizes. window is still the only depth
 	// knob; segdir is where that depth lives once it is longer than a ring
-	// (internal/store/partition.go, Decision 11).
+	// (internal/store/partition.go).
 	//
 	// It takes effect on restart: the node opens the spill tier once, at start.
 	segdir?: string & !=""
@@ -72,8 +72,8 @@ package schema
 	segdirQuota?: #Bytes
 
 	// postgres switches the deployment profile from standalone to HA (HA-1).
-	// M0 validates it and runs standalone anyway: leader election, write
-	// fencing, and lock adoption land in Milestone HA. Its presence is reported
+	// This build validates it and runs standalone anyway: leader election, write
+	// fencing and lock adoption are not built yet. Its presence is reported
 	// as ha_profile: "configured_inert" so an alert can fire on it.
 	postgres?: #Postgres
 
@@ -95,10 +95,9 @@ package schema
 // #RestartPolicy is how a channel comes back after a stage failure, and when it
 // stops coming back.
 //
-// There is no jitter field and there will not be one at M0: jitter exists to
-// spread retries against a shared upstream, which a null pipeline does not have,
-// and it would make a restart trace nondeterministic. When M1 adds real
-// upstreams, jitter arrives as a seeded, injected source so the traces stay
+// There is no jitter field: jitter exists to spread retries against a shared
+// upstream, and it would make a restart trace nondeterministic. If it is ever
+// needed, it arrives as a seeded, injected source so the traces stay
 // reproducible.
 #RestartPolicy: {
 	// base is the first delay; attempt n waits min(base * factor^(n-1), cap).
@@ -140,14 +139,14 @@ package schema
 	dsn: #SecretRef
 
 	// leaseTTL is the leader lease's time to live; failover takes about this
-	// long (HA-2). Accepted and unused at M0.
+	// long (HA-2). Accepted and unused in this build.
 	//
 	// This is the one field whose default is written in CUE rather than in
 	// defaults.cue: the block is optional, and a built-in default for a field
 	// inside it would make the block mandatory.
 	//
 	// A lease with no time to live is not a lease. The loader bounds it now,
-	// while the field is inert, so Milestone HA inherits the bound rather than
+	// while the field is inert, so HA inherits the bound rather than
 	// meeting it (see checkDurations).
 	leaseTTL: *"15s" | #Duration
 }

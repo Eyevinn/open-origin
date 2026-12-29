@@ -28,9 +28,9 @@ import (
 )
 
 // The fixtures in this file are the only ones in the package with a document
-// they may write, and that separation is the first of this task's two traps
-// made structural. Every other fixture leaves Options.Document nil precisely so
-// that auth_test.go's route walk — which issues a *real* request against every
+// they may write, and that separation is the first of two traps made
+// structural. Every other fixture leaves Options.Document nil precisely so that
+// auth_test.go's route walk — which issues a *real* request against every
 // registered route, with a valid token and {id} filled in as the literal "x" —
 // has nothing it could delete (handler_test.go says so at the field).
 //
@@ -358,7 +358,7 @@ func awaitRunning(t *testing.T, channels *hub.Hub, want int) {
 
 // --- the route walk's real requests ----------------------------------------
 
-// TestTheRouteWalksOwnRequestsTouchNothing is this task's first trap, asserted
+// TestTheRouteWalksOwnRequestsTouchNothing is the first trap, asserted
 // against a node that could actually lose something to it.
 //
 // testroutes.Route.Target fills {id} with the literal "x" and auth_test.go's
@@ -795,8 +795,8 @@ func TestAFlagsLayerIsStillAboveTheDocumentInAValidTransaction(t *testing.T) {
 
 // --- the out-of-band edit --------------------------------------------------
 
-// TestAnEditMadeBehindTheNodesBackIsRefused is this task's other correctness
-// hole, and the only test that can prove the check exists.
+// TestAnEditMadeBehindTheNodesBackIsRefused is the other correctness hole,
+// and the only test that can prove the check exists.
 //
 // Config.ETag is a fact about the loaded generation: an operator who edits the
 // file by hand and does not reapply moves neither the generation nor the
@@ -1022,7 +1022,7 @@ func TestASecondTransactionIsNotAnOutOfBandEdit(t *testing.T) {
 
 // --- concurrency -----------------------------------------------------------
 
-// TestTwoConcurrentPutsWithOneValidIfMatchCommitOnce is this task's second trap.
+// TestTwoConcurrentPutsWithOneValidIfMatchCommitOnce is the second trap.
 //
 // config.Store's mutex guards the pointer swap and nothing else, and Swap
 // neither validates nor fails. With the precondition evaluated outside the

@@ -34,7 +34,7 @@ var epochSheet = firstSegment / 15
 // TestTheImagePlaylistsAreAGolden pins both documents for the ladder with a
 // thumbnail track beside its 1080p rendition: one EXT-X-IMAGE-STREAM-INF naming
 // 320x180 tiles, and an image playlist of the two sheets whose last tile the
-// window holds, each a 3x1 grid of 10 s tiles (criterion 1).
+// window holds, each a 3x1 grid of 10 s tiles.
 func TestTheImagePlaylistsAreAGolden(t *testing.T) {
 	at := renderEpoch.Add(2 * time.Minute)
 
@@ -115,10 +115,10 @@ func TestTheImageStreamStatesTheDASHRate(t *testing.T) {
 	}
 }
 
-// TestAnImageSegmentIsDASHsSheet (criterion 3). For every watermark from before
-// the first complete sheet to past the live edge, the image playlist lists
-// exactly the URLs timeline.mpd's image set addresses, its segment N is sheet N,
-// and the newest one is never past the watermark (O7).
+// TestAnImageSegmentIsDASHsSheet: for every watermark from before the first
+// complete sheet to past the live edge, the image playlist lists exactly the
+// URLs timeline.mpd's image set addresses, its segment N is sheet N, and the
+// newest one is never past the watermark (O7).
 func TestAnImageSegmentIsDASHsSheet(t *testing.T) {
 	for offset := int64(20); offset <= 60; offset++ {
 		in := withThumbnails(renderEpoch.Add(2 * time.Minute))

@@ -148,10 +148,10 @@ func TestAProgrammeAcrossAReconfigurationClosesOnTheConfigurationThatEndsIt(t *t
 }
 
 // TestAProgrammeEndingOnARetiredConfigurationClosesOnceTheHandoverIsPackaged
-// (#1502, which binds HLS; review-1520-r3 B2): the retired run is listed to its
-// bound with no watermark of its own, so it counts as packaged only once the
-// in-force watermark is at or past the in-force handover. A watermark nobody
-// claims keeps its "not claiming" meaning.
+// (#1502, which binds HLS): the retired run is listed to its bound with no
+// watermark of its own, so it counts as packaged only once the in-force
+// watermark is at or past the in-force handover. A watermark nobody claims
+// keeps its "not claiming" meaning.
 func TestAProgrammeEndingOnARetiredConfigurationClosesOnceTheHandoverIsPackaged(t *testing.T) {
 	in := reconfiguredTrack(hlsHandoverAt.Add(time.Second))
 	in.Window = api.Window{From: hlsHandoverAt.Add(-8 * time.Second), To: hlsHandoverAt}
@@ -240,7 +240,7 @@ func TestAProgrammeAcrossASegmentDurationChangeKeepsBothGrids(t *testing.T) {
 // TestAnAiringProgrammeKeepsItsHeadAcrossASegmentDurationChange: the head an
 // EVENT playlist listed before cfg-2 takes over on a larger d is still listed
 // after, numbered from the same position. Its target duration rises once,
-// from 2 to 6, which is the user's accepted deviation from RFC 8216 §6.2.1.
+// from 2 to 6, which is an accepted deviation from RFC 8216 §6.2.1.
 func TestAnAiringProgrammeKeepsItsHeadAcrossASegmentDurationChange(t *testing.T) {
 	window := api.Window{From: hlsHandoverAt.Add(-8 * time.Second), To: hlsHandoverAt.Add(time.Hour)}
 	before := reconfiguredTrack(hlsHandoverAt.Add(-time.Second))
@@ -288,7 +288,7 @@ func TestAProgrammeNamesEachConfigurationsOwnInit(t *testing.T) {
 // alone and cfg-2 adds v720 after the programme's To. No Configuration the
 // programme overlaps carries v720, so its playlist and the ladder naming it
 // are "not yet" (api.ErrNothingListed), never cfg-1's positions under an
-// init it never had (review-1520-r2 B1).
+// init it never had.
 func TestARenditionAddedAfterAProgrammeIsNotListedInIt(t *testing.T) {
 	in := reconfiguredTrack(hlsHandoverAt.Add(20 * time.Second))
 	first := in.Events[0].(api.ConfigurationOpened)
@@ -309,11 +309,11 @@ func TestARenditionAddedAfterAProgrammeIsNotListedInIt(t *testing.T) {
 	}
 }
 
-// TestAProgrammesLadderIsDescribedOnItsOwnGrid (lead decision 2026-11-02 on
-// #1503, review-1520-r3 N5): cfg-2 takes over at 50 fps after a programme
-// wholly under cfg-1 at 25 fps. The programme's ladder states FRAME-RATE and
-// the nominal BANDWIDTH from cfg-1's grid, the Configuration that describes
-// its renditions, while the live ladder keeps the grid in force.
+// TestAProgrammesLadderIsDescribedOnItsOwnGrid (#1503): cfg-2 takes over at
+// 50 fps after a programme wholly under cfg-1 at 25 fps. The programme's
+// ladder states FRAME-RATE and the nominal BANDWIDTH from cfg-1's grid, the
+// Configuration that describes its renditions, while the live ladder keeps
+// the grid in force.
 func TestAProgrammesLadderIsDescribedOnItsOwnGrid(t *testing.T) {
 	ladderAt := func(rate api.Rational, window api.Window) string {
 		in := reconfiguredTrack(hlsHandoverAt.Add(20 * time.Second))

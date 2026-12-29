@@ -30,15 +30,15 @@ const millisecondTimescale int64 = 1000
 // also the fit's own minimum (see maxRateSteps).
 const quantisedGOP = 60
 
-// TestAMillisecondQuantisedFeedLocksTheRateItIsNearest is task #160's 29.97 fps
-// case, proved without RTMP existing.
+// TestAMillisecondQuantisedFeedLocksTheRateItIsNearest is #160's 29.97 fps case,
+// proved without an RTMP door.
 //
-// On the code before this commit it fails, and the epic's survey re-derived why:
-// not "the rate never locks" as the PRD says, but worse. The quantised sequence
-// steps 33, 33, 34, 33, 33, 34…, so two consecutive steps *do* agree — on 33 ms
-// — and the stage locks 1000/33, 30.303 fps, and goes on air one frame duration
-// off with nothing saying so. A rate that is not a rate any broadcast feed
-// carries is the signal: an agreement on a quantised clock is the quantiser's.
+// Without the fit it fails, and not by never locking a rate, but worse. The
+// quantised sequence steps 33, 33, 34, 33, 33, 34…, so two consecutive steps
+// *do* agree — on 33 ms — and the stage locks 1000/33, 30.303 fps, and goes on
+// air one frame duration off with nothing saying so. A rate that is not a rate
+// any broadcast feed carries is the signal: an agreement on a quantised clock is
+// the quantiser's.
 //
 // d is 2.002 s and not 2 s, which is arithmetic rather than preference. A
 // 30000/1001 frame is 8008 ticks of the 240000 grid, and no whole number of
@@ -207,9 +207,9 @@ func TestARunThatSettledAtANewRateOpensAConfiguration(t *testing.T) {
 // TestAReferenceSilentAfterItsEpochDoesNotHoldTheOtherTracks bounds the wait an
 // out-of-band epoch on the reference leg takes for its next unit (#1864): the
 // other tracks are parked through it, and a reference that stops right after
-// its restart IDR must not park them until the input ends (review r1 of PR
-// #2020, finding 1). Past one segment of their arrivals the epoch is judged as
-// classify judged it before #1864, and they go on air.
+// its restart IDR must not park them until the input ends (#2020). Past one
+// segment of their arrivals the epoch is judged as classify judged it before
+// #1864, and they go on air.
 func TestAReferenceSilentAfterItsEpochDoesNotHoldTheOtherTracks(t *testing.T) {
 	t.Parallel()
 	const (
@@ -283,10 +283,10 @@ func TestAReferenceSilentAfterItsEpochDoesNotHoldTheOtherTracks(t *testing.T) {
 }
 
 // TestABurstBehindAnEpochIsParkedNoFurtherThanItsBound is the wait's memory
-// backstop (#1864; #2020, nit 1). A burst delivered inside one segment of
-// arrival, as a replay stamped at bind is, never lapses the wait by arrival, so
-// the parked count is what ends it: at the reference's suspectBound, the B5
-// bound on everything the stage holds behind one run.
+// backstop (#1864; #2020). A burst delivered inside one segment of arrival, as
+// a replay stamped at bind is, never lapses the wait by arrival, so the parked
+// count is what ends it: at the reference's suspectBound, the B5 bound on
+// everything the stage holds behind one run.
 func TestABurstBehindAnEpochIsParkedNoFurtherThanItsBound(t *testing.T) {
 	t.Parallel()
 	const (
@@ -716,14 +716,13 @@ func TestAnUndecidedRunWaitsForItsTracksNextUnitAcrossAGap(t *testing.T) {
 	}
 }
 
-// TestAnOwedStepCarriesTheMiddleOfItsNewestThreeOffsets is SM13.M2 and M3 of
-// the machines audit (#2667), the owed step #2138's rows leave unpinned
-// (stepOn). The reference steps two frames forward, arriving a frame after the
-// unit before it, so the step is owed. A unit 10 ms late on its slot moves the
-// follow to the newest offset (lag) but not the carry (kept), which is the
-// middle of the newest three offsets, none before the step (review r2 on
-// #2145). A unit that steps back the two frames leaves 10 ms, within half a
-// frame of none, and nothing is owed.
+// TestAnOwedStepCarriesTheMiddleOfItsNewestThreeOffsets is SM13.M2 and M3
+// (#2667), the owed step #2138's rows leave unpinned (stepOn). The reference
+// steps two frames forward, arriving a frame after the unit before it, so the
+// step is owed. A unit 10 ms late on its slot moves the follow to the newest
+// offset (lag) but not the carry (kept), which is the middle of the newest
+// three offsets, none before the step (#2145). A unit that steps back the two
+// frames leaves 10 ms, within half a frame of none, and nothing is owed.
 func TestAnOwedStepCarriesTheMiddleOfItsNewestThreeOffsets(t *testing.T) {
 	t.Parallel()
 	const late = 900 // 10 ms on the source clock
@@ -761,13 +760,13 @@ func TestAnOwedStepCarriesTheMiddleOfItsNewestThreeOffsets(t *testing.T) {
 // both. Released on a map of its own on the realign's anchor, the run fell
 // below the new boundary and was discarded, the audio from the stepped IDR to
 // the realign's, three seconds; its video was kept. Carried on the replaced
-// anchor, as a judged jump carries it (#1254 decisions 26 and 33; user
-// 2026-11-16), none of it is discarded, and B4 reads it below the boundary on
-// its own map, which a step back puts the step off the channel's.
+// anchor, as a judged jump carries it (#1254), none of it is discarded, and B4
+// reads it below the boundary on its own map, which a step back puts the step
+// off the channel's.
 //
 // Stepped forward, the IDR's snap lands behind the video already placed, so it
 // is concealed as the anchor in force's continuation and the map moves once,
-// at the next lattice IDR (#2149, V1): every video frame is placed, where the
+// at the next lattice IDR (#2149): every video frame is placed, where the
 // break on the stepped IDR lost 75 of them at the packager.
 func TestAnAudioRunHeldAcrossAMisplacedRealignIsCarriedOnTheReplacedAnchor(t *testing.T) {
 	t.Parallel()
@@ -871,7 +870,7 @@ func TestAnAudioRunHeldAcrossAMisplacedRealignIsCarriedOnTheReplacedAnchor(t *te
 					// The stepped IDR is off the lattice and its snap lands behind
 					// the video already placed: it is concealed as the anchor in
 					// force's continuation, and the map moves at the next lattice
-					// IDR, frame 100, by less than half a frame (#2149, V1).
+					// IDR, frame 100, by less than half a frame (#2149).
 					if moved := (at.Sub(instant(ticks)) - before).Abs(); gu.Boundary && stepBy > 0 &&
 						(ticks/videoStep-reorder != 100 || moved > 20*time.Millisecond) {
 						t.Errorf("the video's Boundary is on frame %d, the map moved %v there, not on the lattice IDR",
@@ -981,13 +980,12 @@ func TestAnAudioTrackThatSteppedWithItsVideoDoesNotFollowItsStep(t *testing.T) {
 
 // TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait is why the other
 // tracks are parked while the reference's out-of-band epoch waits for its verdict
-// (#1864; #2020 and 3). Before the wait, the break was made on the epoch's IDR, and
-// the audio past it went out on the new anchor. Sent during the wait instead, the
-// audio that arrives before the next reference frame goes out on the old anchor,
-// mid-run, on every encoder restart. A reference unit whose PTS and DTS disagree by
-// a segment is dropped unjudged (offsetImplausible), so it is not that frame and
-// must not end the wait either, even when its DTS is a frame of another broadcast
-// rate.
+// (#1864; #2020). Before the wait, the break was made on the epoch's IDR, and the
+// audio past it went out on the new anchor. Sent during the wait instead, the audio
+// that arrives before the next reference frame goes out on the old anchor, mid-run,
+// on every encoder restart. A reference unit whose PTS and DTS disagree by a
+// segment is dropped unjudged (offsetImplausible), so it is not that frame and must
+// not end the wait either, even when its DTS is a frame of another broadcast rate.
 func TestTheOtherTracksMeetAnEpochsBreakWhereTheyMetItBeforeTheWait(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1115,12 +1113,12 @@ func TestAnEpochFollowedByAStallIsStillBrokenOnItsIDR(t *testing.T) {
 
 // TestAFrameLostAfterAHighRateEpochIsNoRateChange tells a 50 or 60 fps
 // reference that loses frames after its out-of-band epoch IDR from one that
-// halved its rate there (#1864; reviews r3 and r4 of PR #2020), at the shipped
-// policy. The first step is two frames at the locked rate either way, a frame
-// of 25 or 30 fps. For a loss the run is no rate change: the epoch breaks on
-// its IDR as before #1864. For the halving the run is Rerated at the new rate
-// with no re-anchor. Either way the audio parked behind the epoch waits for
-// the run's verdict, and none of it goes out on the anchor before the epoch.
+// halved its rate there (#1864; #2020), at the shipped policy. The first step
+// is two frames at the locked rate either way, a frame of 25 or 30 fps. For a
+// loss the run is no rate change: the epoch breaks on its IDR as before #1864.
+// For the halving the run is Rerated at the new rate with no re-anchor. Either
+// way the audio parked behind the epoch waits for the run's verdict, and none
+// of it goes out on the anchor before the epoch.
 func TestAFrameLostAfterAHighRateEpochIsNoRateChange(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1480,13 +1478,13 @@ func TestShortCutsOnAlternateIDRsDoNotRelockTheCadence(t *testing.T) {
 }
 
 // TestAFlaggedBreakWithNoGapRestartsTheCadence is TIME-9's flag arm
-// (cadence.go, unit.Discontinuity; #1479 gap 16), the one break the other two
-// arms cannot see: arrivals keep their 40 ms pace, so no arrival gap, and the
-// PTS steps back, so the step spans fewer frames than arrived and none is
-// lost. An encoder on -g 50 locks a 2 s cadence; then twice, 40 frames after
-// an IDR, the stream breaks, flagged, and resumes on an IDR stamped 1.2 s
-// after the last one. Measured across the breaks the two steps agree, and a
-// 1.2 s cadence d does not divide fails the channel for good on PKG-6 (#1258).
+// (cadence.go, unit.Discontinuity; #1479), the one break the other two arms
+// cannot see: arrivals keep their 40 ms pace, so no arrival gap, and the PTS
+// steps back, so the step spans fewer frames than arrived and none is lost. An
+// encoder on -g 50 locks a 2 s cadence; then twice, 40 frames after an IDR,
+// the stream breaks, flagged, and resumes on an IDR stamped 1.2 s after the
+// last one. Measured across the breaks the two steps agree, and a 1.2 s
+// cadence d does not divide fails the channel for good on PKG-6 (#1258).
 func TestAFlaggedBreakWithNoGapRestartsTheCadence(t *testing.T) {
 	t.Parallel()
 	logged := &strings.Builder{}
@@ -1682,7 +1680,7 @@ func millisecondStampedUnits(source int64, rate api.Rational, frames int, steps 
 // MaxHeld. Each feed here locks its own rate at the 60th step, well inside the
 // 10 s start grace, loses nothing, logs nothing and breaks no invariant — the
 // A1 no-grid clause included, which is red from the 60th step on the
-// 30000/1001 row without the fit's fix (#1680 F1).
+// 30000/1001 row without the fit's fix (#1680).
 func TestAMillisecondClockOnAnyTimescaleLocksItsBroadcastRate(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -1810,11 +1808,11 @@ func TestAFeedThatFitsNoBroadcastRateLocksTheOneNearestItsMean(t *testing.T) {
 }
 
 // TestAnExactClockKeepsARateOutsideTheBroadcastList is the bound on #1467's
-// fallback (user, 2026-11-10: "Only quantised clocks", review r1 #1 of PR
-// #1791): an undeclared feed on an exact clock at a rate no broadcast feed
-// carries fits no broadcast rate, and locks its own rate as it did before the
-// fix, with nothing said, rather than the broadcast rate nearest it (15 fps on
-// 24000/1001's grid, refused at d = 2 s; 48 fps on 50's).
+// fallback, which is for quantised clocks only (#1791): an undeclared feed on
+// an exact clock at a rate no broadcast feed carries fits no broadcast rate,
+// and locks its own rate as it did before the fix, with nothing said, rather
+// than the broadcast rate nearest it (15 fps on 24000/1001's grid, refused at
+// d = 2 s; 48 fps on 50's).
 func TestAnExactClockKeepsARateOutsideTheBroadcastList(t *testing.T) {
 	rates := []api.Rational{{Num: 10, Den: 1}, {Num: 25, Den: 2}, {Num: 15, Den: 1}, {Num: 20, Den: 1},
 		{Num: 48, Den: 1}, {Num: 100, Den: 1}, {Num: 120, Den: 1}, {Num: 15000, Den: 1001}}
@@ -1931,11 +1929,10 @@ func TestARefusedBroadcastRateIsNoStageWithoutAGrid(t *testing.T) {
 }
 
 // TestTheEarlyStepShapeUndeclaredHoldsEveryLaw is #1472's 30 fps named shape
-// with its rate undeclared, the residue the milestone lead gave #1467 (#1467
-// and #1472): on its truncated millisecond clock the fit named no rate and
-// the stage locked the last step's, losing 3 units over 2 Intervals. With
-// the fit to the quantum it locks 30, and every law that ranges over the
-// shape holds.
+// with its rate undeclared (#1467 and #1472): on its truncated millisecond
+// clock the fit named no rate and the stage locked the last step's, losing 3
+// units over 2 Intervals. With the fit to the quantum it locks 30, and every
+// law that ranges over the shape holds.
 func TestTheEarlyStepShapeUndeclaredHoldsEveryLaw(t *testing.T) {
 	var f timingshapes.Feed
 	for _, named := range timingshapes.Named() {

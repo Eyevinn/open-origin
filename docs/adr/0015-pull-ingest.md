@@ -583,7 +583,7 @@ where they do not exist.
 ## Amendment (2026-11-25): a segment with no PDT takes the stamp before it in the same read
 
 The 2026-11-24 feeds test met origins that print `EXT-X-PROGRAM-DATE-TIME` once per playlist, or
-once in many segments (S4C prints 120 over 1,875). RFC 8216 lets a client extrapolate the rest by
+once in many segments (one broadcaster prints 120 over 1,875). RFC 8216 lets a client extrapolate the rest by
 `EXTINF`. Behaviour 3 refused every unstamped segment `pdt-missing`, so six of sixteen PDT feeds sat
 on filler.
 
@@ -606,7 +606,7 @@ on filler.
 - **R is capped at d/2** (2026-11-25): a derived segment's R is at most half the channel's grid
   segment, d being the channel's `segmentDuration`. `EXTINF`s printed to the whole second
   (`#EXTINF:4,`) add half a second each, so without the cap a few derived segments would hide a
-  forward step of one d, and its position would be a gap, not filler. NPO 1 prints 73 such segments
+  forward step of one d, and its position would be a gap, not filler. One feed prints 73 such segments
   under one stamp; the cap binds there, and its reads agree to 0 ms, so it tells no step. Two side
   effects follow, both accepted (2026-11-25). Where the cap binds, a step of more than d/2 is told
   as a whole number of d, so one between d/2 and 1.5·d fills one position, and a step of d/2 or less
@@ -624,7 +624,7 @@ on filler.
 
 ## Amendment (2026-11-25): audio is moved by what its video was moved
 
-The 2026-11-24 feeds test met an origin (`skynewsarabia`) that prints its video PDT in whole
+The 2026-11-24 feeds test met an origin that prints its video PDT in whole
 seconds, one second before each 4 s grid line, and its audio PDT to the millisecond. Behaviour 2 put
 the video on the grid line, R being a whole second, and the audio at its own PDT, so the channel
 played its picture 1.0000 s behind its sound for six hours.

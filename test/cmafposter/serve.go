@@ -5,11 +5,10 @@
 //
 // Neither the HLS bridge nor the native hls-pull input can be tested against
 // SVT: a lane needs an origin whose every byte and every fault it decides. This
-// one is shaped like SVT's (the hls-cmaf-bridge PRD's Problem Statement): a
-// master, one media playlist per rendition, several video renditions labelled
-// by BANDWIDTH and two audio renditions in one AUDIO group, an EXT-X-MAP per
-// track, one `styp sidx moof mdat` segment per position, and
-// EXT-X-PROGRAM-DATE-TIME on every segment.
+// one is shaped like SVT's: a master, one media playlist per rendition,
+// several video renditions labelled by BANDWIDTH and two audio renditions in
+// one AUDIO group, an EXT-X-MAP per track, one `styp sidx moof mdat` segment
+// per position, and EXT-X-PROGRAM-DATE-TIME on every segment.
 //
 // It is the poster's own fixture and its own loop: segment N of a track is the
 // fixture's fragment N mod count, its decode times carried forward by whole
@@ -335,7 +334,7 @@ func serveHLS(fixture string) error {
 
 // logFaults says each scheduled fault's start and end, in order, as the clock
 // reaches it. The instant it names is the one the answers change at, since
-// every answer reads the same clock; the names are a trial spec's fault kinds.
+// every answer reads the same clock.
 func (o *origin) logFaults(began time.Time) {
 	for _, e := range o.faultEdges(began) {
 		time.Sleep(time.Until(e.at))
@@ -504,8 +503,8 @@ func (o *origin) programDateTime(r rendition, sequence int64) time.Time {
 // listedFrom is the first video segment ending at or after at: the media
 // sequence a scheduled PDT step starts or ends at, on every rendition alike.
 // It is the first listed at or after at only with no -fault-listing-delay and
-// no -lead-rendition, which a trial's origin never sets (trialorigin.py); with
-// either, the step still counts from the segments' ends, not their listing.
+// no -lead-rendition; with either, the step still counts from the segments'
+// ends, not their listing.
 func (o *origin) listedFrom(at time.Time) int64 {
 	return o.edge(o.renditions[0], at.Add(-time.Nanosecond)) + 1
 }

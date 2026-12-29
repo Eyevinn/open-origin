@@ -28,9 +28,9 @@ const configHashLength = 8
 // "Configuration": that word names the media-plane packaging identity of
 // ADR-0004, which is derived from the stream and lives in pkg/api as ConfigID.
 //
-// The M0 field set is what the shell consumes. Later milestones add ingest, DRM,
-// ad and FAST fields under the same schema, precedence, and transactionality
-// rules — and, because of Hash below, under the same restart semantics.
+// A field added here comes under the same schema, precedence, and
+// transactionality rules — and, because of Hash below, under the same restart
+// semantics.
 type ChannelConfig struct {
 	// Template names the #ChannelTemplate this channel was built from, or is
 	// empty. It survives into the snapshot rather than being consumed at load
@@ -556,7 +556,7 @@ const CarriageOutOfBand = "out-of-band"
 // What is *not* enforced here: PKG-1 reserves out-of-band for encrypted
 // content, and this configuration has no content-encryption field to refuse
 // the combination against. The rule is in the schema comment beside the field
-// and the refusal is owed to the DRM epic.
+// and the refusal comes with DRM.
 const CarriageInband = "inband"
 
 // SupportedAnchorSources are the anchor sources this build implements, in the
@@ -607,8 +607,7 @@ func (c ChannelConfig) pulled() bool {
 // AwaitingFirstRead reports whether this channel has an hls-pull input whose
 // first read has not been applied yet. Until it has, the channel's d may be
 // unresolved and its track set is the declared one, not the selected one, so
-// admission holds it out before taking its digest (#1248, decision 1 and 2 of
-// the lead on that issue).
+// admission holds it out before taking its digest (#1248).
 func (c ChannelConfig) AwaitingFirstRead() bool {
 	return !c.FirstRead && c.pulled()
 }
@@ -616,7 +615,7 @@ func (c ChannelConfig) AwaitingFirstRead() bool {
 // CheckSelection is the loader's track-name rule run on a channel whose first
 // read has dropped the tracks its caps leave out: a standby left with part of
 // its actives' video set is refused by name, as Load refuses that shape written
-// by hand (#1248, B2 of its review).
+// by hand (#1248).
 func (c ChannelConfig) CheckSelection(id string) error {
 	if fields := checkTrackNames(c, "channels."+id+"."); len(fields) > 0 {
 		return &Error{Fields: fields}
@@ -692,31 +691,30 @@ func (c ChannelConfig) Hash() string {
 // on a channel with an hls-pull input (internal/output's channelWindow per request,
 // internal/store's Retention per sweep, the thumbnail stage's floor on each jump; the pulled
 // source's playlist bound, internal/channel's playlistEntries, is built when the pipeline is) and
-// it is the knob Phase 5 exists to make turnable, hlsWindow and presentationDelay because their one
-// consumer each, internal/output's HLS window and DASH delay lookups, does too, periodPolicy
-// because its one consumer, the writer, reads it as each Interval opens, and schedule because the
-// channel's poll loop reads it at each poll and /api/streams per request (internal/schedule's
-// Followed; #1423 that an EPG edit interrupts no media).
+// it is the knob an operator turns on a running channel, hlsWindow and presentationDelay because
+// their one consumer each, internal/output's HLS window and DASH delay lookups, does too,
+// periodPolicy because its one consumer, the writer, reads it as each Interval opens, and schedule
+// because the channel's poll loop reads it at each poll and /api/streams per request
+// (internal/schedule's Followed; #1423 that an EPG edit interrupts no media).
 //
-// **The name is not MediaHash**, which is what the structure outline asked for,
-// and the rename is the point rather than a preference. The question this
-// answers is "does this edit need the pipeline rebuilt", and heartbeatInterval
-// is not a media property but does need one — internal/channel's stages capture
-// it at construction (stages.go), so an edit treated as an update would be an
-// edit that silently did nothing. A hash named for media invites exactly that
-// mistake, the same way ProducedThrough invited it against SegmentProduced: one
-// word for two facts is how the next reader derives the wrong conclusion. What
-// keeps this honest is not the name, though — it is that a new field is
-// *restart-affecting by default*, because hash() folds everything in unless it
-// is named in LiveFields, and the reflective test beside this file fails on a
-// field neither hash covers.
+// **The name is not MediaHash**, and that is the point rather than a
+// preference. The question this answers is "does this edit need the pipeline
+// rebuilt", and heartbeatInterval is not a media property but does need one —
+// internal/channel's stages capture it at construction (stages.go), so an edit
+// treated as an update would be an edit that silently did nothing. A hash named
+// for media invites exactly that mistake, the same way ProducedThrough invited
+// it against SegmentProduced: one word for two facts is how the next reader
+// derives the wrong conclusion. What keeps this honest is not the name, though
+// — it is that a new field is *restart-affecting by default*, because hash()
+// folds everything in unless it is named in LiveFields, and the reflective test
+// beside this file fails on a field neither hash covers.
 func (c ChannelConfig) RestartHash() string {
 	return c.hash(false)
 }
 
 // DefaultHLSWindowSegments is the number of segments an HLS media playlist lists
-// when hlsWindow is unset: the user's decision on #1018 (2026-10-14), in the
-// shape of MediaLive's "Num segments" beside "Keep segments".
+// when hlsWindow is unset (#1018), in the shape of MediaLive's "Num segments"
+// beside "Keep segments".
 const DefaultHLSWindowSegments = 15
 
 // EffectiveHLSWindow is the span the HLS media and I-frame playlists list:
@@ -820,11 +818,11 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		_, _ = fmt.Fprintf(digest, "input=%s role=%s transport=%s host=%s port=%d interface=%s sources=%v\n",
 			name, input.Role, input.Address.Transport, input.Address.Host, input.Address.Port,
 			input.Address.Interface, input.Address.AllowSources)
-		// The M3 leaves (#449). A reference is folded as the reference and never
-		// as what it resolves to: this hash is in /api/config and the ETag, and a
-		// secret leaves the process in no form (OPS-5). A value rotated behind an
-		// unchanged reference is the per-generation resolve's to pick up (the
-		// keyrings in cmd/open-origin), not a restart's.
+		// The contribution transports' leaves (#449). A reference is folded as the
+		// reference and never as what it resolves to: this hash is in /api/config
+		// and the ETag, and a secret leaves the process in no form (OPS-5). A value
+		// rotated behind an unchanged reference is the per-generation resolve's to
+		// pick up (the keyrings in cmd/open-origin), not a restart's.
 		address := input.Address
 		_, _ = fmt.Fprintf(digest,
 			"  mode=%s latency=%s streamid=%q passphraseRef=%s app=%q streamKeyRef=%s republish=%s path=%q\n",

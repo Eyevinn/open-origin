@@ -12,11 +12,11 @@ import (
 	"github.com/Eyevinn/dash-mpd/mpd"
 )
 
-// This file is the grid retro's d-change invariants (#720 items 1 and 2, #760),
-// checked once and shared: internal/channel's unit matrix renders documents
-// through an output.Origin on a scripted clock, internal/live's reload lane
-// fetches them from a running node, and both hand them to one Checker so the
-// two cannot disagree about what a violation is.
+// This file is the d-change invariants (#720, #760), checked once and shared:
+// internal/channel's unit matrix renders documents through an output.Origin on
+// a scripted clock, internal/live's reload lane fetches them from a running
+// node, and both hand them to one Checker so the two cannot disagree about what
+// a violation is.
 //
 //   - I1: every segment and init a document advertises answers 200: the HLS
 //     media playlists and timeline.mpd by what they list, timeline.mpd by
@@ -33,11 +33,11 @@ import (
 // target duration changes (a d change is a stream restart for HLS, #533/#538)
 // or that a track-set change took out of the ladder; a timeline.mpd Period
 // leaving whole because one Representation's run emptied (#316's gate,
-// decided 2026-10-02 on #565); a position under one the node let go of, which a
-// playlist with no holes cannot keep; and, where the node reports floors, a
-// newer Configuration's own floor not being spent while an older run is listed
-// (#720 item 3, decided 2026-10-05) and a position under its own floor leaving
-// first when the floors may rise (an undersized spill quota).
+// #565); a position under one the node let go of, which a playlist with no
+// holes cannot keep; and, where the node reports floors, a newer
+// Configuration's own floor not being spent while an older run is listed (#720)
+// and a position under its own floor leaving first when the floors may rise (an
+// undersized spill quota).
 //
 // Every grid here counts from the Unix epoch (TIME-1), which ParseMPD checks.
 // It imports nothing from this module, as the rest of this package does not.
@@ -72,7 +72,7 @@ type Checker struct {
 	Window time.Duration
 	// FloorsMayRise exempts a position under the node's own floor leaving a
 	// document: over an undersized quota the floor rises above a refused pack
-	// before the bytes under it go (internal/store's Decision 14).
+	// before the bytes under it go.
 	FloorsMayRise bool
 	// Fail reports one violation.
 	Fail func(invariant string, at time.Time, message string)
@@ -156,7 +156,7 @@ func (c *Checker) Check(before, after time.Time, node Node) map[Listing]bool {
 			listing, ok := list(name, segment)
 			if ok && listing.Config != oldest && node.BelowOwnFloor != nil &&
 				node.BelowOwnFloor(listing.Config, listing.Track, listing.Position) {
-				continue // a newer Configuration's floor waits for the older run (#720 item 3)
+				continue // a newer Configuration's floor waits for the older run (#720)
 			}
 			if code := status(segment); code != 200 {
 				fail("I1", "%s lists %s, which answers %d", name, segment, code)
@@ -261,7 +261,7 @@ func (c *Checker) Check(before, after time.Time, node Node) map[Listing]bool {
 						continue // listed and read above, or a gap (#788)
 					}
 					if i > 0 && node.BelowOwnFloor != nil && node.BelowOwnFloor(config, track, position) {
-						continue // a newer Configuration's floor waits for the older run (#720 item 3)
+						continue // a newer Configuration's floor waits for the older run (#720)
 					}
 					path := strings.Replace(rep.Media, "$Number$", strconv.FormatInt(position, 10), 1)
 					if code := status(path); code != 200 {
@@ -343,8 +343,8 @@ func (c *Checker) letGoAbove(gone Listing, current map[Listing]bool, status func
 
 // PeriodGated reports whether a timeline.mpd position left because its whole
 // Period did, by #316's gate: a Period is listed only while every one of its
-// Representations lists a segment (decided 2026-10-02, #565), so a track whose
-// last listed position rolled out takes its siblings' positions with it.
+// Representations lists a segment (#565), so a track whose last listed
+// position rolled out takes its siblings' positions with it.
 func PeriodGated(previous, current map[Listing]bool, gone Listing, d time.Duration, bottom time.Time) bool {
 	for l := range current {
 		if l.Document == gone.Document && l.Config == gone.Config {

@@ -42,12 +42,12 @@ import (
 // arrive. The lane measures it; the structure is what makes the measurement
 // worth taking.
 //
-// It holds no reorder window, and FR-6 makes that a property rather than an
-// omission — the same statement udpReader makes for the opposite reason. UDP has
-// nothing to reorder by; SRT has already done it. TSBPD delivers in sequence or
-// gives up on a packet and says so in its statistics, so a window here would be
-// a second one in front of a transport that has its own, adding its latency to
-// the one number an SRT deployment is actually tuned by.
+// It holds no reorder window, and that is a property rather than an omission —
+// the same statement udpReader makes for the opposite reason. UDP has nothing to
+// reorder by; SRT has already done it. TSBPD delivers in sequence or gives up on
+// a packet and says so in its statistics, so a window here would be a second one
+// in front of a transport that has its own, adding its latency to the one number
+// an SRT deployment is actually tuned by.
 //
 // # The two modes are opposite deployments, and only one of them binds
 //
@@ -513,8 +513,8 @@ func (r *srtReader) countDrops(sequence circular.Number) {
 	r.next, r.seen = sequence.Inc(), true
 }
 
-// Depth is zero because this reader holds nothing back, and FR-6 makes the zero
-// a statement: SRT's own receiver has already reordered, so there is no second
+// Depth is zero because this reader holds nothing back, and the zero is a
+// statement: SRT's own receiver has already reordered, so there is no second
 // window here to occupy. See datagramReader.Depth for why the zero is reported
 // rather than left out.
 func (r *srtReader) Depth() int { return 0 }
@@ -657,7 +657,7 @@ type srtConnection struct {
 
 // dialSRTCaller dials the peer this input names.
 //
-// No rendezvous and no bonding: the library implements neither and this epic
+// No rendezvous and no bonding: the library implements neither and this package
 // builds neither, so there is one direction to dial in and one connection to
 // dial it with.
 func dialSRTCaller(b *branch) (srtConnection, error) {
@@ -1003,7 +1003,7 @@ type SRTDoorOptions struct {
 	// ReadTimeout is the door-wide override, and nil leaves each connection
 	// the read bound its route registered: the lossTimeout of the channel it is
 	// admitted to, so a live stack with no payload is ended when its channel
-	// declares the input lost and not some unrelated time later (#2677 row 11).
+	// declares the input lost and not some unrelated time later (#2677).
 	ReadHeaderTimeout time.Duration
 	ReadTimeout       *time.Duration
 	IdleTimeout       time.Duration
@@ -1441,7 +1441,7 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	// The key is read again under the same lock, because CloseRotated sweeps
 	// under it and cuts only sessions already registered: a key installed
 	// between the read above and here would else leave this one on the old key
-	// until the encoder next disconnects (#1149, #750 item 2). Under the lock,
+	// until the encoder next disconnects (#1149, #750). Under the lock,
 	// either this read sees the new key or the sweep comes after and cuts it.
 	if d.handover != nil {
 		d.handover()
@@ -1466,13 +1466,13 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 		default:
 		}
 	} else if !current {
-		// The straddle (#730 D7, accepted): an Accept that spans a takeover
-		// lands here, closed under `stopped` although a successor already
-		// waits. The window is about 2 ms, the length of Accept, and the cost
-		// is one redialDelay: the encoder redials onto the successor.
-		// What lookup would have said a moment later, asked under the same
-		// lock lookup asks it under: a channel that stopped is `stopped`, and
-		// one a reload removed is `channel`, `input` or `transport`.
+		// The straddle, which is accepted (#730): an Accept that spans a takeover
+		// lands here, closed under `stopped` although a successor already waits. The
+		// window is about 2 ms, the length of Accept, and the cost is one
+		// redialDelay: the encoder redials onto the successor. What lookup would have
+		// said a moment later, asked under the same lock lookup asks it under: a
+		// channel that stopped is `stopped`, and one a reload removed is `channel`,
+		// `input` or `transport`.
 		reason, cause = d.undeclared(route)
 	}
 	d.mu.Unlock()
@@ -1631,10 +1631,9 @@ func (d *SRTDoor) Rotated(keys map[SRTRoute][]byte) []SRTRoute {
 }
 
 // CloseRotated ends every live session admitted with a key other than the one
-// its route is admitted with now (keyFor): the decision on #750 item 2, that a
-// key rotated live ends the sessions using the old one. The encoder reconnects
-// with the new key at its next dial. A session whose key did not change is
-// untouched.
+// its route is admitted with now (keyFor): a key rotated live ends the sessions
+// using the old one (#750). The encoder reconnects with the new key at
+// its next dial. A session whose key did not change is untouched.
 //
 // It does not block, because it runs inside a generation's install, before the
 // reconcile and outside its bound (#751): the routes are released under the

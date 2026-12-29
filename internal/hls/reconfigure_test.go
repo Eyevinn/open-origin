@@ -20,8 +20,8 @@ import (
 // Configuration in force renders, for a moment after a reconfiguration, as a
 // valid, live, *empty* playlist — and hls.js escalates an empty level to
 // networkError/levelEmptyError with fatal=true on a rendition with no alternate,
-// at 1 of 2 boundaries before internal/dash's Period fix and 1 of 3 after it
-// (24-manual-verification-dash-periods.md). The emptiness was honest about the
+// at 1 of 2 boundaries before internal/dash's Period fix and 1 of 3 after it.
+// The emptiness was honest about the
 // new Configuration and wrong about the channel.
 //
 // internal/channel's reconfigure_test.go (same basename) proves the layer under
@@ -284,8 +284,7 @@ func TestTheOlderConfigurationsOwnGapsAreMarked(t *testing.T) {
 }
 
 // TestTheRetentionFloorDoesNotOpenAHoleAtTheBoundary is the trap
-// 24-manual-verification-dash-periods.md records internal/dash falling into,
-// arriving here in the shape a playlist takes it in.
+// internal/dash once fell into, arriving here in the shape a playlist takes it in.
 //
 // The floor is a fact about the Configuration in force alone. Spending it on a
 // document that also lists the Configuration before it raises the bottom of the

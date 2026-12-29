@@ -210,7 +210,7 @@ let dashState = null;
   if (!window.dashjs) { log('dash.js failed to load', true); dashState = { unsupported: true }; return; }
   const player = dashjs.MediaPlayer().create();
   // dash.js's liveCatchup returns the player to the MPD's delay after a stall, at 0.95–1.05×
-  // (the user, 2026-10-31): its default ±0.5 drained a push channel's d of buffer and stalled it.
+  // because its default ±0.5 drained a push channel's d of buffer and stalled it.
   // Not on a programme (#1532): a start-over viewer is behind the live edge on purpose, and
   // liveCatchup seeks any player more than its maxDrift (12 s) behind back to the edge.
   player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } }, liveCatchup: { enabled: !programme, playbackRate: { min: -0.05, max: 0.05 } } } });

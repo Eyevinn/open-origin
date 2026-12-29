@@ -76,8 +76,8 @@ node: {
 	// — ladders, several inputs — meets this gate first, which is the whole
 	// point of pricing a channel rather than counting it (OPS-1).
 	//
-	// This number is derived and not chosen: the weights are provisional until
-	// task #147 calibrates them, and TestTheDefaultBudgetIsFiftyReferenceChannels
+	// This number is derived and not chosen: the weights are cost.go's
+	// (calibrated in #147), and TestTheDefaultBudgetIsFiftyReferenceChannels
 	// in internal/hub fails if this line and cost.go stop agreeing.
 	maxUnits: 700
 

@@ -19,7 +19,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The invariant runner (task #1676): every named shape, the oracle's draw and,
+// The invariant runner (#1676): every named shape, the oracle's draw and,
 // under `make test ORACLE_SHAPES=100000`, 100,000 shapes, each through the
 // oracle's stage one unit at a time, violated asked after every forward and
 // after the flush. A failure names the shape, the unit index and the
@@ -129,8 +129,8 @@ func eachShape(feeds []timingshapes.Feed, judge func(timingshapes.Feed)) {
 	wg.Wait()
 }
 
-// TestEveryInvariantHoldsAfterEveryUnitOfEachNamedShape is criterion 1 over
-// the named shapes, on the oracle's stage.
+// TestEveryInvariantHoldsAfterEveryUnitOfEachNamedShape runs the named shapes on the
+// oracle's stage.
 func TestEveryInvariantHoldsAfterEveryUnitOfEachNamedShape(t *testing.T) {
 	t.Parallel()
 	tallies := newTallies()
@@ -140,11 +140,11 @@ func TestEveryInvariantHoldsAfterEveryUnitOfEachNamedShape(t *testing.T) {
 	reportInvariants(t, tallies, "", timingshapes.NamedDraw)
 }
 
-// TestEveryInvariantHoldsAfterEveryUnitOfTheOraclesDraw is criterion 1 over
-// the oracle's draw: its budget of shapes from every family, from the logged
-// seed, then a draw of the same size of the same-map lag family, the one that
-// reaches breakAnchor's same-map branch (#1767), drawn after so that every
-// shape before it keeps its seed. It reports under Draw(shapes, seed) while it
+// TestEveryInvariantHoldsAfterEveryUnitOfTheOraclesDraw runs the oracle's
+// draw: its budget of shapes from every family, from the logged seed, then a
+// draw of the same size of the same-map lag family, the one that reaches
+// breakAnchor's same-map branch (#1767), drawn after so that every shape
+// before it keeps its seed. It reports under Draw(shapes, seed) while it
 // judges twice shapes, so a class recorded for this runner at that draw covers
 // the drawn shapes and the same-map lag draw after them.
 func TestEveryInvariantHoldsAfterEveryUnitOfTheOraclesDraw(t *testing.T) {
@@ -223,17 +223,17 @@ func inheritedUnits(f timingshapes.Feed) []api.MediaUnit {
 }
 
 // TestConservationHoldsWhenTheStageIsAbandonedMidShape is D2 at abandon
-// (#1677, criterion 2; the runner judges it at flush). Every named shape is
-// stopped as a channel's context stops it, its send cancelled mid-unit, then
-// abandon: at the first unit after which each holding field holds anything,
-// and at the first units that release from each (a judged IDR decided, a held
-// run released by the unit continuing it), where the unit in hand was once
-// lost. Each stop leaves every holding field empty and every unit the stage
-// took emitted or counted (D1), and breaks no other invariant (#1763): what
+// (#1677; the runner judges it at flush). Every named shape is stopped as a
+// channel's context stops it, its send cancelled mid-unit, then abandon: at
+// the first unit after which each holding field holds anything, and at the
+// first units that release from each (a judged IDR decided, a held run
+// released by the unit continuing it), where the unit in hand was once lost.
+// Each stop leaves every holding field empty and every unit the stage took
+// emitted or counted (D1), and breaks no other invariant (#1763): what
 // violated says after abandon is a red the stage already held before it, and
 // one the shape's class declares (#1467's A1). The production check judges
-// the stopped stage once, at abandon, and counts what violated says there
-// (gap 5): a stop's red is not left to the runner alone.
+// the stopped stage once, at abandon, and counts what violated says there: a
+// stop's red is not left to the runner alone.
 func TestConservationHoldsWhenTheStageIsAbandonedMidShape(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -289,11 +289,11 @@ func TestConservationHoldsWhenTheStageIsAbandonedMidShape(t *testing.T) {
 }
 
 // TestAStopIsJudgedOnceOnTheStateItStopsIn is where the production check runs
-// at a stop (#1763, gap 5): once, after abandon, on every path the run loop
-// stops by. The context's stop and releaseLost's call abandon and nothing
-// else; a forward whose send a stop cancels is not judged, since abandon
-// follows it; and a stream's end is judged by the abandon flush ends in, not
-// a second time by flush.
+// at a stop (#1763): once, after abandon, on every path the run loop stops by.
+// The context's stop and releaseLost's call abandon and nothing else; a
+// forward whose send a stop cancels is not judged, since abandon follows it;
+// and a stream's end is judged by the abandon flush ends in, not a second time
+// by flush.
 func TestAStopIsJudgedOnceOnTheStateItStopsIn(t *testing.T) {
 	t.Parallel()
 	f := timingshapes.Named()[0]
@@ -485,9 +485,9 @@ func forwardUntil(t *testing.T, o StageOptions, units []api.MediaUnit, stop int)
 // forwardUntil names as stops.
 const releasesPerField = 3
 
-// TestViolatedWritesNothingAndReadsOnlyTheStage is criterion 4: on one state,
-// violated and watched each answer the same twice and leave every field of the
-// stage, and of the watch they are given, as they found it.
+// TestViolatedWritesNothingAndReadsOnlyTheStage: on one state, violated and
+// watched each answer the same twice and leave every field of the stage, and
+// of the watch they are given, as they found it.
 //
 // It drives the stage from this goroutine alone (newStage and forward, not
 // Stage), so the race detector has nothing to find in it, and under -race its

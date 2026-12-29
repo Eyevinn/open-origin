@@ -33,10 +33,10 @@ import (
 // reloads to 2 s again, so the run holds an increase, a decrease and a
 // three-Configuration chain, and from the first reload until one window after
 // the second it holds every document to the grid retro's invariants I1–I3 every
-// second (#720 item 2). The invariants and their exemptions are
-// internal/testsupport's Checker, which internal/channel's unit matrix
-// (dchangeinvariants_test.go) uses too, so the lane and the matrix cannot
-// disagree about what a violation is.
+// second (#720). The invariants and their exemptions are internal/testsupport's
+// Checker, which internal/channel's unit matrix (dchangeinvariants_test.go)
+// uses too, so the lane and the matrix cannot disagree about what a violation
+// is.
 
 // reloadedSegmentDuration is the d the lane reloads the ladder onto, twice
 // ladderSegmentDuration so the feed's two-second GOP still puts an IDR on every
@@ -265,7 +265,7 @@ func reloadSegmentDuration(t *testing.T, h *Harness, from, to time.Duration, n i
 			return err == nil && status == 200, fmt.Sprintf("GET %s = %d\n%s", fetched, status, period), err
 		})
 	// TIME-1: a new d is a new grid on the same origin, so the document whose
-	// newest Period is on it still counts from the epoch (#980 row 1).
+	// newest Period is on it still counts from the epoch (#980).
 	if attribute := availabilityStartTimeAttribute.FindString(string(document)); attribute != epochGridAvailabilityStartTime {
 		t.Fatalf("the MPD describing Configuration %d on d=%s states %s, want the epoch literal %s\n%s",
 			configID, to, attribute, epochGridAvailabilityStartTime, document)

@@ -64,8 +64,8 @@ func startBytes(mjd, hours, minutes, seconds int) []byte {
 
 func toBCD(n int) byte { return byte(n/10<<4 | n%10) }
 
-// TestModifiedJulianDatesAgreeWithTheWorkedExamples is the table the acceptance
-// criterion asks for.
+// TestModifiedJulianDatesAgreeWithTheWorkedExamples checks the conversion
+// against five known dates.
 //
 // 45218 is EN 300 468 Annex C's own worked example, and it is the only entry
 // here that comes from the specification. The other four are independent facts
@@ -331,7 +331,7 @@ func TestTheFollowingEventIsTheOtherSection(t *testing.T) {
 }
 
 // TestAnEventNameCarriesItsCharacterTableThroughTheParse is the EIT half of the
-// join between the two pieces of this task.
+// join between the section parser and the text decoder.
 func TestAnEventNameCarriesItsCharacterTableThroughTheParse(t *testing.T) {
 	section := eitSection(tableIDEITPFActual, 0, 1,
 		eitEvent(1, startBytes(45218, 20, 0, 0), []byte{0x01, 0x00, 0x00}, 4,

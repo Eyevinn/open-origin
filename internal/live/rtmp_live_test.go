@@ -9,8 +9,8 @@ import (
 	"time"
 )
 
-// Enhanced RTMP end to end (ING-5, MEDIA-2, FR-2): three publishes to the node's
-// own RTMP door, two that this packager carries and one it refuses by name.
+// Enhanced RTMP end to end (ING-5, MEDIA-2): three publishes to the node's own
+// RTMP door, two that this packager carries and one it refuses by name.
 //
 // What these lanes measure that no unit test can is the whole path an encoder
 // takes: a real ffmpeg publish over a real socket, through gortmplib's
@@ -183,7 +183,7 @@ func TestAPublishOfACodecThisBuildCannotCarryIsRefusedByName(t *testing.T) {
 		})
 
 	// And the counter, advanced by one under the closed transport and reason
-	// labels this epic's one refusal series uses (MON-12).
+	// labels the contribution doors' one refusal series uses (MON-12).
 	h.WaitFor(20*time.Second, "the refusal counter to advance by one", func() (bool, string, error) {
 		body, err := h.metrics()
 		values := ParseMetrics(body)

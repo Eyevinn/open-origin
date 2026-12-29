@@ -2,8 +2,8 @@
 //
 //	open-origin serve -config examples/ha-profile.cue
 //
-// This validates and runs today. It also warns, on the first log line, that HA
-// mechanisms land in Milestone HA and that the node is running standalone, and
+// This validates and runs today. It also warns, on the first log line, that the
+// HA mechanisms are not built yet and that the node is running standalone, and
 // it reports itself as ha_profile "configured_inert" so an alert can fire on the
 // degradation without anyone reading the log.
 //
@@ -43,8 +43,8 @@ node: {
 	role: "packager"
 
 	postgres: {
-		// OPS-5: a reference, never a literal. The process does not resolve it at
-		// M0 — it does not connect to anything.
+		// OPS-5: a reference, never a literal. This build does not resolve
+		// it: it does not connect to anything.
 		dsn: env: "OPEN_ORIGIN_POSTGRES_DSN"
 
 		// HA-2: failover takes about one lease TTL.

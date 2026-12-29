@@ -1,8 +1,8 @@
 package main
 
 // Concern file: the running node's lines and doors at the end of a takeover,
-// and where a taker's reclaim lines print (#2668, the machines audit at milestone
-// #7's close: SM3.T3, SM4.W13, SM17.F9; #2697's review).
+// and where a taker's reclaim lines print (#2668, #2697; SM3.T3, SM4.W13,
+// SM17.F9).
 
 import (
 	"bufio"
@@ -381,12 +381,12 @@ const (
 	recoveredLine = "a previous run left spill packs with no commit footer"
 )
 
-// TestATakersReclaimLinesPrintAtItsReleaseAndNotAfterATakeBack is #2697's
-// review on #2683 (D-2, "book only until release"): a taker's sweep runs held,
-// after the seal and before its answer, and books what it removes and
-// recovers. Its reclaim lines and open_origin_spill_segments_recovered_total come
-// at its release, when the removals happen, not at its sweep, and not at all
-// after a take-back, which never releases.
+// TestATakersReclaimLinesPrintAtItsReleaseAndNotAfterATakeBack is #2697 on
+// #2683, book only until release: a taker's sweep runs held, after the seal and
+// before its answer, and books what it removes and recovers. Its reclaim lines
+// and open_origin_spill_segments_recovered_total come at its release, when the
+// removals happen, not at its sweep, and not at all after a take-back, which
+// never releases.
 func TestATakersReclaimLinesPrintAtItsReleaseAndNotAfterATakeBack(t *testing.T) {
 	for _, takenBack := range []bool{false, true} {
 		t.Run(fmt.Sprintf("taken back %t", takenBack), func(t *testing.T) {
@@ -535,7 +535,7 @@ func leftOpen(t *testing.T, segdir string, retention func(api.ChannelID) store.R
 	}
 }
 
-// TestAHandOverThatOverranItsDrainSaysSoAsTheDrainDoes is #2665 (1): a taken-over
+// TestAHandOverThatOverranItsDrainSaysSoAsTheDrainDoes is #2665: a taken-over
 // node whose channel does not stop within the drain timeout names the drain's
 // error and its phase in its hand-over line, as drain's overrun line does, and
 // exits as that overrun does, with no error.
@@ -584,7 +584,8 @@ func TestAHandOverThatOverranItsDrainSaysSoAsTheDrainDoes(t *testing.T) {
 	if !line.MatchString(logged) {
 		t.Errorf("the hand-over line did not name the drain's phase and error, %s:\n%s", line, logged)
 	}
-	// Its taker read all along, so no stall after the seal paused the reads (#2665 (2)).
+	// Its taker read all along, so no stall after the seal paused the reads
+	// (#2665).
 	if strings.Contains(logged, "a stall after the seal") {
 		t.Errorf("a takeover whose taker read all along logged a pause of the reads:\n%s", logged)
 	}

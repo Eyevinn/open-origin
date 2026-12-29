@@ -1,5 +1,5 @@
 // examples/redundant-inputs.cue — one channel, one piece of content, two feeds.
-// Hot/standby input redundancy (ING-13, m3-contribution AD-5): the active
+// Hot/standby input redundancy (ING-13): the active
 // carries the channel, the standby is connected and metered continuously, and a
 // failover is a decision rather than a connection setup.
 //

@@ -171,10 +171,10 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		observation := fmt.Sprintf("status=%d discontinuities=%d\n%s", status, strings.Count(string(body), "#EXT-X-DISCONTINUITY\n"), body)
 		return err == nil && status == 200 && strings.Count(string(body), "#EXT-X-DISCONTINUITY\n") == 1, observation, err
 	})
-	// DEMUX-10: a re-anchor is a new Interval under the same configID (#1173,
-	// criterion 5). The restarted encode is the same command, so nothing
-	// init-defining changed; the playlist spanning the discontinuity addresses
-	// every segment and map on both sides of it under the one namespace.
+	// DEMUX-10: a re-anchor is a new Interval under the same configID (#1173). The
+	// restarted encode is the same command, so nothing init-defining changed; the
+	// playlist spanning the discontinuity addresses every segment and map on both
+	// sides of it under the one namespace.
 	if after := configurationsIn(string(spanning)); !maps.Equal(after, configsBefore) {
 		t.Errorf("the playlist across the re-anchor addresses Configurations %v, want the %v it was live under;"+
 			" a re-anchor keeps the configID\n%s", after, configsBefore, spanning)
@@ -259,7 +259,7 @@ var availabilityStartTimeAttribute = regexp.MustCompile(`availabilityStartTime="
 // before/after comparison move together, so a build whose grid counted from some
 // other instant would publish two identical wrong documents and pass. The literal
 // is what catches that, and it is what a second node's document will be held
-// against when Milestone HA's byte-identity gate exists.
+// against when HA has a byte-identity gate.
 const epochGridAvailabilityStartTime = `availabilityStartTime="1970-01-01T00:00:00Z"`
 
 // publishedGrid fetches the MPD and returns the availabilityStartTime attribute

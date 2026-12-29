@@ -101,11 +101,10 @@ func (r *pausedRun) split(silence, pause time.Duration) (before, held, after []a
 	return before, held, after
 }
 
-// TestAUDPReaderPausedLosesNoPositionOnTheInputsClock is #2265's first
-// criterion: a reader paused 1 s and 3 s, its input waiting in the socket's
-// queue all the while, loses no position on the input clock. The base row is
-// the same run on the wall clock, which gives positions up while their media
-// waits.
+// TestAUDPReaderPausedLosesNoPositionOnTheInputsClock (#2265): a reader paused
+// 1 s and 3 s, its input waiting in the socket's queue all the while, loses no
+// position on the input clock. The base row is the same run on the wall clock,
+// which gives positions up while their media waits.
 func TestAUDPReaderPausedLosesNoPositionOnTheInputsClock(t *testing.T) {
 	t.Parallel()
 	for _, pause := range []time.Duration{time.Second, 3 * time.Second} {
@@ -220,11 +219,11 @@ func TestAReaderPausedPastTheLossTimeoutFillsNothingOnTheInputsClock(t *testing.
 	}
 }
 
-// TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock is
-// #2265's second criterion: a sender that goes silent leaves nothing queued,
-// so on the input clock its positions are given up at the same instants as on
-// the wall clock. The socket still says when it last saw a datagram; nothing
-// waiting is what makes that no lag.
+// TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock (#2265):
+// a sender that goes silent leaves nothing queued, so on the input clock its
+// positions are given up at the same instants as on the wall clock. The socket
+// still says when it last saw a datagram; nothing waiting is what makes that no
+// lag.
 func TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock(t *testing.T) {
 	t.Parallel()
 	type outcome struct {
@@ -258,12 +257,12 @@ func TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock(t *test
 	}
 }
 
-// TestThroughTheStageBuildAPausedReaderHoldsTheSinksDeadline is #2367's third
-// criterion: the clock a channel's sockets report their queue into
-// (inputclock.Arrivals) is the one its own sink judges positions on, as Stages
-// builds the two. A reader paused 3 s, its input waiting in the queue, loses
-// no position. A sink handed a clock of its own judges on the wall clock, which
-// gives them up (the wall-clock row of the first test above).
+// TestThroughTheStageBuildAPausedReaderHoldsTheSinksDeadline (#2367): the clock
+// a channel's sockets report their queue into (inputclock.Arrivals) is the one
+// its own sink judges positions on, as Stages builds the two. A reader paused 3
+// s, its input waiting in the queue, loses no position. A sink handed a clock
+// of its own judges on the wall clock, which gives them up (the wall-clock row
+// of the first test above).
 func TestThroughTheStageBuildAPausedReaderHoldsTheSinksDeadline(t *testing.T) {
 	t.Parallel()
 	const pause = 3 * time.Second

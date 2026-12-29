@@ -14,7 +14,7 @@ import (
 // catchUpResponse is GET /api/channels/{id}/catchup: each programme the
 // public programmes route lists as recorded or airing, with what the timeline
 // holds over its span. They are what an operator can catch up on, which keeps
-// nothing, and not Recordings, which are durable (CONTEXT.md; D2, #1602).
+// nothing, and not Recordings, which are durable (CONTEXT.md; #1602).
 type catchUpResponse struct {
 	Channel    string             `json:"channel"`
 	At         string             `json:"at"`
@@ -43,11 +43,11 @@ type catchUpProgramme struct {
 //     channel's Configurations it ran under, as the timeline's filler strip
 //     draws it (a row naming tracks leaves the span open);
 //   - segments_missing: the positions of missing spans that fall inside the
-//     programme on their Configuration's grid, summed over tracks (decision,
-//     lead, 2026-11-03, #1596 review). A span's extent is missingReader's; the
-//     programme holds the positions [SegmentAt(from), SegmentAt(min(to, now))),
-//     so a span straddling two programmes is split between them by position
-//     and the airing programme's count grows with an outage still open;
+//     programme on their Configuration's grid, summed over tracks (#1596). A
+//     span's extent is missingReader's; the programme holds the positions
+//     [SegmentAt(from), SegmentAt(min(to, now))), so a span straddling two
+//     programmes is split between them by position and the airing programme's
+//     count grows with an outage still open;
 //   - segments_concealed: segment.concealed rows, one per position;
 //   - reanchors: interval.closed rows whose reason is anchor-broken, the
 //     re-anchor IntervalReason names.

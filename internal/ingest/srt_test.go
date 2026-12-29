@@ -367,15 +367,15 @@ func TestATooLatePacketIsACountedGapAndNeverAStall(t *testing.T) {
 		t.Errorf("the reader reported %d dropped units on ingest-demux, want the 3 TSBPD gave up on", got)
 	}
 	if reader.Depth() != 0 {
-		t.Errorf("Depth() = %d; SRT's receiver has already reordered, so there is no second window (FR-6)",
+		t.Errorf("Depth() = %d; SRT's receiver has already reordered, so there is no second window",
 			reader.Depth())
 	}
 }
 
-// TestASRTReaderHoldsNoSecondReorderWindow re-asserts #155's FR-6 property at
-// the arrival of the first ordered transport, which is the point the property
-// could have been quietly spent: a window here would add its own latency in
-// front of a protocol whose whole selling point is a tuned one.
+// TestASRTReaderHoldsNoSecondReorderWindow re-asserts #155's property at the
+// arrival of the first ordered transport, which is the point the property could
+// have been quietly spent: a window here would add its own latency in front of
+// a protocol whose whole selling point is a tuned one.
 func TestASRTReaderHoldsNoSecondReorderWindow(t *testing.T) {
 	t.Parallel()
 
@@ -1615,9 +1615,9 @@ func TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses(t *testing.T) {
 }
 
 // TestAnSRTInputHandsOverItsConnectionsStatisticsUntilItCloses is the scrape
-// read's wiring (#1663's decision: read at each scrape): a dial hands the
-// reporter the live connection's read, the read answers from the connection,
-// and the session's close takes it back.
+// read's wiring (#1663: read at each scrape): a dial hands the reporter the
+// live connection's read, the read answers from the connection, and the
+// session's close takes it back.
 func TestAnSRTInputHandsOverItsConnectionsStatisticsUntilItCloses(t *testing.T) {
 	t.Parallel()
 

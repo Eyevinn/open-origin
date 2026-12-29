@@ -15,18 +15,19 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// GEN-4 is the join wave 1 left open: loss.go decides which tracks the generator
-// feeds, internal/slate produces what fills them, and this file is the thing that
-// puts the second producer's units into the same sink the ingest's go through.
+// GEN-4 is a join: loss.go decides which tracks the generator feeds,
+// internal/slate produces what fills them, and this file is the thing that puts
+// the second producer's units into the same sink the ingest's go through.
 //
-// AD-1 in one sentence: a filled track's units are api.MediaUnits carrying the
-// live Configuration's parameter sets and the grid's own timestamps, handed to
-// the packager by the same deliver call an ingested unit reaches it by. Nothing
-// below this file learns that filler exists — so "unbroken segment numbering, one
-// byte-identical init, no EXT-X-GAP, no hole in the DASH timeline" is a property
-// of where the switch was put rather than four features to build and four more
-// conformance surfaces to hold down. A filler branch inside internal/packager was
-// the alternative, and it doubles every one of them for nothing.
+// In one sentence: a filled track's units are api.MediaUnits carrying the live
+// Configuration's parameter sets and the grid's own timestamps, handed to the
+// packager by the same deliver call an ingested unit reaches it by. Nothing
+// below this file learns that filler exists — so "unbroken segment numbering,
+// one byte-identical init, no EXT-X-GAP, no hole in the DASH timeline" is a
+// property of where the switch was put rather than four features to build and
+// four more conformance surfaces to hold down. A filler branch inside
+// internal/packager was the alternative, and it doubles every one of them for
+// nothing.
 //
 // # Where slate lands, and why it needs no anchor
 //
@@ -50,8 +51,8 @@ import (
 //
 // # The cadence, and why a slate channel is fresh
 //
-// Filling runs on the tick that already carries presence's silence clause and the
-// packager's deadline backstop (AD-4) — twice per segment, on the injected clock,
+// Filling runs on the tick that already carries presence's silence clause and
+// the packager's deadline backstop — twice per segment, on the injected clock,
 // with no timer and no goroutine of its own. Each pass fills every position from
 // where the track's media stopped up to the position the clock is in, so the
 // position before the current one is completed within half a segment of its own
@@ -139,9 +140,9 @@ type slateState struct {
 	// AV1 ladder is then refused once instead of on every tick of the outage.
 	//
 	// "From the parameter sets alone" is load-bearing and not only an
-	// optimisation: since M3 the answer for HEVC depends on bits *inside* the
-	// parameter sets rather than on the codec — hi265 codes no P-skip against
-	// an interlaced or transquant-bypass stream, and until v0.6.0 against a
+	// optimisation: the answer for HEVC depends on bits *inside* the parameter
+	// sets rather than on the codec — hi265 codes no P-skip against an
+	// interlaced or transquant-bypass stream, and until v0.6.0 against a
 	// weighted-prediction PPS (#111) — so two HEVC ladders from two encoders
 	// get different answers, and each of them gets it once.
 	fillable map[api.TrackID]bool
@@ -220,7 +221,7 @@ func newSlateState() slateState {
 }
 
 // fillLost is GEN-7's evaluation and GEN-4's switchover, on the tick both share
-// with presence and the deadline backstop (AD-4).
+// with presence and the deadline backstop.
 //
 // The verdict's Dead is read and deliberately not acted on. loss.go already
 // wrote the alarm the max-filler duration exists to arm, and the alarm is the
@@ -506,13 +507,13 @@ func (s *Sink) fillToMeet(track api.TrackID, resumed int64) error {
 	return nil
 }
 
-// noteStep keeps a forward PDT step an hls-pull input told (#1249): the k
-// positions its media skipped are the filler's, as ADR-0015 behaviour 1 says
-// (the user's decision of 2026-10-23 on #1249), and fillStep fills them when
-// the track's media lands at the stepped position. A backward step, a step that
-// is not a whole number of d (a tfdt reset under a continuous PDT), and a missing PDT fill
-// nothing: every other missing position keeps the packager's gap path, unless
-// a silence past the loss timeout skipped it (fillSilence).
+// noteStep keeps a forward PDT step an hls-pull input told: the k positions its
+// media skipped are the filler's, as ADR-0015 behaviour 1 says (#1249), and
+// fillStep fills them when the track's media lands at the stepped position. A
+// backward step, a step that is not a whole number of d (a tfdt reset under a
+// continuous PDT), and a missing PDT fill nothing: every other missing position
+// keeps the packager's gap path, unless a silence past the loss timeout skipped
+// it (fillSilence).
 func (s *Sink) noteStep(fact ingest.PDTFact) {
 	d := s.segmentDuration()
 	if fact.Missing || fact.Step <= 0 || fact.Step%d != 0 {
@@ -717,18 +718,18 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 	}
 	// Before the first byte reaches the store, because by the time the packager
 	// turns a placed unit into an append there is nobody left who knows which
-	// producer it came from. The durable tiers refuse what this marks (AD-6):
-	// the archive holds real content only and a read regenerates this position
-	// from the Configuration (ARC-2, ARC-3).
+	// producer it came from. The durable tiers refuse what this marks: the
+	// archive holds real content only and a read regenerates this position from
+	// the Configuration (ARC-2, ARC-3).
 	s.current.writer.MarkFiller(units[0].TrackID, segment)
 	// And the packager, so this position's last sample ends on the slate's
 	// cadence rather than on the step to whatever follows it (#693).
 	s.current.packager.MarkFilled(units[0].TrackID, segment)
 	// And the I-frame sibling, where the filled track has one: the packager
-	// writes it from these same units (AD-3), so its position is filled for
-	// exactly the same reason, and marking only the parent would leave a
-	// generated segment looking like real content to the durable tiers — the one
-	// thing ARC-2 says the archive never holds.
+	// writes it from these same units, so its position is filled for exactly
+	// the same reason, and marking only the parent would leave a generated
+	// segment looking like real content to the durable tiers — the one thing
+	// ARC-2 says the archive never holds.
 	//
 	// Asked of the Configuration rather than spelt from the track's name,
 	// because a mark is pruned when the *same* track opens a later position: a
@@ -899,8 +900,8 @@ func (s *Sink) fillBacklog() int64 {
 }
 
 // elapsed is what the overlay clock reads at a position: the wall-clock span
-// between the position the filler span began at and this one, taken off the grid
-// rather than off any clock (AD-3).
+// between the position the filler span began at and this one, taken off the
+// grid rather than off any clock.
 //
 // The span's start and not the track's own fill start, for every track (#563).
 // A read regenerates a position from FillerOpened's From (internal/output's
@@ -1183,7 +1184,7 @@ func (s *Sink) closeFillerSpan() error {
 		timing.InstantOfSegment(s.current.grid.Config(), s.slate.through)))
 }
 
-// # GEN-8's remainder comes from here too, and that is the whole of AD-7
+// # GEN-8's remainder comes from here too
 //
 // The packager decides *that* a position fell short and *where*; what covers the
 // rest of it is answered below, from the same generator, the same Configuration
@@ -1191,7 +1192,7 @@ func (s *Sink) closeFillerSpan() error {
 // two are otherwise unrelated and deliberately share no state: Conceal never
 // reads the detector, never opens a filler span, and runs on a channel whose
 // input is live and whose tracks are all present. A slate path inside
-// internal/packager was the alternative and is the second filler path AD-1
+// internal/packager was the alternative and is the second filler path this seam
 // exists to prevent.
 //
 // It is a pull rather than a push, which is what keeps it safe from where it is
@@ -1200,10 +1201,10 @@ func (s *Sink) closeFillerSpan() error {
 // Everything here is a read of the Configuration plus a pure Generate.
 //
 // A concealed position is *not* marked filler. MarkFiller is what makes the
-// durable tiers refuse a position so a read regenerates it (AD-6, ARC-2), and a
-// position that holds real media up to the damage cannot be regenerated from the
-// Configuration — only its tail could. So the segment is stored whole, the way
-// every other segment carrying real content is.
+// durable tiers refuse a position so a read regenerates it (ARC-2), and a
+// position that holds real media up to the damage cannot be regenerated from
+// the Configuration — only its tail could. So the segment is stored whole, the
+// way every other segment carrying real content is.
 
 // Conceal implements packager.Concealer: the frames that cover the remainder of
 // a segment whose media stopped short of it (GEN-8).
@@ -1235,9 +1236,9 @@ func (s *Sink) Conceal(request packager.Concealment) ([]api.MediaUnit, error) {
 // does not decode is exactly what this policy exists to avoid.
 //
 // Elapsed is zero because nothing is elapsing: GEN-8 is one damaged position on
-// a live channel, not an outage being counted (AD-7). The overlay therefore
-// reads at its start value for every splice, which is also what makes two nodes
-// splicing the same position produce the same bytes (HA-4).
+// a live channel, not an outage being counted. The overlay therefore reads at
+// its start value for every splice, which is also what makes two nodes splicing
+// the same position produce the same bytes (HA-4).
 func (s *Sink) spliced(request packager.Concealment) []api.MediaUnit {
 	if s.options.Slate == nil || !s.slate.fillable[request.Track] {
 		return nil

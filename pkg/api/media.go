@@ -70,7 +70,7 @@ type TrackRef struct {
 // a signature change).
 type CodecID string
 
-// The codec identities M0 through M3 need. The strings are stable: they appear
+// The codec identities the node needs. The strings are stable: they appear
 // in timeline events, in effective-config renderings, and in storage keys, so
 // renaming one is a breaking change even though the type is just a string.
 const (

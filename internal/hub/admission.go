@@ -8,15 +8,14 @@ import (
 
 // Every channel passes the admission gate before any goroutine starts, and a
 // refusal is a typed reason that reaches /api/streams and the reconcile trace.
-// That is the whole point of the gate at M0: "why isn't my channel running?"
-// must never require reading logs, and a configured-but-not-admitted channel has
-// to stay visible rather than being silently absent.
+// That is the whole point of the gate: "why isn't my channel running?" must
+// never require reading logs, and a configured-but-not-admitted channel has to
+// stay visible rather than being silently absent.
 //
 // Admitting everything the configuration validated was rejected — there is
 // nothing to reject on in a null pipeline, but it leaves ADR-0013's role split
-// inert, which is the same criticism the PRD made of a paper shell. So was a
-// pluggable []AdmissionCheck list, which abstracts three checks in anticipation
-// of a fourth we have not met.
+// inert. So was a pluggable []AdmissionCheck list, which abstracts three checks
+// in anticipation of a fourth we have not met.
 
 // NodeRole is ADR-0013's role split as behavior rather than as a field with no
 // effect. The values are the ones the schema permits; config.NodeRoles is the

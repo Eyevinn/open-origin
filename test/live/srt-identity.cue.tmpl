@@ -3,11 +3,11 @@
 // The byte-identity measurement, and the reason it is one template with two
 // channels rather than two runs of two templates.
 //
-// The epic's first success criterion is that `capture.ts` over SRT is
+// What the lane asserts is that `capture.ts` over SRT is
 // byte-identical to the same capture over UDP. That is structurally true —
 // srtReader is a third datagramReader behind #155's producer seam and both
 // transports feed the same demux.Session, so there is one demuxer, one grid and
-// one set of parsers (m3-contribution AD-2) — and the measurement only confirms
+// one set of parsers — and the measurement only confirms
 // it. But confirming it is harder than it sounds, because the one thing that is
 // *not* deterministic across two runs is the anchor: every source in this build
 // anchors from the wall-clock arrival of an IDR (ADR-0002), so two runs of the

@@ -2,12 +2,12 @@
 // and is the one place in this tree that knows how that name is spelt.
 //
 // The I-frame playlist is a derived *track*, not a byte range into its parent's
-// segments (AD-3). The packager writes, per video track, a sibling whose segment
-// at position n carries that segment's first sample — an IDR by PKG-6 — with its
-// own TrackID, its own init in api.ConfigurationOpened.Inits, its own storage
-// keys and its own packaged-through watermark. The playlist is then an ordinary
-// media playlist of whole segments plus EXT-X-I-FRAMES-ONLY: no EXT-X-BYTERANGE,
-// no Range support on the origin, and no per-segment byte fact in pkg/api, so
+// segments. The packager writes, per video track, a sibling whose segment at
+// position n carries that segment's first sample — an IDR by PKG-6 — with its own
+// TrackID, its own init in api.ConfigurationOpened.Inits, its own storage keys
+// and its own packaged-through watermark. The playlist is then an ordinary media
+// playlist of whole segments plus EXT-X-I-FRAMES-ONLY: no EXT-X-BYTERANGE, no
+// Range support on the origin, and no per-segment byte fact in pkg/api, so
 // internal/hls stays a pure function of api.ManifestInput (ARC-3) and a view-role
 // node with no channels renders the same bytes (HA-4).
 //

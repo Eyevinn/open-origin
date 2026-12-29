@@ -1,5 +1,5 @@
 // The three rules the acme branch inherited its optionality without inheriting.
-// Two were carried here from #139's review; the third was found by a test that
+// Two were known from the start (#139); the third was found by a test that
 // drove a real failed obtain. Every field is optional in CUE for the reason cert
 // and keyRef are — a required field fails concreteness validation before the
 // loader runs, and names the field without explaining it — so all three are

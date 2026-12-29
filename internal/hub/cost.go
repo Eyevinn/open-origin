@@ -9,7 +9,7 @@ import (
 // that a four-rung HDR ladder behind three inputs is one channel exactly as a
 // single-track SD channel behind one is. That is not a rounding error: it is the
 // difference between a node that is comfortable and a node that is thrashing,
-// and it grows with every epic that makes a channel able to cost more.
+// and it grows with every feature that makes a channel able to cost more.
 //
 // So a channel is priced instead. Weigh turns a ChannelConfig into units, the
 // node's budget is node.maxUnits, and a channel that does not fit is refused
@@ -31,7 +31,7 @@ import (
 //     are an ordering over channel shapes: what they have to get right is that a
 //     channel costing twice another one weighs about twice as much.
 const (
-	// Calibrated in task #147 on 2026-09-14, and calibrated in one dimension
+	// Calibrated (#147) on 2026-09-14, and calibrated in one dimension
 	// only. Read this before changing a number.
 	//
 	// What was measured: `make scale-load`, on an
@@ -108,7 +108,7 @@ const (
 	// The names are the bitrate band and not a resolution class, because the two
 	// do not always agree: a 1.8 Mbit/s 720p rendition of a ladder lands in the
 	// small bucket, which is right — what the node pays for is bytes through the
-	// packager, the store and the origin, not pixels. If a future epic makes
+	// packager, the store and the origin, not pixels. If a future change makes
 	// resolution mandatory, weightForTrack is the one place to change.
 	//
 	// Unmeasured ratios. `make scale-load` runs every channel at 3 Mbit/s, which
@@ -137,15 +137,15 @@ const (
 	// video IDRs into an image track (PKG-12). It is per channel and not per
 	// rendition, because the thumbnails come from one video variant.
 	//
-	// **Measured by #485**, and the measurement is the provisional unit O6 set
-	// (accepted 2026-09-30). The sitting: 2026-10-14, one machine, nothing else
-	// running (a Mac15,6, 11 cores, 36 GiB; macOS 27.0.1, Go 1.26.7, ffmpeg 9.0.1),
-	// `make calibrate-weights CALIBRATE_TRANSPORT=udp` at one and twenty
-	// channels with and without CALIBRATE_THUMBNAILS=1, three runs of the four
-	// arms, interleaved. The feed is one GOP-d 720p25 libx264 encode copied to
-	// every channel, so each thumbnails channel decodes one 720p IDR into a
-	// 320x180 tile every ten seconds. As slopes between the two channel counts,
-	// and the thumbnails term as (thumbnails slope − udp slope) ÷ udp slope:
+	// **Measured by #485**, and the measurement is the provisional unit ADR-0010
+	// O6 set. The session: 2026-10-14, one machine, nothing else running (a
+	// Mac15,6, 11 cores, 36 GiB; macOS 27.0.1, Go 1.26.7, ffmpeg 9.0.1), `make
+	// calibrate-weights CALIBRATE_TRANSPORT=udp` at one and twenty channels with
+	// and without CALIBRATE_THUMBNAILS=1, three runs of the four arms,
+	// interleaved. The feed is one GOP-d 720p25 libx264 encode copied to every
+	// channel, so each thumbnails channel decodes one 720p IDR into a 320x180 tile
+	// every ten seconds. As slopes between the two channel counts, and the
+	// thumbnails term as (thumbnails slope − udp slope) ÷ udp slope:
 	//
 	//	run   udp cores   +thumbs cores   ÷udp     udp RSS   +thumbs RSS   ÷udp
 	//	1     0.006772     0.008570       0.266   26.04 MB    38.88 MB     0.493
@@ -160,18 +160,18 @@ const (
 	// The weight follows the input terms' convention (srt measured 2.21 and got
 	// 2): a ratio against the reference transport's arm, the udp channel,
 	// priced like an input term, rounded to nearest with a floor of one. The
-	// larger ratio rounds to 0, and the floor makes it 1 (user decision on #485,
-	// 2026-10-14). That convention under-prices what thumbnails add to a
-	// channel's RSS about 6.5 times over: 0.465 of a reference channel would be
-	// about 6.5 of ReferenceChannelUnits' 14, and the term is 1. The whole
-	// channel is under-priced about 1.37 times: a reference channel with
-	// thumbnails weighs 15 against about 20.5 measured. It is per channel and
-	// codec-blind; the sitting priced AVC only (HEVC tiles are unmeasured).
+	// larger ratio rounds to 0, and the floor makes it 1 (#485). That convention
+	// under-prices what thumbnails add to a channel's RSS about 6.5 times over:
+	// 0.465 of a reference channel would be about 6.5 of ReferenceChannelUnits'
+	// 14, and the term is 1. The whole channel is under-priced about 1.37 times:
+	// a reference channel with thumbnails weighs 15 against about 20.5 measured.
+	// It is per channel and codec-blind; the session priced AVC only (HEVC tiles
+	// are unmeasured).
 	//
-	// Both arms of that sitting ran a 20s window, which the loader has refused
+	// Both arms of that session ran a 20s window, which the loader has refused
 	// on a thumbnails channel since #1162: the image playlist's minimum is 94s
 	// at 2s. The calibration node keeps the whole window in its RAM ring, so the
-	// next sitting derives this term as
+	// next session derives this term as
 	//
 	//	(thumbnails slope at W − udp slope at W) ÷ udp slope at 20s
 	//
@@ -189,32 +189,32 @@ const (
 	// framing: plain UDP is the cheapest thing this node can be fed, RTP adds
 	// the reorder window and the jitter estimate above it.
 	//
-	// Unmeasured ratio, and since m3-contribution's close-out it is the **only**
-	// guess left among the input terms. Every channel the scale lanes run is fed
-	// over UDP, so the RTP term has never been priced against it on any node;
-	// `make calibrate-weights` would settle it in two arms, and nothing has
-	// needed it enough to spend the machine time.
+	// Unmeasured ratio, and the **only** guess left among the input terms. Every
+	// channel the scale lanes run is fed over UDP, so the RTP term has never
+	// been priced against it on any node; `make calibrate-weights` would settle
+	// it in two arms, and nothing has needed it enough to spend the machine
+	// time.
 	weightInputUDP = 1
 	weightInputRTP = 2
 
 	// The three contribution transports, **measured** (ING-4, ING-5, ING-14).
-	// eRTMP rests on the sittings below (#1347), and SRT's 2 on the one of
+	// eRTMP rests on the sessions below (#1347), and SRT's 2 on the one of
 	// 2026-11-09, with the door's socket buffer sized (#1352, #1359);
 	// CMAF-Ingest and hls-pull rest on #1320's (weightInputCMAFIngest). The
-	// earlier sittings and their method are in #1320 and #1347.
-	// Each arm is run at one channel and at twenty, and the weight is the
-	// *slope* between them, because `measurePerChannelCost` divides the whole
-	// process by its channel count and so carries the node's own fixed cost.
+	// earlier sessions and their method are in #1320 and #1347. Each arm is run
+	// at one channel and at twenty, and the weight is the *slope* between them,
+	// because `measurePerChannelCost` divides the whole process by its channel
+	// count and so carries the node's own fixed cost.
 	//
-	// **The re-measure** (#1347): three sittings on 2026-10-25, one
-	// machine with nothing else
-	// running, each arm alone from a pristine `git archive` copy at one channel
-	// and at twenty, the udp arm the control in the same sitting. Every arm is
-	// fed the lane's live encode (testsrc2 720p25, libx264 at 3 Mbit/s, GOP d,
-	// AAC 128 kbit/s) by one ffmpeg copying it to one output per channel. As
-	// marginal cost per channel over the nineteen channels between the points:
+	// **The re-measure** (#1347): three sessions on 2026-10-25, one machine
+	// with nothing else running, each arm alone from a pristine `git archive`
+	// copy at one channel and at twenty, the udp arm the control in the same
+	// session. Every arm is fed the lane's live encode (testsrc2 720p25,
+	// libx264 at 3 Mbit/s, GOP d, AAC 128 kbit/s) by one ffmpeg copying it to
+	// one output per channel. As marginal cost per channel over the nineteen
+	// channels between the points:
 	//
-	//	arm     RSS/channel, three sittings   ÷udp       cores/channel     ÷udp
+	//	arm     RSS/channel, three sessions   ÷udp       cores/channel     ÷udp
 	//	udp     25.87  25.77  25.87 MB        1.00       0.00685-0.00714   1.00
 	//	srt     25.56  25.77  25.50 MB        0.99-1.00  0.01974-0.02106   2.82-3.07
 	//	ertmp   29.92  30.64  30.90 MB        1.16-1.19  0.00465-0.00467   0.65-0.68
@@ -233,22 +233,22 @@ const (
 	// more memory than udp and uses about a third less CPU, and this scale
 	// cannot express a fifth of an input.
 	//
-	// **SRT is 2.** Measured again 2026-11-09 on a Linux machine, with the door's
-	// socket buffer sized: three sittings, no sequence skipped on any
+	// **SRT is 2.** Measured again 2026-11-09 on a Linux machine, with the
+	// door's socket buffer sized: three sessions, no sequence skipped on any
 	// channel of any twenty-channel srt arm, RSS 0.92-1.12x and CPU 1.47-1.55x
-	// udp's, so the rule reads 2. Two caveats stand: the machine-wide `Udp RcvbufErrors`
-	// moved in every twenty-channel arm while no sequence was skipped at read
-	// (ARQ recovered them), and the grant was measured with `rmem_max` raised,
-	// not on a default Linux. The sittings before it read 3 off the CPU
-	// ratio, but not off a healthy channel: at twenty channels every srt arm
-	// lost media for the whole arm (134-429 segments concealed, about 13,000
-	// PES cut short per channel, #1352) while its one-channel arm and the
-	// feeder ran clean, so its slope was that of channels losing packets, not
-	// of an SRT input carrying them. The loss was the door's one UDP socket
-	// left on the OS default buffer, which #1359 sizes. The direction holds: an
-	// SRT connection is AES with a pre-shared key, an ARQ loop and a TSBPD
-	// queue, all arithmetic on every packet, and it holds no more memory than a
-	// UDP socket does.
+	// udp's, so the rule reads 2. Two caveats stand: the machine-wide `Udp
+	// RcvbufErrors` moved in every twenty-channel arm while no sequence was
+	// skipped at read (ARQ recovered them), and the grant was measured with
+	// `rmem_max` raised, not on a default Linux. The sessions before it read 3
+	// off the CPU ratio, but not off a healthy channel: at twenty channels every
+	// srt arm lost media for the whole arm (134-429 segments concealed, about
+	// 13,000 PES cut short per channel, #1352) while its one-channel arm and the
+	// feeder ran clean, so its slope was that of channels losing packets, not of
+	// an SRT input carrying them. The loss was the door's one UDP socket left on
+	// the OS default buffer, which #1359 sizes. The direction holds: an SRT
+	// connection is AES with a pre-shared key, an ARQ loop and a TSBPD queue, all
+	// arithmetic on every packet, and it holds no more memory than a UDP socket
+	// does.
 	//
 	// Re-measure with `make calibrate-weights` if a door's buffering changes, and
 	// re-measure at the channel count you intend to operate at: per-channel RSS
@@ -257,16 +257,16 @@ const (
 	weightInputSRT  = 2
 	weightInputRTMP = 1
 
-	// weightInputCMAFIngest is **measured** by #1320: three sittings on
-	// 2026-10-24, on one machine with
-	// nothing else running, each arm run alone from a pristine `git archive`
-	// copy by `make calibrate-weights` at one channel and at twenty, with the
-	// udp arm as the control in the same sitting. **Every arm carries the same
-	// media**: the udp arm the lane's live encode (testsrc2 720p25, libx264 at
-	// 3 Mbit/s, GOP d, AAC 128 kbit/s), the CMAF-Ingest and hls-pull arms one
-	// window of that encode cut into CMAF fragments of d.
+	// weightInputCMAFIngest is **measured** by #1320: three sessions on
+	// 2026-10-24, on one machine with nothing else running, each arm run alone
+	// from a pristine `git archive` copy by `make calibrate-weights` at one
+	// channel and at twenty, with the udp arm as the control in the same
+	// session. **Every arm carries the same media**: the udp arm the lane's
+	// live encode (testsrc2 720p25, libx264 at 3 Mbit/s, GOP d, AAC 128
+	// kbit/s), the CMAF-Ingest and hls-pull arms one window of that encode cut
+	// into CMAF fragments of d.
 	//
-	//	arm           RSS/channel, three sittings   ÷udp     cores/channel   ÷udp
+	//	arm           RSS/channel, three sessions   ÷udp     cores/channel   ÷udp
 	//	udp           25.75  25.94  26.14 MB        1.00     0.00652-0.00733 1.00
 	//	cmaf-ingest   31.22  31.45  30.70 MB        1.17-1.21 0.00580-0.00632 0.86-0.89
 	//	hls-pull      30.50  31.16  32.05 MB        1.18-1.23 0.00654-0.00687 0.94-1.01
@@ -284,7 +284,7 @@ const (
 
 	// weightInputHLSPull is CMAF-Ingest's (#1283), because an hls-pull input
 	// runs the door's decode path with its per-track buffers, a GET per object
-	// where the door has a POST, and no transport-stream demux. The sittings
+	// where the door has a POST, and no transport-stream demux. The sessions
 	// above measured it beside CMAF-Ingest at the same ratio against udp.
 	weightInputHLSPull = weightInputCMAFIngest
 )

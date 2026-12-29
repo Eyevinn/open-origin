@@ -13,12 +13,12 @@ import (
 	"time"
 )
 
-// The viewer-page epic's player lane (#1505, SC-2): hls.js and dash.js each play
-// a programme from its start to its end through the programme's own documents
+// The viewer page's player lane (#1505): hls.js and dash.js each play a
+// programme from its start to its end through the programme's own documents
 // (/channels/{channel}/programmes/{from}/…), a recorded one and the airing one,
 // and stop with `ended` within half a segment of its length and with no media
-// past it (#1532). The live channel is the other TestPlayers* lanes', unchanged
-// (criterion 3).
+// past it (#1532). The live channel is the other TestPlayers* lanes',
+// unchanged.
 //
 // The channel's schedule is a run of short programmes, so within one lane a
 // programme ends and the next airs. The driver picks each attempt's programme
@@ -188,28 +188,28 @@ func waitForAProgrammeAiringSinceLive(t *testing.T, h *Harness, live time.Time, 
 		})
 }
 
-// TestPlayersPlayAProgramme is #1505 criterion 1: hls.js and dash.js each play a
-// recorded programme from 0 to its length and fire `ended`, three times.
+// TestPlayersPlayAProgramme is #1505: hls.js and dash.js each play a recorded
+// programme from 0 to its length and fire `ended`, three times.
 func TestPlayersPlayAProgramme(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
 	playAProgramme(t, "play-programme")
 }
 
-// TestPlayersStartOverAProgramme is #1505 criterion 2: each plays the airing
-// programme from its start, still playing past its To, and reaches its end once
-// the document closes, three times.
+// TestPlayersStartOverAProgramme is #1505: each plays the airing programme from
+// its start, still playing past its To, and reaches its end once the document
+// closes, three times.
 func TestPlayersStartOverAProgramme(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
 	playAProgramme(t, "start-over")
 }
 
-// TestPlayersStartOverAProgrammeBehindTheLiveEdge is #1532 criterion 2: each
-// plays the airing programme from its start, begun between four and two
-// segments before its To and so further behind the live edge than dash.js
-// buffers (behindProgrammeLength), and fires `ended` within half a segment of
-// its length with no media past it, on manifest.mpd and on timeline.mpd, three
+// TestPlayersStartOverAProgrammeBehindTheLiveEdge is #1532: each plays the
+// airing programme from its start, begun between four and two segments before
+// its To and so further behind the live edge than dash.js buffers
+// (behindProgrammeLength), and fires `ended` within half a segment of its
+// length with no media past it, on manifest.mpd and on timeline.mpd, three
 // times each.
 func TestPlayersStartOverAProgrammeBehindTheLiveEdge(t *testing.T) {
 	t.Parallel()

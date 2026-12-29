@@ -50,7 +50,7 @@
 // and x265 writes 64-sample blocks at every preset, so the bars are reachable
 // only against hi265's own synthesised sets — which is to say, only before a real
 // encoder has ever joined. The position is still filled, the grid is still whole,
-// and the init is still shared (AD-3).
+// and the init is still shared.
 //
 // # What this file cannot say
 //

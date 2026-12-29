@@ -114,14 +114,13 @@ func boundReceiveBuffer(t *testing.T, address string) int {
 	return 0
 }
 
-// TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant is the
-// user's decision of 2026-11-18 on #2266: a UDP or RTP input whose socket the
-// kernel granted less than sockbuf.UDP logs one WARN, "udp receive buffer
-// smaller than requested", with the asked and granted bytes and the sysctl to
-// raise, however often it redials, and the gauge holds the raw read-back. The
-// seam that grants less is a real socket sized to 64 KiB, below any cap; a
-// full grant is a read-back no kernel here would give to an unprivileged
-// socket, so it is handed in.
+// TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant (#2266): a
+// UDP or RTP input whose socket the kernel granted less than sockbuf.UDP logs
+// one WARN, "udp receive buffer smaller than requested", with the asked and
+// granted bytes and the sysctl to raise, however often it redials, and the
+// gauge holds the raw read-back. The seam that grants less is a real socket
+// sized to 64 KiB, below any cap; a full grant is a read-back no kernel here
+// would give to an unprivileged socket, so it is handed in.
 func TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant(t *testing.T) {
 	t.Parallel()
 	bind := func(granted func(*branch)) (warnings []string, gauge map[string]int) {

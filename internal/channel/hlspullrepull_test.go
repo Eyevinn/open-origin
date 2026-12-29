@@ -21,10 +21,10 @@ import (
 )
 
 // A concern file: a plain restart of an hls-pull channel over a segdir, whose
-// origin still lists what the node missed while it was down (#2520; the user,
-// 2026-11-27 and 2026-12-03: a pulled channel loses nothing, even on a plain
-// restart). Both runs are the stages a node builds, over one spill directory
-// and its timeline database, pulling one origin on the wall clock.
+// origin still lists what the node missed while it was down (#2520: a pulled
+// channel loses nothing, even on a plain restart). Both runs are the stages a
+// node builds, over one spill directory and its timeline database, pulling one
+// origin on the wall clock.
 
 // repullSegment is the origin's EXTINF and the channel's d: one GOP of
 // reconfGOP frames, so every segment opens on an IDR.

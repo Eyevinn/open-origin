@@ -29,8 +29,8 @@ import (
 // SM1.I1 (docs/contracts/state-machines.md): content other than STOPPED implies
 // lifecycle running or stopping. The two words are written by different code
 // (internal/hub supervises, internal/channel's sink reports) and meet only in
-// /api/streams, so that is where these tests hold the pair (#1722; the user's
-// decision of 2026-11-09: a unit test, no new metric or log line).
+// /api/streams, so that is where these tests hold the pair (#1722), in a unit
+// test and with no new metric or log line.
 //
 // The node is serve's wiring cut to one channel: a real hub over the real
 // channel stages, one monitor.Health shared by the sink and the control
@@ -151,18 +151,17 @@ func TestADrainedReplacementNeverPairsWithALeftoversContent(t *testing.T) {
 }
 
 // TestAStartedReplacementPairsItsRecordWithALeftoversContent is the edge of the
-// three above, and SM1's one allowed break of I1 (the user's decision on
-// #2715): once the replacement P4 holds back has started, at the bound of one
-// more drain timeout, its record is its own, restarting and failed with their
-// reasons, while the content under the id is still the leftover's LIVE. The
-// store refuses nothing here, as store.Memory opens the replacement's
-// Configuration as it opens any. On a node the replacement's chain fails
-// before its sink opens its first Configuration: for one, the strict start
-// policy refuses a declared track its input does not carry
-// (internal/channel/sink.go:1377, :1488), which fails it at once. Here its
-// scripted source fails to start instead, which no shipped input does: a
-// stand-in for that class, retryable, so restarting is read before failed.
-// Its sink reports nothing, and the one content word an id has
+// three above, and SM1's one allowed break of I1 (#2715): once the replacement
+// P4 holds back has started, at the bound of one more drain timeout, its record
+// is its own, restarting and failed with their reasons, while the content under
+// the id is still the leftover's LIVE. The store refuses nothing here, as
+// store.Memory opens the replacement's Configuration as it opens any. On a node
+// the replacement's chain fails before its sink opens its first Configuration:
+// for one, the strict start policy refuses a declared track its input does not
+// carry (internal/channel/sink.go:1377, :1488), which fails it at once. Here
+// its scripted source fails to start instead, which no shipped input does: a
+// stand-in for that class, retryable, so restarting is read before failed. Its
+// sink reports nothing, and the one content word an id has
 // (monitor.Health.Channel) stays the leftover's until that pipeline ends.
 func TestAStartedReplacementPairsItsRecordWithALeftoversContent(t *testing.T) {
 	node := newAxesNode(t, 0)

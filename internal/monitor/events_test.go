@@ -17,11 +17,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The events route (operator console FR-3, #1509) over a scripted timeline:
-// the span it answers, what was in force when it began, the order, the codec's
-// payload and the sentence per event, the newest-N bound, and the refusals.
-// The window golden is also the fixture timeline.test.mjs lays its bar out
-// from.
+// The events route (#1509) over a scripted timeline: the span it answers, what
+// was in force when it began, the order, the codec's payload and the sentence
+// per event, the newest-N bound, and the refusals. The window golden is also
+// the fixture timeline.test.mjs lays its bar out from.
 
 // pageEpoch is when the fixture channel started: before the scripted clock,
 // which is what a real snapshot looks like, so an age reads as an age and not

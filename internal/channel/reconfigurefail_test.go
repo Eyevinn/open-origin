@@ -32,10 +32,10 @@ func (s namespaceRefusingStore) OpenWrite(ctx context.Context, scope api.WriteSc
 
 // TestAReconfigurationWhoseOpenFailsReportsTheChannelStopped is #1720: a
 // reconfiguration closes the old Configuration and then fails to open the new
-// one, so no Configuration is open and the channel's content is STOPPED (the
-// user's decision of 2026-11-09). The gauge and the durable log both have to
-// say so before the sink returns, or a view reading either sees a failed
-// channel as LIVE for as long as it stays failed.
+// one, so no Configuration is open and the channel's content is STOPPED. The
+// gauge and the durable log both have to say so before the sink returns, or a
+// view reading either sees a failed channel as LIVE for as long as it stays
+// failed.
 //
 // The open fails on the store rather than on PKG-6: the anchoring stage refuses
 // every grid checkTrackAlignment would (timing's regrid restates d at each
@@ -45,7 +45,7 @@ func (s namespaceRefusingStore) OpenWrite(ctx context.Context, scope api.WriteSc
 //
 // The old Configuration's Interval keeps the reason it closed with,
 // reconfigured: the log is append-only, so the STOPPED row is added after it
-// rather than written over it (the user's decision of 2026-11-12).
+// rather than written over it.
 func TestAReconfigurationWhoseOpenFailsReportsTheChannelStopped(t *testing.T) {
 	t.Parallel()
 	events := timeline.New()
@@ -128,8 +128,8 @@ func (s closeRefusingSession) Close() error {
 // TestAReconfigurationWhoseCloseFailsReportsTheChannelStopped is #1978, the
 // close-side twin of the test above: the old Configuration fails to close, so
 // the sink returns before it opens the next one and no Configuration is open.
-// The gauge and the durable log both have to say STOPPED (the user's decision
-// of 2026-11-13), and the old Interval keeps its reason, reconfigured.
+// The gauge and the durable log both have to say STOPPED, and the old Interval
+// keeps its reason, reconfigured.
 func TestAReconfigurationWhoseCloseFailsReportsTheChannelStopped(t *testing.T) {
 	t.Parallel()
 	events := timeline.New()

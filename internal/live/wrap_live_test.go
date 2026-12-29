@@ -150,9 +150,9 @@ func listing(h *Harness, channel, track string) (string, []Position, time.Time, 
 	return string(body), positions, through, nil
 }
 
-// TestAPTSWrapKeepsOneInterval is criterion 4 of #1061: a TS feed that crosses
-// 2^33 is one Interval. Across the wrap the re-anchor counter does not move, the
-// HLS playlists carry no EXT-X-DISCONTINUITY and no EXT-X-GAP, and the MPD holds
+// TestAPTSWrapKeepsOneInterval is #1061: a TS feed that crosses 2^33 is one
+// Interval. Across the wrap the re-anchor counter does not move, the HLS
+// playlists carry no EXT-X-DISCONTINUITY and no EXT-X-GAP, and the MPD holds
 // one Period. Before #1061 the wrap re-anchored: one counted re-anchor, one
 // discontinuity and one new Period every 26.5 hours.
 //
@@ -164,15 +164,15 @@ func listing(h *Harness, channel, track string) (string, []Position, time.Time, 
 // The encode keeps libx264's B-frames, so the stream's PTS crosses the wrap
 // ahead of its DTS, which is the reordered case the unit tests build by hand.
 //
-// The jitter arm is criterion 3 of #1255: the same wrap with tsfeed's --jitter 1
-// on every PES. Jitter alone may open Intervals, wherever an IDR's offset
-// persists (decision 11 of #1254), so that arm counts nothing. It claims that
-// the wrap opens none: on the IDRs within one GOP of it, it opens exactly the
-// Intervals the steady arm opens, which sends the same file with the same draws
-// and starts its PTS where nothing wraps; it has exactly as many units refused
-// as implausible, and its packager drops differ from the steady arm's by less
-// than a position's units. The two arms' timestamps differ by one constant, so
-// the wrap is the only thing between them.
+// The jitter arm is #1255: the same wrap with tsfeed's --jitter 1 on every PES.
+// Jitter alone may open Intervals, wherever an IDR's offset persists (#1254),
+// so that arm counts nothing. It claims that the wrap opens none: on the IDRs
+// within one GOP of it, it opens exactly the Intervals the steady arm opens,
+// which sends the same file with the same draws and starts its PTS where
+// nothing wraps; it has exactly as many units refused as implausible, and its
+// packager drops differ from the steady arm's by less than a position's units.
+// The two arms' timestamps differ by one constant, so the wrap is the only
+// thing between them.
 func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 	t.Parallel()
 	file := filepath.Join(t.TempDir(), "wrap.ts")
@@ -196,13 +196,13 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 	// one frame, 103 more v1080 units dropped on the packager edge than the
 	// steady arm's; stalled silently past the wrap, 92 fewer (#1385). Since
 	// #1257 jitter loses no position on either arm. A wrap misread by a frame is
-	// a one-frame late step, re-anchored within a GOP (decision 32), mostly at
-	// the cost of a position: measured at unit level over 40 draws, it opens an
-	// Interval the steady arm does not in 18 mid-GOP (23 on the IDR), and loses
-	// a position in 34 (19), so one half or the other catches it in 34 (28). A
-	// wrap costs no position, so the packager drops may differ by less than one
-	// position's video units, a segment's frames on this grid; measured, healthy
-	// arms differed by 0 to 2.
+	// a one-frame late step, re-anchored within a GOP, mostly at the cost of a
+	// position: measured at unit level over 40 draws, it opens an Interval the
+	// steady arm does not in 18 mid-GOP (23 on the IDR), and loses a position in
+	// 34 (19), so one half or the other catches it in 34 (28). A wrap costs no
+	// position, so the packager drops may differ by less than one position's video
+	// units, a segment's frames on this grid; measured, healthy arms differed by 0
+	// to 2.
 	var jittered struct {
 		sync.Mutex
 		runs map[string]jitteredRun

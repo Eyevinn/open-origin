@@ -131,7 +131,7 @@ test('a channel no input reads carrying for is named as if every input carried i
   confirmed = false;
   await click();
   assert.deepEqual(asked[0].match(/reconnect: (.*)\.$/)?.[1].split(', '), ['mid-switch'],
-    'the both-false moment names too many channels, never too few (user, 2026-11-27)');
+    'the both-false moment names too many channels, never too few');
 });
 
 test('with no channel on SRT, RTMP or CMAF ingest the confirm names none', async () => {

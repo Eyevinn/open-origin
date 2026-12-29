@@ -34,7 +34,8 @@ func cmafIngestListeners(auth config.IngestAuthConfig) config.ListenersConfig {
 }
 
 // A node that declares no CMAF-Ingest door builds no handler, which is what
-// keeps every document written before this epic byte-identical in behaviour.
+// keeps every document written before the door existed byte-identical in
+// behaviour.
 func TestANodeThatDeclaresNoCMAFIngestDoorBuildsNoHandler(t *testing.T) {
 	clock := timing.NewScriptedClock(time.Now())
 	door, err := cmafIngestHandler(config.ListenersConfig{}, nil, clock,

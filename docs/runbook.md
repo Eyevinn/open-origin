@@ -840,8 +840,8 @@ and count_over_time(open_origin_thumbnail_failures_total{reason="panic"}[1h])
 
 No `for:`, **ticket**.
 
-A decoder panic is contained (its own goroutine, a `recover`, a counted failure and a 503; AD-4,
-AD-5) and has no other symptom, which is why it needs a rule. The tile and preview readings both
+A decoder panic is contained (its own goroutine, a `recover`, a counted failure and a 503)
+and has no other symptom, which is why it needs a rule. The tile and preview readings both
 carry `channel`, so the alert names the channel. The other `reason` values are standing properties of
 a channel, not faults: `unsupported` (no decoder for the codec, depth or coding, ADR-0010/0014),
 `budget` (the deadline or a structural ceiling) and `decode` (a bitstream the decoder rejected, which
@@ -1199,9 +1199,9 @@ measure at the count you will run. The table is generated from `internal/hub/cos
 | Channel with `thumbnails: true` — measured 2026-10-14 (`make calibrate-weights`) | `weightThumbnails` | 1 |
 | Input over UDP | `weightInputUDP` | 1 |
 | Input over RTP | `weightInputRTP` | 2 |
-| Input over SRT — measured 2026-11-09 on Linux with the door's socket buffer sized (`make calibrate-weights`, three sittings): RSS 0.9–1.1×, CPU 1.5× udp's with no media lost, so the rule reads 2, with the caveats that the machine-wide `Udp RcvbufErrors` moved in every twenty-channel arm while no sequence was skipped at read, and that the grant was measured with `rmem_max` raised, not on a default Linux | `weightInputSRT` | 2 |
-| Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.7× udp's on the same media | `weightInputRTMP` | 1 |
-| Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three sittings): RSS 1.2×, CPU 0.9× udp's on the same media | `weightInputCMAFIngest` | 1 |
+| Input over SRT — measured 2026-11-09 on Linux with the door's socket buffer sized (`make calibrate-weights`, three runs): RSS 0.9–1.1×, CPU 1.5× udp's with no media lost, so the rule reads 2, with the caveats that the machine-wide `Udp RcvbufErrors` moved in every twenty-channel arm while no sequence was skipped at read, and that the grant was measured with `rmem_max` raised, not on a default Linux | `weightInputSRT` | 2 |
+| Input over eRTMP — measured 2026-10-25 (`make calibrate-weights`, three runs): RSS 1.2×, CPU 0.7× udp's on the same media | `weightInputRTMP` | 1 |
+| Input over CMAF-Ingest — measured 2026-10-24 (`make calibrate-weights`, three runs): RSS 1.2×, CPU 0.9× udp's on the same media | `weightInputCMAFIngest` | 1 |
 | Input over hls-pull — tracks CMAF-Ingest's; measured beside it 2026-10-24: RSS 1.2×, CPU 1.0× udp's | `weightInputHLSPull` | 1 |
 | **The reference channel**: HD video, one audio track, one UDP input | `ReferenceChannelUnits` | 14 |
 <!-- END GENERATED -->
@@ -1289,7 +1289,7 @@ CMAF-Ingest. Two eRTMP inputs on one app with one key value are refused.
 **Reaching the UI.** The control token is a bearer token: no browser prompts for it, and there is no
 login page, cookie or `?token=`. Open the UI behind a proxy that authenticates the human and sets
 `Authorization`, or on a tokenless loopback node over a port-forward. One middleware guards the whole
-router but its two probes (AD-1). The console edits only through the `PUT` and `DELETE`
+router but its two probes. The console edits only through the `PUT` and `DELETE`
 transactions, each with the current `ETag` in an `If-Match` header: a cross-site page cannot send
 either without a CORS preflight, which the node never answers, and cannot know the tag. `Origin` is
 not compared with `Host`, which a proxy rewrites. The 401 body is a constant.

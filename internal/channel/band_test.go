@@ -24,18 +24,17 @@ import (
 // sink and the packager, on the ladder fixture (40 ms frames, d = 2 s, v1080 the
 // reference as the first video track declared): a leg is outside the band when
 // its keyframes are more than half a frame early or a frame or more late, and is
-// refused there, counted on A26, while the channel stays on air (decisions O3,
-// and 1 and 2 of 2026-10-28 on PR #1449 as revised on the issue the same day).
+// refused there, counted on A26, while the channel stays on air (PR #1449).
 //
 // The early edge is the cut rule's half frame because the packager moves a
-// position's presentation by at most that much (decision 28's lip-sync bound):
-// a keyframe placed in the position after it from further than that presents
-// before d·N, and openSegment refused the position with a TIME-4 error that is
-// not permanent, so the supervisor restarted the channel until its restart
-// storm failed it. The stage alone cannot see that, so these rows run the sink.
+// position's presentation by at most that much (the lip-sync bound): a keyframe
+// placed in the position after it from further than that presents before d·N,
+// and openSegment refused the position with a TIME-4 error that is not
+// permanent, so the supervisor restarted the channel until its restart storm
+// failed it. The stage alone cannot see that, so these rows run the sink.
 //
-// A rendition off the grid from its first segment is not judged by the band: the
-// sink's PKG-6 check stops the channel on it (decision 1).
+// A rendition off the grid from its first segment is not judged by the band:
+// the sink's PKG-6 check stops the channel on it.
 func TestALegOutsideTheBandStaysOffTheAirNotTheChannel(t *testing.T) {
 	t.Parallel()
 	const fixtureClock = 90 // ticks per millisecond
@@ -125,13 +124,13 @@ func TestALegOutsideTheBandStaysOffTheAirNotTheChannel(t *testing.T) {
 }
 
 // TestALegStartingPastThePackagersGraceIsRefusedNotTheChannel is #1459's bound
-// through the sink (user, 2026-11-10 on the review of PR #1789): v540 restamped
-// 10.5 s from its start, back or on, so off phase and more than the packager's
-// grace, two segments, off its map. It keeps the stage's refusal: under
-// startPolicy degraded the channel stays on air and DEGRADED, v540 refused on
-// A26, and nothing dropped at the packager. Placed on the map in force, its
-// segments began on no random access point and PKG-6 stopped the channel,
-// taking units of the reference with it on the 10.5 s back row.
+// through the sink (PR #1789): v540 restamped 10.5 s from its start, back or
+// on, so off phase and more than the packager's grace, two segments, off its
+// map. It keeps the stage's refusal: under startPolicy degraded the channel
+// stays on air and DEGRADED, v540 refused on A26, and nothing dropped at the
+// packager. Placed on the map in force, its segments began on no random access
+// point and PKG-6 stopped the channel, taking units of the reference with it on
+// the 10.5 s back row.
 func TestALegStartingPastThePackagersGraceIsRefusedNotTheChannel(t *testing.T) {
 	const fixtureClock = 90 // ticks per millisecond
 	for _, ms := range []int64{-10500, 10500} {

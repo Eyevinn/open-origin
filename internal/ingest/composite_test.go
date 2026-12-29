@@ -24,9 +24,9 @@ import (
 var epoch = time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
 
 // These tests bind a real socket on the loopback interface and send the committed
-// transport-stream capture at it. That is deliberate: the point of this phase is
-// that a socket works, and a test that substituted a fake reader would prove the
-// demux is wired up and nothing about the transport.
+// transport-stream capture at it. That is deliberate: the point is that a socket
+// works, and a test that substituted a fake reader would prove the demux is wired
+// up and nothing about the transport.
 //
 // What stays deterministic is everything else. Time comes from a scripted clock, so
 // arrival instants and the heartbeat cadence are the test's; the capture is

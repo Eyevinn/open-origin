@@ -21,7 +21,7 @@ import (
 // and an SRT door passphraseRef it cannot read or that is outside 10 to 79 bytes
 // (srtDoor), but a SIGHUP, a transaction and a dry run accepted both: the
 // stream key was logged and skipped, and the door's key was not read at all.
-// Decided 2026-10-02: live turns strict, refused with 422 as a start refuses it,
+// Live turns strict, refused with 422 as a start refuses it,
 // naming the field and the reference and never the value (OPS-5). Revised
 // 2026-10-03 (#648): refused only when the edit adds or changes the reference.
 //

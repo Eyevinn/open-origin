@@ -30,13 +30,13 @@ func TestTheChannelJudgesOneFrame(t *testing.T) {
 	}
 }
 
-// TestTheReferenceVideoIsTheFirstVideoDeclaredInInputNameOrder is decision 31
-// (TIME-8's note; the user guide's "reference video"): the channel's reference
-// video is its first declared video track, its inputs taken in name order. The
-// names here tell the readings apart: by track name the pick is v-0, input b's;
-// with input b taken first it is v-0 too; with input a's tracks by name it is
-// v-alpha; only input a first, its tracks in the order written, gives v-zeta.
-// In every lane the orders agree, so a pick by any of them passed (#1478).
+// TestTheReferenceVideoIsTheFirstVideoDeclaredInInputNameOrder is TIME-8's note
+// (the user guide's "reference video"): the channel's reference video is its
+// first declared video track, its inputs taken in name order. The names here
+// tell the readings apart: by track name the pick is v-0, input b's; with input
+// b taken first it is v-0 too; with input a's tracks by name it is v-alpha;
+// only input a first, its tracks in the order written, gives v-zeta. In every
+// lane the orders agree, so a pick by any of them passed (#1478).
 func TestTheReferenceVideoIsTheFirstVideoDeclaredInInputNameOrder(t *testing.T) {
 	t.Parallel()
 	cfg := config.ChannelConfig{Inputs: map[string]config.Input{
@@ -57,15 +57,14 @@ func TestTheReferenceVideoIsTheFirstVideoDeclaredInInputNameOrder(t *testing.T) 
 	}
 }
 
-// TestASteadyOffNominalRateStaysOnAir is the TIME-5 note's channel half (epic
-// #1254 decisions 22, 27 and 35; the PRD's camera row): a capture camera whose
-// timestamps run steadily 570 ppm fast against the 25 fps the channel declares,
-// as the cameras of the 2026-10-26 replay ran against their declared 30, every
-// track on that one clock. Its keyframes are 2 s apart in frames and a little
-// more in ticks, so a GOP measured in ticks does not divide d and fails the
-// channel at once (TIME-9's refusal, #1392); counted in frames it divides, and
-// the channel runs the whole feed and publishes every position the on-rate feed
-// does.
+// TestASteadyOffNominalRateStaysOnAir is the TIME-5 note's channel half
+// (#1254): a capture camera whose timestamps run steadily 570 ppm fast against
+// the 25 fps the channel declares, as the cameras of the 2026-10-26 replay ran
+// against their declared 30, every track on that one clock. Its keyframes are 2
+// s apart in frames and a little more in ticks, so a GOP measured in ticks does
+// not divide d and fails the channel at once (TIME-9's refusal, #1392); counted
+// in frames it divides, and the channel runs the whole feed and publishes every
+// position the on-rate feed does.
 func TestASteadyOffNominalRateStaysOnAir(t *testing.T) {
 	t.Parallel()
 	const ppm = 570

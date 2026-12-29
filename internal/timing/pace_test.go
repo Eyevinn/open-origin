@@ -419,13 +419,13 @@ func TestOneTracksQueueIsBoundedInUnitsAndNotOnlyInTime(t *testing.T) {
 }
 
 // TestTheUnitBoundIsDerivedFromTheLeadAtTheFastestLegalRate pins
-// defaultMaxPaced at two settings of its source (#2677 row 4): ceil(maxLead ×
-// 187.5) + 1, E-AC-3's one-block units at 48 kHz being the most a second any
-// paced track carries. At the default 30 s lead that is 5626, past the 5625
-// units a legal E-AC-3 track holds 30 s ahead; at a 10 s lead it is 1876. Both
-// are written out rather than read from defaultMaxPaced, which a moved
-// derivation would agree with. Every unit sent lies inside the lead, so the one
-// refusal is the count's.
+// defaultMaxPaced at two settings of its source (#2677): ceil(maxLead ×
+// 187.5) + 1, E-AC-3's one-block units at 48 kHz being the most a second any paced
+// track carries. At the default 30 s lead that is 5626, past the 5625 units a
+// legal E-AC-3 track holds 30 s ahead; at a 10 s lead it is 1876. Both are
+// written out rather than read from defaultMaxPaced, which a moved derivation
+// would agree with. Every unit sent lies inside the lead, so the one refusal is
+// the count's.
 func TestTheUnitBoundIsDerivedFromTheLeadAtTheFastestLegalRate(t *testing.T) {
 	t.Parallel()
 	for _, step := range []struct {

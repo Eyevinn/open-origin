@@ -49,8 +49,7 @@ func (s *stage) refuse(run []api.MediaUnit) {
 }
 
 // canBreakAnchor reports whether a corroborated run on this track may break the
-// anchor for the whole channel: only the reference leg's (#1262, decision O1
-// of 2026-10-28).
+// anchor for the whole channel: only the reference leg's (#1262, decision O1).
 //
 // The run must be a video track's, because ADR-0002 anchors on a GOP-start IDR
 // and only video has one — an audio run that corroborates is real evidence,
@@ -231,18 +230,18 @@ func (s *stage) remapAwaiting(ctx context.Context, out chan<- GridUnit) bool {
 // relative to the video, and that holds whether or not a video track is
 // currently placing.
 //
-// That last clause is the whole of what #233's second wave changed. The repair
-// used to require a fresh video reading to sync to and refused without one, so
-// an audio track returning onto a channel whose video had also gone was still
-// destroyed maxSuspect units at a time. With the arithmetic phase-consistent
-// that condition was conservatism rather than correctness, and it cost more
-// than it bought: the node held real audio it would not place, so the channel
-// reported FILLER — whole loss — while it had one of its two tracks in hand.
-// The track is now placed, the channel reports DEGRADED, and the absolute A/V
-// guarantee is given up only for the span where there is no video to be in sync
-// with. When video returns it breaks the channel anchor, or is placed on it
-// with the map unmoved (#1421) or with no IDR to move it by (#1429), and each
-// clears every override, so both tracks are re-established together.
+// That last clause is the whole of what #233 changed last. The repair used to
+// require a fresh video reading to sync to and refused without one, so an audio
+// track returning onto a channel whose video had also gone was still destroyed
+// maxSuspect units at a time. With the arithmetic phase-consistent that
+// condition was conservatism rather than correctness, and it cost more than it
+// bought: the node held real audio it would not place, so the channel reported
+// FILLER — whole loss — while it had one of its two tracks in hand. The track
+// is now placed, the channel reports DEGRADED, and the absolute A/V guarantee
+// is given up only for the span where there is no video to be in sync with.
+// When video returns it breaks the channel anchor, or is placed on it with the
+// map unmoved (#1421) or with no IDR to move it by (#1429), and each clears
+// every override, so both tracks are re-established together.
 //
 // There is deliberately no bound on how far the override may shift the track.
 // What licenses a shift is corroboration, exactly as it licenses a video
@@ -641,11 +640,11 @@ func (s *stage) breakAnchor(
 	behind := !s.suspect[track].judged && !s.suspect[track].misplaced && s.behindItsAudio(track, run[idr]) && s.arrivedLate(run[idr])
 	if suspect := s.suspect[track]; suspect.judged || suspect.misplaced && s.arrivedLate(run[idr]) || behind {
 		// A judged jump moves the lattice by at most a frame and keeps the
-		// position the cut rule placed its IDR in (decisions 13 and 16).
-		// Snapped from its arrival instead, an IDR that came a millisecond
-		// before its boundary took the one before (ADR-0002's straddle, here
-		// on every jump rather than once a channel), and the new Interval
-		// numbered every position after it a segment early.
+		// position the cut rule placed its IDR in. Snapped from its arrival
+		// instead, an IDR that came a millisecond before its boundary took the
+		// one before (ADR-0002's straddle, here on every jump rather than once
+		// a channel), and the new Interval numbered every position after it a
+		// segment early.
 		//
 		// So does a misplaced IDR that arrived late by more than the tolerance
 		// (#2099), strays' included, since realign marks both misplaced: its
@@ -777,15 +776,15 @@ func (s *stage) breakAnchor(
 	}
 	// The anchor a judged jump replaced still places what the closed Interval
 	// has in flight on the other tracks, below the new boundary (carriedBy), and
-	// the pacer's queue for it stays (decision 26): a transport stream muxes its
-	// audio behind its video, and discarded, that audio cost the position before
-	// every jump 200 to 700 ms of it on the live jitter lane. A jump within half
-	// a frame moves the lattice by at most that; a late step past it moves it by
-	// more, which is why the carry stops at the new boundary (decision 33).
-	// A track still in flight stays on the anchor carrying it (#2048), and one
-	// on a map of its own on that map: carried on the channel's, its tail moved
-	// by its override's offset onto a map it was never on, about one step back
-	// (#2125). A re-map opens no Interval, so neither does its carry.
+	// the pacer's queue for it stays: a transport stream muxes its audio behind
+	// its video, and discarded, that audio cost the position before every jump
+	// 200 to 700 ms of it on the live jitter lane. A jump within half a frame
+	// moves the lattice by at most that; a late step past it moves it by more,
+	// which is why the carry stops at the new boundary. A track still in flight
+	// stays on the anchor carrying it (#2048), and one on a map of its own on
+	// that map: carried on the channel's, its tail moved by its override's
+	// offset onto a map it was never on, about one step back (#2125). A re-map
+	// opens no Interval, so neither does its carry.
 	//
 	// A misplaced IDR's re-anchor carries only a track still holding a run: the
 	// run's media is the closed Interval's, and the replaced anchor placed that
@@ -1388,19 +1387,19 @@ func (s *stage) aheadOfItsVideo(unit api.MediaUnit, trackGrid TrackGrid) bool {
 }
 
 // steppedOffLattice decides a reference video run whose stepped IDR would
-// snap behind media already placed (#2149, V1). Breaking there truncates
-// every frame until the next fragment, so the IDR is instead concealed on the
-// anchor in force as its continuation (continued maps the stepped stream the
-// way the anchor in force mapped the old one), and the map moves at the first
-// unit of the next position, provided that unit is an IDR on that position's
-// lattice, as the lattice variant does (#1470). The anchor returned then is
-// that IDR's snap, timed from its position's start.
+// snap behind media already placed (#2149). Breaking there truncates every
+// frame until the next fragment, so the IDR is instead concealed on the anchor
+// in force as its continuation (continued maps the stepped stream the way the
+// anchor in force mapped the old one), and the map moves at the first unit of
+// the next position, provided that unit is an IDR on that position's lattice,
+// as the lattice variant does (#1470). The anchor returned then is that IDR's
+// snap, timed from its position's start.
 //
 // It does not decide, and the break stays as it was, when the snap is not
 // behind placed media, when the continuation lands within half a frame of a
 // position edge (the lattice variant's own case), or when the next position
-// opens on a unit off its lattice: a restart keeps its cost (V2, #271). wait
-// is true while no unit of the next position has arrived yet.
+// opens on a unit off its lattice: a restart keeps its cost (#271). wait is
+// true while no unit of the next position has arrived yet.
 func (s *stage) steppedOffLattice(track api.TrackID, run []api.MediaUnit, idr int, snapped Anchor) (continued, anchor Anchor, onLattice, wait bool) {
 	anchor = snapped
 	trackGrid, inForce := s.tracks[track], s.anchorFor(track)

@@ -97,7 +97,7 @@ type EIT struct {
 	// event that is on now and section 1 the one that is next, and they arrive
 	// separately. This type is one section, so it says which — assembling the
 	// pair, and deciding what to show when only one of them has arrived, is the
-	// caller's (task #33). Folding them together here would mean this function
+	// caller's (#33). Folding them together here would mean this function
 	// holding state between calls, and a parser that remembers is a parser that
 	// can be stale.
 	Following bool
@@ -126,7 +126,7 @@ type EIT struct {
 //
 // The result is a value, not a stream, for the reason ParseSDT's is: these
 // sections carry facts about a service's schedule rather than media units, and
-// they ride whatever state the reporter already publishes (AD-7, task #33).
+// they ride whatever state the reporter already publishes (#33).
 func ParseEITPF(section []byte, at time.Time) (EIT, error) {
 	if err := validate(section, tableIDEITPFActual, tableIDEITPFOther); err != nil {
 		return EIT{}, err
