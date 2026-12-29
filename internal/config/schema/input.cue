@@ -57,7 +57,7 @@ package schema
 // CMAF-Ingest and hls-pull were declarable before theirs existed and were
 // refused at load, by name, until each registered one — the same rule the
 // anchor-source hierarchy follows. All six register a constructor now (each transport's own file in
-// internal/ingest); hls-pull's is #1248's.
+// internal/ingest); hls-pull's is dev-1248's.
 #Address: {
 	// A transport-stream feed over plain UDP or RTP, unicast or multicast
 	// (ING-1, ING-2, ING-3). These two share every field, which is why they
@@ -81,9 +81,9 @@ package schema
 
 	// allowSources is an optional source allowlist.
 	//
-	// On every host it is a comparison the read makes (#826): a datagram from
+	// On every host it is a comparison the read makes (dev-826): a datagram from
 	// an address the list does not name is dropped and counted as a drop on the
-	// ts-ingest edge, never on ingest-demux (#827). The socket is IPv4, so each
+	// ts-ingest edge, never on ingest-demux (dev-827). The socket is IPv4, so each
 	// entry is an exact IPv4 address; on a unicast host with or without a port the comparison
 	// ignores, parsed as an SRT listener's are. The loader refuses an IPv6
 	// address, a prefix or a host name (checkAddresses). Without it, anyone who can reach a unicast port feeds
@@ -94,7 +94,7 @@ package schema
 	// kernel filters senders on the group. Anyone on the segment can inject
 	// into a group, so a source that can be named should be. Each entry is a
 	// join, so it is an exact address with no port, and the loader refuses any
-	// other (checkAddresses, #513). The read's comparison still applies there,
+	// other (checkAddresses, dev-513). The read's comparison still applies there,
 	// because the group's port is bound on every interface and a unicast
 	// datagram to the host on that port arrives past the join.
 	//
@@ -152,9 +152,9 @@ package schema
 	// or as the resource of SRT's access-control form ("#!::r=<channel>/<input>"),
 	// because the door routes a connection by the route its streamid parses to
 	// and the input registers its own. The loader refuses any other value and
-	// names the one expected (checkRouting, #505). The door splits the route at
+	// names the one expected (checkRouting, dev-505). The door splits the route at
 	// its one '/', so a listener input whose name, or whose channel's, holds a
-	// '/' is refused for the name: no streamid reaches it (#616). A caller's
+	// '/' is refused for the name: no streamid reaches it (dev-616). A caller's
 	// streamid is what the peer it dials expects, so it stays free text.
 	streamid?: string
 
@@ -178,7 +178,7 @@ package schema
 	// Its entries are exact addresses; no prefixes. Each is an IP address,
 	// with or without a port and IPv6 bracketed or not, and the accept path
 	// compares it parsed with the peer's, so two spellings of one address
-	// match (#513). A CIDR prefix or a host name would match no peer at all,
+	// match (dev-513). A CIDR prefix or a host name would match no peer at all,
 	// so the loader refuses one by entry (checkRouting).
 	//
 	// It belongs to listener mode alone. A caller has one peer, the one it
@@ -208,7 +208,7 @@ package schema
 	// could ever match is a channel nothing can feed.
 	//
 	// The pair, app and key, routes a publish to one input, so two inputs that
-	// share an app need keys of their own (#733). The door sends a publish to
+	// share an app need keys of their own (dev-733). The door sends a publish to
 	// the first input holding its pair and never reaches the second, so two
 	// such inputs are refused: at load when their keys are read from one
 	// reference (both on the door-wide key, or one #SecretRef written twice).
@@ -315,7 +315,7 @@ package schema
 	// resolution and framerate are always discovered — a Configuration is what the
 	// stream said it was — so declaring one asks for a mismatch to be alarmed, not
 	// for a value to be used (eRTMP excepted: it takes the declared codec at its
-	// word and raises no alarm, #1887).
+	// word and raises no alarm, dev-1887).
 	//
 	// The one exception is a channel that has never been fed, which has no stream
 	// to discover anything from: the two fields below, with the channel's
@@ -323,9 +323,9 @@ package schema
 	// (GEN-5). A declared codec is read there too, because slate is coded and
 	// this build codes avc and aac. It is also read at load, where a track
 	// declared ac3 is counted at AC-3's frame by the rate-naming bound on a
-	// millisecond clock (rate-naming-past-held, #1873). eRTMP raises no
+	// millisecond clock (rate-naming-past-held, dev-1873). eRTMP raises no
 	// codec-mismatch alarm: it takes the declared codec at its word (accepted
-	// limit, #1887), so a track declared ac3 that carries AAC is counted low.
+	// limit, dev-1887), so a track declared ac3 that carries AAC is counted low.
 	codec?: "avc" | "hevc" | "aac" | "ac3" | "eac3"
 
 	// resolution is a video track's coded size, as "WIDTHxHEIGHT". It is the

@@ -46,7 +46,7 @@ var (
 	_ func() srt.Config                                      = srt.DefaultConfig
 
 	// The door sizes its UDP socket through this hook, new in v0.12.0: it runs
-	// on the raw socket before the bind (#1359).
+	// on the raw socket before the bind (dev-1359).
 	_ func(string, string, syscall.RawConn) error = srt.Config{}.ListenerControl
 )
 

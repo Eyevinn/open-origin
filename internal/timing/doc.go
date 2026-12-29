@@ -19,7 +19,7 @@
 // seen is that clock, measured where it belongs and carried in the stream, for
 // as long as the arrivals come. A session whose arrivals have stopped leaves no
 // newest arrival to read, and only then does a paced stage read the clock the
-// channel injects (StageOptions.Clock, #889); nothing below cmd/ constructs one.
+// channel injects (StageOptions.Clock, dev-889); nothing below cmd/ constructs one.
 //
 // Governed by: TIME-1..4, TIME-8, TIME-10, DEMUX-10, NFR-5, NFR-11; ADR-0002, ADR-0004, ADR-0008.
 //

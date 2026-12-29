@@ -20,7 +20,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The sink on a push channel's input clock (#2265): while a datagram waits in
+// The sink on a push channel's input clock (dev-2265): while a datagram waits in
 // an input's socket queue, every verdict on a position is taken at the oldest
 // waiting datagram's arrival rather than at the wall clock, and at the wall
 // clock once nothing waits (inputclock.Arrivals). internal/ingest's
@@ -101,7 +101,7 @@ func (r *pausedRun) split(silence, pause time.Duration) (before, held, after []a
 	return before, held, after
 }
 
-// TestAUDPReaderPausedLosesNoPositionOnTheInputsClock (#2265): a reader paused
+// TestAUDPReaderPausedLosesNoPositionOnTheInputsClock (dev-2265): a reader paused
 // 1 s and 3 s, its input waiting in the socket's queue all the while, loses no
 // position on the input clock. The base row is the same run on the wall clock,
 // which gives positions up while their media waits.
@@ -159,7 +159,7 @@ func TestAUDPReaderPausedLosesNoPositionOnTheInputsClock(t *testing.T) {
 }
 
 // TestAReaderPausedPastTheLossTimeoutFillsNothingOnTheInputsClock is TIME-11's
-// fill and loss detector (#2786): the instant that decides when a position is
+// fill and loss detector (dev-2786): the instant that decides when a position is
 // due also decides when an input has gone silent. A reader paused 1 s and 3 s,
 // past a loss timeout of two of its segments (the schema's derivation), its
 // input waiting in the socket's queue all the while, neither fills nor reads as
@@ -219,7 +219,7 @@ func TestAReaderPausedPastTheLossTimeoutFillsNothingOnTheInputsClock(t *testing.
 	}
 }
 
-// TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock (#2265):
+// TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock (dev-2265):
 // a sender that goes silent leaves nothing queued, so on the input clock its
 // positions are given up at the same instants as on the wall clock. The socket
 // still says when it last saw a datagram; nothing waiting is what makes that no
@@ -257,7 +257,7 @@ func TestASilentSenderReachesItsDeadlineAtTheSameInstantOnTheInputsClock(t *test
 	}
 }
 
-// TestThroughTheStageBuildAPausedReaderHoldsTheSinksDeadline (#2367): the clock
+// TestThroughTheStageBuildAPausedReaderHoldsTheSinksDeadline (dev-2367): the clock
 // a channel's sockets report their queue into (inputclock.Arrivals) is the one
 // its own sink judges positions on, as Stages builds the two. A reader paused 3
 // s, its input waiting in the queue, loses no position. A sink handed a clock

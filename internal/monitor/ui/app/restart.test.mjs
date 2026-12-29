@@ -3,11 +3,11 @@
 // few things app.js reaches for at load (document, location, timers), a fetch
 // that answers /api/streams with what a test sets and records every call, a
 // confirm that records its text, and the click handler app.js registered on
-// #restart. A press starts serve --takeover (#2398): the confirm names the
-// channels whose carrying input's sender reconnects (#2471), a 202 shows
+// #restart. A press starts serve --takeover (dev-2398): the confirm names the
+// channels whose carrying input's sender reconnects (dev-2471), a 202 shows
 // "Taking over" until node.pid changes and the page reloads, and a refusal
 // shows its reason while the page polls on. The route wants a JSON body: it answers 415 to anything else and
-// never restarts (#2222). Run by `make console-check`.
+// never restarts (dev-2222). Run by `make console-check`.
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -78,14 +78,14 @@ const polled = () => calls.filter((call) => call.url === '/api/streams').length;
 const node = (pid, restart) => ({ at: '2026-11-26T10:00:00Z', pid, started_at: '2026-11-26T09:00:00Z', restart });
 // A channel of no redundant group: every input carries it.
 const channel = (id, ...transports) => ({ id, state: 'LIVE', inputs: transports.map((transport, i) => ({ name: `in${i}`, transport, carrying: true })) });
-// A udp channel with an SRT standby, carried by the leg named (#2471).
+// A udp channel with an SRT standby, carried by the leg named (dev-2471).
 const udpWithSRTStandby = (id, carrier) => ({ id, state: 'LIVE', inputs: [
   { name: 'main', transport: 'udp', carrying: carrier === 'main' },
   { name: 'backup', transport: 'srt', carrying: carrier === 'backup' },
 ] });
 
 // The page's first good poll is in this test, so it goes first.
-// The button's title says what a press now does (#2398): it starts serve
+// The button's title says what a press now does (dev-2398): it starts serve
 // --takeover, which takes the node over, and nothing drains.
 test("the Restart button's title says it starts serve --takeover, which takes the node over without draining", () => {
   const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
@@ -120,7 +120,7 @@ test('the confirm names the channels carried by SRT, RTMP and CMAF ingest, and n
   assert.equal(asked.length, 1);
   const names = asked[0].match(/reconnect: (.*)\.$/)[1].split(', ');
   assert.deepEqual(names, ['on-srt', 'on-rtmp', 'on-cmaf', 'udp-on-its-srt-standby'],
-    'a udp channel with an SRT standby is named only while the standby carries it (#2471)');
+    'a udp channel with an SRT standby is named only while the standby carries it (dev-2471)');
   assert.deepEqual(writes(), [], 'a no to the confirm sends nothing');
 });
 

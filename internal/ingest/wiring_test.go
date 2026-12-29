@@ -6,7 +6,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// This file is #212 at the package the issue named first: the four doors, and
+// This file is dev-212 at the package the issue named first: the four doors, and
 // the branch every one of them produces through.
 //
 // What the walk found here, and it is worth stating because it is not what the
@@ -15,8 +15,8 @@ import (
 // already complete. The wiring that matters in internal/ingest is not in
 // Options structs at all; it is in the door and branch values the constructors
 // return, and reaching it is entirely `AlsoWired`'s job. So the suffix rule
-// under-reaches here the way it under-reached at the composition root (#188's
-// `alsoWired`), rather than over-reaching the way it did one level up (#205's
+// under-reaches here the way it under-reached at the composition root (dev-188's
+// `alsoWired`), rather than over-reaching the way it did one level up (dev-205's
 // `notWiring`).
 //
 // **No dropped wire was found.** Every one of the eight literals below sets
@@ -101,9 +101,9 @@ var deliberatelyZero = map[string]string{
 	"branch.reportedUnsupported": "zero is \"none of this session's dropped codecs has reached the " +
 		"door counter yet\", which is true of a branch with no session.",
 	"branch.reportedContinuityDrops": "zero is \"none of this session's continuity-break drops has " +
-		"reached the edge yet\", which is true of a branch with no session (#2279).",
+		"reached the edge yet\", which is true of a branch with no session (dev-2279).",
 	"branch.reportedTearDrops": "zero is \"none of this session's arrival-gap drops has reached the " +
-		"edge yet\", which is true of a branch with no session (#2286).",
+		"edge yet\", which is true of a branch with no session (dev-2286).",
 	"branch.reportedService": "the zero instant is \"no service information has been forwarded\", " +
 		"which is what makes the first SDT forwarded rather than deduplicated against a fact that " +
 		"does not exist.",
@@ -115,9 +115,9 @@ var deliberatelyZero = map[string]string{
 		"field's own doc calls the whole of the arbiter's state. An arbiter constructed onto a " +
 		"standby would report a switch that never happened on open_origin_input_active.",
 	"arbiter.silent": "empty is \"the pair has told the channel no active is lost\", which is true of a " +
-		"new arbiter: it has said nothing, and only voice sets it (#1723, #1992).",
+		"new arbiter: it has said nothing, and only voice sets it (dev-1723, dev-1992).",
 	"arbiter.back": "false is \"the last switch was not a switch-back made on an opening unit\", " +
-		"which is true of a new arbiter: it has made no switch, and only reassess sets it (#763).",
+		"which is true of a new arbiter: it has made no switch, and only reassess sets it (dev-763).",
 
 	// --- datagramSocket (udp.go): the UDP and RTP session --------------------
 
@@ -127,21 +127,21 @@ var deliberatelyZero = map[string]string{
 		"reading about the new one — so a socket constructed with one would carry the dead " +
 		"session's bytes into the new input's first MON-3 sample.",
 	"datagramSocket@dialSocket.since": "an atomic, which a literal cannot set: dialSocket stores the bind's " +
-		"instant into it on the next line, before the socket is handed to anything that reads it (#2265).",
+		"instant into it on the next line, before the socket is handed to anything that reads it (dev-2265).",
 	"datagramSocket.stamp": "the newest read's kernel stamp, which next sets on every read; no read " +
-		"has been made when the socket is built (#2264).",
+		"has been made when the socket is built (dev-2264).",
 	"datagramSocket@dialSocket.queue": "an atomic pointer, which a literal cannot set: dialSocket " +
-		"stores queuedFor's queue on the next line (#2264).",
-	"SRTDoor@NewSRTDoor.bindMu": "a mutex, whose zero value is the unlocked one (#2264).",
+		"stores queuedFor's queue on the next line (dev-2264).",
+	"SRTDoor@NewSRTDoor.bindMu": "a mutex, whose zero value is the unlocked one (dev-2264).",
 	"SRTDoor@NewSRTDoor.listener": "Bind sets it, on the next lines unless BindLater, else once the " +
-		"running node's door has closed (#2264).",
+		"running node's door has closed (dev-2264).",
 	"SRTDoor@NewSRTDoor.log": "set on the line after the literal, once Addr names the address the door " +
-		"took (#2264).",
+		"took (dev-2264).",
 	"datagramSocket@dialSocket.withdraw": "Arrivals.Await's answer to the socket's own waiting method, so " +
-		"it is set on the line after the literal that builds the socket; Close calls it (#2265).",
+		"it is set on the line after the literal that builds the socket; Close calls it (dev-2265).",
 	"datagramSocket@dialSocket.last": "the latest arrival receive handed out, and none has been: zero bounds " +
 		"no arrival. It is not seeded at the bind because an inherited socket's queue can hold datagrams " +
-		"that arrived before it (#2290).",
+		"that arrived before it (dev-2290).",
 
 	// --- Limiter (limits.go): every door's admission bound -------------------
 
@@ -155,7 +155,7 @@ var deliberatelyZero = map[string]string{
 	"SRTDoor.mu": "a sync.Mutex's zero value is an unlocked mutex. It guards routes, which the " +
 		"literal does build.",
 	"SRTDoor.handover": "a test hook, nil in every built door: admit runs it only when a test has set " +
-		"it, to install a rotated key between Accept and the locked handover (#1149).",
+		"it, to install a rotated key between Accept and the locked handover (dev-1149).",
 	"SRTDoor.draining": "an atomic.Bool's zero value is false, which is a door that is not " +
 		"draining. Drain is what sets it, and a door built draining would refuse its first connection.",
 
@@ -191,7 +191,7 @@ var deliberatelyZero = map[string]string{
 		"which is the first place the publisher's parameter sets exist.",
 	"ertmpProducer.hdr": "an hdrSEI's zero value is \"no HDR SEI seen\", which is true until an " +
 		"access unit carries one; a producer built with records in it would put HDR metadata into " +
-		"an epoch its encoder never described (#381).",
+		"an epoch its encoder never described (dev-381).",
 	"ertmpProducer.queue": "nil is an empty queue, which is what a producer that has had no " +
 		"callback fire has. Produce takes what the callbacks appended since the last call.",
 
@@ -214,7 +214,7 @@ var deliberatelyZero = map[string]string{
 	"cmafSession.closing": "connecting's footing exactly, over closed.",
 	"cmafSession.publisher": "a nil pointer is \"no encoder has turned up on this session yet\", " +
 		"which is what a session between attach and its first request is — and it is exactly the " +
-		"state in which the door limiter must charge the next request an attempt (#249). arrived " +
+		"state in which the door limiter must charge the next request an attempt (dev-249). arrived " +
 		"assigns it inside the same sync.Once opened is assigned in.",
 	"cmafSession.opened": "the zero instant is \"no POST has been routed to this session yet\", " +
 		"which is what a session between attach and its first request is. arrived assigns it " +
@@ -223,7 +223,7 @@ var deliberatelyZero = map[string]string{
 		"the instant this bound is measured from is when the encoder turns up.",
 }
 
-// TestTheDoorsWireEveryFieldOfEveryOptionStructTheyBuild is #212 over
+// TestTheDoorsWireEveryFieldOfEveryOptionStructTheyBuild is dev-212 over
 // internal/ingest.
 func TestTheDoorsWireEveryFieldOfEveryOptionStructTheyBuild(t *testing.T) {
 	testsupport.Wiring{

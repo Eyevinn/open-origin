@@ -11,12 +11,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The hub's Release and Forget hooks as serve wires them (#785): a released
+// The hub's Release and Forget hooks as serve wires them (dev-785): a released
 // channel gives back its store window one window later and keeps its health
 // series, preview and slate, and a forgotten one loses all of them. When the hub
 // calls each hook is internal/hub's release_test.go.
 
-// TestTheHubsForgetAndReleaseReachWhatTheNodeHolds is #785's wiring: the hooks
+// TestTheHubsForgetAndReleaseReachWhatTheNodeHolds is dev-785's wiring: the hooks
 // serve hands the hub. A channel that failed or stopped and stays configured
 // (release) gives back its store window one window later and keeps its health
 // series, preview and slate; a channel a reapply removed (forget) loses all of

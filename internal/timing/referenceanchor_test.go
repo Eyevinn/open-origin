@@ -10,13 +10,13 @@ import (
 )
 
 // Concern: how the channel's first anchor treats an absent or late reference
-// leg (#1390).
+// leg (dev-1390).
 
-// TestAnAbsentReferenceLegDoesNotHoldTheChannelOffAir is #1390's fallback: the
+// TestAnAbsentReferenceLegDoesNotHoldTheChannelOffAir is dev-1390's fallback: the
 // channel's first anchor waits for ReferenceVideo's IDR, and when that leg
 // never comes it anchors on the first video IDR held once that IDR is a segment
 // old by arrival, or once MaxHeld has no more room than the rate measurement
-// needs, whichever is first (#1416). A degraded start goes on air without an
+// needs, whichever is first (dev-1416). A degraded start goes on air without an
 // absent track, the reference one included (internal/channel's
 // TestADocumentsDegradedStartPolicyGoesOnAirWithoutAnAbsentTrack), so waiting
 // for it without bound would hold the channel until MaxHeld faulted it. Both
@@ -67,10 +67,10 @@ func TestAnAbsentReferenceLegDoesNotHoldTheChannelOffAir(t *testing.T) {
 	}
 }
 
-// referenceLadder is #1416's ladder: lo, hi (the reference) and AAC at 25 fps,
+// referenceLadder is dev-1416's ladder: lo, hi (the reference) and AAC at 25 fps,
 // paced by arrival, d = segment, both legs on one GOP of gop frames. hi joins
 // at frame join and its first IDR is frame idr, 30 ms early against lo, as
-// #1262's ladders are. It returns the units and where in held hi's first IDR
+// dev-1262's ladders are. It returns the units and where in held hi's first IDR
 // comes, counted from 1.
 func referenceLadder(segment time.Duration, gop, join, idr int) (StageOptions, []api.MediaUnit, int) {
 	const frames = 900
@@ -100,14 +100,14 @@ func referenceLadder(segment time.Duration, gop, join, idr int) (StageOptions, [
 	return options, units, held
 }
 
-// TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor is #1416: the stage waits
+// TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor is dev-1416: the stage waits
 // for ReferenceVideo's IDR for one segment by arrival from lo's, or while MaxHeld
 // has room for the rate measurement, whichever ends first (chooseAnchor). The
 // count's end is derived, not tuned: lo's rate is measured during the wait, so a
 // ladder on a broadcast rate waits until about two frames' units are left under
 // MaxHeld, about 5.2 s for two legs and AAC at 25 fps (DefaultMaxHeld unchanged).
-// Before #1416 the count was half of MaxHeld, about 2.6 s, and both rows anchored
-// on lo (TestAReferenceLegPastHalfOfMaxHeldIsNotWaitedFor, accepted on #1390).
+// Before dev-1416 the count was half of MaxHeld, about 2.6 s, and both rows anchored
+// on lo (TestAReferenceLegPastHalfOfMaxHeldIsNotWaitedFor, accepted on dev-1390).
 // Each row anchors on hi's IDR: the channel's first Interval is pinned on it,
 // none re-opens, no leg loses a position, and invariant A4, which reads the same
 // end, counts nothing.
@@ -123,7 +123,7 @@ func TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor(t *testing.T) {
 			options, units, held := referenceLadder(6*time.Second, 25, tc.join, tc.idr)
 			if held <= DefaultMaxHeld/2 {
 				t.Fatalf("hi's IDR is held %dth, within half of MaxHeld (%d): the row does not pass "+
-					"the count before #1416", held, DefaultMaxHeld/2)
+					"the count before dev-1416", held, DefaultMaxHeld/2)
 			}
 			report := &recordingReporter{}
 			options.TimingInvariants, options.Report = true, report
@@ -132,7 +132,7 @@ func TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor(t *testing.T) {
 
 			if got, want := placed[0].Anchor.PTS, int64(tc.idr)*videoStep; got != want {
 				t.Errorf("the channel's first Interval is pinned on PTS %d, want %s's IDR at %d, held %dth: "+
-					"the start wait ended before it (#1416)", got, legHi, want, held)
+					"the start wait ended before it (dev-1416)", got, legHi, want, held)
 			}
 			if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
 				t.Errorf("the channel re-opened %v, want none: the reference took the first anchor", describe(boundaries))
@@ -148,14 +148,14 @@ func TestAReferenceLegWithinWhatMaxHeldHoldsIsWaitedFor(t *testing.T) {
 }
 
 // TestAReferenceLegPastWhatMaxHeldHoldsIsNotWaitedFor pins what MaxHeld still
-// costs (#1416, DefaultMaxHeld kept). hi is on air from the start and its
+// costs (dev-1416, DefaultMaxHeld kept). hi is on air from the start and its
 // first IDR comes at 5.2 s, within d = 6 s by arrival but held about 506th,
 // with less room under MaxHeld than its own rate measurement needs: latched
 // there, it would have no rate when the held count reached MaxHeld, and the
 // stage would fault (ING-12). The stage anchors on lo with lo's rate, measured
 // during the wait, and places at once.
 //
-// lo gives the map and no authority (#1262, decision O1): hi's first IDR, more
+// lo gives the map and no authority (dev-1262, decision O1): hi's first IDR, more
 // than half a frame early, opens no position on lo's map, so it re-anchors the
 // channel once, and hi loses that one position where it lost every one it
 // spanned. lo, 30 ms late on hi's map, still opens its own.
@@ -191,12 +191,12 @@ func TestAReferenceLegPastWhatMaxHeldHoldsIsNotWaitedFor(t *testing.T) {
 	noInvariantCounted(t, report)
 }
 
-// TestAReferenceLegOnAWideLadderIsWaitedFor is #1853: three legs and four AAC
+// TestAReferenceLegOnAWideLadderIsWaitedFor is dev-1853: three legs and four AAC
 // languages at 25 fps hold 10.5 units a frame, so maxRateSteps' frames are
 // more units than MaxHeld, and a count that ended on that need before lo's
 // rate was named ended at lo's first frame, before lo's exact clock could name
 // it. The stage anchored on lo, and hi's IDR 0.4 s later re-anchored it and
-// lost a position, where the count before #1416 (half of MaxHeld) waited for
+// lost a position, where the count before dev-1416 (half of MaxHeld) waited for
 // it. waitEnd does not end on that need within the frames an exact clock names
 // its rate in, so the wait lasts until hi's IDR, paced or in a burst, and on a
 // millisecond clock at 25 fps, whose 40 ms steps are as exact, without a fault.
@@ -241,7 +241,7 @@ func TestAReferenceLegOnAWideLadderIsWaitedFor(t *testing.T) {
 
 				if got, want := placed[0].Anchor.PTS, int64(hiIDR)*videoStep/scale; got != want {
 					t.Errorf("the channel's first Interval is pinned on PTS %d, want %s's IDR at %d: the start "+
-						"wait ended before lo's rate was named (#1853)", got, legHi, want)
+						"wait ended before lo's rate was named (dev-1853)", got, legHi, want)
 				}
 				if boundaries := boundaryUnits(placed); len(boundaries) != 0 {
 					t.Errorf("the channel re-opened %v, want none: the reference took the first anchor", describe(boundaries))
@@ -260,12 +260,12 @@ func TestAReferenceLegOnAWideLadderIsWaitedFor(t *testing.T) {
 // TestAReferenceLegLatchedOnAQuantisedClockHasRoomForItsRate is why the start
 // wait's count keeps maxRateSteps for a reference latch before lo's rate is
 // named, and not the maxRateSteps − k left to lo after k of its steps
-// (#1416): a millisecond clock at 29.97 fps steps 33 and 34 ms, so no rate is
+// (dev-1416): a millisecond clock at 29.97 fps steps 33 and 34 ms, so no rate is
 // named before maxRateSteps steps, and a reference IDR latched in its place
 // starts its own count from none. Three legs and two AAC languages hold about
 // 6.1 units a frame, all in one burst, so only the count ends the wait.
 // Latched where lo still had k steps' room, hi had no rate at MaxHeld and the
-// stage stopped (ING-12), as it did before #1416 behind half of MaxHeld. Every
+// stage stopped (ING-12), as it did before dev-1416 behind half of MaxHeld. Every
 // lo unit is placed.
 func TestAReferenceLegLatchedOnAQuantisedClockHasRoomForItsRate(t *testing.T) {
 	const frames, gop = 900, 15
@@ -306,7 +306,7 @@ func TestAReferenceLegLatchedOnAQuantisedClockHasRoomForItsRate(t *testing.T) {
 	}
 }
 
-// TestTheStartWaitEndsAtTheCapsTheUserGuideStates is #1416's two other
+// TestTheStartWaitEndsAtTheCapsTheUserGuideStates is dev-1416's two other
 // figures, bracketed as the rows above bracket 5.2 s: about 4.1 s for three
 // renditions and AAC at 25 fps on a 90 kHz clock, which names its rate in two
 // steps, and about 2.8 s for two renditions and AAC on a millisecond clock at
@@ -435,13 +435,13 @@ func noInvariantCounted(t *testing.T, report *recordingReporter) {
 	}
 }
 
-// TestAStreamThatEndsInTheStartWaitBreaksNoInvariant is #1761: a channel
+// TestAStreamThatEndsInTheStartWaitBreaksNoInvariant is dev-1761: a channel
 // whose reference leg is absent and whose stream ends within the start wait,
 // under a segment by arrival, stops with the wait still open. flush counts
-// what the stage held (abandon, #658), and the production check that follows
+// what the stage held (abandon, dev-658), and the production check that follows
 // judges a stage that holds nothing, so nothing is still waited for: a stage
 // left waiting on an index into the emptied held, A3's "firstIDR indexes
-// nothing", is a false red the sweep after every live lane reads (#1760).
+// nothing", is a false red the sweep after every live lane reads (dev-1760).
 func TestAStreamThatEndsInTheStartWaitBreaksNoInvariant(t *testing.T) {
 	t.Parallel()
 	options := ladderTracks()

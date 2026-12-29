@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASessionClosedUnderAPOSTCountsWhatItDropped is #658. A CMAF-Ingest
+// TestASessionClosedUnderAPOSTCountsWhatItDropped is dev-658. A CMAF-Ingest
 // fragment in flight to a stopping channel's session is answered 200 with
 // Connection: close, and what the session had buffered, with the rest of the
 // fragment being delivered, never reaches the channel. Those units are counted
@@ -58,7 +58,7 @@ func TestASessionClosedUnderAPOSTCountsWhatItDropped(t *testing.T) {
 		t.Errorf("the stop dropped %d buffered units and %d of the fragment, and %d were counted "+
 			"on %q, want %d", buffered, samples-buffered, got, CMAFIngestEdge, samples)
 	}
-	// On the track the units belonged to (#768).
+	// On the track the units belonged to (dev-768).
 	if len(counting.tracks) != 1 || counting.tracks["v1080"] != samples {
 		t.Errorf("the stop's drops were counted per track as %v, want all %d on v1080", counting.tracks, samples)
 	}

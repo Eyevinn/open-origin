@@ -10,11 +10,11 @@ import (
 
 // When the paced stage reads a session as lost and what it does then. A lost
 // eRTMP session's queued media is released by the wall clock rather than held
-// for the next session's arrivals (#889, rows 1 and 2), and lostAfter is
+// for the next session's arrivals (dev-889, rows 1 and 2), and lostAfter is
 // max(d/20, two frame intervals), so a slow feed is not read as lost between
-// every two of its units (D4.1 on #955).
+// every two of its units (D4.1 on dev-955).
 
-// TestAPacedStageReleasesALostSessionsQueueByTheWallClock is #889's rows 1 and 2
+// TestAPacedStageReleasesALostSessionsQueueByTheWallClock is dev-889's rows 1 and 2
 // at the stage: an eRTMP session whose arrivals stop leaves the media it was
 // ahead by in the pacer, and that media goes out as the wall clock reaches it,
 // not when the next session's arrivals do.
@@ -64,7 +64,7 @@ func TestAPacedStageReleasesALostSessionsQueueByTheWallClock(t *testing.T) {
 		got []released
 	)
 	// stamped is taken by the collector only between two units, so a send on it
-	// returns once every unit already received carries its stamp (#1191).
+	// returns once every unit already received carries its stamp (dev-1191).
 	collected, stamped := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(collected)
@@ -89,7 +89,7 @@ func TestAPacedStageReleasesALostSessionsQueueByTheWallClock(t *testing.T) {
 	// step, settled each time so every unit a tick released has been received
 	// at that tick's instant, and stamped there before the clock moves again:
 	// the collector reads the clock after its receive, and a step taken in
-	// between stamps the unit one cadence late (#1191).
+	// between stamps the unit one cadence late (dev-1191).
 	shape, err := newStage(options)
 	if err != nil {
 		t.Fatalf("newStage: %v", err)
@@ -124,7 +124,7 @@ func TestAPacedStageReleasesALostSessionsQueueByTheWallClock(t *testing.T) {
 	}
 }
 
-// TestALostSessionIsNotReadBeforeTwoFrameIntervals is D4.1 on #955: lostAfter
+// TestALostSessionIsNotReadBeforeTwoFrameIntervals is D4.1 on dev-955: lostAfter
 // is max(d/20, two frame intervals). d/20 alone is 50 ms at d = 1 s, under one
 // 15 fps frame (66.7 ms), so a feed arriving at its own rate read as lost
 // between every two of its units. With no frame rate known, as on a stage whose

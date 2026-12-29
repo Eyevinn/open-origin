@@ -21,7 +21,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// OUT-13 (#2393): GET /channels on the public listener.
+// OUT-13 (dev-2393): GET /channels on the public listener.
 
 // channelsOrigin is the origin with a channel list of two rows: "ch-a", which
 // the document declares, so its now/next is the hourly default's, and

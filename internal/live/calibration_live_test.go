@@ -30,7 +30,7 @@ import (
 // one run. The two have almost nothing in common but the two functions that
 // take the reading — waitForSettledRSS and measurePerChannelCost — and this
 // lane reuses those rather than copying them, because a second copy of a
-// settle decision is a second thing to keep honest (#150's whole history).
+// settle decision is a second thing to keep honest (dev-150's whole history).
 //
 // **Why one arm per process.** Four transports at two channel counts is eight
 // arms, and two arms in one process would share an RSS. The transport is named
@@ -301,16 +301,16 @@ func (r *calibrationRun) calibrationOutputs() []string {
 // 2026-10-14, and that feed no longer measures a channel: the capture's audio
 // outlasts its video, so each pass restarts the video 37 ms late and the IDRs
 // walk off the grid's position boundaries. Measured on the 1-channel udp arm
-// (#485): v720 DEGRADED twelve seconds in, its positions missing for minutes at
+// (dev-485): v720 DEGRADED twelve seconds in, its positions missing for minutes at
 // a time, and 13,688 units dropped at the packager edge over the arm. The
 // senders that still loop the capture replay loopableCapture's copy, whose
-// laps continue on the lattice (#1394).
+// laps continue on the lattice (dev-1394).
 //
 // **The CMAF-Ingest arm cannot share that feeder, and carries its media
 // anyway.** Interface 1 carries CMAF fragments over chunked POSTs, not a
 // transport stream, so its feeder is this repository's own poster, reading a
 // fixture cut at run time from the same encode (calibrationFixture), and the
-// hls-pull arm's origin serves that fixture too. Until #1320 both read
+// hls-pull arm's origin serves that fixture too. Until dev-1320 both read
 // test/cmafposter/testdata, 1.21 Mbit/s against the encode's 3.13, and the
 // ratio measured the bit rate rather than the transport. `-wallclock` because a
 // poster replaying a fixture at its own pace would deliver a measurement's
@@ -450,13 +450,13 @@ func (r *calibrationRun) waitForEveryCalibrationChannel(timeout time.Duration) {
 
 // TestThePerChannelCostOfOneTransport is one arm of the calibration run.
 //
-// It asserts nothing about the numbers. That is the point, and it is #147's
+// It asserts nothing about the numbers. That is the point, and it is dev-147's
 // own: a lane that failed when SRT cost more than a named figure would be a
 // lane asserting the constant it exists to produce. What it does assert is that
 // the arm is a *measurement* — every channel LIVE, the RSS settled rather than
 // still climbing, and the reading taken as a difference over a stated window
 // from outside the process — because a reading taken during a fill is a number
-// that means nothing and the first version of the scale lane took one (#150).
+// that means nothing and the first version of the scale lane took one (dev-150).
 func TestThePerChannelCostOfOneTransport(t *testing.T) {
 	if os.Getenv("CALIBRATE") == "" {
 		t.Skip("set CALIBRATE=1 to run the calibration arm (make calibrate-weights)")
@@ -470,14 +470,14 @@ func TestThePerChannelCostOfOneTransport(t *testing.T) {
 		t.Fatalf("CALIBRATE_CHANNELS must be a positive integer, got %q", os.Getenv("CALIBRATE_CHANNELS"))
 	}
 
-	// CALIBRATE_THUMBNAILS=1 is the thumbnails arm (#485): the same reference
+	// CALIBRATE_THUMBNAILS=1 is the thumbnails arm (dev-485): the same reference
 	// channel with `thumbnails: true`, so its slope less its transport arm's is
 	// what the image track costs.
 	thumbnails := os.Getenv("CALIBRATE_THUMBNAILS") == "1"
 
 	// CALIBRATE_WINDOW is the window every channel writes, unset for the arm's
 	// own (calibrationNode.window): scaleWindow, or the image playlist's minimum
-	// on a thumbnails arm (#1162). The thumbnails term is priced against a udp
+	// on a thumbnails arm (dev-1162). The thumbnails term is priced against a udp
 	// arm on the thumbnails arm's window, CALIBRATE_WINDOW=94s, because the ring
 	// holds the whole window and a longer one is not the image track's cost.
 	window := os.Getenv("CALIBRATE_WINDOW")
@@ -549,7 +549,7 @@ func (r *calibrationRun) reportDroppedUnits() {
 	}
 	total, channels := 0.0, 0
 	for name, value := range ParseMetrics(body) {
-		// The ingest edge only: a stage edge has a series per track (#768),
+		// The ingest edge only: a stage edge has a series per track (dev-768),
 		// and this counts channels.
 		if strings.HasPrefix(name, "open_origin_dropped_units_total{") &&
 			strings.Contains(name, fmt.Sprintf(`edge=%q`, calibrationDropEdge(r.spec.Transport))) && value > 0 {

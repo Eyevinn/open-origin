@@ -103,7 +103,7 @@ type State struct {
 	// node is carrying now, not what a pending reapply will make of it. The cold
 	// start's gate (startChannel, via occupancyLocked) reads the same sum but runs
 	// before any reapply, where h.cfg and the running set agree. A reapply runs no
-	// gate against this field (#141): its only admission is plan's
+	// gate against this field (dev-141): its only admission is plan's
 	// forward-from-zero sum, which weighs the incoming document's ChannelConfigs.
 	//
 	// It is set for every lifecycle, rejected included: it is what the channel

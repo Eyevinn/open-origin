@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The re-anchor at a misplaced IDR as a client sees it (#1073, #1077, #1079): a
+// The re-anchor at a misplaced IDR as a client sees it (dev-1073, dev-1077, dev-1079): a
 // step in the encoder's timestamps that nothing on the wire flags leaves every
 // later IDR off its position's boundary, and the stage re-anchors at the first
 // one. ADR-0008's 2026-10-16 note and the user guide say what that costs: one

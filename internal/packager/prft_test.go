@@ -22,7 +22,7 @@ import (
 var prftOrigin = time.Date(2026, time.August, 14, 10, 59, 0, 123456789, time.UTC)
 
 // Every media segment opens with exactly one prft before its first moof, and it
-// pairs media_time = tfdt with NTP = availabilityStartTime + tfdt (#1064). Both
+// pairs media_time = tfdt with NTP = availabilityStartTime + tfdt (dev-1064). Both
 // halves are the grid's, so the packager runs on a clock that panics on any read:
 // a stamp taken from Now would fail here rather than make two nodes disagree.
 func TestEveryMediaSegmentOpensWithOneGridStampedPrft(t *testing.T) {

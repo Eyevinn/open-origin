@@ -12,7 +12,7 @@ import (
 )
 
 // TestATrackAddedByAnAudioUnitOpensAtTheVideosNextRandomAccessPoint is
-// ADR-0008's track-added amendment and DEMUX-10's (#1878): a declared audio
+// ADR-0008's track-added amendment and DEMUX-10's (dev-1878): a declared audio
 // track the degraded start went on air without arrives mid-position, and the
 // Configuration that adopts it opens at each video track's next random-access
 // point, not at the audio unit.
@@ -25,7 +25,7 @@ import (
 //
 // The capture's GOP is d, so the next random-access point opens the next
 // position. The audio arrives 1.75 s into its position, as the live lane's unit
-// did (#1878's 1.76 s), but with the video still in the audio's own position,
+// did (dev-1878's 1.76 s), but with the video still in the audio's own position,
 // which the live lane's was not (the last row). A GOP of half a position, which PKG-6
 // allows, puts a random-access point in the middle of each position; the audio
 // arriving 0.29 s into its position, before that point, must still wait for the
@@ -34,7 +34,7 @@ import (
 // the audio, it must still be known to sit inside the position the video was
 // already in.
 //
-// The last row is the live lane's shape (#2044; its 105 dropped a-main units are
+// The last row is the live lane's shape (dev-2044; its 105 dropped a-main units are
 // 2.24 s): the audio trails the video, so by the time the audio unit that
 // triggers the add arrives, the video's random-access point for the audio's next
 // position is already placed. That point is not ahead of the trigger, so the

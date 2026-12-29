@@ -48,7 +48,7 @@ func (h *handingOver) Unwritten() []store.Unwritten {
 
 // TestASpanTheTimelineRefusesIsLogged: the store hands a run over once, so a
 // span whose rows do not append is gone, and a later process lists those
-// positions with no gap mark. It is logged, naming the span (#2577 r1 N2).
+// positions with no gap mark. It is logged, naming the span (dev-2577 r1 N2).
 func TestASpanTheTimelineRefusesIsLogged(t *testing.T) {
 	clk := timing.NewScriptedClock(originEpoch)
 	events := timeline.New()
@@ -69,12 +69,12 @@ func TestASpanTheTimelineRefusesIsLogged(t *testing.T) {
 	}
 }
 
-// TestARefusedPositionTheRingLetGoIsAGapToTheNextProcess is #2523 at the
+// TestARefusedPositionTheRingLetGoIsAGapToTheNextProcess is dev-2523 at the
 // writer. The quota refuses packs while the ring serves their positions; once
 // it lets them go, this process's floor stops listing them, but the next one,
 // a restart or a takeover's taker reading this log, has no floor over the
 // hole: it would list them and answer each 404. The writer logs each as a
-// closed missing span as the ring lets it go (#2523), so that process lists
+// closed missing span as the ring lets it go (dev-2523), so that process lists
 // them under EXT-X-GAP, and every other position as media.
 func TestARefusedPositionTheRingLetGoIsAGapToTheNextProcess(t *testing.T) {
 	const written = 40
@@ -159,8 +159,8 @@ func TestARefusedPositionTheRingLetGoIsAGapToTheNextProcess(t *testing.T) {
 	t.Logf("the playlist lists %d refused positions the ring let go", listedGone)
 }
 
-// TestARefusedPositionTheRingStillHeldAtTheEndIsAGapToTheNextProcess is #2576's
-// first case at a drain (#2576): the process ends with the ring's hot tail in
+// TestARefusedPositionTheRingStillHeldAtTheEndIsAGapToTheNextProcess is dev-2576's
+// first case at a drain (dev-2576): the process ends with the ring's hot tail in
 // RAM, so a refused position there is never let go, and the next process would
 // list it with no gap mark and answer it 404. The writer closes, the last
 // commit runs, and what the tier still holds unwritten is logged then as closed
@@ -248,7 +248,7 @@ func (s *refusingSecond) Append(event api.TimelineEvent) error {
 	return s.TimelineAppender.Append(event)
 }
 
-// TestAnUnkeptSpanMissingItsSecondRowIsNotExtended is #2664: MarkUnwritten
+// TestAnUnkeptSpanMissingItsSecondRowIsNotExtended is dev-2664: MarkUnwritten
 // appends an unkept span's two rows separately, so a term that moves between
 // them leaves the span one row. It is closed by construction, and the next
 // process lists exactly its positions under EXT-X-GAP, not every position after

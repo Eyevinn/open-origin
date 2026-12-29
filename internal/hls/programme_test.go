@@ -15,7 +15,7 @@ import (
 // media playlist is an EVENT playlist listing from From, the start-over one,
 // and closes by appending EXT-X-ENDLIST once To has passed and its last
 // position below To is accounted for: RFC 8216 §6.2.1 lets a server add ENDLIST
-// between reloads and no other tag, so it is never retyped VOD (#1501).
+// between reloads and no other tag, so it is never retyped VOD (dev-1501).
 
 // TestAClosedProgrammeIsAnEventPlaylistWithEndlist: three positions, every one
 // of [From, To), an EVENT playlist closed by EXT-X-ENDLIST and never retyped
@@ -44,7 +44,7 @@ func TestAClosedProgrammeIsAnEventPlaylistWithEndlist(t *testing.T) {
 	}
 }
 
-// TestAProgrammeOffTheGridEndsOnThePositionHoldingTo (#1577): with To off the
+// TestAProgrammeOffTheGridEndsOnThePositionHoldingTo (dev-1577): with To off the
 // grid the position holding it is the programme's last, listed for what it
 // presents, To less its start; with From off the grid too, the playlist
 // starts at the position holding From. So it lists To less the start of
@@ -148,7 +148,7 @@ func TestAProgrammeAcrossAReconfigurationClosesOnTheConfigurationThatEndsIt(t *t
 }
 
 // TestAProgrammeEndingOnARetiredConfigurationClosesOnceTheHandoverIsPackaged
-// (#1502, which binds HLS): the retired run is listed to its bound with no
+// (dev-1502, which binds HLS): the retired run is listed to its bound with no
 // watermark of its own, so it counts as packaged only once the in-force
 // watermark is at or past the in-force handover. A watermark nobody claims
 // keeps its "not claiming" meaning.
@@ -167,10 +167,10 @@ func TestAProgrammeEndingOnARetiredConfigurationClosesOnceTheHandoverIsPackaged(
 	}
 }
 
-// TestAFinishedProgrammeOutlivesALaterSegmentDurationChange: the #533 one-grid
+// TestAFinishedProgrammeOutlivesALaterSegmentDurationChange: the dev-533 one-grid
 // rule is judged over the Configurations that overlap [From, To) alone, so a
 // programme wholly under cfg-1 (d = 2 s) is still listed after cfg-2 takes
-// over on another d, numbered, targeted and counted on cfg-1's grid (#1501).
+// over on another d, numbered, targeted and counted on cfg-1's grid (dev-1501).
 func TestAFinishedProgrammeOutlivesALaterSegmentDurationChange(t *testing.T) {
 	for _, d2 := range []time.Duration{4 * time.Second, time.Second} {
 		t.Run(d2.String(), func(t *testing.T) {
@@ -200,8 +200,8 @@ func TestAFinishedProgrammeOutlivesALaterSegmentDurationChange(t *testing.T) {
 	}
 }
 
-// TestAProgrammeAcrossASegmentDurationChangeKeepsBothGrids (#1501): an EVENT
-// playlist never drops its head, so #533's one-grid rule is the live window's
+// TestAProgrammeAcrossASegmentDurationChangeKeepsBothGrids (dev-1501): an EVENT
+// playlist never drops its head, so dev-533's one-grid rule is the live window's
 // alone. A programme over a d change lists cfg-1's positions and then cfg-2's,
 // with EXT-X-DISCONTINUITY at the handover and the media sequence counting on
 // through it, a target duration of the largest d listed, and the handover
@@ -263,7 +263,7 @@ func TestAnAiringProgrammeKeepsItsHeadAcrossASegmentDurationChange(t *testing.T)
 	}
 }
 
-// TestAProgrammeNamesEachConfigurationsOwnInit: PR #1521 narrows a
+// TestAProgrammeNamesEachConfigurationsOwnInit: PR dev-1521 narrows a
 // programme's Inits to the newest overlapping Configuration's. The media
 // playlist reads the init of each run from that run's own Configuration, and
 // in.Inits names only the track, so the narrowing moves no byte of it.
@@ -309,7 +309,7 @@ func TestARenditionAddedAfterAProgrammeIsNotListedInIt(t *testing.T) {
 	}
 }
 
-// TestAProgrammesLadderIsDescribedOnItsOwnGrid (#1503): cfg-2 takes over at
+// TestAProgrammesLadderIsDescribedOnItsOwnGrid (dev-1503): cfg-2 takes over at
 // 50 fps after a programme wholly under cfg-1 at 25 fps. The programme's
 // ladder states FRAME-RATE and the nominal BANDWIDTH from cfg-1's grid, the
 // Configuration that describes its renditions, while the live ladder keeps
@@ -340,7 +340,7 @@ func TestAProgrammesLadderIsDescribedOnItsOwnGrid(t *testing.T) {
 }
 
 // TestAProgrammesLadderNamesNoIFrameOrImageStream: the image playlist never
-// closes, and both are skipped for a programme view (#1500).
+// closes, and both are skipped for a programme view (dev-1500).
 func TestAProgrammesLadderNamesNoIFrameOrImageStream(t *testing.T) {
 	in := withThumbnails(viewInstant10s)
 	live := mustRender(t, in)

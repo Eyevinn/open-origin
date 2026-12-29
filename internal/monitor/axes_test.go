@@ -29,7 +29,7 @@ import (
 // SM1.I1 (docs/contracts/state-machines.md): content other than STOPPED implies
 // lifecycle running or stopping. The two words are written by different code
 // (internal/hub supervises, internal/channel's sink reports) and meet only in
-// /api/streams, so that is where these tests hold the pair (#1722), in a unit
+// /api/streams, so that is where these tests hold the pair (dev-1722), in a unit
 // test and with no new metric or log line.
 //
 // The node is serve's wiring cut to one channel: a real hub over the real
@@ -53,7 +53,7 @@ const axesBackoff = 7 * time.Minute
 // TestAFailedReconfigureOpenNeverPairsOpenContentWithRestartingOrFailed drives
 // a channel through admitted, running, restarting, running and failed: each
 // chain opens Configuration 1 and the store refuses the next, so the
-// reconfiguration's open fails (#1720), the first time into the backoff and the
+// reconfiguration's open fails (dev-1720), the first time into the backoff and the
 // second past the storm limit (maxIn 1).
 func TestAFailedReconfigureOpenNeverPairsOpenContentWithRestartingOrFailed(t *testing.T) {
 	node := newAxesNode(t, 2)
@@ -86,15 +86,15 @@ func TestADrainedChannelPairsOpenContentOnlyWithRunningOrStopping(t *testing.T) 
 	node.assertHeld()
 }
 
-// The three tests below are #2663: a reapply whose stop of ch-a is cut by its
+// The three tests below are dev-2663: a reapply whose stop of ch-a is cut by its
 // deadline leaves the old pipeline running under the id, as a write stuck on a
-// stalled volume does (internal/hub's leftover, #771). Its sink last reported
+// stalled volume does (internal/hub's leftover, dev-771). Its sink last reported
 // LIVE, and nothing reports STOPPED until that write returns, so the content
 // the id reads is the old pipeline's while the hub's record under the id is
 // already the reapply's: SM1 table P rows P2, P4 and P12. Each test waits on
 // the hub's own trace for the record it puts beside the leftover, and asks that
 // the read after it saw the leftover's open content under the id, or, for a
-// rejected record, no row at all (#2663), so the invariant is not held over a
+// rejected record, no row at all (dev-2663), so the invariant is not held over a
 // window that never opened. The window lasts until the leftover's pipeline
 // ends, which nothing bounds.
 
@@ -151,7 +151,7 @@ func TestADrainedReplacementNeverPairsWithALeftoversContent(t *testing.T) {
 }
 
 // TestAStartedReplacementPairsItsRecordWithALeftoversContent is the edge of the
-// three above, and SM1's one allowed break of I1 (#2715): once the replacement
+// three above, and SM1's one allowed break of I1 (dev-2715): once the replacement
 // P4 holds back has started, at the bound of one more drain timeout, its record
 // is its own, restarting and failed with their reasons, while the content under
 // the id is still the leftover's LIVE. The store refuses nothing here, as

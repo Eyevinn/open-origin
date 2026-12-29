@@ -34,7 +34,7 @@ var edgeEpoch = time.Unix(1_800_000_000, 0).UTC()
 func edgeAt(position int64) time.Time { return edgeEpoch.Add(time.Duration(position) * edgeD) }
 
 // TestEachInputsClocksAreItsViewsOfTheChannels is withPDTOf's half of the
-// carrying rule (#1342, #2265): an input is built with a view of the channel's
+// carrying rule (dev-1342, dev-2265): an input is built with a view of the channel's
 // clocks and never with the clocks, so a standby's listing and a standby's queue
 // move neither, and those of the input that carries the channel move both.
 func TestEachInputsClocksAreItsViewsOfTheChannels(t *testing.T) {

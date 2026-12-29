@@ -25,8 +25,8 @@ func mpdHeader(mpd string) string {
 	return mpdUpdatePeriod.ReplaceAllString(header, "")
 }
 
-// TestARecoveryFromFillerNeverRewritesADocumentAlreadyServed is #1080 and
-// #1063's B1: an encoder restarts out of a fill, and the documents served at
+// TestARecoveryFromFillerNeverRewritesADocumentAlreadyServed is dev-1080 and
+// dev-1063's B1: an encoder restarts out of a fill, and the documents served at
 // one view instant before the returning feed reaches the sink are the
 // documents served at that same instant after it. The re-anchor's Interval is
 // pushed past every position the fill wrote (Sink.reanchor, as a new
@@ -120,14 +120,14 @@ func TestARecoveryFromFillerNeverRewritesADocumentAlreadyServed(t *testing.T) {
 	}
 }
 
-// TestWhatFollowsARecoveryFromFillerSortsAfterIt is #1063's B2. The Interval a
+// TestWhatFollowsARecoveryFromFillerSortsAfterIt is dev-1063's B2. The Interval a
 // recovery from filler opens is pushed past every position the fill wrote, and
 // on a recovery the fill has written the cell the clock is in, so its Anchor is
 // up to one cell ahead of the clock. Its rows were stamped there too, and every
 // row the channel appended at the clock inside that cell sorted ahead of them.
 // A reconfiguration's Configuration then opened before the Interval in front
 // of it, the projection read an Interval opening under a Configuration no
-// longer in force, and every manifest answered 500 for good (#222's failure,
+// longer in force, and every manifest answered 500 for good (dev-222's failure,
 // reached from the other side). A stop left the Interval open after the
 // channel stopped, and a resumed run's opening rows came before its
 // predecessor's last ones.

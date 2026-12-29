@@ -421,7 +421,7 @@ func TestAnAudioTrackSlateCannotFillIsRefusedByName(t *testing.T) {
 
 // TestA441kHzTrackGetsNoSlate is TIME-4's 44.1 kHz note on the generator: the
 // track is accepted and counted in 48000, the timescale every audio track is
-// written in, and the slate refuses it rather than filling it (#738, #2174).
+// written in, and the slate refuses it rather than filling it (dev-738, dev-2174).
 //
 // It is not the table's "a timescale that is not the sampling rate" case. That
 // one asks with a 48 kHz config at 240000; this is the target a 44.1 kHz channel
@@ -569,7 +569,7 @@ func testGrid(t *testing.T, target api.SlateTarget) timing.Grid {
 }
 
 // fillerUnits places generated units on the grid the way the sink will (GEN-4,
-// issue #7): the generator's timestamps are already grid time, so the anchor
+// issue dev-7): the generator's timestamps are already grid time, so the anchor
 // that carries them is the identity map.
 func fillerUnits(t *testing.T, target api.SlateTarget, units []api.MediaUnit) []timing.GridUnit {
 	t.Helper()
@@ -859,7 +859,7 @@ var _ api.OutputWriter = (*audioWriter)(nil)
 // so the record a cold start synthesises is byte-identical to the record the
 // real encoder will send.
 //
-// That is #9's rule for audio, held at the only place it can be held down
+// That is dev-9's rule for audio, held at the only place it can be held down
 // cheaply: when the media arrives the sink compares epochs by bytes, finds them
 // equal, and adopts the track with no Configuration change and no new init at
 // all.

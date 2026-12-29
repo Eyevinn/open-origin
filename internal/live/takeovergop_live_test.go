@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// TestATakeoverOfAFeedWhoseGOPIsShorterThanDSealsAtTheSameCut is #2476's lane:
+// TestATakeoverOfAFeedWhoseGOPIsShorterThanDSealsAtTheSameCut is dev-2476's lane:
 // with GOP 1 s at d = 2 s every other IDR is mid-position, and a taker whose
 // first IDR was one derived its anchor afresh, cut differently from the running
 // node and was refused. The taker now keeps the running node's map from the
@@ -27,13 +27,13 @@ func TestATakeoverOfAFeedWhoseGOPIsShorterThanDSealsAtTheSameCut(t *testing.T) {
 
 	for press := 1; press <= presses; press++ {
 		running := h.node
-		h.takeOverNode() // fatal on a refused takeover (#2333)
+		h.takeOverNode() // fatal on a refused takeover (dev-2333)
 		if line := "sealed for the process taking this node over"; !strings.Contains(processText(running), line) {
 			t.Fatalf("press %d: the running node handed over without logging %q\n%s", press, line, processText(running))
 		}
 		if kept := "kept the anchor the channel's log left"; !strings.Contains(processText(h.node), kept) {
 			t.Fatalf("press %d: the taker never logged %q, so it derived its anchor afresh rather than keep the "+
-				"running node's map (#2476)\n%s", press, kept, processText(h.node))
+				"running node's map (dev-2476)\n%s", press, kept, processText(h.node))
 		}
 		waitForLive(t, h, "v1080", "a-main")
 	}
@@ -60,10 +60,10 @@ func TestATakeoverOfAFeedWhoseGOPIsShorterThanDSealsAtTheSameCut(t *testing.T) {
 	requireCompleteAvailability(t, "spill v1080 across the presses", positions, report, nil)
 	if gapped := gapNumbers(positions); len(gapped) != 0 {
 		t.Errorf("positions %v are gaps across %d takeovers of a steady feed; each taker read on from the "+
-			"running node's seal, so none is lost (#2264)\n%s", gapped, presses, playlist)
+			"running node's seal, so none is lost (dev-2264)\n%s", gapped, presses, playlist)
 	}
 	if marks := strings.Count(playlist, "#EXT-X-DISCONTINUITY\n"); marks != 0 {
 		t.Errorf("the playlist lists %d EXT-X-DISCONTINUITY across %d takeovers; each taker kept the running "+
-			"node's map, so none draws a boundary (#2476)\n%s", marks, presses, playlist)
+			"node's map, so none draws a boundary (dev-2476)\n%s", marks, presses, playlist)
 	}
 }

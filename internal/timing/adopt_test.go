@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A restarted stage handed the map its log left (StageOptions.Adopt, #2260)
+// A restarted stage handed the map its log left (StageOptions.Adopt, dev-2260)
 // keeps it exactly when the anchoring IDR continues it, and otherwise anchors as
 // a stage handed nothing does: the same units out, on the same anchor.
 
@@ -65,7 +65,7 @@ func TestARestartedStageKeepsTheMapItsLogLeftOnlyWhenTheFeedContinuesIt(t *testi
 	}
 
 	// A log written before the drift was recorded offers the map with none,
-	// and the restart derives its anchor as before #2260.
+	// and the restart derives its anchor as before dev-2260.
 	unrecorded := left
 	unrecorded.Drift = nil
 	for name, arm := range map[string]struct {
@@ -136,8 +136,8 @@ func TestARestartIsJudgedAgainstTheDriftItsMapOpenedWith(t *testing.T) {
 	}
 }
 
-// TestARestartAfterASameMapReleaseIsJudgedAgainstTheDriftItReadAgain (#2260):
-// a return 1.3 s late on the same map (#1421) keeps the anchor and reads the
+// TestARestartAfterASameMapReleaseIsJudgedAgainstTheDriftItReadAgain (dev-2260):
+// a return 1.3 s late on the same map (dev-1421) keeps the anchor and reads the
 // video's drift again, -1.727 s against the -0.6 s the Interval opened with,
 // and live gaps are judged from the new reading. A restart whose feed sits
 // 1.7 s behind its old arrivals is within the tolerance of that and outside it
@@ -178,7 +178,7 @@ func TestARestartAfterASameMapReleaseIsJudgedAgainstTheDriftItReadAgain(t *testi
 }
 
 // TestAGapInAnAdoptedRunIsJudgedAgainstTheDriftItsMapOpenedWith is the other
-// half (#2260): a run that kept the map its log left judges a live gap against
+// half (dev-2260): a run that kept the map its log left judges a live gap against
 // the drift the next restart is judged against, the one the map opened with,
 // and not its own reading. The run came back 0.9 s late and a gap returns its
 // feed 1.5 s earlier, 0.6 s ahead of the opening drift: a restart there keeps
@@ -209,14 +209,14 @@ func TestAGapInAnAdoptedRunIsJudgedAgainstTheDriftItsMapOpenedWith(t *testing.T)
 	}
 }
 
-// TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap is #2333: a
+// TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap is dev-2333: a
 // taker under load opened its own anchor, the same-cut gate refused the
 // takeover, and nothing said which of adopt's rules had refused the map. The
 // first arm is the live one's shape: an encoder that started 2.3 s behind its
 // own timestamps (ffmpeg at 0.06x under load) and had caught up by the time
 // the taker read it, so the feed sits 2.3 s off the drift the map opened with.
 // Three refusals share one line, told apart by its drift, sameGrid and arrival
-// keys (SM12.F3 and F4, #2667).
+// keys (SM12.F3 and F4, dev-2667).
 func TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap(t *testing.T) {
 	t.Parallel()
 	run := runStage(t, resumedFeed(0, 0, 2300*time.Millisecond), adoptOptions(Adoptable{}))
@@ -267,11 +267,11 @@ func TestARestartThatDerivesItsAnchorSaysWhichRuleRefusedTheMap(t *testing.T) {
 	}
 }
 
-// TestATakeoverKeepsTheMapThoughItsFeedCaughtUpFromALateStart is #2333's
+// TestATakeoverKeepsTheMapThoughItsFeedCaughtUpFromALateStart is dev-2333's
 // fix: a takeover skips the drift test and keeps only the half-frame rule.
 // The feed is the live red's, an encoder 2.3 s behind its timestamps when
 // the map opened and caught up by the hand-off, which a cold start still
-// derives afresh for (#2260).
+// derives afresh for (dev-2260).
 func TestATakeoverKeepsTheMapThoughItsFeedCaughtUpFromALateStart(t *testing.T) {
 	t.Parallel()
 	run := runStage(t, resumedFeed(0, 0, 2300*time.Millisecond), adoptOptions(Adoptable{}))
@@ -312,7 +312,7 @@ func TestATakeoverKeepsTheMapThoughItsFeedCaughtUpFromALateStart(t *testing.T) {
 }
 
 // TestOnlyATakeoverSparesTheKeptMapsFirstUnitTheDriftJudgment pins the guard on
-// #2333's exemption. Through the stage it is not reachable: a restart's adopt
+// dev-2333's exemption. Through the stage it is not reachable: a restart's adopt
 // bounds the first IDR's drift inside both of anomalous's margins.
 func TestOnlyATakeoverSparesTheKeptMapsFirstUnitTheDriftJudgment(t *testing.T) {
 	t.Parallel()
@@ -326,15 +326,15 @@ func TestOnlyATakeoverSparesTheKeptMapsFirstUnitTheDriftJudgment(t *testing.T) {
 	if !s.takenOver(idr) {
 		t.Fatal("a takeover's first unit on the kept map is judged on drift")
 	}
-	// SM12.C1 (#2667): a takeover whose adopt refused the map, or that re-anchored
+	// SM12.C1 (dev-2667): a takeover whose adopt refused the map, or that re-anchored
 	// since, is not on the kept map, and its first unit is judged as any is.
 	if s.anchorDrift.kept = false; s.takenOver(idr) {
 		t.Error("a takeover off the kept map spares its first unit the drift judgment")
 	}
 }
 
-// TestASameMapReleaseEndsATakeoversKeptMap is SM12.M9 (#2667): a same-map
-// release (#1421) reads the anchoring track's drift again and records it
+// TestASameMapReleaseEndsATakeoversKeptMap is SM12.M9 (dev-2667): a same-map
+// release (dev-1421) reads the anchoring track's drift again and records it
 // (remeasured), and the map is then no longer the one the running node left as
 // it was kept: a video leg whose first unit comes after it is judged on its
 // drift, as on any map.
@@ -388,7 +388,7 @@ func takenOverWithGOPShorterThanD(t *testing.T) Adoptable {
 		Takeover: func() bool { return true }}
 }
 
-// TestATakeoverOfAFeedWhoseGOPIsShorterThanDKeepsTheMap is #2476: with GOP 1 s
+// TestATakeoverOfAFeedWhoseGOPIsShorterThanDKeepsTheMap is dev-2476: with GOP 1 s
 // at d = 2 s every other IDR sits mid-position, and a taker that joined on one
 // derived its anchor afresh, so the running node refused its cuts. It keeps
 // the running node's map from the next IDR, on the boundary at 12 s, and drops
@@ -427,7 +427,7 @@ func shortGOPLadder(frame, gop, hiFrom int) []api.MediaUnit {
 	return units
 }
 
-// TestATakeoverAnchoredOffTheReferenceLegKeepsTheMap is #2479: #2476's taker,
+// TestATakeoverAnchoredOffTheReferenceLegKeepsTheMap is dev-2479: dev-2476's taker,
 // on a ladder whose first IDR is not the reference leg's. Either it fell back
 // on lo because hi, the reference, was late (chooseAnchor), or no
 // ReferenceVideo names one and hi, the lowest id, is the reference behind lo.
@@ -473,10 +473,10 @@ func TestATakeoverAnchoredOffTheReferenceLegKeepsTheMap(t *testing.T) {
 	}
 }
 
-// TestALateReferenceIDRMidPositionReanchorsATakeoverOnce pins #2481, a known
+// TestALateReferenceIDRMidPositionReanchorsATakeoverOnce pins dev-2481, a known
 // limit (ADR-0017): the fallback arm of the test above with hi, the reference,
 // joining at frame 365, so its first IDR is frame 375, mid-position on the kept
-// map. It re-anchors the channel once (#1262 O1, strays), and every unit from
+// map. It re-anchors the channel once (dev-1262 O1, strays), and every unit from
 // it on leaves the running node's map, which the same-cut gate then refuses.
 // Joining at 340, its first IDR opens a position and nothing leaves the map.
 func TestALateReferenceIDRMidPositionReanchorsATakeoverOnce(t *testing.T) {
@@ -520,7 +520,7 @@ func TestALateReferenceIDRMidPositionReanchorsATakeoverOnce(t *testing.T) {
 }
 
 // TestATakeoverThatFindsNoIDROnTheKeptMapDerivesItsAnchorAsBefore pins the
-// wait's two bounds (#2476): MaxHeld reached before the IDR that opens a
+// wait's two bounds (dev-2476): MaxHeld reached before the IDR that opens a
 // position, and a feed whose IDRs open none on the kept map (a 100 ms step)
 // held d past its first. Either way the anchor is derived afresh on the first
 // IDR, as before.
@@ -550,7 +550,7 @@ func TestATakeoverThatFindsNoIDROnTheKeptMapDerivesItsAnchorAsBefore(t *testing.
 	}
 }
 
-// TestATakeoverCountsTheGOPsItPassesOverOnEveryTrack is #2476's drop: a taker
+// TestATakeoverCountsTheGOPsItPassesOverOnEveryTrack is dev-2476's drop: a taker
 // whose anchor moves on to the IDR that opens a position on the kept map drops
 // every track's units held ahead of it, the anchoring leg's GOP and the other
 // leg's, whose IDR sits mid-position, and counts each on StageEdge, on the
@@ -585,13 +585,13 @@ func TestATakeoverCountsTheGOPsItPassesOverOnEveryTrack(t *testing.T) {
 	}
 }
 
-// TestATakeoverSparesEveryVideoLegsFirstUnitOnTheKeptMapTheDriftJudgment is #2551
-// (#2551): the running node's map sits further ahead of arrival than the tolerance, and
+// TestATakeoverSparesEveryVideoLegsFirstUnitOnTheKeptMapTheDriftJudgment is dev-2551
+// (dev-2551): the running node's map sits further ahead of arrival than the tolerance, and
 // the taker anchors on lo because hi, the reference, is late. hi's first unit was judged
 // on its drift, forward of the tolerance, and broke the kept map one position off the
 // running node's. Every video leg's first unit is spared, as the anchoring leg's is
-// (#2333), and the units after it are judged as the running node's are. Audio stays
-// judged (#2341): internal/channel's
+// (dev-2333), and the units after it are judged as the running node's are. Audio stays
+// judged (dev-2341): internal/channel's
 // TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused.
 func TestATakeoverSparesEveryVideoLegsFirstUnitOnTheKeptMapTheDriftJudgment(t *testing.T) {
 	t.Parallel()

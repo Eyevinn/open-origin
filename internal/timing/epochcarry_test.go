@@ -10,10 +10,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #945 (#718): one black-box invariant over every
+// This file is dev-945 (dev-718): one black-box invariant over every
 // path where the stage declines a unit. The stage keeps a track's parameter
 // sets right by a convention: a path that declines a unit calls drop, and
-// carry hands what drop kept to the next unit of the track placed. #562 was a
+// carry hands what drop kept to the next unit of the track placed. dev-562 was a
 // path that skipped it, and nothing failed. Here each path the stage can reach
 // is driven once with an epoch change on the unit it declines, and for every
 // unit emitted the epoch in force at the output (the last ParamSets on its
@@ -29,8 +29,8 @@ import (
 //
 // drop and carry are right only where no earlier unit of the declined one's
 // track is still waiting to be placed. Two paths decline a unit while one is,
-// and handed its sets to that earlier unit until this test found them (#945):
-// forward's refusal before the grid (#727) now hands them to the next unit
+// and handed its sets to that earlier unit until this test found them (dev-945):
+// forward's refusal before the grid (dev-727) now hands them to the next unit
 // after it, as dropHeld does.
 
 // epochCase is one decline path: a feed that reaches it, the unit in that
@@ -583,7 +583,7 @@ func restartOptions() StageOptions {
 	return o
 }
 
-// restartFeed is #822's and #914's restart: 20 s, a 10 s outage, and 20 s on
+// restartFeed is dev-822's and dev-914's restart: 20 s, a 10 s outage, and 20 s on
 // timestamps begun again at zero, with the video or without it.
 func restartFeed(video bool) []api.MediaUnit {
 	return restartFixture{before: 20 * time.Second, gap: 10 * time.Second, after: 20 * time.Second,
@@ -603,13 +603,13 @@ func restartUnit(feed []api.MediaUnit, track api.TrackID, nth int) int {
 }
 
 // refusedLegFeed is TestARefusedRunHandsItsParameterSetsToTheLegsNextUnit's
-// feed (#562): a ladder whose low leg's encoder restarts alone at frame
+// feed (dev-562): a ladder whose low leg's encoder restarts alone at frame
 // restartAt, refused while its siblings agree, and the siblings' encoder
 // restarting onto the leg's clock at frame siblingsGone, as the audio's feed
 // ends. The reference's re-anchors then place the leg's new timeline from its
-// first keyframe that opens its position (band, #1450). With its siblings
+// first keyframe that opens its position (band, dev-1450). With its siblings
 // simply gone, nothing moves the map and the leg stays refused: only the
-// reference moves it (#1262).
+// reference moves it (dev-1262).
 func refusedLegFeed(*testing.T) []api.MediaUnit {
 	gone := stageEpoch.Add(time.Duration(int64(refusedLegSiblingsGone)*videoStep) * time.Second /
 		time.Duration(MPEG2TSTimescale))
@@ -628,7 +628,7 @@ func refusedLegFeed(*testing.T) []api.MediaUnit {
 	// The leg's own mux delivers each picture a moment after its siblings'
 	// do. An out-of-band epoch is Reconfigured on its first held unit
 	// (classify), and the order no longer decides whether it may move the map
-	// (canBreakAnchor, #1262).
+	// (canBreakAnchor, dev-1262).
 	slices.SortStableFunc(units, func(a, b api.MediaUnit) int {
 		if c := a.ArrivalTS.Compare(b.ArrivalTS); c != 0 {
 			return c

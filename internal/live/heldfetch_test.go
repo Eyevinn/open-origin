@@ -19,7 +19,7 @@ import (
 
 // The drain lanes' held fetch, untagged so its one property that does not need
 // a node is held in `make check`: the fetch's own pipeline must not be what cuts
-// a response the drain lets finish (#2031).
+// a response the drain lets finish (dev-2031).
 
 // heldFetchVolume is how many bytes of delivery response the held connection
 // asks for and never reads. It is the whole trick: nothing here can make the
@@ -43,7 +43,7 @@ const heldFetchVolume = 16 << 20
 // net/http/server.go). A draining server closes the connection after the
 // response it is writing, and a close with request bytes still unread in the
 // kernel is a TCP reset, which throws away whatever of that response the socket
-// had not yet delivered (#2031). So the pipeline is capped at what the origin
+// had not yet delivered (dev-2031). So the pipeline is capped at what the origin
 // has read already. That holds only if the whole pipeline, one write of at most
 // 4096 B, lands in the server's first read, which loopback's MSS (16 KB on
 // macOS, 64 KB on Linux) guarantees and every lane dials loopback; over a real
@@ -168,7 +168,7 @@ func (f *heldFetch) Close() {
 	_ = f.conn.Close()
 }
 
-// TestAHeldFetchComesBackWholeThroughAnHTTPServerShutdown is #2031 without a
+// TestAHeldFetchComesBackWholeThroughAnHTTPServerShutdown is dev-2031 without a
 // node: the drain lanes' held fetch against a bare http.Server, which is what
 // the origin is, shut down while a response is blocked mid-write. Every
 // response the server began must come back whole.

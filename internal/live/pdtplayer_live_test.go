@@ -25,8 +25,8 @@ import (
 // await-pdt-step, so a later step costs time and an earlier one a red.
 const pdtPlayerStepAt = 60
 
-// TestPlayersRideABackwardPDTStepOnTheSegmentTimeline is #1356: dash.js plays
-// a PDT channel's manifest.mpd, which #1343 made the SegmentTimeline document,
+// TestPlayersRideABackwardPDTStepOnTheSegmentTimeline is dev-1356: dash.js plays
+// a PDT channel's manifest.mpd, which dev-1343 made the SegmentTimeline document,
 // across a backward PDT step of two segments (TestABackwardPDTStepDropsOnlyTheOverlap's
 // origin): it may rebuffer across the step, then plays clean and speeds back
 // to its delay with liveCatchup, and neither freezes nor asks for a segment
@@ -56,9 +56,9 @@ func TestPlayersRideABackwardPDTStepOnTheSegmentTimeline(t *testing.T) {
 	// readiness probe and waitForPlayableWindow all address that name.
 	h := pullHarness(t, pullDocument(master, map[string]int{"ladder": 2_500_000}))
 	h.expectsWarning("an hls-pull track's PDT stepped against its media",
-		"-fault-pdt-step steps every rendition's PDT back (#1249)")
+		"-fault-pdt-step steps every rendition's PDT back (dev-1249)")
 	h.expectsWarning("an hls-pull segment repeats media the track already offered",
-		"the segments after a backward step land on media each track already offered (#1249)")
+		"the segments after a backward step land on media each track already offered (dev-1249)")
 	h.expectsDiscards("hls-pull", "the backward step's overlap repeats media each track already offered, "+
 		"counted on the input's edge (ADR-0015 behaviour 1); TestABackwardPDTStepDropsOnlyTheOverlap sizes it")
 	tracks := []string{"v2000", "v1000", "a0", "a1"}
@@ -76,7 +76,7 @@ func TestPlayersRideABackwardPDTStepOnTheSegmentTimeline(t *testing.T) {
 		t.Errorf("dash.js across a backward PDT step on manifest.mpd: overall verdict %q, want passed; "+
 			"evidence in %s\nstderr:\n%s", run.Overall, dir, run.Stderr)
 	}
-	// Without manifest.mpd the lane cannot see what #1343 decided for it.
+	// Without manifest.mpd the lane cannot see what dev-1343 decided for it.
 	manifests := countRequests(run.Requests, "GET /channels/ladder/dash/manifest.mpd")
 	timelines := countRequests(run.Requests, "GET /channels/ladder/dash/timeline.mpd")
 	if manifests == 0 || timelines != 0 {
@@ -191,7 +191,7 @@ func segmentNotFounds(requests []string, channel string) []string {
 }
 
 // TestTheRequestCountsReadTheRecordedShape holds countRequests and segmentNotFounds to what
-// drive.mjs --log-requests records: "METHOD path status", the method first (#2750: a prefix
+// drive.mjs --log-requests records: "METHOD path status", the method first (dev-2750: a prefix
 // without it matched nothing).
 func TestTheRequestCountsReadTheRecordedShape(t *testing.T) {
 	requests := []string{

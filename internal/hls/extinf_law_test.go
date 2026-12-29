@@ -21,7 +21,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Law 8 of the timing oracle (#1254, #1256; Apple HLS authoring 8.1): a
+// Law 8 of the timing oracle (dev-1254, dev-1256; Apple HLS authoring 8.1): a
 // playlist's EXTINF sum matches the media within one frame. EXTINF is written
 // here, from the timeline's rows and never from the bytes (ARC-3, media.go), so
 // the law is held here: each oracle shape is placed by timing.Stage, packaged by
@@ -29,7 +29,7 @@ import (
 // rendered from the rows the packager recorded, against the media the packager
 // wrote.
 //
-// The law is read as #1259's runtime check reads it, position by position (see
+// The law is read as dev-1259's runtime check reads it, position by position (see
 // lawEXTINFSum): a playlist whose every position holds its media within a frame
 // of its EXTINF, the boundary-straddling steps telescoping, sums to it.
 
@@ -262,7 +262,7 @@ func lawMedia(t *testing.T, body []byte, timescale int64) (media, last time.Dura
 	return at(ticks), at(step)
 }
 
-// lawEXTINFSum is law 8 over one packaged shape, as #1259's runtime check reads
+// lawEXTINFSum is law 8 over one packaged shape, as dev-1259's runtime check reads
 // it: each complete position a track's playlist lists beside media holds that
 // media within one frame of its EXTINF. A frame is the track's own, or longer
 // where a step straddling one of the position's boundaries was (audio, whose
@@ -270,8 +270,8 @@ func lawMedia(t *testing.T, body []byte, timescale int64) (media, last time.Dura
 // spliced position's row records the head it opened late on, which it is listed
 // at nominal without (media.go): it holds from nominal less that shortfall. A
 // position holding units on two anchors, a re-anchor's seam, holds more than
-// its span by design and is left out (#1259). A track the stage refused units
-// of is held to it like any other (#1256). Each position off its media is a
+// its span by design and is left out (dev-1259). A track the stage refused units
+// of is held to it like any other (dev-1256). Each position off its media is a
 // violation of its own.
 func lawEXTINFSum(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w *lawWriter) []string {
 	t.Helper()
@@ -359,7 +359,7 @@ func lawJudge(t *testing.T, f timingshapes.Feed, placed []timing.GridUnit, w *la
 }
 
 // TestExtinfSumMatchesTheMedia is law 8 over every shape the generator emits
-// inside the input contract (timingshapes.Feed.Outside; #1256): the named
+// inside the input contract (timingshapes.Feed.Outside; dev-1256): the named
 // shapes, the budget's fuzzed shapes across every family, and the bound under
 // the make switch.
 func TestExtinfSumMatchesTheMedia(t *testing.T) {
@@ -417,7 +417,7 @@ func lawCounted(t *testing.T, w *lawWriter) map[lawKey]bool {
 	return counted
 }
 
-// TestThePackagerHoldsTheEXTINFThePlaylistLists is J4 of #1488: the packager's
+// TestThePackagerHoldsTheEXTINFThePlaylistLists is J4 of dev-1488: the packager's
 // runtime check states the EXTINF a position's row lists again (identity.go),
 // since its charter keeps manifests out of it, so the two statements are held
 // together here over the same positions. On every named shape inside the input

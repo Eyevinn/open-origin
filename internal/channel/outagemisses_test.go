@@ -8,7 +8,7 @@ import (
 )
 
 // TestAFillableOutageMissesAtMostOnePositionPerTrack is the premise runbook
-// A6's forgiveness rests on (#984, #1033): on a channel the generator can fill,
+// A6's forgiveness rests on (dev-984, dev-1033): on a channel the generator can fill,
 // an ordinary outage moves open_origin_segments_missed_deadline_total by at
 // most one per track.
 //
@@ -22,7 +22,7 @@ import (
 // already have judged is left between the landed one and the fill. The fill
 // also runs first on a shared tick (sink.go's deadline poll), though in this
 // rig the reach-back is what holds the bound. Live measured it
-// both ways on #1033: 0 per track on a cut tap, 1 per track on one of three
+// both ways on dev-1033: 0 per track on a cut tap, 1 per track on one of three
 // encoders that died. The scripted feed here arrives on its own PTS, so it
 // reads 0. A second miss on any track is a position the fill should have
 // written and did not, and that is what A6 tickets.

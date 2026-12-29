@@ -17,12 +17,12 @@ import (
 	"time"
 )
 
-// The console's Restart on a real node (MON-3, #2397), pressed through POST
-// /api/node/restart, in its three outcomes (#2400): handed over, refused by the
+// The console's Restart on a real node (MON-3, dev-2397), pressed through POST
+// /api/node/restart, in its three outcomes (dev-2400): handed over, refused by the
 // same-cut gate, and refused by a node that cannot be taken over. They replace
-// the lane that held the press to a drain and exit 75 (#2204), which #2397 had
+// the lane that held the press to a drain and exit 75 (dev-2204), which dev-2397 had
 // already rewritten to the takeover. A fourth lane presses a node fed over
-// CMAF-Ingest, whose reconnecting encoder the successor joins cold (#2545).
+// CMAF-Ingest, whose reconnecting encoder the successor joins cold (dev-2545).
 
 // pullTracks is the stub origin's ladder as pullDocument declares it.
 var pullTracks = []string{"v4000", "v2000", "v1000", "a0", "a1"}
@@ -47,8 +47,8 @@ var pressLaneWindow = restartProgrammeLength + 20*time.Second + pressOutcomeBoun
 // pressOutcomeBound is how long a press on a node whose largest d is d and
 // whose drain timeout is the schema's can take to be decided, by the node's own
 // bounds (cmd/open-origin/takeover.go): the same-cut gate's five positions of d
-// (#2469), the seal at its floor, the drain timeout (sealOpenPacks, #2359), the
-// taker's answer, waited for the drain timeout from the seal (#2331), and 10 s
+// (dev-2469), the seal at its floor, the drain timeout (sealOpenPacks, dev-2359), the
+// taker's answer, waited for the drain timeout from the seal (dev-2331), and 10 s
 // for the successor to start and reach the hand-off socket.
 func pressOutcomeBound(d time.Duration) time.Duration {
 	return 5*d + 2*schemaDrainDefault + 10*time.Second
@@ -56,7 +56,7 @@ func pressOutcomeBound(d time.Duration) time.Duration {
 
 // pressPullDocument is the handed-over lane's judged node, over a segdir:
 // "pdt" and "arrival", pulling the stub origin at master on each anchor
-// (#2402), on a schedule of restartProgrammeLength programmes, so the catch-up
+// (dev-2402), on a schedule of restartProgrammeLength programmes, so the catch-up
 // route counts their concealed positions and the programme journal lists one
 // that ended before the press. The schema's drain timeout stands.
 func pressPullDocument(t *testing.T, master string) []byte {
@@ -154,9 +154,9 @@ func (h *Harness) startPressRTPSender() *Process {
 }
 
 // TestAPressHandsTheNodeOverAndEveryChannelServesOn is the handed-over press
-// (#2400) on two nodes, pressed at once, each over a segdir, so what is judged
+// (dev-2400) on two nodes, pressed at once, each over a segdir, so what is judged
 // and what is recorded do not share a same-cut gate: the gate covers every
-// track of every channel a node runs (#2482), and a udp or rtp track that
+// track of every channel a node runs (dev-2482), and a udp or rtp track that
 // never cut alike would refuse an hls-pull press with it.
 //
 // hls-pull (pressHandsTheNodeOverOnHLSPull): the goal for it is identical
@@ -164,7 +164,7 @@ func (h *Harness) startPressRTPSender() *Process {
 //
 // udp-rtp (pressHandsTheNodeOverOnUDPAndRTP): at first only recorded, now
 // judged as hls-pull is on gaps and discontinuities, and a refused press fails
-// it (#2794).
+// it (dev-2794).
 //
 // Each logs its gate's time to agreement, or to refusal, against its bound.
 func TestAPressHandsTheNodeOverAndEveryChannelServesOn(t *testing.T) {
@@ -193,10 +193,10 @@ func TestAPressHandsTheNodeOverAndEveryChannelServesOn(t *testing.T) {
 // nothing pipelined after it (idleConnection, requireTheDrainReachedTheFetch);
 // the control and public listeners answer throughout; the pressed node's
 // /readyz, asked inside its delivery drain, answers as oldNodeReady says
-// (OUT-8, #2794); the pressed node exits 0 (Close), and the pdt
+// (OUT-8, dev-2794); the pressed node exits 0 (Close), and the pdt
 // programme that ended before the press is listed by the successor from the
-// programme journal (DEMUX-12, #2221), its playlist listing only positions in
-// its [From, To) (OUT-12, #2794).
+// programme journal (DEMUX-12, dev-2221), its playlist listing only positions in
+// its [From, To) (OUT-12, dev-2794).
 func pressHandsTheNodeOverOnHLSPull(t *testing.T) {
 	master := startHLSOrigin(t)
 	h := newHarnessFromBody(t, "hls-pull-press", pressPullDocument(t, master), feedChoice{})
@@ -268,7 +268,7 @@ func pressHandsTheNodeOverOnHLSPull(t *testing.T) {
 		body, status, err := h.get(freshConnection, h.controlBase+"/readyz")
 		if err != nil || !oldNodeReady(status, string(body)) {
 			t.Errorf("the pressed node's /readyz inside its delivery drain = %d %q (%v): the old node never "+
-				"fails readiness by draining on a takeover (OUT-8, #2794)", status, body, err)
+				"fails readiness by draining on a takeover (OUT-8, dev-2794)", status, body, err)
 		}
 		whole := fetch.finish(t, opening, reference)
 		requireTheDrainReachedTheFetch(t, whole, fetch.requests)
@@ -305,16 +305,16 @@ func pressHandsTheNodeOverOnHLSPull(t *testing.T) {
 			positions, playlist := servingPastThePress(t, h, channel, track)
 			if gapped := gapNumbers(positions); len(gapped) != 0 {
 				t.Errorf("%s %s: positions %v are gaps across the press; the gate sealed only once the "+
-					"taker's pull cut a position alike, so none is lost (#2402)\n%s", channel, track, gapped, playlist)
+					"taker's pull cut a position alike, so none is lost (dev-2402)\n%s", channel, track, gapped, playlist)
 			}
 			if marks := strings.Count(playlist, "#EXT-X-DISCONTINUITY\n"); marks != 0 {
-				t.Errorf("%s %s: the playlist lists %d EXT-X-DISCONTINUITY across the press (#2402)\n%s",
+				t.Errorf("%s %s: the playlist lists %d EXT-X-DISCONTINUITY across the press (dev-2402)\n%s",
 					channel, track, marks, playlist)
 			}
 		}
 		if mpd := channelMPD(t, h, channel); strings.Count(mpd, "<Period") > periodsBefore[channel] {
 			t.Errorf("%s: the MPD lists %d Periods after the press and %d before it; the taker carries on the "+
-				"running node's Interval, so it opens none (#2264)\n%s", channel, strings.Count(mpd, "<Period"),
+				"running node's Interval, so it opens none (dev-2264)\n%s", channel, strings.Count(mpd, "<Period"),
 				periodsBefore[channel], mpd)
 		}
 		rows, named := concealedNotWithdrawn(t, processText(running)[logged:], channel)
@@ -325,13 +325,13 @@ func pressHandsTheNodeOverOnHLSPull(t *testing.T) {
 		if len(rows) != 0 {
 			t.Errorf("%s: segment.concealed rows %v logged from the press on, and the taker's withdrawn= line "+
 				"names none of them; it withdraws each row it appends for a position the running node cut "+
-				"(#2389)", channel, rows)
+				"(dev-2389)", channel, rows)
 		}
 		after := concealedByProgramme(t, h, channel)
 		for from, count := range after {
 			if count != concealedBefore[channel][from] {
 				t.Errorf("%s: the programme from %s counts %d segments_concealed after the press and %d "+
-					"before it; segments_concealed is flat across a press (#2400)", channel, from, count,
+					"before it; segments_concealed is flat across a press (dev-2400)", channel, from, count,
 					concealedBefore[channel][from])
 			}
 		}
@@ -398,8 +398,8 @@ func concealedNotWithdrawn(t *testing.T, text, channel string) (rows, withdrawn 
 // ladder, and "rtp". The press is handed over (pressRestart), and the successor
 // serves three positions past it on every track with no position a gap, no
 // EXT-X-DISCONTINUITY in the playlist and no new Period in the MPD: the taker
-// read on from the running node's seal on the same Interval (OUT-8, #2264;
-// #2794). The pressed node exits 0 (Close).
+// read on from the running node's seal on the same Interval (OUT-8, dev-2264;
+// dev-2794). The pressed node exits 0 (Close).
 func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 	h := newHarnessFromBody(t, "press", pressUDPRTPDocument(), feedChoice{})
 	h.startPressRTPSender()
@@ -409,9 +409,9 @@ func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 	}
 	h.expectsWarning("hand-off send buffer smaller than requested", "the node forwards three udp inputs and "+
 		"one rtp input, so it asks 4 MiB of hand-off send buffer for each, 16 MiB, past what a default macOS "+
-		"or Linux host grants a socket (#2314)")
+		"or Linux host grants a socket (dev-2314)")
 	// A taker that stops reading after the seal pauses this node's udp reads:
-	// one WARN as they pause, and one as they end at the hand-over (#2665). What
+	// one WARN as they pause, and one as they end at the hand-over (dev-2665). What
 	// arrives meanwhile waits in the sockets' buffers, so the pause is no gap,
 	// which the lane judges below.
 	for _, pause := range []string{
@@ -419,7 +419,7 @@ func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 		"paused since a stall after the seal",
 	} {
 		h.expectsWarning(pause, "a taker that stops reading after the seal pauses the node's udp reads, "+
-			"which it says, and the datagrams wait in the sockets' buffers until the taker reads them (#2665)")
+			"which it says, and the datagrams wait in the sockets' buffers until the taker reads them (dev-2665)")
 	}
 
 	periodsBefore := map[string]int{}
@@ -436,17 +436,17 @@ func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 			positions, playlist := servingPastThePress(t, h, channel, track)
 			if gapped := gapNumbers(positions); len(gapped) != 0 {
 				t.Errorf("%s %s: positions %v are gaps across the press; the feed ran on through it and the "+
-					"taker read on from the running node's seal, so none is lost (OUT-8, #2794)\n%s",
+					"taker read on from the running node's seal, so none is lost (OUT-8, dev-2794)\n%s",
 					channel, track, gapped, playlist)
 			}
 			if marks := strings.Count(playlist, "#EXT-X-DISCONTINUITY\n"); marks != 0 {
 				t.Errorf("%s %s: the playlist lists %d EXT-X-DISCONTINUITY across the press; the taker carries "+
-					"on the running node's Interval (OUT-8, #2794)\n%s", channel, track, marks, playlist)
+					"on the running node's Interval (OUT-8, dev-2794)\n%s", channel, track, marks, playlist)
 			}
 		}
 		if mpd := channelMPD(t, h, channel); strings.Count(mpd, "<Period") > periodsBefore[channel] {
 			t.Errorf("%s: the MPD lists %d Periods after the press and %d before it; the taker carries on the "+
-				"running node's Interval, so it opens none (OUT-8, #2794)\n%s", channel,
+				"running node's Interval, so it opens none (OUT-8, dev-2794)\n%s", channel,
 				strings.Count(mpd, "<Period"), periodsBefore[channel], mpd)
 		}
 	}
@@ -455,7 +455,7 @@ func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 }
 
 // TestAPressOnAPerFragmentCMAFIngestInputJoinsColdAndCutsNoPosition is the press
-// on a CMAF-Ingest input (#2545), read for the per-press audio loss #2461
+// on a CMAF-Ingest input (dev-2545), read for the per-press audio loss dev-2461
 // declared. A sender on a connection is not carried over a takeover: it stays
 // with the pressed node until the successor answers and then reconnects, which
 // is a restart for that encoder (ADR-0017), so the lane stops the encoder at the
@@ -464,9 +464,9 @@ func pressHandsTheNodeOverOnUDPAndRTP(t *testing.T) {
 // per-fragment ffmpeg back at tfdt 0 lands a whole run off the map the channel's
 // log left, past the drift tolerance: the successor derives its anchor afresh, a
 // cold join (internal/timing's adopt). Its packager never held the first run, so
-// neither of #2461's holes can open, and the press is held to what this path
-// does (#2545): edge="packager" unmoved on both tracks, no hole WARN, and the
-// successor's "derived the anchor afresh" line. #2461's per-press loss stays
+// neither of dev-2461's holes can open, and the press is held to what this path
+// does (dev-2545): edge="packager" unmoved on both tracks, no hole WARN, and the
+// successor's "derived the anchor afresh" line. dev-2461's per-press loss stays
 // unasserted on CMAF-Ingest, since this path cannot produce it.
 func TestAPressOnAPerFragmentCMAFIngestInputJoinsColdAndCutsNoPosition(t *testing.T) {
 	t.Parallel()
@@ -481,17 +481,17 @@ func TestAPressOnAPerFragmentCMAFIngestInputJoinsColdAndCutsNoPosition(t *testin
 
 func pressJoinsColdAndCutsNoPosition(t *testing.T, arm matrixArm, sender string) {
 	r := startMatrix(t, scenarioSpec{Transport: arm.transport, LossTimeout: "10s", SegDir: true}, sender)
-	// Declared ahead of declareOutageNoise's #232 line, which the same WARN
+	// Declared ahead of declareOutageNoise's dev-232 line, which the same WARN
 	// would match first: the sweep takes the first match.
 	r.expectsWarning("reason=fragment-malformed", "the encoder stopped at the successor's answer can cut its "+
-		"in-flight POST inside a fragment, and the door refuses that fragment-malformed (#1958, #1790, #1960)")
+		"in-flight POST inside a fragment, and the door refuses that fragment-malformed (dev-1958, dev-1790, dev-1960)")
 	r.declareOutageNoise()
 	r.expectsReanchorDiscards(boundedByEvents, "the successor's fresh first anchor drops what lies ahead of the "+
 		"restarted encoder's first IDR on edge=\"timing\", which the press declares; only a re-anchor would "+
-		"drop here, at most a position of each track's media (#645)")
+		"drop here, at most a position of each track's media (dev-645)")
 	r.expectsReanchors("ladder", 1, "encoder restart at the press", anyAmount, "no run of a press on this "+
 		"door is archived yet; the restart arm counts one re-anchor for the same encoder in the same process "+
-		"(#1674), and the successor, which never held the first run, takes the restarted media as its "+
+		"(dev-1674), and the successor, which never held the first run, takes the restarted media as its "+
 		"first anchor instead")
 	r.startFeed(arm.feed)
 	waitForLive(t, r.Harness, r.tracks()...)
@@ -501,7 +501,7 @@ func pressJoinsColdAndCutsNoPosition(t *testing.T, arm matrixArm, sender string)
 	// drift tolerance, d/2 (internal/channel's classificationPolicy), and that
 	// distance is the wall time between the two runs' first arrivals. A press
 	// asked at LIVE left a first run under it and the successor kept the anchor
-	// (#2585), so the press waits until the first run has outlasted the
+	// (dev-2585), so the press waits until the first run has outlasted the
 	// tolerance, from the instant the node bound the input.
 	tolerance := matrixSegment / 2
 	r.WaitFor(matrixSegment, "a first run past the drift tolerance", func() (bool, string, error) {
@@ -530,16 +530,16 @@ func pressJoinsColdAndCutsNoPosition(t *testing.T, arm matrixArm, sender string)
 		if lost != declared {
 			t.Errorf("%s: the successor counts %v units on edge=%q, and the press declares %v: the successor "+
 				"joins the reconnected encoder cold, so its packager holds no position the first run left open "+
-				"(#2545)", track, lost, packagerEdge, declared)
+				"(dev-2545)", track, lost, packagerEdge, declared)
 		}
 	}
 	if holes := regexp.MustCompile(`(?m)^.*msg="`+regexp.QuoteMeta(holeWarning)+`.*$`).FindAllString(since, -1); len(holes) != 0 {
-		t.Errorf("%d hole WARN(s) from the press on; a cold join cuts no position short (#2545)\n%s",
+		t.Errorf("%d hole WARN(s) from the press on; a cold join cuts no position short (dev-2545)\n%s",
 			len(holes), strings.Join(holes, "\n"))
 	}
 	if !strings.Contains(since, "timing: derived the anchor afresh") {
 		t.Errorf("the successor logged no \"derived the anchor afresh\" line from the press on: the reconnected "+
-			"encoder was not joined cold, which is the path this lane declares (#2545)\n%s", tail(since))
+			"encoder was not joined cold, which is the path this lane declares (dev-2545)\n%s", tail(since))
 	}
 	r.Close()
 }
@@ -547,7 +547,7 @@ func pressJoinsColdAndCutsNoPosition(t *testing.T, arm matrixArm, sender string)
 // logGateTime logs how long the running node's same-cut gate took, from the
 // line it logs as the taker reaches the hand-off socket to its first line on
 // the gate's outcome: a track it passed on, or the refusal. It is read beside
-// the bound, five positions of d (#2400, #2469).
+// the bound, five positions of d (dev-2400, dev-2469).
 func logGateTime(t *testing.T, log string, d time.Duration) {
 	t.Helper()
 	started, ok := lineInstant(log, "passed this node's listening sockets and anchors to the process taking it over")
@@ -617,10 +617,10 @@ func servingPastThePress(t *testing.T, h *Harness, channel, track string) ([]Pos
 }
 
 // TestAPressTheTakerCannotCutAlikeIsRefusedAndTheNodeRunsOn is the refused
-// press (#2400): the spill node's one udp input is silent, so the channel is on
+// press (dev-2400): the spill node's one udp input is silent, so the channel is on
 // filler and the successor the press starts cuts nothing of it. A carrying
 // input that has fallen silent still counts (OUT-8), so the same-cut gate never
-// agrees and its bound, five positions of d (#2469), refuses the press before
+// agrees and its bound, five positions of d (dev-2469), refuses the press before
 // the seal. The node runs on and does not drain, /api/streams keeps its pid and
 // shows node.restart refused with the gate's reason, and the successor is gone.
 func TestAPressTheTakerCannotCutAlikeIsRefusedAndTheNodeRunsOn(t *testing.T) {
@@ -634,7 +634,7 @@ func TestAPressTheTakerCannotCutAlikeIsRefusedAndTheNodeRunsOn(t *testing.T) {
 			channelStates(string(body)), err
 	})
 	h.expectsDiscards("timing", "the lane silences the feed mid-stream, and the channel's stage is "+
-		"cancelled with media still held (#658)")
+		"cancelled with media still held (dev-658)")
 	h.expectsLifecycleFailure("ladder", "the refused successor's channel never sees its silent udp input "+
 		"within the first-input deadline, and the successor exits")
 	node := h.node.cmd.Process.Pid
@@ -659,7 +659,7 @@ func TestAPressTheTakerCannotCutAlikeIsRefusedAndTheNodeRunsOn(t *testing.T) {
 		"on every forwarded track within the same-cut bound of 10s"
 	if reason := streams.Node.Restart.Reason; !strings.HasPrefix(reason, gate) {
 		t.Errorf("node.restart.reason = %q, want the same-cut gate's refusal at five positions of d = 2s, "+
-			"starting %q (#2469)", reason, gate)
+			"starting %q (dev-2469)", reason, gate)
 	}
 	if streams.Node.PID != node {
 		t.Errorf("/api/streams names pid %d after the refused press, want the running node's %d", streams.Node.PID, node)
@@ -859,7 +859,7 @@ func (h *Harness) pressRestart(d time.Duration, during func()) {
 	}
 }
 
-// press is a press on the console's Restart (MON-3, #2397): POST
+// press is a press on the console's Restart (MON-3, dev-2397): POST
 // /api/node/restart as JSON answers 202 and starts serve --takeover with the
 // node's own arguments, in a session of its own, which takes the node over
 // (ADR-0017). It learns the successor's pid from the INFO line the node logs as

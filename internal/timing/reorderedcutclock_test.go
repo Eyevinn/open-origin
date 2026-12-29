@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestReorderedFeedOnACutClockOpensNoIntervalAtEachIDR is #2027: video sent in
+// TestReorderedFeedOnACutClockOpensNoIntervalAtEachIDR is dev-2027: video sent in
 // decode order on a clock cut to 1 ms, with no step, its audio about one
 // segment behind. Each IDR's offset from its baseline moves by the cut alone
 // (under one quantum), and the frame after it in decode order, three frames

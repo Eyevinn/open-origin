@@ -1,5 +1,5 @@
 // Package liveskipsummary tests the Makefile's LIVE_WITH_SKIP_SUMMARY recipe
-// (#1621, #1549-5) by driving it itself: a throwaway makefile includes the
+// (dev-1621, dev-1549-5) by driving it itself: a throwaway makefile includes the
 // repository Makefile and calls the recipe on a stub that prints a fixture in
 // place of `go test`, so no ffmpeg and no node is needed.
 package liveskipsummary

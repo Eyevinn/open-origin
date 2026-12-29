@@ -10,7 +10,7 @@ package schema
 	// takes effect on restart: the node builds its logger once.
 	handler: "text" | "json"
 
-	// level is the logger's threshold. A reload applies it (#532).
+	// level is the logger's threshold. A reload applies it (dev-532).
 	level: "debug" | "info" | "warn" | "error"
 
 	// utc keeps every timestamp in UTC. It is configurable rather than fixed

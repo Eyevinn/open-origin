@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/monitor"
 )
 
-// #1289 is the relative clause's half of #1285. An hls-pull source whose EXTINF
+// dev-1289 is the relative clause's half of dev-1285. An hls-pull source whose EXTINF
 // is k grid positions long delivers k positions at a time, and each rendition is
 // fetched by its own follower, so one rendition legitimately runs a whole
 // delivery ahead of another: k positions, not the one a CMAF-Ingest object is.
@@ -18,7 +18,7 @@ import (
 
 // TestARenditionAWholePulledDeliveryAheadIsNotCalledMissing feeds the ladder in
 // deliveries of k positions with the audio rendition one delivery ahead of the
-// video renditions, which is granular_test.go's #175 shape at k segments per
+// video renditions, which is granular_test.go's dev-175 shape at k segments per
 // delivery, through a sink told the source's segment.
 func TestARenditionAWholePulledDeliveryAheadIsNotCalledMissing(t *testing.T) {
 	t.Parallel()
@@ -52,7 +52,7 @@ func TestARenditionAWholePulledDeliveryAheadIsNotCalledMissing(t *testing.T) {
 }
 
 // TestTheRelativeLagOnlyWidensForAPulledDeliveryOfSeveralSegments pins the
-// arithmetic, 2k + 1 (#1289), on the rows every other input must not notice: an
+// arithmetic, 2k + 1 (dev-1289), on the rows every other input must not notice: an
 // access-unit producer keeps missingLag, and a segment-granular one whose
 // source is not known or no longer than d keeps the 3 it had.
 func TestTheRelativeLagOnlyWidensForAPulledDeliveryOfSeveralSegments(t *testing.T) {
@@ -84,7 +84,7 @@ func TestTheRelativeLagOnlyWidensForAPulledDeliveryOfSeveralSegments(t *testing.
 // renditions' delivery is complete, the audio delivery after it has already been
 // pushed whole. It is early in time rather than video late, because a video
 // rendition a whole 6 s delivery late is a channel that never starts inside its
-// grace, which is not the shape #1289 is about.
+// grace, which is not the shape dev-1289 is about.
 func inDeliveriesAudioAhead(units []fixtureUnit, k int) []fixtureUnit {
 	span := time.Duration(k) * sinkSegment
 	batched := map[int][]fixtureUnit{}

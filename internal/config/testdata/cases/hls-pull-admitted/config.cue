@@ -1,7 +1,7 @@
 // An hls-pull input on the hls-program-date-time anchor that every rule admits
-// (ING-15, ADR-0015, #1247): a master URL, a cap, an allowHosts entry, a
+// (ING-15, ADR-0015, dev-1247): a master URL, a cap, an allowHosts entry, a
 // rendition per track, two video tracks with no pid, the format declared and
-// segmentDuration left to the source. It loads: #1248 registers the reader,
+// segmentDuration left to the source. It loads: dev-1248 registers the reader,
 // and the effective document keeps segmentDuration unset until the first read.
 channels: news: {
 	anchorSource: "hls-program-date-time"

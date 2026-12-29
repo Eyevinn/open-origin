@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// A lost head that is the first position a video track ever reaches (#719): a
+// A lost head that is the first position a video track ever reaches (dev-719): a
 // reconfiguration committed on a non-sync unit opens its Configuration — and a
 // fresh packager — on exactly that position. The track has completed nothing, so
 // it has no expected position for the jump-over rule or the backstop to start
@@ -17,7 +17,7 @@ import (
 // answered 404. These are gop_test.go's lost-head cases with the video before
 // the cut taken away, on every policy that publishes nothing for the position:
 // short, pad, and splice whose generator declines (a 10-bit or interlaced
-// stream the slate cannot match, #111).
+// stream the slate cannot match, dev-111).
 
 // firstLostHeadPolicies are the answers that leave the position unpublished.
 var firstLostHeadPolicies = []struct {

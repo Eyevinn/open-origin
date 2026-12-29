@@ -13,7 +13,7 @@ import (
 
 // A change to segmentDuration mints a new Configuration, and the node goes on
 // holding the previous one's window: it drains under the old grid while the new
-// one starts, and its span stays advertised until the window passes it (#498).
+// one starts, and its span stays advertised until the window passes it (dev-498).
 // The live snapshot's d is the new Configuration's, so everything this file
 // asserts is about the older namespace being swept, read back and released on
 // its own grid rather than on that one.
@@ -155,7 +155,7 @@ func checkSpilled(t *testing.T, spill *Spill, first, highest int64, d time.Durat
 // settle waits for every rolled pack's commit to land. A live node's commits
 // land within a partition ("one commit later", commitLocked), but swap steps
 // minutes of writes in well under a second, so without this every sweep would
-// meet packs still committing, whose partitions the ring keeps (#2307), and none
+// meet packs still committing, whose partitions the ring keeps (dev-2307), and none
 // would be left to sweep them once they land.
 func settle(spill *Spill) {
 	spill.committing.Range(func(_, value any) bool {

@@ -16,7 +16,7 @@ setsid is stopped with `kill $(cat <out>/rig.pid)`.
   console (the control port) on 127.0.0.1, and a Prometheus in Docker for the console's trends when Docker has the pinned image.
 
 A port already held is refused before anything starts. The console's Restart hands the node over to
-a serve --takeover it starts (#2397); the rig follows that successor by the pid /api/streams names,
+a serve --takeover it starts (dev-2397); the rig follows that successor by the pid /api/streams names,
 and stops it with the rest.
 """
 import argparse
@@ -54,7 +54,7 @@ ABOUT = {
     "Music Live": ("Music", "A 440 Hz sine, live and in mono."),
     "Kids Club": ("Children", "Counting frames together, twenty-five a second."),
 }
-# The console lane's Prometheus and scrape interval (#1513).
+# The console lane's Prometheus and scrape interval (dev-1513).
 PROMETHEUS_IMAGE = "prom/prometheus@sha256:fa3302279710be2f21a8301ec17a8b4f2301fd829bd113839b3b6b02b6f191a2"
 PROMETHEUS_NAME = "open-origin-laptop-rig-prometheus"
 
@@ -92,7 +92,7 @@ def refuse_held_ports(ports=PORTS):
 
 
 def serving_pid(api):
-    """node.pid from /api/streams (#2397): the pid of the process serving now, or None when none answers."""
+    """node.pid from /api/streams (dev-2397): the pid of the process serving now, or None when none answers."""
     try:
         with urllib.request.urlopen(api, timeout=1) as r:
             return json.load(r)["node"]["pid"] or None
@@ -101,7 +101,7 @@ def serving_pid(api):
 
 
 class Successor:
-    """A node a press on the console's Restart started (#2399): serve --takeover, the old node's child
+    """A node a press on the console's Restart started (dev-2399): serve --takeover, the old node's child
     and not the rig's, so known by the pid /api/streams names. Popen's poll, terminate, wait and kill,
     for the rig's checks and its teardown; a signal goes only to the pid /api/streams names."""
 
@@ -140,7 +140,7 @@ class Successor:
 
 def follow(procs, api, out, wait=5.0):
     """Raise SystemExit naming the first of the rig's processes that exited.
-    A node that exited while /api/streams names another pid was taken over by a press (#2397): that
+    A node that exited while /api/streams names another pid was taken over by a press (dev-2397): that
     successor takes its place in procs, and the rig runs on beside it."""
     for i, (name, p) in enumerate(procs):
         if p.poll() is None:
@@ -248,7 +248,7 @@ def feed(title_path, ports=PORTS, legs=UDP):
 
 
 def viewer(ports=PORTS):
-    """viewer/serve.py on the node's public listener alone: the page reads no control route (#2394)."""
+    """viewer/serve.py on the node's public listener alone: the page reads no control route (dev-2394)."""
     return [sys.executable, os.path.join(HERE, "serve.py"), "--port", str(ports["viewer"]),
             "--delivery", f"http://127.0.0.1:{ports['public']}"]
 
@@ -325,7 +325,7 @@ def main():
 
     for sig in (signal.SIGTERM, signal.SIGHUP):  # a closed terminal stops the rig as Ctrl-C does
         signal.signal(sig, lambda *_: sys.exit(0))
-    pidfile = os.path.join(out, "rig.pid")  # so a rig under setsid can be stopped (#1599)
+    pidfile = os.path.join(out, "rig.pid")  # so a rig under setsid can be stopped (dev-1599)
     write(pidfile, f"{os.getpid()}\n")
     api = f"http://127.0.0.1:{PORTS['control']}/api/streams"
     try:

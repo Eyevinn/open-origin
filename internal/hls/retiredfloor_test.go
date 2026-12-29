@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A retired Configuration's own retention floor in the media playlist (#723):
+// A retired Configuration's own retention floor in the media playlist (dev-723):
 // it raises the bottom of the oldest run only, and hands over to the next run
 // once the oldest lists nothing, so a playlist never gets a hole in the middle.
 //
@@ -16,7 +16,7 @@ import (
 // the MPDs' Periods and depth, and internal/output/retiredfloor_test.go proves
 // it end to end through the origin over a spilled store.
 
-// TestAFloorThatEmptiesTheOldestRunHandsTheFloorToTheNext (#723): a
+// TestAFloorThatEmptiesTheOldestRunHandsTheFloorToTheNext (dev-723): a
 // Configuration's own retention floor raises the bottom of the oldest run a
 // playlist lists, and only that run's, so no playlist gets a hole in the
 // middle. A retired Configuration whose namespace has let go of everything it

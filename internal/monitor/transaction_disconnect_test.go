@@ -19,7 +19,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAClientThatGoesAwayDoesNotCutTheDrainShort is #491.
+// TestAClientThatGoesAwayDoesNotCutTheDrainShort is dev-491.
 //
 // The handler hands Apply the request's context, and Go cancels that context
 // when the client goes away: curl closed, a tab shut, a proxy timing out. By
@@ -27,7 +27,7 @@ import (
 // it removes, and a drain bounded by the request stopped waiting the moment the
 // client left — so the channel was forgotten and settle (the SRT keyring trim,
 // the burst Set) ran while its old pipeline was still finishing: the
-// install-before-reconcile class (#450, #455), triggered by closing a client.
+// install-before-reconcile class (dev-450, dev-455), triggered by closing a client.
 //
 // The reconcile hook here is the composition root's, spelled out because this
 // package cannot import cmd/open-origin: the drain deadline wrapped around the

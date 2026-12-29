@@ -53,7 +53,7 @@ func request(t *testing.T, server *httptest.Server, method, path string) answer 
 	return answer{status: resp.StatusCode, header: resp.Header.Clone(), body: body}
 }
 
-// TestAHeadAnswersWhatItsGetWouldMinusTheBody is #127.
+// TestAHeadAnswersWhatItsGetWouldMinusTheBody is dev-127.
 //
 // The origin registered Get only, so a HEAD against any delivery URL answered
 // 405 — while the user guide tells an operator to put a CDN or a reverse proxy
@@ -86,7 +86,7 @@ func TestAHeadAnswersWhatItsGetWouldMinusTheBody(t *testing.T) {
 			head := request(t, server, http.MethodHead, path)
 			if head.status != http.StatusOK {
 				t.Fatalf("HEAD %s = %d, want 200. A CDN or a validator probing this URL gets an "+
-					"error from an origin that serves the GET perfectly well (#127)", path, head.status)
+					"error from an origin that serves the GET perfectly well (dev-127)", path, head.status)
 			}
 			if len(head.body) != 0 {
 				t.Errorf("HEAD %s returned %d body bytes; a HEAD has no body (RFC 9110 9.3.2)",
@@ -103,7 +103,7 @@ func TestAHeadAnswersWhatItsGetWouldMinusTheBody(t *testing.T) {
 	}
 }
 
-// TestAHeadOnAGrowingSegmentDoesNotWaitForItToFinish is the half of #127 that
+// TestAHeadOnAGrowingSegmentDoesNotWaitForItToFinish is the half of dev-127 that
 // needed more than a route.
 //
 // A stored segment is streamed from a reader that reports io.EOF when the

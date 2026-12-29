@@ -6,14 +6,14 @@ import (
 )
 
 // The output's two identities, checked at runtime as each position completes
-// (#1259: a position's tfdt is the previous one's plus its duration inside
+// (dev-1259: a position's tfdt is the previous one's plus its duration inside
 // an Interval, and a playlist's EXTINF sum matches the media within one frame;
 // Apple HLS authoring 7.3 and 8.1). A position that breaks one with no timeline
 // row recording why is a WARN and an increment of
 // open_origin_output_identity_violations_total; nothing is changed, since the
 // bytes are already in the store.
 //
-// Only what no row records is counted (#1259). The chain is read within one
+// Only what no row records is counted (dev-1259). The chain is read within one
 // anchor, from one position to the next: the previous tfdt plus its duration
 // plus the shortfall the rows record. With no row on either side the chain is
 // exact. With one, a position GEN-8 completed short, padded or spliced breaks
@@ -25,7 +25,7 @@ import (
 // and is short by a head it opened late on (an accepted departure), which its
 // row's shortfall records, so it is not counted. A tail its generator returned
 // nothing for is recorded short, and is held to nominal less the shortfall like
-// any short position (#1412). A packager with no row recorder has nothing that
+// any short position (dev-1412). A packager with no row recorder has nothing that
 // could record a break, so it checks nothing.
 const (
 	// IdentityTFDTChain is a position's tfdt not being the previous position's
@@ -76,7 +76,7 @@ func (f *fragmenter) checkCompleted() {
 	// holds whole frames (TIME-4); the widening to at most two frames is
 	// lostFrames' truncation at a forward decode step of two frames or more,
 	// the bound behind ADR-0008's cost of up to two video positions for a step
-	// of a frame or more (its correction of 2026-10-19, #1156).
+	// of a frame or more (its correction of 2026-10-19, dev-1156).
 	frame := max(f.frameDuration, min(max(f.lastDur, f.enteredBy), 2*f.frameDuration))
 
 	if chained {
@@ -92,10 +92,10 @@ func (f *fragmenter) checkCompleted() {
 		// A position that took units on a map a break set (GridUnit.OnInterval,
 		// the stage's mark) after its opener's holds that re-anchor's seam,
 		// which its interval.opened row records: audio of the new run after the
-		// closed run's in one position is laid as it decodes (#264 drops only
+		// closed run's in one position is laid as it decodes (dev-264 drops only
 		// what decodes before it), so the position holds more than its span. A
 		// track's own re-map writes no row and is held to the EXTINF like any
-		// position, and so is its return onto a break's map (#1963).
+		// position, and so is its return onto a break's map (dev-1963).
 		return
 	}
 	// The media the row accounts for, as a range: the EXTINF itself, but for a

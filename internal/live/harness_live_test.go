@@ -51,7 +51,7 @@ import (
 // The doors are reserved for every scenario and named by only the templates
 // that declare one, which is the same bargain INPUT_MID_PORT and INPUT_LO_PORT
 // are already on: reserving costs one socket per door per scenario and closes
-// the window #58 was about, while nodeOwnedPorts below is what decides which
+// the window dev-58 was about, while nodeOwnedPorts below is what decides which
 // of them are handed to the node.
 //
 // SRT is a **UDP** port and comes from the datagram pool: the SRT door is a
@@ -72,7 +72,7 @@ type Ports struct {
 	SRT, RTMP, CMAFIngest int
 
 	// Prometheus is the host port the console lane publishes its Prometheus
-	// container on (#1513). Docker binds it, never the node, so it is in no
+	// container on (dev-1513). Docker binds it, never the node, so it is in no
 	// nodeOwnedPorts list: the lane yields it itself before docker run.
 	Prometheus int
 }
@@ -127,12 +127,12 @@ type Harness struct {
 	// the node it takes over, which stays h.node: the successor shares its
 	// output, so the sweep reads both logs there. handedOver is set once the
 	// pressed node exited after its successor answered; Close then stops the
-	// successor and holds the pressed node to exit 0 (stopSuccessor, #2400).
+	// successor and holds the pressed node to exit 0 (stopSuccessor, dev-2400).
 	successor  *successorSession
 	pressed    *Process
 	handedOver bool
 
-	// sender is the transport matrix's sender and its version (#273), and is
+	// sender is the transport matrix's sender and its version (dev-273), and is
 	// written into every report so that no verdict exists without it.
 	sender string
 
@@ -166,7 +166,7 @@ type Harness struct {
 	// its own flag rather than a case inside that one.
 	srtIdentity bool
 
-	// srtStandby is a udp active with an srt standby (#2313): fed over udp
+	// srtStandby is a udp active with an srt standby (dev-2313): fed over udp
 	// first like every udp scenario, its door's key written before the node
 	// starts like srtListener's, and its standby dialled by the lane.
 	srtStandby bool
@@ -186,14 +186,14 @@ type Harness struct {
 	// starts second.
 	//
 	// It is the one door whose feeder this repository *ships*: test/cmafposter,
-	// rather than ffmpeg, because the two-node lane (#159) needs one poster
+	// rather than ffmpeg, because the two-node lane (dev-159) needs one poster
 	// feeding two nodes. The lane runs ffmpeg's dash muxer at the same door as
 	// its second feeder (see cmafIngestFFmpegArgs), which is what makes the
 	// receiver's two accepted POST shapes both measured rather than one
 	// measured and one asserted.
 	cmafIngestPost bool
 
-	// hlsPull is a scenario whose inputs the node pulls (hls-pull, #1248): no
+	// hlsPull is a scenario whose inputs the node pulls (hls-pull, dev-1248): no
 	// feeder and no tap, since the node fetches from an origin the scenario
 	// started before it, and every port it binds is its own.
 	hlsPull bool
@@ -218,10 +218,10 @@ type Harness struct {
 	movingCounters, allowedWarnings []quietDeclaration
 
 	// timingStart is, per channel and per timing-edge series (one per track,
-	// #768), its anchoring stage's own discards as they stood when it first
+	// dev-768), its anchoring stage's own discards as they stood when it first
 	// published a segment: what a channel starting costs, which the sweep
 	// allows, where what came after is held at zero unless the scenario
-	// declares it (quiet_live_test.go, #658). Filled by watchChannelStarts while
+	// declares it (quiet_live_test.go, dev-658). Filled by watchChannelStarts while
 	// the node runs.
 	timingStart   map[string]map[string]float64
 	timingStartMu sync.Mutex
@@ -283,7 +283,7 @@ type feedChoice struct {
 	// the whole audio half of the command, so a scenario pinning it states the
 	// codec, the rate and the layout together — the three things a dac3 or dec3
 	// record has to match for internal/slate to have a silence for the track
-	// (#108's matrix), and the three that are wrong together or right together.
+	// (dev-108's matrix), and the three that are wrong together or right together.
 	audio []string
 
 	// door names the contribution door a *generated* scenario binds — "srt",
@@ -303,13 +303,13 @@ type feedChoice struct {
 	// leg adds after the encoder's own, and setting it puts the pair on one
 	// timeline: no standbyClockOffset, so a switch continues the anchor in force
 	// and is a Configuration change when these arguments change the sets. That
-	// is #718's locked encoders whose SPS differ (#762). Empty is the ordinary
+	// is dev-718's locked encoders whose SPS differ (dev-762). Empty is the ordinary
 	// pair, two clocks and identical sets.
 	lockedStandby []string
 
 	// oneEncoder feeds the redundancy pair from one encoder over two paths
 	// rather than from two encoders, so both legs carry the same bytes and the
-	// same timestamps (#763), and standbyLead is how far the standby's path runs
+	// same timestamps (dev-763), and standbyLead is how far the standby's path runs
 	// ahead of the active's (negative: behind). See startOneEncoderPair.
 	oneEncoder  bool
 	standbyLead time.Duration
@@ -363,7 +363,7 @@ type feedChoice struct {
 // Closed, for the input ports, because nothing asserts anything about them
 // while the node is down. Nothing here reads them, nothing measures them
 // refusing, and a datagram sent to one during the gap is lost either way. What
-// the gap *did* buy was #58: the number goes back to the kernel's pool, another
+// the gap *did* buy was dev-58: the number goes back to the kernel's pool, another
 // harness's `:0` is handed it, and that harness's feed starts sending an
 // unrelated transport stream to it. The restarted node then binds it with
 // SO_REUSEPORT (ING-3, internal/ingest/reuseport_unix.go) — which on Darwin
@@ -414,7 +414,7 @@ func reservePorts(t *testing.T) *portReservation {
 	}
 	// The hi relay first, with the port above it: it is the one port an RTCP
 	// sender is aimed at (the matrix's ffmpeg arm on the udp-rtp row), and its
-	// RTCP lands on the port above (rtcpport_test.go, #623). The neighbour is
+	// RTCP lands on the port above (rtcpport_test.go, dev-623). The neighbour is
 	// held for as long as the reservation lasts and is in no field of Ports, so
 	// it is handed to nobody — no node, here or in another harness, binds the
 	// number a sender report arrives on.
@@ -528,7 +528,7 @@ func (r *portReservation) holdsUDP(port int) bool {
 // the port is free, and only that lock keeps a reservation's `:0` off it. Every
 // other harness pays for the wait, not only its reservations: a reservation
 // queued for the write side stops new readers too, so their hand-overs wait
-// behind it. The usual wait is a few milliseconds; #470 measured the linger at
+// behind it. The usual wait is a few milliseconds; dev-470 measured the linger at
 // up to 1.25 s under a full suite's load; a stranger holding the number makes
 // it udpPortLetGoWithin plus lsof's run, about seven seconds.
 //
@@ -609,7 +609,7 @@ func (h *Harness) nodeOwnedPorts(template []byte) []int {
 		// same sense an input port is — the rendered document tells the node to
 		// bind it — so a template that declares one has to hand it over, and
 		// one that does not must keep the reservation rather than leave the
-		// number in the kernel's pool for the length of the test (#58).
+		// number in the kernel's pool for the length of the test (dev-58).
 		{"SRT_PORT", h.ports.SRT}, {"RTMP_PORT", h.ports.RTMP}, {"CMAF_INGEST_PORT", h.ports.CMAFIngest},
 	} {
 		if bytes.Contains(template, []byte(input.placeholder)) {
@@ -867,7 +867,7 @@ const ffmpegStatsPeriod = 500 * time.Millisecond
 var feedRate = regexp.MustCompile(`:rate=([0-9]+)(?:/([0-9]+))?`)
 
 // waitForFeedCaughtUp holds the node back until the feed's lag behind wall
-// time is within one of its frames (#2339). An encoder slow to start under
+// time is within one of its frames (dev-2339). An encoder slow to start under
 // contention leaves an -re feed seconds behind, and -re then reads faster than
 // real time until it has caught up: a node anchored before that sees the
 // feed's timestamps gain the whole lag on wall time, and a restart's kept
@@ -984,7 +984,7 @@ func (h *Harness) restartNode() {
 
 // takeOverNode starts serve --takeover on the running node's configuration and
 // waits for it to serve and for the running node to hand over and exit
-// (ADR-0017, #2264). The taker inherits every socket, so no port is yielded.
+// (ADR-0017, dev-2264). The taker inherits every socket, so no port is yielded.
 func (h *Harness) takeOverNode() {
 	h.t.Helper()
 	h.expectsTakeoverDiscards()
@@ -1003,18 +1003,18 @@ func (h *Harness) takeOverNode() {
 	select {
 	case <-running.done:
 	case <-h.node.done:
-		h.t.Fatalf("the taker exited and the running node runs on, which a refused takeover does (#2333)\n"+
+		h.t.Fatalf("the taker exited and the running node runs on, which a refused takeover does (dev-2333)\n"+
 			"running node:\n%s\ntaker:\n%s", processText(running), processText(h.node))
 	case <-time.After(30 * time.Second):
-		// A refusal the taker has not yet exited on is a refusal still (#2333).
+		// A refusal the taker has not yet exited on is a refusal still (dev-2333).
 		if log := processText(running); strings.Contains(log, "the takeover is refused") {
-			h.t.Fatalf("the running node refused the takeover and runs on (#2333)\nrunning node:\n%s\ntaker:\n%s",
+			h.t.Fatalf("the running node refused the takeover and runs on (dev-2333)\nrunning node:\n%s\ntaker:\n%s",
 				log, processText(h.node))
 		}
 		h.t.Fatalf("the running node did not exit once the taker served\n%s", processText(running))
 	}
 	// The taker logs its answer only once the running node's 'E' acknowledged it
-	// and it has written what it held since the seal (#2516), which can be after
+	// and it has written what it held since the seal (dev-2516), which can be after
 	// the running node exited. That write is the seal's held packs, which the
 	// running node's own seal commits within its drain timeout, and no lane's is
 	// longer than the schema's.
@@ -1061,7 +1061,7 @@ func (h *Harness) waitForNodeStartup(timeout time.Duration) bool {
 // before it worked around this by building its poster: fourteen minutes blocked
 // on `<-p.done`, and the poster still posting. Reproduced here at will: the
 // child killed after the three-second grace, the grandchild alive and writing,
-// stopProcess never returning (#183).
+// stopProcess never returning (dev-183).
 //
 // What this costs, and it is not nothing: a child in the test binary's own
 // process group is reached by a Ctrl-C at the terminal, because a terminal
@@ -1087,7 +1087,7 @@ func startProcess(t *testing.T, name, command string, args ...string) *Process {
 		p.mu.Unlock()
 		// Untracked where it is reaped, not where it is stopped: a process that
 		// exits on its own frees its PID, and a sweep or the watchdog must
-		// never signal whatever group later takes that number (#2155).
+		// never signal whatever group later takes that number (dev-2155).
 		startedProcesses.Lock()
 		if _, ok := startedProcesses.open[p]; ok {
 			delete(startedProcesses.open, p)
@@ -1130,7 +1130,7 @@ func trackProcess(t *testing.T, p *Process) {
 // not told was stopped. Its stdin is a pipe whose only write end this test
 // binary holds, so it ends however the binary does: a SIGKILL of it or of its
 // make's whole group, or a panic, none of which runs a line of the binary's
-// own code (#2155). Its first argument is its grace, sweepGrace. It ignores
+// own code (dev-2155). Its first argument is its grace, sweepGrace. It ignores
 // SIGPIPE so a closed stderr cannot stop it before its kills.
 const watchdogScript = `trap '' PIPE
 groups=
@@ -1185,7 +1185,7 @@ func tellWatchdog(op byte, p *Process) {
 const sweepGrace = 2 * time.Second
 
 // armSweeps restores what Setpgid took away: a run that ends early leaves
-// nothing behind, however it ends (#1940).
+// nothing behind, however it ends (dev-1940).
 //
 // Before the groups above, a Ctrl-C reached every ffmpeg, tsfeed, legrelay and
 // poster the scenarios had started, because they shared the test binary's
@@ -1201,7 +1201,7 @@ const sweepGrace = 2 * time.Second
 // sees the parent go (caught, not ignored, because an ignored signal stays
 // ignored in every child started after it). A killed make leaves cmd/go running
 // to one of the ends above. What no code in this binary can cover, a SIGKILL of
-// it or a panic, the watchdog started first covers from outside (#2155).
+// it or a panic, the watchdog started first covers from outside (dev-2155).
 func armSweeps(t *testing.T) {
 	startWatchdog(t)
 	signals := make(chan os.Signal, 1)
@@ -1521,10 +1521,10 @@ func (h *Harness) stopFeed() {
 // feedRestartedOnItsSession is the reason a lane that stops its feed and
 // starts it again on the same UDP session declares ingest-demux: the new
 // encoder starts every counter at zero, so the frame each track still held from
-// the old run is dropped and counted, whatever the pause (#2279, #2286).
+// the old run is dropped and counted, whatever the pause (dev-2279, dev-2286).
 const feedRestartedOnItsSession = "the restarted encoder starts every counter again on the same session, and the " +
 	"frame each track still held from the old run is dropped: by the counter jump when it is back within a second " +
-	"(#2279), by the arrival gap when it is not (#2286)"
+	"(dev-2279), by the arrival gap when it is not (dev-2286)"
 
 func (h *Harness) restartFeed() {
 	h.expectsTruncationDiscards(anyAmount, "the restarted feed's first IDR can land inside the position the old run left open")
@@ -1604,7 +1604,7 @@ func (h *Harness) startRTMPFeed() time.Time {
 //
 // Every lane over this door publishes rtmpLaneRate through it. The 29.97 fps
 // rate lock (ratelock_live_test.go) starts its own publish instead, since its
-// GOP has to be d at its own rate and rtmpFeedArgs' -g 50 is not (#1674).
+// GOP has to be d at its own rate and rtmpFeedArgs' -g 50 is not (dev-1674).
 func (h *Harness) startRTMPFeedAt(rate string) time.Time {
 	h.t.Helper()
 
@@ -1714,12 +1714,12 @@ func (h *Harness) rtmpURL() string {
 // preference.** Enhanced RTMP counts in milliseconds, so a 25 fps publisher
 // steps exactly 40 ms a frame and 1000/40 locks 25/1 on the exact path. A
 // 30000/1001 publisher's steps alternate 33 and 34 ms, and — this is the part
-// that was stated the wrong way round here until #164 measured it — *two of them
+// that was stated the wrong way round here until dev-164 measured it — *two of them
 // do agree*: the real quantised sequence `round(k·1001/30)` steps 33, 34, 33,
 // 33, 34, so the second step of the run is preceded by an equal one. Under the
 // old rule, which locked on two agreeing steps whatever rate they named, that
 // put the channel on 1000/33 ≈ 30.303 fps immediately and silently. The rate is
-// reachable now, by the fit rather than by the exact path (#160), and
+// reachable now, by the fit rather than by the exact path (dev-160), and
 // ratelock_live_test.go is where it is asserted. A lane that published 29.97
 // *here* would be measuring the fit rather than the door.
 const rtmpLaneRate = "25"
@@ -1738,7 +1738,7 @@ func (h *Harness) rtmpFeedArgs(encoder []string, url, rate string) []string {
 	// -g 50 is two seconds at 25 fps, so a key frame lands on every segment
 	// boundary the template declares. At 30000/1001 it is 1.668 s, which does
 	// not divide a 2.002 s grid, and the channel fails at its GOP lock (TIME-9,
-	// #1674), so a lane at that rate sets its own GOP (withGOP). -f flv before the
+	// dev-1674), so a lane at that rate sets its own GOP (withGOP). -f flv before the
 	// output URL, because rtmp:// is the one container ffmpeg will not infer
 	// from a scheme.
 	return append(args, "-g", "50", "-c:a", "aac", "-b:a", "96k", "-f", "flv",
@@ -1842,7 +1842,7 @@ const srtLanePassphrase = "open-origin-srt-lane-passphrase"
 //     from the same cause.
 //
 // What is *not* carried over is any expectation about the reorder window: cutLeg
-// says "the two counters #79 was about are untouched", and on SRT there is no
+// says "the two counters dev-79 was about are untouched", and on SRT there is no
 // window at all to be untouched, so the sentence would be true and meaningless.
 func (h *Harness) cutSRTFeed() time.Time {
 	h.t.Helper()
@@ -1898,19 +1898,19 @@ func (h *Harness) restoreSRTFeed() time.Time {
 // cold-start channel is a different topology: one input carrying one video and
 // one audio track, declared before it exists, against three legs of a ladder
 // whose tracks are discovered. The size and the rate are arguments and not
-// constants for the reason #77 was filed — a declaration that contradicts its
+// constants for the reason dev-77 was filed — a declaration that contradicts its
 // own feed opens a Configuration boundary nobody expected — so the caller passes
 // what its template declares and the two cannot drift apart in one file without
 // drifting apart in the other.
 //
 // The encoder flag set is the lane's own (encoder_test.go), not the `-preset
-// medium` of the recipe in the verification record under #107. That recipe was a
+// medium` of the recipe in the verification record under dev-107. That recipe was a
 // person at a terminal watching one node; this runs beside three other harnesses
 // under -parallel, where a medium-preset 720p HEVC encode does not keep up with
 // `-re` and the feed becomes the subject. What matters is preserved and is
 // asserted rather than assumed: `weightp=1`, so the channel that adopts these
 // parameter sets is filled against weighted prediction, as a default x265
-// encode's would be (#111).
+// encode's would be (dev-111).
 func (h *Harness) startColdStartFeed(size string, rate int) time.Time {
 	h.t.Helper()
 	h.feed = startProcess(h.t, "ffmpeg cold-start", "ffmpeg",
@@ -2012,7 +2012,7 @@ func (h *Harness) stopNode(signal os.Signal) {
 	}
 	// No scrape of the harness's own may ride the drain this signal starts: one
 	// in flight when a spent deadline reaches the control phase is joined onto
-	// the overrun line as that listener's (#1781). startNode re-arms it.
+	// the overrun line as that listener's (dev-1781). startNode re-arms it.
 	h.stopWatchingChannelStarts()
 	_ = h.node.cmd.Process.Signal(signal)
 	select {
@@ -2084,13 +2084,13 @@ func (h *Harness) cutLeg(leg string) {
 	// scenario that cuts a leg, because it is the cut that makes it true and it
 	// does not make it true every time: it was one dropped unit in six cycles of
 	// the hysteresis lane on the report-only pass and nothing in the four other
-	// lanes that cut. The two counters #79 was about are untouched by this and
+	// lanes that cut. The two counters dev-79 was about are untouched by this and
 	// stay at zero here.
 	h.expectsDiscards("ingest-demux",
 		"cutting a leg can leave the demux half a PES packet, which it drops")
 	// The packager edge on the same reasoning: whether the cut leaves a hole
 	// inside an open position, which GEN-8 cuts short there, depends on where it
-	// lands, so it is declared by the call that makes it possible (#658).
+	// lands, so it is declared by the call that makes it possible (dev-658).
 	h.expectsTruncationDiscards(anyAmount, "a cut leg can leave a hole inside an open position")
 	h.expectsWarning("a transport packet on this input could not be demuxed",
 		"the same half a PES packet, announced once per branch")
@@ -2294,7 +2294,7 @@ func (h *Harness) Close() {
 // udpPortLetGo reports whether 127.0.0.1:port binds again within
 // udpPortLetGoWithin, and names the holders when it does not. A leaked socket is
 // still bound at the deadline; Darwin's linger after a close (up to 1.25 s under
-// load, #470) is not.
+// load, dev-470) is not.
 func udpPortLetGo(port int) error {
 	socket, err := bindUDPPort(port)
 	if err != nil {

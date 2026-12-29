@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// These are #826's two startup warnings, (c) and (e): each fires off loopback
+// These are dev-826's two startup warnings, (c) and (e): each fires off loopback
 // and stays silent on loopback, with allowSources, or with tls. They are
 // asserted on the printed line, field and address included, because the line
 // is the whole of what an operator gets.
@@ -80,7 +80,7 @@ func TestAUnicastInputOffLoopbackWithNoAllowlistIsWarnedAbout(t *testing.T) {
 
 // A reload or a transaction that adds a unicast input off loopback with no
 // allowSources warns as a start would, naming the generation, in the place the
-// window warning runs on a reapply (#576's precedent); the same input with an
+// window warning runs on a reapply (dev-576's precedent); the same input with an
 // allowlist does not.
 func TestAReapplyThatAddsAnUnfilteredUnicastInputWarns(t *testing.T) {
 	const field = "field=channels.b.inputs.hi.address.allowSources "
@@ -167,7 +167,7 @@ func TestADoorCarryingACredentialOffLoopbackWithNoTLSIsWarnedAbout(t *testing.T)
 	}
 }
 
-// #774 (#732): each contribution door bound off loopback with no
+// dev-774 (dev-732): each contribution door bound off loopback with no
 // attemptsPerMinute is one line naming the field, and stays silent on loopback
 // or with a bound. CMAF-Ingest's line also says a bound must be at least 2.
 func TestADoorOffLoopbackWithNoAttemptBoundIsWarnedAbout(t *testing.T) {

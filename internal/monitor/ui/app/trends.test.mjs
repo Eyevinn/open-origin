@@ -1,6 +1,6 @@
-// The trends (#1510, drawn as #1550's visual spec §7, §8 and §12 have them)
+// The trends (dev-1510, drawn as dev-1550's visual spec §7, §8 and §12 have them)
 // over the series body the Go test records (internal/monitor/testdata) and
-// node answers in the node route's shape (#1553): the sparklines and their
+// node answers in the node route's shape (dev-1553): the sparklines and their
 // values, all trends with what is not on the channel left out, the request
 // each refresh makes and when it makes the next, and the sentences drawn when
 // there is no chart. Run by `make console-check`.
@@ -88,7 +88,7 @@ test('a sparkline with no point is not drawn at all, and a series\' error is its
 });
 
 // The router's /api/streams answer (app.js), which it hands every panel: the
-// panels read none of their own (NFR-5, #1602).
+// panels read none of their own (NFR-5, dev-1602).
 const snapshot = { node: { at: '2026-08-14T11:00:00Z' } };
 
 // drawPanel mounts draw (mount or mountNode) over one series answer, hands it
@@ -366,7 +366,7 @@ test('the trends read no /api/streams: they ask nothing until the router hands t
 
 test('a Prometheus the route could not ask is its 200\'s sentence in the one box, asked again no sooner than every 15 s', async () => {
   // series.go answers an unreachable, slow or young Prometheus as a 200 with
-  // the reason (#1602), so the control port counts no 5xx.
+  // the reason (dev-1602), so the control port counts no 5xx.
   const sentence = 'node series: Prometheus at http://prom:9090: it could not be reached: connection refused';
   const down = { ok: true, json: async () => ({ from: '', to: '', error: sentence, series: [] }) };
   const panel = await shown((element) => mountNode(element), down);

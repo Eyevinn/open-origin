@@ -22,14 +22,14 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A concern file: the writer's Programme rows (DEMUX-12, #1293, #1402, #1404),
+// A concern file: the writer's Programme rows (DEMUX-12, dev-1293, dev-1402, dev-1404),
 // one generation's RecordProgramme against a schedule whose poll loop runs on a
 // scripted clock. internal/channel/programme_test.go shares this basename and
 // tests the read-back across generations that keeps a Programme to one row.
 
 // polledSchedule is source's schedule with its poll loop running on clk until the
 // test ends, once that poll loop has read the file good: what a channel's sink
-// asks by its first segment (#1402). The hourly default reads nothing.
+// asks by its first segment (dev-1402). The hourly default reads nothing.
 func polledSchedule(t *testing.T, clk timing.Scheduler, source *config.Schedule) *schedule.Schedule {
 	t.Helper()
 	plan := schedule.New("ch-a", source)
@@ -136,7 +136,7 @@ func programmeRows(t *testing.T, events *timeline.InProcess) []api.ProgrammeEntr
 	return rows
 }
 
-// TestTwoHoursOfTheHourlyScheduleRecordTwoProgrammesAtTheirStarts (#1293):
+// TestTwoHoursOfTheHourlyScheduleRecordTwoProgrammesAtTheirStarts (dev-1293):
 // two hours of segments on the hourly default leave exactly two
 // ProgrammeEntry rows, each stamped at its From on the hour.
 func TestTwoHoursOfTheHourlyScheduleRecordTwoProgrammesAtTheirStarts(t *testing.T) {
@@ -164,7 +164,7 @@ func TestTwoHoursOfTheHourlyScheduleRecordTwoProgrammesAtTheirStarts(t *testing.
 	}
 }
 
-// TestAGenerationOpenedMidProgrammeRecordsItOnceAtItsPlannedStart (#1293): a
+// TestAGenerationOpenedMidProgrammeRecordsItOnceAtItsPlannedStart (dev-1293): a
 // writer that opens 37 minutes into a Programme records it at once, with its
 // planned From rather than the opening instant, and the segments after do not
 // record it again.
@@ -189,7 +189,7 @@ func TestAGenerationOpenedMidProgrammeRecordsItOnceAtItsPlannedStart(t *testing.
 	}
 }
 
-// TestAProgrammeAfterTheTermIsSupersededIsRefusedAndNotLogged (#1293): the row
+// TestAProgrammeAfterTheTermIsSupersededIsRefusedAndNotLogged (dev-1293): the row
 // rides the generation's fenced appender, so once a newer term has opened the
 // channel the append fails with api.ErrStaleTerm and the log holds no row for
 // it (HA-3).
@@ -220,7 +220,7 @@ func TestAProgrammeAfterTheTermIsSupersededIsRefusedAndNotLogged(t *testing.T) {
 // A Programme row that fails to append after a segment is tried again after
 // every segment, and logged once per kind of failure, not once per segment: five
 // segments under a superseded term log one WARN, and five more against a closed
-// timeline log one more (#1422).
+// timeline log one more (dev-1422).
 func TestAFailedProgrammeAppendWarnsOncePerKind(t *testing.T) {
 	hour := time.Date(2026, time.October, 26, 10, 0, 0, 0, time.UTC)
 	clk := timing.NewScriptedClock(hour.Add(50 * time.Minute))
@@ -260,11 +260,11 @@ func TestAFailedProgrammeAppendWarnsOncePerKind(t *testing.T) {
 	}
 }
 
-// TestAWriterOpenedAfterPastProgrammesRecordsOnlyTheOneOnAir guards #1293: a
+// TestAWriterOpenedAfterPastProgrammesRecordsOnlyTheOneOnAir guards dev-1293: a
 // generation opening, or writing resuming, records only the Programme on air,
 // never one that started and ended before it. On an XMLTV schedule every held
 // entry whose From has passed is due, so a producer that appended what is due
-// would record the two past entries as well (#1292).
+// would record the two past entries as well (dev-1292).
 func TestAWriterOpenedAfterPastProgrammesRecordsOnlyTheOneOnAir(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "guide.xml")
 	if err := os.WriteFile(file, []byte(`<tv>
@@ -289,7 +289,7 @@ func TestAWriterOpenedAfterPastProgrammesRecordsOnlyTheOneOnAir(t *testing.T) {
 	}
 }
 
-// TestSegmentsCompleteWhileTheScheduleFileHangs (#1402): with the schedule's
+// TestSegmentsCompleteWhileTheScheduleFileHangs (dev-1402): with the schedule's
 // poll loop hung inside a read of its file, every segment still completes and
 // records the Programme on air from the last good read, and the readout only
 // ages. The file is a FIFO with no writer, which is what a read off a stalled
@@ -348,7 +348,7 @@ func TestSegmentsCompleteWhileTheScheduleFileHangs(t *testing.T) {
 }
 
 // TestNoProgrammeIsRecordedBeforeItsStart is late binding below one segment
-// (#1404): a writer opened a second before a Programme's From, and segments
+// (dev-1404): a writer opened a second before a Programme's From, and segments
 // completed a second and a millisecond before it, record nothing for it; the
 // first completion at its From does. A row is never logged ahead of the
 // Programme it names, however close to the boundary a segment ends.
@@ -400,7 +400,7 @@ func rewriteGuide(t *testing.T, plan *schedule.Schedule, clk *timing.ScriptedClo
 	}
 }
 
-// TestARecordedProgrammeIsNeverRetracted (#1404): a rewrite of the file after a
+// TestARecordedProgrammeIsNeverRetracted (dev-1404): a rewrite of the file after a
 // row is written changes and removes nothing on the log. A rewrite that renames
 // the Programme on air keeps its id and adds no row; one that moves its start
 // mints a new ProgrammeID, so the same air time gets a second row.
@@ -441,7 +441,7 @@ func TestARecordedProgrammeIsNeverRetracted(t *testing.T) {
 	}
 }
 
-// TestANewTermOverAProgrammeTheLogHoldsAddsNoSecondRow (#1404): a term-2 writer
+// TestANewTermOverAProgrammeTheLogHoldsAddsNoSecondRow (dev-1404): a term-2 writer
 // opened inside a Programme a term-1 writer recorded, over the Programmes read
 // back from the log as the generation reads them, adds no second row for it and
 // appends the next one, and the log reads back both. No production code sets a

@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testroutes"
 )
 
-// SEC-1 over five listeners (#163).
+// SEC-1 over five listeners (dev-163).
 //
 // `listeners.cue` opens with "SEC-1 expressed as a type: a open-origin node has a
 // public delivery listener and a control listener, and there is no way to write

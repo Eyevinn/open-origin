@@ -9,14 +9,14 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Two processes on one segdir are fenced in two ways (HA-3, ADR-0017 rule (a), #2262).
+// Two processes on one segdir are fenced in two ways (HA-3, ADR-0017 rule (a), dev-2262).
 //
 // The writer term: each channel's term is held where both processes see it, in
 // the timeline's database, and the spill writes a channel under the term it
 // took. Every Put and every commit reads the term back, and one another process
 // has raised since is refused with api.ErrStaleTerm before a byte reaches the
 // file. A process takes a channel's term at its first write; the takeover
-// sequence (#2264) takes it at the seal instead, through TakeTerm.
+// sequence (dev-2264) takes it at the seal instead, through TakeTerm.
 //
 // The pack lock: a pack is locked from its creation until it is closed, so a
 // footerless pack another process holds is one it is still writing. The write
@@ -66,7 +66,7 @@ func (s *Spill) TakeTerm(channel api.ChannelID) error {
 // TakeTermFrom is TakeTerm only while channel's term is still from, the one
 // the running node sealed under: a term raised since, by a running node that
 // took its terms back, is refused with api.ErrStaleTerm and this process takes
-// nothing (#2331).
+// nothing (dev-2331).
 func (s *Spill) TakeTermFrom(channel api.ChannelID, from api.Term) error {
 	s.termMu.Lock()
 	defer s.termMu.Unlock()

@@ -9,13 +9,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The MPDs' timeShiftBufferDepth across a change of segment duration (#722):
+// The MPDs' timeShiftBufferDepth across a change of segment duration (dev-722):
 // it covers every position the oldest Period lists and says the same thing on
 // every refresh inside one position, swept over d increases, decreases and a
 // young oldest Period. The oldest Period is the projection's first span, not
-// the first one the timeline lists, since #316's gate can leave one out.
+// the first one the timeline lists, since dev-316's gate can leave one out.
 
-// TestTheDepthCoversTheOldestPeriodAndAgreesWithItself is #722. Both MPDs state
+// TestTheDepthCoversTheOldestPeriodAndAgreesWithItself is dev-722. Both MPDs state
 // a timeShiftBufferDepth that has to do two things at once: cover every
 // position the oldest Period lists, and say the same thing on every refresh
 // inside one position, so that two nodes serving one second agree. It was
@@ -42,7 +42,7 @@ import (
 //     one position).
 //
 // The oldest Period is the projection's first span, not whichever Period the
-// timeline happens to list first: #316's gate can leave a Period out.
+// timeline happens to list first: dev-316's gate can leave a Period out.
 func TestTheDepthCoversTheOldestPeriodAndAgreesWithItself(t *testing.T) {
 	const window = 61 * time.Second
 	for _, c := range []struct {
@@ -107,7 +107,7 @@ func TestTheDepthCoversTheOldestPeriodAndAgreesWithItself(t *testing.T) {
 					previous[document] = seen{cell, windowed, depth}
 					// timeline.mpd raises a shorter depth to the suggested
 					// presentation delay, past the handover in a young channel's
-					// first moments: #350's decided cost.
+					// first moments: dev-350's decided cost.
 					delay := 2 * c.d2
 					covered := document == "timeline.mpd" && depth == (delay+d-1)/d*d
 					if edge.Before(handover) && !covered {

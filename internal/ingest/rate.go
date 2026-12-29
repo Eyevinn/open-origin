@@ -11,7 +11,7 @@ import "time"
 
 // RateWindow is how long the meter accumulates before it publishes. It is
 // exported for the one reader that judges a reading's age by it: the monitor's
-// stale bound on an input's arrival reading, two windows (#2677).
+// stale bound on an input's arrival reading, two windows (dev-2677).
 //
 // One second is chosen so the published number is a rate an operator recognises
 // — megabits per second, packets per second — computed over a window long

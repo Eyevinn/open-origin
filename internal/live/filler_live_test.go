@@ -86,11 +86,11 @@ func timelineRecords(t *testing.T, h *Harness) []timelineRecord {
 
 // withoutFillerJoins drops each filler.opened written while a span of its
 // Configuration was already open. Such a row is a track joining that span
-// (#566) — partial loss becoming whole loss, or one leg of a whole loss declared
+// (dev-566) — partial loss becoming whole loss, or one leg of a whole loss declared
 // a tick after another — and not a span of its own, so a lane that counts
 // filler.opened rows as spans counts them through this. It drops each
 // filler.closed naming tracks too: those tracks leaving a span that stays open
-// (#664), one leg of a whole loss coming back a tick before another, and not
+// (dev-664), one leg of a whole loss coming back a tick before another, and not
 // the span's close, so a lane counts filler.closed rows through it as well.
 func withoutFillerJoins(records []timelineRecord) []timelineRecord {
 	var spans []timelineRecord
@@ -162,7 +162,7 @@ type fillerAlarm struct {
 	// Subtracting At and Since instead measures the same span through a wall
 	// clock that NTP is slewing underneath it, which at the few tens of ppm that
 	// is ordinary comes out a millisecond or so short over 30 s — every time,
-	// far too small to see and far too systematic to be jitter. That is #62.
+	// far too small to see and far too systematic to be jitter. That is dev-62.
 	Elapsed time.Duration
 }
 
@@ -295,10 +295,10 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 		wantNewInterval bool
 	}{
 		{
-			// The arm #51's mutation round read as blind to the recovery
+			// The arm dev-51's mutation round read as blind to the recovery
 			// hysteresis. It is not the arm that is blind: what holds either
 			// arm's recovery margin is stated, and measured, at the hysteresis
-			// assertion below (#59).
+			// assertion below (dev-59).
 			"a reopened tap under a running encoder",
 			func(h *Harness) { h.cutLeg("hi"); h.cutLeg("mid") },
 			func(h *Harness) time.Time {
@@ -323,19 +323,19 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, "filler")
 			// Required once the span has closed, and only where the fill wrote a
-			// position the return owns (#913):
+			// position the return owns (dev-913):
 			// an encoder whose return re-anchors on a boundary before the fill's
 			// next tick owns that position, the span closes at its anchor, and
-			// nothing is dropped (#2070).
+			// nothing is dropped (dev-2070).
 			returnsReason := "the input comes back into positions the fill wrote over its loss: 144 to 181 units in the " +
 				"run that first counted it"
 			h.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
 			if arm.wantNewInterval {
 				h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the encoder that returned begins a "+
-					"timeline of its own: one re-anchor in the one archived run, the survey of #1674")
+					"timeline of its own: one re-anchor in the one archived run, the survey of dev-1674")
 				h.expectsReanchorDiscards(boundedByEvents, "the encoder that returned is re-anchored on, and the units of the new session that no "+
 					"Interval can place, ahead of its first IDR or below its boundary, are discarded: 1 unit "+
-					"in the run that first counted it (#645)")
+					"in the run that first counted it (dev-645)")
 			}
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)
@@ -455,8 +455,8 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			// that is depends on how long the slate phase above ran before the
 			// restore, not on which arm is running.
 			//
-			// Measured 2026-09-11 (#59), narrowing only the recovery window to
-			// Hysteresis/4 and leaving settled() whole — #51's mutation — over
+			// Measured 2026-09-11 (dev-59), narrowing only the recovery window to
+			// Hysteresis/4 and leaving settled() whole — dev-51's mutation — over
 			// four rounds of both arms, `held` per round:
 			//
 			//	a reopened tap under a running encoder   5.909 4.951 5.931 5.884
@@ -467,7 +467,7 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			// window is invisible to them because settled() is holding the
 			// floor. The two below 5s are the rounds whose slate phase ran long
 			// enough that settled() had already expired, and they are one arm
-			// each — so the asymmetry #51 recorded (tap blind, encoder failing)
+			// each — so the asymmetry dev-51 recorded (tap blind, encoder failing)
 			// is a timing sample and not a property of the tap arm.
 			//
 			// Which is why this stays one knob and one assertion: raising
@@ -507,7 +507,7 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 			// And the positions the cycle left behind are whole. Every
 			// assertion above this one reads numbers, states and digests; a
 			// recovery that published a position holding one frame would
-			// satisfy all of them (#84).
+			// satisfy all of them (dev-84).
 			assertHealthyPositionsAreWhole(t, h, timelineRecords(t, h), segment, "v720", "a-main")
 			h.Close()
 		})
@@ -516,7 +516,7 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 
 // returnLandedInFill reports whether the feed that came back after channel
 // ladder's first filler span brought media for a position the fill had written,
-// which is the only media live-wins drops on sink (#913): where it reads true,
+// which is the only media live-wins drops on sink (dev-913): where it reads true,
 // sink is required to move. Either of two shapes says so. The span closed past
 // the anchor of the Interval in force (fillWroteReturnPosition). Or the return
 // re-anchored: its span then closes at its anchor whether or not the fill wrote
@@ -524,7 +524,7 @@ func TestALostInputFillsAndComesBackWithoutOverlappingANumber(t *testing.T) {
 // pushed past the positions the fill wrote while `opened` stays on the boundary
 // the anchor snapped to (Sink.reanchor). So one of the Intervals opened after
 // the first intervalsBefore begins before its anchor. A return that beat the
-// fill's tick opens on its anchor and drops nothing (#913).
+// fill's tick opens on its anchor and drops nothing (dev-913).
 func returnLandedInFill(t *testing.T, h *Harness, intervalsBefore int) bool {
 	t.Helper()
 	wrote, err := fillWroteReturnPosition(processText(h.node), "ladder")
@@ -645,7 +645,7 @@ func assertPublishedBytesAreStable(t *testing.T, h *Harness, gap time.Duration, 
 // EXT-X-GAP. Every scenario in this file fills once, so every one of them is
 // entitled to this. A scenario that fills repeatedly wants
 // waitForFillToAdvance (hevc_live_test.go), which takes the count from before
-// the cut; #109's twenty-cycle lane read four of four polls gapped at cycle 5
+// the cut; dev-109's twenty-cycle lane read four of four polls gapped at cycle 5
 // on a perfectly behaved channel before it did.
 func waitForFilledSegments(t *testing.T, h *Harness, tracks ...string) {
 	t.Helper()
@@ -676,7 +676,7 @@ type spanObservation struct {
 	gaps           int
 	// firstEdge and lastEdge are the newest position the first track's
 	// playlist listed at the first poll and at the last, so a caller can say
-	// the span advanced rather than only that it never read a gap (#968).
+	// the span advanced rather than only that it never read a gap (dev-968).
 	firstEdge, lastEdge int64
 	// gapped is every (track, position) any poll saw advertised EXT-X-GAP. It
 	// is the positions and not a count because a gap inside a materialised
@@ -951,19 +951,19 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 				h.expectsFillerReturnDiscards(boundedByEvents, "the input flaps back onto a channel already filling: 34 to 66 units in the run that "+
 					"first counted it")
 				// A feed that started behind the clock and caught up during the
-				// flap returns off its anchor and is re-anchored on (#1088): its
+				// flap returns off its anchor and is re-anchored on (dev-1088): its
 				// units ahead of the first IDR have no Interval. Whether it does
 				// turns on load, so the bound is the re-anchors the timeline
 				// shows, and a run with none is held at zero.
 				h.expectsReanchorDiscards(boundedByEvents, "a return the feed's catch-up moved off its anchor is "+
 					"re-anchored on, and its units ahead of the first IDR are discarded: 20 units of a-main and "+
-					"18 of v720 in one run (#1303, #1088)")
+					"18 of v720 in one run (dev-1303, dev-1088)")
 				h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "a feed that started behind the "+
 					"clock and closed its lag during the flap is re-anchored on once, by the timing stage's own judgment "+
 					"and not at the fill's close, and a feed that closed no lag is not: one in gate e39291df, at the end "+
-					"of the 30 s of toggling, and none in 13 other archived passes, 4 of them under the #1674 sweep "+
+					"of the 30 s of toggling, and none in 13 other archived passes, 4 of them under the dev-1674 sweep "+
 					"(nights 2026-11-14 and 2026-11-16) and 9 read off the timeline's re-anchor count (nights "+
-					"2026-11-10), never two (#2061, #1088)")
+					"2026-11-10), never two (dev-2061, dev-1088)")
 			}
 			waitForLive(t, h, "v720", "a-main")
 			waitForPublishedHLSPlaylists(t, h)
@@ -1018,7 +1018,7 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 			t.Logf("%d filler.opened, %d filler.closed, %d into FILLER, %d out of it, over 30s of 500 ms toggling; the state sequence was %v",
 				len(opened), len(closed), into, outOf, states)
 			// The counts above were met exactly by a run on which both reference players
-			// froze (#70); this is the assertion that can see what they saw. Before the
+			// froze (dev-70); this is the assertion that can see what they saw. Before the
 			// legs are restored, so the segments measured are the flap's own.
 			assertShortPositionsHoldTheirEXTINF(t, h, records, "v720", "a-main")
 			// Cut before restoring, because the toggle ends on whichever half of
@@ -1038,7 +1038,7 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 	}
 }
 
-// assertShortPositionsHoldTheirEXTINF is #70's playback-shaped assertion, the
+// assertShortPositionsHoldTheirEXTINF is dev-70's playback-shaped assertion, the
 // one the flap's counts could not make: a 500 ms flap met "zero transitions,
 // zero spans" exactly while both reference players froze, because every
 // position had been completed short under GEN-8's default policy and listed at
@@ -1046,7 +1046,7 @@ func TestAFlappingInputDoesNotFlapTheChannel(t *testing.T) {
 // answered short whose position the track's playlist still lists, the bytes
 // are fetched behind their init and measured with ffprobe: the media duration
 // must be the URI's EXTINF within one frame, and a video segment's first
-// sample must be a sync sample — the head rule #70 states for the packager,
+// sample must be a sync sample — the head rule dev-70 states for the packager,
 // held here on every video segment fetched, because a segment that opens on a
 // non-sync frame is undecodable whatever its EXTINF says.
 //
@@ -1059,7 +1059,7 @@ func assertShortPositionsHoldTheirEXTINF(t *testing.T, h *Harness, records []tim
 	t.Helper()
 	ffprobe, err := exec.LookPath("ffprobe")
 	if err != nil {
-		t.Logf("ffprobe is not on PATH; #70's media-duration arm measured nothing")
+		t.Logf("ffprobe is not on PATH; dev-70's media-duration arm measured nothing")
 		return
 	}
 	measured := 0
@@ -1091,7 +1091,7 @@ func assertShortPositionsHoldTheirEXTINF(t *testing.T, h *Harness, records []tim
 					time.Duration(shortfall), drift, probe.frame)
 			}
 			if probe.video && !probe.opensOnSync {
-				t.Errorf("%s position %d opens on a non-sync sample: the head of the position was lost and a segment was published on it anyway (#70)",
+				t.Errorf("%s position %d opens on a non-sync sample: the head of the position was lost and a segment was published on it anyway (dev-70)",
 					track, position.Number)
 			}
 			t.Logf("%s position %d: EXTINF %s, media %s in %d samples, shortfall %s, opens on a sync sample: %t",
@@ -1099,7 +1099,7 @@ func assertShortPositionsHoldTheirEXTINF(t *testing.T, h *Harness, records []tim
 		}
 	}
 	if measured == 0 {
-		t.Logf("the flap left no short-concealed position still listed; #70's media-duration arm measured nothing")
+		t.Logf("the flap left no short-concealed position still listed; dev-70's media-duration arm measured nothing")
 	}
 }
 
@@ -1176,9 +1176,9 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 	// Bounded, not required: the audio returns on the anchor's timeline, so
 	// whether its first media lands in a position the fill already wrote or in
 	// one the fill's tick has not reached turns on its phase against the tick
-	// (#2741, #2744).
+	// (dev-2741, dev-2744).
 	h.expectsFillerReturnDiscards(boundedByEvents, "the audio stream comes back into a position the fill wrote or one it "+
-		"has not reached: 39 to 165 units in 62 of 68 archived runs, 0 in the other 6 (#2744)")
+		"has not reached: 39 to 165 units in 62 of 68 archived runs, 0 in the other 6 (dev-2744)")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 	waitForCompletedSegments(t, h, "v720", "a-main")
@@ -1261,7 +1261,7 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 	report, err := ProbeAvailability(t.Context(), h.public, audio)
 	requireCompleteAvailability(t, "filled a-main", audio, report, err)
 
-	// And a video position ahead of the live edge is a 404, not slate (#566):
+	// And a video position ahead of the live edge is a 404, not slate (dev-566):
 	// the open span fills audio alone, and no position above the view's last
 	// complete one exists yet to be regenerated. Five ahead, so the store has
 	// not begun it either.
@@ -1299,7 +1299,7 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 // contains it.
 //
 // The interval is the one the node reports having measured, off the alarm line
-// the detector writes, and not a subtraction this process performs (#62). It
+// the detector writes, and not a subtraction this process performs (dev-62). It
 // used to be `time.Now()` minus the log instant of filler.opened, which added a
 // scrape of the gauge and a log write to a reading that was already wrong: the
 // deadline is applied to two instants the node took from its clock, Go compares
@@ -1315,7 +1315,7 @@ func TestKillingTheAudioStreamAloneFillsAudioAndLeavesThePictureLive(t *testing.
 // cannot have begun before filler.opened says it did, and the two of them have
 // to describe the interval the node reported to within far more than the slew.
 //
-// The partial arm asserts the thing #6 argued for and chose: max-filler
+// The partial arm asserts the thing dev-6 argued for and chose: max-filler
 // measures the *wholly* on-filler span, so a channel with live video and filled
 // audio is DEGRADED and is never declared dead however long the audio stays
 // gone. That is a decision, not a defect — alarming "dead" on a channel still
@@ -1336,15 +1336,15 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 		// The encoder runs through the outage, so the return is a torn session on
 		// the anchor's timeline. A feed that started behind the clock and closed
 		// that lag over the 30 s comes back off its anchor and is re-anchored on
-		// (#1088), as on the gap lane (#2024); whether it does turns on load. The
+		// (dev-1088), as on the gap lane (dev-2024); whether it does turns on load. The
 		// sink moved in every such run, so it stays required.
 		h.expectsReanchorDiscards(boundedByEvents, "a return the feed's closing lag moved off its anchor is "+
 			"re-anchored on, and its units ahead of the first IDR are discarded: a-main 18 and v720 27, 13 and "+
-			"35 in three runs (#2070, #1088)")
+			"35 in three runs (dev-2070, dev-1088)")
 		h.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the return a closing lag moved off its "+
 			"anchor is re-anchored on, once, and a feed that closed no lag is not: one in each of the three runs "+
 			"above, each with the feed opening at 0.05x to 0.28x, none in the three re-runs of 4d3f0f8c, never "+
-			"two (#2070, #1674)")
+			"two (dev-2070, dev-1674)")
 		// The alarm's own lines. This lane exists to make the channel exceed its
 		// maximum filler duration and come back, and readFillerAlarm parses both
 		// lines as the evidence it asserts on.
@@ -1449,10 +1449,10 @@ func TestAChannelWhollyOnFillerAlarmsAtItsDeadline(t *testing.T) {
 		// (about a position dropped, live-wins) or in one the fill has not
 		// reached (live takes it, and only the few frames touching the boundary
 		// are dropped, or none) turns on its phase against the fill's tick, and
-		// so on load (#2741).
+		// so on load (dev-2741).
 		h.expectsFillerReturnDiscards(boundedByEvents, "the audio rendition returns from its outage, into a position the fill "+
 			"wrote or one it has not reached: 85 to 117 units in 34 of 50 archived gate runs, 0 to 24 in the other 16, "+
-			"0 twice, alone and beside the suite (#2741)")
+			"0 twice, alone and beside the suite (dev-2741)")
 		waitForLive(t, h, "v720", "a-main")
 		waitForPublishedHLSPlaylists(t, h)
 		waitForCompletedSegments(t, h, "v720", "a-main")
@@ -1701,7 +1701,7 @@ func (g gapHistory) unmarked() []string {
 // ruled on; and the fill reached back the whole loss timeout, writing slate
 // into positions already marked. Written down longer than the grace — as
 // examples/filler.cue does, with a good argument — and every position in
-// between was advertised as a gap, then filled, then unmarked (#21). The three
+// between was advertised as a gap, then filled, then unmarked (dev-21). The three
 // now meet at that one number: the marked positions stay marked and stay 404,
 // the positions the fill takes were never advertised as gaps, and no mode
 // flips at either timeout.

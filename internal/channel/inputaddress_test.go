@@ -9,7 +9,7 @@ import (
 )
 
 // The start-deadline defect names an address the operator can find in their own
-// document, on every transport (#157, measured on a running node).
+// document, on every transport (dev-157, measured on a running node).
 //
 // This is the one message that renders a declared input's address, and it
 // used to have a renderer of its own that predated per-transport rendering:
@@ -90,7 +90,7 @@ func TestTheStartDeadlineDefectNamesAnAddressTheDocumentContains(t *testing.T) {
 }
 
 // TestEveryDeclaredInputDescribesItselfAndNamesNoCredential is what /api/streams
-// renders an input from (#166).
+// renders an input from (dev-166).
 //
 // The positive is that every declared input answers, on every transport,
 // including the two that meter no arrival rate and were therefore absent from
@@ -119,7 +119,7 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 		}},
 		"d-cmaf": {Address: config.Address{Transport: "cmaf-ingest", Path: "/live/ch-a"}},
 		// An origin's token rides in the query or the path, so the master is
-		// rendered as its host alone (#1248, #2538), its port kept.
+		// rendered as its host alone (dev-1248, dev-2538), its port kept.
 		"e-pull": {Address: config.Address{
 			Transport: "hls-pull", URL: "https://origin.example/live/" + pathToken + "/master.m3u8?token=" + streamKey,
 		}},
@@ -146,7 +146,7 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 		// channel is on the arrival-time anchor and its timing stage estimates
 		// the grid for every input it has, whichever door the bytes came
 		// through. The transports do not differ here; the anchor does, and this
-		// document declares none (#248). The channel that declares one is
+		// document declares none (dev-248). The channel that declares one is
 		// TestAnInputSaysWhetherItsChannelReadsTheGridOrEstimatesIt's subject.
 		"d-cmaf": {"cmaf-ingest", "cmaf-ingest:///live/ch-a", false},
 		"e-pull": {"hls-pull", "hls-pull://origin.example", false},
@@ -185,7 +185,7 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 }
 
 // An input's `timeline_inherited` is its channel's anchor, not its own
-// transport. This is #248.
+// transport. This is dev-248.
 //
 // The two configurations behave completely differently and the operator surface
 // used to describe only one of them. On the inherited anchor the grid position
@@ -195,7 +195,7 @@ func TestEveryDeclaredInputDescribesItselfAndNamesNoCredential(t *testing.T) {
 // own timeline"). On the arrival-time anchor — the default, and what every
 // document here but the second and third declares — the clamp is on and drift is
 // judged. Reading the transport's name said "inherited" about the first kind of
-// channel and the second alike, which is what sent #233's investigation to the
+// channel and the second alike, which is what sent dev-233's investigation to the
 // wrong stage.
 //
 // Each document is loaded rather than hand-built, because two of the three cases
@@ -240,7 +240,7 @@ channels: news: {
 	}
 }
 `
-	// hls-pull on its own anchor and on arrival (ADR-0015, #1248): the PDT
+	// hls-pull on its own anchor and on arrival (ADR-0015, dev-1248): the PDT
 	// anchor is the second inherited one, and inheritedTimeline says so.
 	pulled := func(anchor string) string {
 		return `
@@ -276,7 +276,7 @@ channels: news: {
 			inheritedSRT, "srt", true},
 	} {
 		t.Run(want.what, func(t *testing.T) {
-			// Both doors, since an input whose door is undeclared is refused (#776).
+			// Both doors, since an input whose door is undeclared is refused (dev-776).
 			const doors = "listeners: {srt: {host: \"127.0.0.1\", port: 6000}, " +
 				"cmafIngest: {host: \"127.0.0.1\", port: 9000}}\n"
 			cfg, err := config.Load(config.FromBytes("config.cue", []byte(doors+want.document)))
@@ -295,7 +295,7 @@ channels: news: {
 			if input.TimelineInherited != want.inherited {
 				t.Errorf("%s reports timelineInherited=%t, want %t: it is the channel's "+
 					"anchorSource %q that decides whether this node reads the grid or estimates "+
-					"it, not the %s door the bytes arrive through (#248)",
+					"it, not the %s door the bytes arrive through (dev-248)",
 					want.what, input.TimelineInherited, want.inherited,
 					cfg.Channels["news"].AnchorSource, input.Transport)
 			}
@@ -303,7 +303,7 @@ channels: news: {
 	}
 }
 
-// TestAPairedTracksStartDeadlineDefectNamesEveryLegActiveFirst is #2754 on the
+// TestAPairedTracksStartDeadlineDefectNamesEveryLegActiveFirst is dev-2754 on the
 // shipped examples/redundant-inputs.cue with neither leg delivering. A track a
 // standby redeclares was waited on at two addresses, and the defect named only
 // the input that sorts first: backup at :5001, never the active main at :5000,

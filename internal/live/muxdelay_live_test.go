@@ -10,7 +10,7 @@ import (
 )
 
 // TestEachTransportStreamInputExportsItsMuxDelay is MON-17 on a running node
-// (#1662): ffmpeg's ladder, three UDP legs, each exports its own mux delay
+// (dev-1662): ffmpeg's ladder, three UDP legs, each exports its own mux delay
 // histogram under its input's name. The bound is the decision's bucket range,
 // 0.1 s to 2 s: ffmpeg muxes at its default -muxdelay of 0.7 s, so a mean
 // outside it is a units mistake (90 kHz against 27 MHz, or a sample measured

@@ -12,7 +12,7 @@ import (
 	"github.com/Eyevinn/dash-mpd/mpd"
 )
 
-// This file is the d-change invariants (#720, #760), checked once and shared:
+// This file is the d-change invariants (dev-720, dev-760), checked once and shared:
 // internal/channel's unit matrix renders documents through an output.Origin on
 // a scripted clock, internal/live's reload lane fetches them from a running
 // node, and both hand them to one Checker so the two cannot disagree about what
@@ -25,17 +25,17 @@ import (
 //   - I2: a position timeline.mpd lists is inside both MPDs'
 //     timeShiftBufferDepth, and a listed position leaves a document only by
 //     rolling out of the window.
-//   - I3: an HLS media sequence never decreases, except at a d increase (#538),
+//   - I3: an HLS media sequence never decreases, except at a d increase (dev-538),
 //     which a playlist states by its target duration growing.
 //
 // The exemptions are decisions, each named where it is applied: a $Number$
-// position the timeline or the log marks as a gap (#788); an HLS playlist whose
-// target duration changes (a d change is a stream restart for HLS, #533/#538)
+// position the timeline or the log marks as a gap (dev-788); an HLS playlist whose
+// target duration changes (a d change is a stream restart for HLS, dev-533/dev-538)
 // or that a track-set change took out of the ladder; a timeline.mpd Period
-// leaving whole because one Representation's run emptied (#316's gate,
-// #565); a position under one the node let go of, which a playlist with no
+// leaving whole because one Representation's run emptied (dev-316's gate,
+// dev-565); a position under one the node let go of, which a playlist with no
 // holes cannot keep; and, where the node reports floors, a newer
-// Configuration's own floor not being spent while an older run is listed (#720)
+// Configuration's own floor not being spent while an older run is listed (dev-720)
 // and a position under its own floor leaving first when the floors may rise (an
 // undersized spill quota).
 //
@@ -81,7 +81,7 @@ type Checker struct {
 	Listed int
 	// Tail counts, by Configuration, the positions a closed manifest.mpd Period
 	// implies above the last one timeline.mpd lists for it that answered non-200
-	// when read: a retired Configuration's tail, which nobody wrote (#721). A
+	// when read: a retired Configuration's tail, which nobody wrote (dev-721). A
 	// caller that means to reach the tail can tell a run that did from one
 	// whose handover left none.
 	Tail map[uint64]int
@@ -156,7 +156,7 @@ func (c *Checker) Check(before, after time.Time, node Node) map[Listing]bool {
 			listing, ok := list(name, segment)
 			if ok && listing.Config != oldest && node.BelowOwnFloor != nil &&
 				node.BelowOwnFloor(listing.Config, listing.Track, listing.Position) {
-				continue // a newer Configuration's floor waits for the older run (#720)
+				continue // a newer Configuration's floor waits for the older run (dev-720)
 			}
 			if code := status(segment); code != 200 {
 				fail("I1", "%s lists %s, which answers %d", name, segment, code)
@@ -226,7 +226,7 @@ func (c *Checker) Check(before, after time.Time, node Node) map[Listing]bool {
 
 	// manifest.mpd: every $Number$ position its depth reaches in each Period, up
 	// to the next Period's start for a closed one and to what the timeline lists
-	// for the live one, except the gaps (#788).
+	// for the live one, except the gaps (dev-788).
 	var missing []MissingSpan
 	if number != nil {
 		edge := after.Add(-number.Depth)
@@ -251,17 +251,17 @@ func (c *Checker) Check(before, after time.Time, node Node) map[Listing]bool {
 				if closed {
 					// A closed Period implies every position up to its successor's
 					// start, whatever the timeline still lists of it: the tail a
-					// retired Configuration never wrote is #721's case on this
+					// retired Configuration never wrote is dev-721's case on this
 					// document.
 					high = int64(number.Periods[i+1].Start/d) - 1
 				}
 				high = min(high, int64(before.Sub(epoch)/d)-1)
 				for position := low; position <= high; position++ {
 					if first <= position && position <= last {
-						continue // listed and read above, or a gap (#788)
+						continue // listed and read above, or a gap (dev-788)
 					}
 					if i > 0 && node.BelowOwnFloor != nil && node.BelowOwnFloor(config, track, position) {
-						continue // a newer Configuration's floor waits for the older run (#720)
+						continue // a newer Configuration's floor waits for the older run (dev-720)
 					}
 					path := strings.Replace(rep.Media, "$Number$", strconv.FormatInt(position, 10), 1)
 					if code := status(path); code != 200 {
@@ -342,8 +342,8 @@ func (c *Checker) letGoAbove(gone Listing, current map[Listing]bool, status func
 }
 
 // PeriodGated reports whether a timeline.mpd position left because its whole
-// Period did, by #316's gate: a Period is listed only while every one of its
-// Representations lists a segment (#565), so a track whose last listed
+// Period did, by dev-316's gate: a Period is listed only while every one of its
+// Representations lists a segment (dev-565), so a track whose last listed
 // position rolled out takes its siblings' positions with it.
 func PeriodGated(previous, current map[Listing]bool, gone Listing, d time.Duration, bottom time.Time) bool {
 	for l := range current {

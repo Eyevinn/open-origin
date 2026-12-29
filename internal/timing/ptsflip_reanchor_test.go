@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #820: #727's lone timestamp outlier on the release paths #809
+// This file is dev-820: dev-727's lone timestamp outlier on the release paths dev-809
 // left unscreened. A re-anchor's releases (breakAnchor, reanchorTrack) placed
 // a held run whole. Each outlier is now counted once on
 // open_origin_pts_implausible_total and the unit dropped.
@@ -69,7 +69,7 @@ func flipped(units []api.MediaUnit, at int, shift int64) []api.MediaUnit {
 }
 
 // TestAnOutlierInARunAnAudioTrackRemapsIsCounted is reanchorTrack's release
-// (#233): an audio track restarts alone and its fifth unit restates its
+// (dev-233): an audio track restarts alone and its fifth unit restates its
 // parameter sets, so the run is a Configuration change (Reconfigured) the
 // audio cannot break the anchor for, and the track takes a map of its own.
 // The run's third unit, its timestamp moved forward by 2^17 ticks, was placed

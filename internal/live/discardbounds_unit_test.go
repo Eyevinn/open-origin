@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// These hold the teardown sweep's discard arithmetic (#769) on a synthetic
+// These hold the teardown sweep's discard arithmetic (dev-769) on a synthetic
 // scrape and timeline, without a node.
 
 // timelineLog writes one node log line per event, the way cmd/open-origin's
@@ -87,7 +87,7 @@ func readTimeline(t *testing.T, log string) discardTimeline {
 // A position is sized from the grid and the init the node published, per
 // track: 2 s at 25 fps is 50 video units, and at 48 kHz 93.75 AAC frames,
 // which is 94 since a frame starting inside the position is the position's,
-// and 95 with the frame that runs into it (#933). Two returns allow each track
+// and 95 with the frame that runs into it (dev-933). Two returns allow each track
 // two positions each, and one unit more is a finding naming the series.
 func TestADiscardBoundIsTwoPositionsOfEachTrackPerReturn(t *testing.T) {
 	log := timelineLog(t, "ladder", ladderOpened(480000, 240000, 25, 1, aac48k),
@@ -109,7 +109,7 @@ func TestADiscardBoundIsTwoPositionsOfEachTrackPerReturn(t *testing.T) {
 // A late return whose IDR stays on its map discards the video ahead of the
 // first IDR it delivers, under a GOP when that is the return's first, so its
 // event is one position a return, on the same filler.closed rows as the
-// return's two (#2057).
+// return's two (dev-2057).
 func TestADiscardBoundIsOnePositionOfEachTrackPerReturnsPartialGOP(t *testing.T) {
 	log := timelineLog(t, "ladder", ladderOpened(480000, 240000, 25, 1, aac48k), api.FillerClosed{ConfigID: 1})
 	timeline := readTimeline(t, log)
@@ -151,7 +151,7 @@ func TestADiscardBoundIsOnePositionOfEachTrackPerReanchorOnTheChannelsOwnGrid(t 
 // A required edge must have moved once its event is on the timeline, and a
 // lane whose event never happened fails the requirement rather than passing it
 // at zero: a lane declares an edge required because its event discards every
-// time, so a run with no such event tested nothing (D9 on #955).
+// time, so a run with no such event tested nothing (D9 on dev-955).
 func TestARequiredDiscardEdgeMustMoveOnceItsEventHappened(t *testing.T) {
 	opened := ladderOpened(480000, 240000, 25, 1, aac48k)
 	declared := []quietDeclaration{{match: discards("sink"), reason: "the input returns", per: eachReturn, required: true}}
@@ -210,7 +210,7 @@ func TestADiscardSeriesNoConfigurationSizesIsAFinding(t *testing.T) {
 
 // Live-wins drops on sink only the returning feed's media for a position the
 // fill wrote, so a return is required to move sink only when the span closed
-// past the anchor of the Interval it closed under (#913). The two returns are
+// past the anchor of the Interval it closed under (dev-913). The two returns are
 // two recorded runs' shapes, at d = 2 s: in the first the udp-rtp return
 // re-anchored at :44 before the fill's tick could claim the position from :44,
 // so the span closed at :44 and sink stayed at 0; in the second the fill ticked 1 ms
@@ -232,10 +232,10 @@ func TestAReturnIsRequiredToDiscardOnlyWhereTheFillWroteAPositionItOwns(t *testi
 			interval(2, 28), api.FillerClosed{ConfigID: 1, To: at(30)}}, true},
 		{"returned under the Interval it left", []any{interval(1, 30), api.FillerOpened{ConfigID: 1, From: at(38)},
 			api.FillerClosed{ConfigID: 1, To: at(44)}}, true},
-		// The SRT outage arm (#1280): the return re-anchored at :02, before the
+		// The SRT outage arm (dev-1280): the return re-anchored at :02, before the
 		// fill's first position at :04, and owned it, so the span closed at its
 		// own start. A span of no positions wrote nothing.
-		{"an empty span, the anchor before its start (#1280)", []any{interval(1, 0), api.FillerOpened{ConfigID: 1, From: at(4)},
+		{"an empty span, the anchor before its start (dev-1280)", []any{interval(1, 0), api.FillerOpened{ConfigID: 1, From: at(4)},
 			interval(2, 2), api.FillerClosed{ConfigID: 1, To: at(4)}}, false},
 		{"a track leaving the span is not its close", []any{interval(1, 30), api.FillerOpened{ConfigID: 1, From: at(38)},
 			api.FillerClosed{ConfigID: 1, To: at(42), Tracks: []api.TrackID{"a-main"}}, interval(2, 44),
@@ -255,16 +255,16 @@ func TestAReturnIsRequiredToDiscardOnlyWhereTheFillWroteAPositionItOwns(t *testi
 }
 
 // An eRTMP return's discards are bounded on both edges they can land on,
-// wherever the return binds (#933). Each shape is a reading measured at
+// wherever the return binds (dev-933). Each shape is a reading measured at
 // d = 2 s, 25 fps, 48 kHz, and ffmpeg's first audio frame presents one frame
 // ahead of its first IDR, so it is cut with the return's first position:
 //   - the fill wrote the position the return binds in: sink v720 50, a-main 95
-//     (the go-away lane, 5 of 5 runs on ffmpeg 6.1.1, 3 of 3 on #928);
+//     (the go-away lane, 5 of 5 runs on ffmpeg 6.1.1, 3 of 3 on dev-928);
 //   - the return bound in the position the fill left open, which the packager
 //     cut: packager a-main 95 (the go-away lane, 9 of 10 on ffmpeg 9.0.1),
 //     over the 94 a bound by starts alone allowed, and v720 within its 50;
 //   - a cold-start join into a position the fill wrote: sink v720 50, a-main 94;
-//   - a join into a position the fill had not reached: nothing (#921).
+//   - a join into a position the fill had not reached: nothing (dev-921).
 //
 // The audio frame past one position is a finding on either edge.
 func TestAnERTMPReturnsDiscardsAreBoundedWhereverItBinds(t *testing.T) {
@@ -298,7 +298,7 @@ func TestAnERTMPReturnsDiscardsAreBoundedWhereverItBinds(t *testing.T) {
 }
 
 // A switch is the node's WARN line, not a timeline row, and it sizes a
-// declaration per switch (#964). The one-encoder pair's run that found it had
+// declaration per switch (dev-964). The one-encoder pair's run that found it had
 // two cycles, neither failover filled, and a switch-back left 1 v720 unit on
 // ts-ingest: no return from filler is on that timeline, but four switches are.
 func TestADiscardDeclaredPerSwitchIsBoundedByTheSwitchesTheNodeLogged(t *testing.T) {
@@ -324,14 +324,14 @@ func TestADiscardDeclaredPerSwitchIsBoundedByTheSwitchesTheNodeLogged(t *testing
 	}
 	perReturn := []quietDeclaration{{match: discards("ts-ingest"), reason: "a switch-back's hole", per: eachReturn}}
 	if findings, _ := discardBoundFindings(measured, timeline, perReturn); len(findings) != 1 || !strings.Contains(findings[0], "bound of 0") {
-		t.Fatalf("the same unit per return from filler, with none on the timeline: findings %v, want #964's bound of 0", findings)
+		t.Fatalf("the same unit per return from filler, with none on the timeline: findings %v, want dev-964's bound of 0", findings)
 	}
 }
 
 // A lane that loses units at the demux declares that edge, and the declaration
 // permits nothing else in the family: the merge below the demux, demux-trunk,
 // is swept under the family's own name, which expectsCounterToMove refuses, so
-// a drop there is red in every lane (#1034).
+// a drop there is red in every lane (dev-1034).
 func TestADemuxDeclarationPermitsItsEdgeAndNeverTheMergeBelowIt(t *testing.T) {
 	demux := `open_origin_dropped_units_total{channel="ladder",edge="ingest-demux",track=""}`
 	trunk := `open_origin_dropped_units_total{channel="ladder",edge="demux-trunk",track=""}`
@@ -363,7 +363,7 @@ func TestADemuxDeclarationIsNeverBoundedSinceItsOneSeriesIsNoTracks(t *testing.T
 	}
 }
 
-// Only a stage's discard edge has no track="" series (#768): ingest-demux's one
+// Only a stage's discard edge has no track="" series (dev-768): ingest-demux's one
 // series and ts-ingest's allowlist series are track="", and the sweep holds
 // them as their edges' rather than as a drop that lost its track.
 func TestATracklessSeriesIsAFindingOnlyOnAStageEdge(t *testing.T) {
@@ -381,7 +381,7 @@ func TestATracklessSeriesIsAFindingOnlyOnAStageEdge(t *testing.T) {
 }
 
 // A channel's re-anchors are summed over cause and held against its own
-// declaration (#1674): undeclared at zero, bounded at one an event, required at
+// declaration (dev-1674): undeclared at zero, bounded at one an event, required at
 // exactly one, and any amount unbounded.
 func TestReanchorsAreHeldPerChannelAgainstTheLanesOwnEvents(t *testing.T) {
 	scrape := func(timeline, rebind float64) map[string]float64 {
@@ -415,7 +415,7 @@ func TestReanchorsAreHeldPerChannelAgainstTheLanesOwnEvents(t *testing.T) {
 	}
 }
 
-// The sweep's lifecycle arm reads the node's own trace line (#1674): a failure
+// The sweep's lifecycle arm reads the node's own trace line (dev-1674): a failure
 // with a reason, which slog quotes, and one without, which it does not, each
 // for its channel; a channel's other lifecycles are not failures.
 func TestTheLifecycleArmReadsAFailedChannelOffItsTraceLine(t *testing.T) {

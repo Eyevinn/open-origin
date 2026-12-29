@@ -14,13 +14,13 @@ import (
 )
 
 // A CMAF header whose avcC or hvcC declares 2-byte NAL unit lengths is refused
-// at the door by name, and nothing it carries reaches the branch (#408).
+// at the door by name, and nothing it carries reaches the branch (dev-408).
 //
 // Every sample this door accepts is passed through verbatim under the
 // packager's 4-byte declaration, so admitting such a header would serve every
 // sample mis-framed. mp4ff v0.56.0 refuses the record while decoding, which is
 // why the header is built by encoding a 4-byte one and patching the single
-// byte: mp4ff cannot write the header this test needs. Until #408 the refusal
+// byte: mp4ff cannot write the header this test needs. Until dev-408 the refusal
 // was mp4ff's, counted as fragment-malformed; the door now reads the byte
 // itself and names the size and what the encoder must change.
 //
@@ -144,7 +144,7 @@ func withNALLengthSize(t *testing.T, header []byte, box string, offset int, minu
 // bytes "avcC" or "hvcC" somewhere other than its sample entry — here a free box
 // in the moov, each fourcc with a plausible size in front of it, a
 // configurationVersion of 1 after it and a length-size byte of 2 where a record
-// keeps one — is admitted (#408). A false refusal of a conformant encoder is an
+// keeps one — is admitted (dev-408). A false refusal of a conformant encoder is an
 // outage, so the door reads the byte only in a sample entry's own child.
 func TestANALLengthFourCCOutsideTheSampleEntryIsNotReadAsARecord(t *testing.T) {
 	for name, init := range map[string]func(t *testing.T) *mp4.InitSegment{

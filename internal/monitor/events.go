@@ -56,7 +56,7 @@ func restatesSpan(previous, row api.TimelineEvent) bool {
 }
 
 // fillerJoins marks each FillerOpened written while a span of its
-// Configuration was already open: a track joining that span (#566) rather
+// Configuration was already open: a track joining that span (dev-566) rather
 // than the generator taking over, so it reads as a join. A span opened before
 // the history window began is not seen, and its join reads as an opening.
 func fillerJoins(events []api.TimelineEvent) map[int]bool {
@@ -77,7 +77,7 @@ func fillerJoins(events []api.TimelineEvent) map[int]bool {
 }
 
 // closesSpan reports whether a FillerClosed closes its Configuration's filler
-// span: one naming tracks is them leaving a span that stays open (#664). The
+// span: one naming tracks is them leaving a span that stays open (dev-664). The
 // events route's joins and in-force spans and the catch-up route's filled
 // spans all read it; timeline.js keeps the console's copy, which cites it.
 func closesSpan(e api.FillerClosed) bool { return len(e.Tracks) == 0 }
@@ -132,7 +132,7 @@ func describe(event api.TimelineEvent, join bool) string {
 			e.Track, e.ConfigID, e.From, e.To)
 		if _, kind := iframe.ParentOf(e.Track); kind == iframe.KindThumbnail && !e.Unkept {
 			// The only span an image track records is a resume's floor: a
-			// sheet below it the volume lacks and the stage will not write (#481).
+			// sheet below it the volume lacks and the stage will not write (dev-481).
 			detail = fmt.Sprintf("image track %s of configuration %d lists no sheet below position %d: "+
 				"when this run resumed, a sheet in [%d, %d) was neither on the volume nor one it would write",
 				e.Track, e.ConfigID, e.To, e.From, e.To)
@@ -158,7 +158,7 @@ func describe(event api.TimelineEvent, join bool) string {
 }
 
 // describeUnkept is the one sentence for the spans a roll's tracks left that
-// the volume did not keep (#2523): it names the volume, since the tracks did
+// the volume did not keep (dev-2523): it names the volume, since the tracks did
 // produce them.
 func describeUnkept(spans []api.SegmentsMissing) string {
 	runs := make([]string, len(spans))
@@ -170,7 +170,7 @@ func describeUnkept(spans []api.SegmentsMissing) string {
 }
 
 // unkeptGroups gathers each run of spans the volume did not keep into one event
-// per roll (#2523): a span joins the one kept before it when no other event is
+// per roll (dev-2523): a span joins the one kept before it when no other event is
 // between (joinsRoll). rows are the kept indexes; the answer maps a group's
 // first index to its spans, and marks the others joined.
 func unkeptGroups(events []api.TimelineEvent, rows []int) (groups map[int][]api.SegmentsMissing, joined map[int]bool) {
@@ -197,11 +197,11 @@ func unkeptGroups(events []api.TimelineEvent, rows []int) (groups map[int][]api.
 // a track not in it yet, since a track rolls once per partition, and positions
 // near the group's first media span's, or its first span's when it has none.
 // One roll's media tracks let go the same partition, and the next roll's begin
-// where these end, so two media spans must overlap (#2577). A thumbnail
+// where these end, so two media spans must overlap (dev-2577). A thumbnail
 // track rolls once a sheet, and the sheets it lets go lie in the partition the
 // same roll's media tracks let go or the one below it, since a sheet spans at
 // most three partitions, so a sheet and a media span join when the sheet lies in
-// that span or one span's width below it (#2577).
+// that span or one span's width below it (dev-2577).
 func joinsRoll(group []api.SegmentsMissing, e api.SegmentsMissing) bool {
 	if group[0].ConfigID != e.ConfigID ||
 		slices.ContainsFunc(group, func(g api.SegmentsMissing) bool { return g.Track == e.Track }) {
@@ -244,7 +244,7 @@ type eventsResponse struct {
 	To      string        `json:"to"`
 	InForce inForce       `json:"in_force"`
 	Events  []eventRecord `json:"events"`
-	// Truncated says ?limit= left older events of the span out (#1636). It is
+	// Truncated says ?limit= left older events of the span out (dev-1636). It is
 	// left out when nothing was, so an answer to no limit reads as it did.
 	Truncated bool `json:"truncated,omitempty"`
 }
@@ -261,7 +261,7 @@ type inForce struct {
 
 // eventRecord is one event as pkg/api's codec writes it, its type and payload,
 // plus its instant, its kind and the sentence the console prints for it
-// (#1509: one encoding of an event in the repository, not two).
+// (dev-1509: one encoding of an event in the repository, not two).
 type eventRecord struct {
 	At    string          `json:"at"`
 	Kind  string          `json:"kind"`
@@ -289,17 +289,17 @@ func recordOf(event api.TimelineEvent, join bool) (eventRecord, error) {
 // channel's timeline events in [from, to), as JSON.
 //
 // Both bounds are RFC 3339 and both may be left out: to defaults to now, and
-// from to the channel's window before to, capped at historyWindow (#1509), so
+// from to the channel's window before to, capped at historyWindow (dev-1509), so
 // the console's bar asks for the window by naming nothing. A span longer than
-// historyWindow is a 400 naming the bound rather than a clamp (#1509): a clamped
+// historyWindow is a 400 naming the bound rather than a clamp (dev-1509): a clamped
 // answer is a 200 for a span the caller did not get, which reads as a quiet
 // channel. The bound bounds the span, not the answer: segment.concealed is one
 // row per position per track, so a channel concealing every 2 s position of one
-// track writes 21,600 rows in 12 h (#1636). exclude, kind names joined by
+// track writes 21,600 rows in 12 h (dev-1636). exclude, kind names joined by
 // commas, leaves those kinds' events out (the console's timeline excludes
 // concealed), and limit keeps the newest that many of the rest and says so with
 // truncated (the console's list asks for 40). With neither, the whole span is
-// answered (#1636). in_force is not filtered: it is what was in force, whatever
+// answered (dev-1636). in_force is not filtered: it is what was in force, whatever
 // the caller lists.
 //
 // A FillerOpened reads as a join or an opening by what precedes it in the span,
@@ -452,7 +452,7 @@ func (h *controlHandler) eventsSpan(channel api.ChannelID, r *http.Request) (fro
 
 // eventsFilter reads the request's exclude and limit, or the sentence refusing
 // them. With no limit, the whole span is answered; an unknown kind is refused,
-// as a long span is, rather than answering what was not asked (#1636). A
+// as a long span is, rather than answering what was not asked (dev-1636). A
 // repeated parameter drops no value: a second limit is refused, and every
 // exclude is read.
 func eventsFilter(r *http.Request) (excluded map[api.EventKind]bool, limit int, refusal string) {

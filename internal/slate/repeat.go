@@ -35,13 +35,13 @@ import (
 // it continues `last`. pic_order_cnt_lsb is the output order, so it continues
 // `latest`, the sample the tail presents last. After a tail cut at I, P4, B2 the
 // two are B2 and P4, and a run continuing B2's count would order its first
-// frame before P4 and its second with it (#340). On a stream that does not
+// frame before P4 and its second with it (dev-340). On a stream that does not
 // reorder they are the same sample.
 //
 // frame_num continues PrevRefFrameNum, the last *reference* picture's, which is
 // `last` itself only when `last` is a reference. A non-reference picture already
 // carries PrevRefFrameNum + 1, the only other value 7.4.3 lets a frame carry, so
-// the run starts on it rather than one past it (#342).
+// the run starts on it rather than one past it (dev-342).
 //
 // And the first frame names its reference. A P_Skip copies RefPicList0[0], and
 // the default list is ordered by frame_num, so after I, P4, B2 it is B2: the run
@@ -300,7 +300,7 @@ func lastSliceHeader(sample []byte, sps *avc.SPS, pps *avc.PPS) (*avc.SliceHeade
 // HEVC has no frame_num, so the one sample is `latest`, the one the tail
 // presents last, for RepeatAVC's reason. A run continuing a B-frame decoded
 // after it would repeat the P-frame's count, and ffmpeg drops that frame as
-// "Duplicate POC in a sequence" (#340).
+// "Duplicate POC in a sequence" (dev-340).
 func RepeatHEVC(sets api.ParamSets, latest []byte, count int) ([][]byte, error) {
 	if count <= 0 {
 		return nil, nil

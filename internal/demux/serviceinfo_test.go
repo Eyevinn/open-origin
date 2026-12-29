@@ -137,7 +137,7 @@ func TestAnEITForAnotherServiceIsNotThisChannelsSchedule(t *testing.T) {
 	}
 }
 
-// TestAnEITScheduleSectionIsNotAnUnusablePacket (#953): a DVB multiplex
+// TestAnEITScheduleSectionIsNotAnUnusablePacket (dev-953): a DVB multiplex
 // carries EIT schedule (0x50 to 0x6F) on PID 0x12 beside present/following.
 // It is a table nobody asked for, not a malformed one, so it is skipped without
 // an error: an error here is counted as an ingest-demux drop and logged as a
@@ -155,7 +155,7 @@ func TestAnEITScheduleSectionIsNotAnUnusablePacket(t *testing.T) {
 	}
 }
 
-// TestALongEITSectionIsNotAnUnusablePacket (#1143): EN 300 468 allows an EIT
+// TestALongEITSectionIsNotAnUnusablePacket (dev-1143): EN 300 468 allows an EIT
 // section of up to 4093 bytes, so a section spanning many packets is legal, for
 // a schedule table and for present/following alike. Refusing it at the PAT/PMT
 // bound counted it as an ingest-demux drop and a WARN per section. 2003 is the

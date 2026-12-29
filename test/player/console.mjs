@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // test/player/console.mjs — drive real Chrome through the operator console a
-// node serves on its control port (internal/monitor/ui, #1506) and check
-// what each view shows (#1513, redesigned in #1550). internal/live's
+// node serves on its control port (internal/monitor/ui, dev-1506) and check
+// what each view shows (dev-1513, redesigned in dev-1550). internal/live's
 // TestPlayersDriveTheOperatorConsole starts the node, its Prometheus and the
 // cut, then runs this once.
 //
@@ -18,7 +18,7 @@
 // played over HLS and then DASH, its HLS bar's hover tile drawn from its
 // thumbnails (it must publish them), and its trends read. Its schedule must be
 // short programmes back to back: its programme table must list a recorded
-// one, which is played from its start over each protocol (#1551). --cut-channel is one the
+// one, which is played from its start over each protocol (dev-1551). --cut-channel is one the
 // caller has already cut to filler: its card must stand apart, its timeline
 // must draw the filler span, and its declaration is edited last in the drawer,
 // once applied, once refused as stale (412) and once refused per field (422). Its window is written as an expression of a
@@ -156,7 +156,7 @@ async function seekChecks(page, protocol, window, what, latest = async () => win
     // read, which lowers back; and the caption's whole-second rounding above
     // 60 s (DASH), under 1 s. Those leave about 1 s of the d to spare, so a
     // stall before the seek longer than that reads red here and is not a
-    // caption defect (#1548).
+    // caption defect (dev-1548).
     const promised = captionSeconds(caption);
     assert(Math.abs(back - promised) <= args.segment,
       `the seek moved back ${back}s, the caption promised ${promised}s (${JSON.stringify(caption)}), want them within a ${args.segment}s segment`);
@@ -211,7 +211,7 @@ function listed(text) {
   return { start: pdt ? Date.parse(pdt[1]) / 1000 : NaN, span };
 }
 
-// hoverTile is the HLS bar's hover over a thumbnail (MON-3, #1860). It reads
+// hoverTile is the HLS bar's hover over a thumbnail (MON-3, dev-1860). It reads
 // the channel's image playlist and the media playlist the bar spans from the
 // origin, picks a listed tile that is not its sheet's first (so its offset is
 // not 0 0) and whose middle is inside the bar by a segment, hovers the bar at
@@ -381,7 +381,7 @@ async function main() {
 
     await check("HLS plays live", page, () => plays(page));
     // Watch longer than the HLS window, so a bar read off the element's
-    // seekable range would span more than the window (#1535).
+    // seekable range would span more than the window (dev-1535).
     const watch = (args.hlsWindow + 2 * args.segment) * 1000 - (Date.now() - mounted);
     if (watch > 0) await page.waitForTimeout(watch);
     await seekChecks(page, "HLS", args.hlsWindow, "the HLS window");
@@ -423,7 +423,7 @@ async function main() {
       return sound;
     });
 
-    // The dock (#1550): with the player's place scrolled under the
+    // The dock (dev-1550): with the player's place scrolled under the
     // sticky header, half the header's height from the top, the same video
     // docks in a corner and plays on; scrolled back, it returns to its place.
     const screen = '[data-slot="player"] .screen';
@@ -452,7 +452,7 @@ async function main() {
       return { scrolled, ...played, ...docked };
     });
 
-    // Catch-up (#1551): the programme table lists the ladder's short
+    // Catch-up (dev-1551): the programme table lists the ladder's short
     // programmes with their recording status and health, and Play on the
     // newest recorded one plays it from its start, over HLS and then DASH,
     // each picked afresh so it is still inside the window.
@@ -573,7 +573,7 @@ async function main() {
 
     // Another save moves the node's tag behind the drawer's read, and then the
     // drawer saves against the tag it read: the 412 an operator with two tabs
-    // open gets (#1548). The refusal shows what the node holds now and keeps
+    // open gets (dev-1548). The refusal shows what the node holds now and keeps
     // what was typed; Discard hides it so the next step reads its own.
     await check("edit refused as stale", page, async () => {
       const text = await page.$eval(`${member} textarea`, (t) => t.value);

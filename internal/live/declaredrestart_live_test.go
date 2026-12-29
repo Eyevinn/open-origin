@@ -12,10 +12,10 @@ import (
 	"time"
 )
 
-// This file is #371's lane: an encoder restart on a channel that declared its
-// format, fed the encoder #360's rig fed it.
+// This file is dev-371's lane: an encoder restart on a channel that declared its
+// format, fed the encoder dev-360's rig fed it.
 //
-// The player pass (#275) restarted encoders on channels with no declared
+// The player pass (dev-275) restarted encoders on channels with no declared
 // format, so the init always carried the encoder's own sets and every pad was
 // coded against the SPS the decoder had. On a declared channel libx264's sets
 // are absorbed — they describe the same init as the declared generator's — so
@@ -32,7 +32,7 @@ import (
 
 // declaredRestartSize is the coded size test/live/declared-restart.cue.tmpl
 // declares, restated because the feed has to match it for the join to be
-// absorbed rather than adopted (#77).
+// absorbed rather than adopted (dev-77).
 const declaredRestartSize = "640x360"
 
 // declaredRestartSegment is the position length the template declares,
@@ -40,7 +40,7 @@ const declaredRestartSize = "640x360"
 // one's samples.
 const declaredRestartSegment = 2 * time.Second
 
-// TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead is #371.
+// TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead is dev-371.
 func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.T) {
 	t.Parallel()
 	ffmpeg, err := exec.LookPath("ffmpeg")
@@ -59,13 +59,13 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 	h.expectsTruncationDiscards(boundedByEvents, "the restarted encoder's first IDR can land inside the position its predecessor left open: "+
 		"50 units in the run that first counted it")
 	h.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the restarted encoder begins a timeline of "+
-		"its own: one re-anchor in each of the four archived runs (#1674)")
+		"its own: one re-anchor in each of the four archived runs (dev-1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "the restart is re-anchored, and the units of the new session that no Interval can place, "+
 		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first "+
-		"counted it (#645)")
+		"counted it (dev-645)")
 	tracks := []string{"v720", "a-main"}
 
-	// On air on slate before the first packet, as #360's channel was.
+	// On air on slate before the first packet, as dev-360's channel was.
 	waitForFillerState(t, h)
 	waitForFilledSegments(t, h, tracks...)
 
@@ -80,7 +80,7 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 		})
 	if opened := recordsOfType(timelineRecords(t, h), "configuration.opened"); len(opened) != 1 {
 		t.Fatalf("the join opened %d Configurations, want the declared one alone: libx264's sets were adopted "+
-			"rather than absorbed, so the init carries them and this lane measures nothing (#371)", len(opened))
+			"rather than absorbed, so the init carries them and this lane measures nothing (dev-371)", len(opened))
 	}
 
 	// Two positions of the encoder's own media, so the cut lands inside a GOP
@@ -93,11 +93,11 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 
 	// --- the restart -----------------------------------------------------------
 	//
-	// Stopped and started again at once, which is #360's 0.02-0.4 s gap. The
+	// Stopped and started again at once, which is dev-360's 0.02-0.4 s gap. The
 	// re-anchor places the new encoder's first IDR on a position start, and the
 	// predecessor's tail ends in that position or the one before it, mostly
 	// short of its end, and the rest of that position is the pad. A tail that
-	// ends on the boundary leaves nothing cut and nothing padded (#2719). So the lane reads both positions' served bytes,
+	// ends on the boundary leaves nothing cut and nothing padded (dev-2719). So the lane reads both positions' served bytes,
 	// whichever was cut: whole, and decoding, is the pad covering the cut, and
 	// a cut left short has fewer samples whether or not a row says so.
 	padsBefore := len(padRows(timelineRecords(t, h), "v720"))
@@ -152,7 +152,7 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 		if complaint := decodeServed(t, h, ffmpeg, position); complaint != "" {
 			passed = false
 			t.Errorf("ffmpeg decoding position %d (padded per the timeline: %v) from its init (%s) complained — "+
-				"a pad is coded against a parameter set the decoder is not using (#371):\n%s",
+				"a pad is coded against a parameter set the decoder is not using (dev-371):\n%s",
 				number, padded[number], position.Init, complaint)
 		}
 		if passed {
@@ -161,7 +161,7 @@ func TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead(t *testing.
 		}
 	}
 	if whole && len(rows) == padsBefore {
-		t.Logf("the predecessor's tail ended on position %d's start: nothing was cut, and nothing padded (#2719)", first)
+		t.Logf("the predecessor's tail ended on position %d's start: nothing was cut, and nothing padded (dev-2719)", first)
 	}
 
 	dir := h.persistReport("declared-restart", map[string]any{

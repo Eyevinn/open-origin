@@ -9,11 +9,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The CMAF-Ingest ledger at a stop under backpressure (#766, #768): what the
+// The CMAF-Ingest ledger at a stop under backpressure (dev-766, dev-768): what the
 // encoder delivered balances as forwarded plus counted on CMAFIngestEdge, and a
 // stop never counts on the branch's ingest-demux edge, which A10 pages on.
 
-// TestAStopUnderBackpressureBalancesTheCMAFIngestLedger is #766's. A channel
+// TestAStopUnderBackpressureBalancesTheCMAFIngestLedger is dev-766's. A channel
 // stops while the trunk below a CMAF-Ingest branch is not reading: Produce has
 // already moved the session's whole buffer into the branch's batch, and the
 // branch forwards part of it before the cancelled context ends its loop. What
@@ -67,7 +67,7 @@ func TestAStopUnderBackpressureBalancesTheCMAFIngestLedger(t *testing.T) {
 			t.Errorf("%d buffered: %d forwarded and %d counted on %q, so %d are unaccounted",
 				tc.samples, forwarded, counted, CMAFIngestEdge, tc.samples-forwarded-counted)
 		}
-		// The tail is the session's track's, never a track-less count (#768).
+		// The tail is the session's track's, never a track-less count (dev-768).
 		if len(counting.tracks) != 1 || counting.tracks["v1080"] != counted {
 			t.Errorf("%d buffered: the drops were counted per track as %v, want all %d on v1080",
 				tc.samples, counting.tracks, counted)

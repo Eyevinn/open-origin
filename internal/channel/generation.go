@@ -110,21 +110,21 @@ type generation struct {
 	// Configuration those are two different positions. What
 	// internal/dash/period.go and internal/hls/configuration.go floor on is the
 	// published anchor, which a restart reaches back to the oldest position the
-	// volume already holds under this namespace (#119) — content this
+	// volume already holds under this namespace (dev-119) — content this
 	// Configuration produced, in an earlier process. What may be *written* is
 	// bounded by this field: everything below it belongs either to the
 	// Configuration that came before or to a run of this one that has already
 	// committed its bytes, and push drops a unit that lands there rather than
 	// writing it into a position somebody else's document advertises. The fill
 	// reads it for the same reason — a cold-started channel fills from its own
-	// handover (#23), never from a window it inherited and did not write.
+	// handover (dev-23), never from a window it inherited and did not write.
 	handover int64
 
 	// held is, per track, the first position this run may write: the handover,
 	// or the position above the newest one the namespace already holds for the
 	// track (trackHandovers). A held position keeps the bytes it was served
 	// with, so push drops a unit below it as it drops one below the handover
-	// (OUT-8, #2271).
+	// (OUT-8, dev-2271).
 	held map[api.TrackID]int64
 
 	// wrote is the tracks that have placed a unit under this Configuration, and
@@ -167,7 +167,7 @@ type generation struct {
 	// no observed record, by design (reconfigureIfChanged), so this is the
 	// only place that knows a declared channel's decoder is running on
 	// libx264's SPS rather than the generator's — and a pad is coded against
-	// the SPS the decoder has, or its slice headers do not parse (#371).
+	// the SPS the decoder has, or its slice headers do not parse (dev-371).
 	// Scoped to the generation because a new init is a new starting point for
 	// every decoder.
 	inband map[api.TrackID]heardSets
@@ -192,7 +192,7 @@ type heardSets struct {
 // Only the opening sample, because a later one in the same position that
 // carries sets is not one the packager writes. It is an encoder restarting into
 // the cell its predecessor's tail is still open in, whose whole run there is
-// dropped (#271), or the IDR after a hole, which is dropped with the rest of the
+// dropped (dev-271), or the IDR after a hole, which is dropped with the rest of the
 // position (ADR-0008). Both are exactly the cut a pad then covers, so recording
 // their sets would code the pad against a picture's sets the stream never
 // carried. The case this does not follow is an encoder changing its
@@ -316,7 +316,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	announced := timing.PullBackTo(published, observed.grid.Config(), adoptedFrom)
 
 	// And what the run before this one left unruled, on the one branch that has
-	// a run before it on a log that outlived it (#123, #124). It is stated in the
+	// a run before it on a log that outlived it (dev-123, dev-124). It is stated in the
 	// same rows as the inherited window because it is the same kind of fact — a
 	// closed missing span the writer records with the opening events — and the
 	// two are never both non-empty: one reads a volume the log did not survive
@@ -324,7 +324,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	resumed.Holes = append(resumed.Holes, s.unsettled(next, live, specs)...)
 
 	// And what the Configuration this one takes over from left unruled below
-	// this one's handover, on its own namespace (#721). Stated here because this
+	// this one's handover, on its own namespace (dev-721). Stated here because this
 	// is the moment the handover is known, with the opening rows, so no document
 	// ever lists the successor without it.
 	resumed.Holes = append(resumed.Holes, s.retiredTail(next, observed.grid.Config(), live)...)
@@ -392,7 +392,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Resumed:        resumed,
 		PeriodPolicy:   s.options.PeriodPolicy,
 		// The renderers list what the backstop ruled, on the anchor whose
-		// positions are ruled on the origin's live edge (#1343).
+		// positions are ruled on the origin's live edge (dev-1343).
 		Resolved:   s.frontier != nil,
 		State:      presence.State(),
 		Interval:   next.interval,
@@ -407,7 +407,7 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 	}
 
 	// The volume's own copy of what just opened, for the next process to read
-	// (#116). After the writer rather than before it, because a record naming a
+	// (dev-116). After the writer rather than before it, because a record naming a
 	// Configuration that failed to open would send the next restart to resume a
 	// namespace nothing was ever written into; and from the writer rather than
 	// rebuilt here, so the bytes on disk are the row the log holds. It never
@@ -438,9 +438,9 @@ func (s *Sink) open(ctx context.Context, observed observation) (*generation, err
 		Concealed: writer,
 		Logger:    s.channelLog(),
 		// The channel's declaration and not the anchor's, so a follower that
-		// rebuilt its anchor from the timeline normalises identically (#317).
+		// rebuilt its anchor from the timeline normalises identically (dev-317).
 		InheritedTimeline: s.options.InheritedTimeline,
-		// What bounds the deadline backstop's catch-up (#2677): the window the
+		// What bounds the deadline backstop's catch-up (dev-2677): the window the
 		// stage was built with, the one its CMAF-Ingest door derives its
 		// wall-clock bound from (stages.go).
 		Window: s.options.Window,
@@ -532,7 +532,7 @@ func (t trackSpec) timescaleOn(grid timing.Grid) int64 {
 // The second result is the handover the Configuration about to open has to clear:
 // the position the Configuration in force took its own numbering over at, or,
 // when the one about to open *is* that Configuration resumed, the newest
-// position its run settled (#923). Both
+// position its run settled (dev-923). Both
 // answers come out of the same projection because they are the same question
 // asked twice — "what is already in front of us" — and reading them apart would
 // be two passes over one log that could disagree about which row is the prior
@@ -562,7 +562,7 @@ func (t trackSpec) timescaleOn(grid timing.Grid) int64 {
 // match against and every restart took the mint path. The stranding the paragraph
 // above prices as the cost of getting this wrong was therefore the *ordinary*
 // outcome of a restart with segdir, measured at a whole window per restart
-// (#116). What makes the exemption reachable is the volume answering the question
+// (dev-116). What makes the exemption reachable is the volume answering the question
 // the log cannot: internal/store keeps the latest ConfigurationOpened beside the
 // namespaces, api.TimingLockAt turns that one row back into a `prior`, and
 // matching it is matching the same evidence the in-process projection would have
@@ -606,7 +606,7 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 		// because the handover is when the numbering took over and a resumption is
 		// not a handover" — so no earlier Configuration is in front of it to clear.
 		//
-		// Its own predecessor's last settled position is, though (#923). A restart
+		// Its own predecessor's last settled position is, though (dev-923). A restart
 		// under a running encoder brings the feed back inside one d, and its first
 		// IDR can snap into the cell the predecessor's stop just padded and
 		// completed. The store's monotonic cursor did not keep the resumed run out
@@ -614,10 +614,10 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 		// as an A7 refusal on a healthy channel. So this run's first writable
 		// position is floored past the newest one any track settled, and its media
 		// below that is dropped and counted on the sink edge as below a handover,
-		// #611's drop. The Interval's anchor moves; the first row still wins.
+		// dev-611's drop. The Interval's anchor moves; the first row still wins.
 		//
 		// It is not a *resumption from the volume* either, which is the other
-		// question #119 asks and the reason this answer is not `resumed`. The log
+		// question dev-119 asks and the reason this answer is not `resumed`. The log
 		// this projection ran over survived, so the window under this namespace is
 		// already described by rows the renderers read — the first
 		// ConfigurationOpened wins and the earliest Interval states the handover
@@ -628,10 +628,10 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 		// The rows the log survived with are carried out with the answer, because
 		// they are the only account of what the run before this one left unruled
 		// and this is the one branch that has to settle it — see unsettled
-		// (#123, #124).
+		// (dev-123, dev-124).
 		//
 		// And its Interval is a new one, numbered past every Interval the log
-		// already holds for this Configuration (#1076): an IntervalID is
+		// already holds for this Configuration (dev-1076): an IntervalID is
 		// monotonic within a Configuration (CONTEXT.md, "Interval"), and the run
 		// before this one used them. Whether a client sees a boundary there is the
 		// renderers' question, answered by whether the anchor moved the map
@@ -651,7 +651,7 @@ func (s *Sink) nextConfigID(observed observation) (opening, error) {
 // to open: which ConfigID it is, what is in front of it, and whether this run is
 // resuming a namespace the volume already holds media under.
 //
-// The third answer is the one #119 added, and it is a different question from
+// The third answer is the one dev-119 added, and it is a different question from
 // "is this ConfigID the one that was in force". A restart over a surviving log
 // reuses a ConfigID whose window is already described by rows; a restart in the
 // standalone profile reuses one whose window is described by nothing at all,
@@ -671,9 +671,9 @@ type opening struct {
 	occupied int64
 
 	// resumed reports that this Configuration was matched against the volume's
-	// own record (#116) rather than against a log — so whatever is under its
+	// own record (dev-116) rather than against a log — so whatever is under its
 	// namespace on the volume is its own content, and nothing in this process
-	// knows what that is until it asks (#119).
+	// knows what that is until it asks (dev-119).
 	resumed bool
 
 	// continuing is the log this Configuration was already in force on, and it
@@ -685,7 +685,7 @@ type opening struct {
 
 	// retiring is the Configuration a mint takes over from, set on exactly the
 	// branch where the log holds a Configuration in force and this one is not it
-	// (retiredTail, #721); its ConfigID is zero everywhere else, which no
+	// (retiredTail, dev-721); its ConfigID is zero everywhere else, which no
 	// Configuration has. retiringLog is the log that projection read, which
 	// says where the predecessor was being filled.
 	retiring    api.TimingLock
@@ -727,7 +727,7 @@ type spilledConfigIDs interface {
 	// tracks already has in a committed pack on the durable tier, ascending.
 	//
 	// It is what makes a resumed window advertisable rather than merely
-	// fetchable (#119). #39 refused to rebuild the window from disk because a
+	// fetchable (dev-119). dev-39 refused to rebuild the window from disk because a
 	// *depth* cannot say "this much, but only for the positions the sweep
 	// found"; a list of positions is that statement, and it is read off the
 	// packs' own indexes rather than derived from anything.
@@ -756,7 +756,7 @@ type spilledConfigIDs interface {
 // volume's own record of the last Configuration opened, and this function is the
 // floor that answer is measured against. Reading the exemption into this
 // function is what left the standalone profile with no reachable resumption at
-// all, which cost a window of media per restart until #116.
+// all, which cost a window of media per restart until dev-116.
 //
 // A store that cannot answer leaves the minted number alone. A store that
 // answers with an error fails the open, which is deliberately not the posture
@@ -842,7 +842,7 @@ func (s *Sink) resumedOrMintedAboveSpilled(observed observation) (api.ConfigID, 
 // construction, and a resumption decided against a surviving log already has
 // its window described by rows (see nextConfigID). This is the standalone
 // profile's case and only that: the log died with the process, the packs did
-// not, and #116 put them under the live ConfigID where a client holding a URL
+// not, and dev-116 put them under the live ConfigID where a client holding a URL
 // can fetch them and no document mentions them.
 //
 // **Strictly below the position this run begins at.** A position the volume
@@ -864,11 +864,11 @@ func (s *Sink) resumedOrMintedAboveSpilled(observed observation) (api.ConfigID, 
 //
 // A store that cannot answer, or a volume that will not read, costs the
 // rebuild and nothing else — the window this run advertises then begins where
-// this run does, which is what every restart did before #119. That is
+// this run does, which is what every restart did before dev-119. That is
 // resumptionRecord's posture and internal/store's: a disk problem costs depth,
 // never liveness.
 //
-// **An image track inherits its watermark and one hole** (#481). It holds one
+// **An image track inherits its watermark and one hole** (dev-481). It holds one
 // position in 3k, a sheet's last tile, so a hole per run between them would
 // mark every other position missing. The newest sheet below live is its
 // watermark, and the stage never rewrites it, since it writes sheets from above
@@ -944,7 +944,7 @@ func (s *Sink) resumedWindow(next opening, grid api.GridConfig, live int64,
 // there now would show a picture that is wrong rather than absent; so would
 // one below the newest held sheet, which the stage never goes back to. A key
 // with no media under it above that sheet, the restart's downtime, is a gap the
-// stage writes blank (thumbnailStart), so it does not move the floor (#481).
+// stage writes blank (thumbnailStart), so it does not move the floor (dev-481).
 // The span below the floor is the resume's one hole on the image track, which
 // the renderers spend as a floor, since a sheet run is never broken
 // (timing.HeldFrom).
@@ -1018,7 +1018,7 @@ func inheritedWindow(tracks []api.TrackID, held map[api.TrackID][]int64, from, l
 		// holds up to the first this run will produce. It is a hole like any
 		// other, and it is the one that is always there — except where the
 		// previous run's last position is this run's first minus one, which a
-		// graceful stop that sealed its open packs (#57) makes the ordinary
+		// graceful stop that sealed its open packs (dev-57) makes the ordinary
 		// outcome of a rolling deploy.
 		if at < live {
 			resumed.Holes = append(resumed.Holes, output.Hole{Track: track, From: at, To: live})
@@ -1029,7 +1029,7 @@ func inheritedWindow(tracks []api.TrackID, held map[api.TrackID][]int64, from, l
 
 // unsettled is what the run before this one left for this one to settle: the
 // spans a process that resumes the same ConfigID over a surviving log has to
-// state before it writes a byte (#123, #124).
+// state before it writes a byte (dev-123, dev-124).
 //
 // **It is the same statement inheritedWindow ends on**, made from the other
 // evidence. A volume resume reads its predecessor's reach off the packs; a
@@ -1049,7 +1049,7 @@ func inheritedWindow(tracks []api.TrackID, held map[api.TrackID][]int64, from, l
 //     Current. Nothing in the resuming process amended it — resumedWindow
 //     returns early on a log that survived — so every position this run went on
 //     to produce rendered EXT-X-GAP while the store held the media, for as long
-//     as the Configuration stayed in force (#123). The span this function
+//     as the Configuration stayed in force (dev-123). The span this function
 //     records shares that row's From, so the log ends up carrying it three
 //     times: the predecessor's opening row and this closed span's pair. Closed
 //     is "more than one row" rather than "exactly two"
@@ -1062,14 +1062,14 @@ func inheritedWindow(tracks []api.TrackID, held map[api.TrackID][]int64, from, l
 //     backoff or a StopAtOnce/Start, its own media begins where it begins — so
 //     that cell, and every cell up to this run's handover, was owned by nobody:
 //     not written, not ruled missing, listed bare inside a Current
-//     Configuration, which is the 404 hls.js escalates to a fatal error (#124).
+//     Configuration, which is the 404 hls.js escalates to a fatal error (dev-124).
 //     The span this function records covers them, whether or not a row was left
 //     open above them.
 //
 // **The watermark is the floor, and that is the conservative direction.** It is
 // the newest position the predecessor completed in the store, so From is strictly
 // above every position that has bytes, and the one failure mode that matters —
-// EXT-X-GAP over media the origin serves 200 for (#21) — is out of reach by
+// EXT-X-GAP over media the origin serves 200 for (dev-21) — is out of reach by
 // construction. What it costs is the reverse: a position whose bytes were
 // appended but never completed (a hard teardown mid-segment) is inside the span
 // and marked missing, which is the same verdict the predecessor's own deadline
@@ -1109,7 +1109,7 @@ func (s *Sink) unsettled(next opening, live int64, specs []packager.TrackSpec) [
 			// already closed at an extent of its own, and a closed span is read
 			// at exactly that extent. An unkept span is written closed, so a
 			// lone row of one is a refused second append and closed too, at
-			// its own extent, as timing.MissingSegments reads it (#2664).
+			// its own extent, as timing.MissingSegments reads it (dev-2664).
 			if recorded == 1 && !unkept[at] && at < live && !slices.Contains(from, at) {
 				from = append(from, at)
 			}
@@ -1125,14 +1125,14 @@ func (s *Sink) unsettled(next opening, live int64, specs []packager.TrackSpec) [
 }
 
 // trackHandovers is, per track, the first position this run owes a ruling on
-// (packager.Options.Handover, #859): the handover, or the position above the
+// (packager.Options.Handover, dev-859): the handover, or the position above the
 // newest one this namespace already holds for the track, whichever is higher.
 //
 // A mint's namespace is empty, so that is the handover. A resume's is not, and
 // a process that resumes inside the cell its predecessor's teardown completed
 // short hands over at a position the store holds: a track whose first unit
 // lands a cell later, ruled missing from the handover, would put EXT-X-GAP over
-// media the origin serves (#21). The newest position held is read where
+// media the origin serves (dev-21). The newest position held is read where
 // unsettled and resumedWindow read it: the log's watermarks over a surviving
 // log, the volume's packs on a standalone resume. A position a killed
 // predecessor was building (killedBuilding) is held as well: it was listed, and
@@ -1178,7 +1178,7 @@ func (s *Sink) trackHandovers(next opening, live int64, specs []packager.TrackSp
 // while the pack takes the segment only on completion, so that position was
 // listed and may have been served, and the volume has no byte of it. A crash
 // loses it (OUT-8): it is marked missing and never packaged again, since only a
-// position never served is packaged (#2271, #2293). A kill before its first
+// position never served is packaged (dev-2271, dev-2293). A kill before its first
 // chunk loses a position nobody was served, which OUT-8 allows.
 //
 // A volume resume has no log to read it off, and the sign is on the volume
@@ -1211,7 +1211,7 @@ func (s *Sink) killedBuilding(next opening, tracks []api.TrackID) map[api.TrackI
 }
 
 // unfinishedPacks is the durable tier's per-track account of the footerless
-// packs its startup sweep recovered (store.Spill.Unfinished, #2296).
+// packs its startup sweep recovered (store.Spill.Unfinished, dev-2296).
 type unfinishedPacks interface {
 	Unfinished(track api.TrackRef) bool
 }
@@ -1255,12 +1255,12 @@ func (s *Sink) killedOnVolume(configID api.ConfigID, tracks []api.TrackID) map[a
 // retiredTail is what the Configuration a mint takes over from left unruled
 // below the mint's handover: per track, the positions from the one after its
 // last completion up to the bound both renderers put on it, recorded as a closed
-// api.SegmentsMissing span on *its* namespace (#721).
+// api.SegmentsMissing span on *its* namespace (dev-721).
 //
 // **Nobody else can state it.** The predecessor's own close records missing up
 // to internal/packager's endingAt, the cell its close fell in, and leaves that
 // cell to whatever takes over, on ADR-0002's premise that a successor opens in
-// it. Often it does not: on a coarser grid #611 pushes the successor past the
+// it. Often it does not: on a coarser grid dev-611 pushes the successor past the
 // predecessor's last complete position, so a 2 s → 4 s reload takes over at the
 // next 4 s boundary, and any successor that anchors after a gap (an encoder
 // slow to return, a restart onto an edited declaration) takes over cells later.
@@ -1272,7 +1272,7 @@ func (s *Sink) killedOnVolume(configID api.ConfigID, tracks []api.TrackID) map[a
 //
 // **From is the watermark plus one, not endingAt.** The watermark is the newest
 // position the predecessor completed in the store, its drained partial last cell
-// included, so From is strictly above every position that has bytes (#21's
+// included, so From is strictly above every position that has bytes (dev-21's
 // direction, unsettled's argument). Where the predecessor's close already
 // recorded [watermark+1, endingAt) as one row, a span still open, this pair shares
 // its From and closes it at the handover; where it recorded nothing, this is the
@@ -1299,14 +1299,14 @@ func (s *Sink) killedOnVolume(configID api.ConfigID, tracks []api.TrackID) map[a
 //
 // What it cannot see is a predecessor still writing when the successor opens:
 // a reapply whose stop overran its drain deadline returns while the old Drain
-// runs on (#771), and a cell that Drain completes after this was recorded is
+// runs on (dev-771), and a cell that Drain completes after this was recorded is
 // marked missing over bytes the store holds, until it leaves the window. The
 // watermark itself does not lag the store: a completion publishes it right
 // after the store accepts the bytes, and in standalone the only refusal is a
 // closed timeline.
 //
 // Derived tracks are skipped: an I-frame track records no rows of its own, and
-// its playlist reads its parent's (#663). Tracks are walked in the
+// its playlist reads its parent's (dev-663). Tracks are walked in the
 // predecessor's Inits order, which its row sorted by name, so the rows are a
 // function of the log (HA-4).
 func (s *Sink) retiredTail(next opening, grid api.GridConfig, handover int64) []output.Hole {
@@ -1509,7 +1509,7 @@ func (s *Sink) recordConfiguration(opened api.ConfigurationOpened) {
 // passes its own floor on unchanged and the next one takes the position it could
 // not hold.
 //
-// # And every position the generator won (#231)
+// # And every position the generator won (dev-231)
 //
 // The third kind of claim, and the one the two above cannot express, because it
 // is not made at a handover at all. "The slot the fill won stays won" (fill.go):
@@ -1525,7 +1525,7 @@ func (s *Sink) recordConfiguration(opened api.ConfigurationOpened) {
 // reconfiguration's floor is that cell minus one (commitReconfigure), and the
 // new Configuration therefore takes over at a position whose media is under the
 // old one. Measured as 54–56 s of a playlist entry answering 404 — the whole
-// time-shift window, since it left by rolling out rather than by arriving (#231,
+// time-shift window, since it left by rolling out rather than by arriving (dev-231,
 // over CMAF-Ingest, eRTMP and UDP alike).
 //
 // Every track's reach and not the fill's newest, because a handover is one
@@ -1537,7 +1537,7 @@ func (s *Sink) recordConfiguration(opened api.ConfigurationOpened) {
 // restated onto it by priorHandover. s.occupied and the fill's reach are this
 // Sink's own, and a Sink's stage keeps one segmentDuration, timescale and origin
 // for its life (a rate change regrids only the frame rate), so they count the
-// same cells; a segmentDuration change is a restart, which is a new Sink (#559).
+// same cells; a segmentDuration change is a restart, which is a new Sink (dev-559).
 func (s *Sink) handoverFloor(projected int64) int64 {
 	floor := projected
 	if s.occupied != unoccupied {
@@ -1571,9 +1571,9 @@ func (s *Sink) handoverFloor(projected int64) int64 {
 // AnchoredAt reads off prior.Grid is restated through timing.OccupiedOn — the
 // inverse of the BoundOn both renderers bound the predecessor with — before
 // timing.PushPast compares it with the successor's own. Unrestated, a 2 s
-// handover read as a 4 s position anchored the successor in 2083 (#559).
+// handover read as a 4 s position anchored the successor in 2083 (dev-559).
 //
-// # And, on a coarser grid, past its last complete position (#611)
+// # And, on a coarser grid, past its last complete position (dev-611)
 //
 // The first position is enough on the same grid or a finer one: a run that
 // starts after its predecessor stopped arrives in a cell that begins at or after
@@ -1592,22 +1592,22 @@ func (s *Sink) handoverFloor(projected int64) int64 {
 // watermark is not this: it names that drained partial cell too, and pushing
 // past it on a 2 s → 6 s restart dropped five seconds of the successor's own
 // media. A predecessor whose Interval never closed has no such row and keeps the
-// first-position floor, which is #611 again. In standalone a reapply whose stop
+// first-position floor, which is dev-611 again. In standalone a reapply whose stop
 // overruns its drain deadline returns while the old Drain still runs
-// (internal/hub's stopChannel logs "did not finish draining"). #771 keeps the
+// (internal/hub's stopChannel logs "did not finish draining"). dev-771 keeps the
 // cut channel on the hub's leftover list, so Hub.Stop and Forget wait for it,
 // and the successor waits for it too, for up to one more drain deadline
-// (internal/hub's leftoverEndOrBound, #971). So the row can still land late
+// (internal/hub's leftoverEndOrBound, dev-971). So the row can still land late
 // only after a stop that runs past both deadlines: the successor then opens
 // beside the old writer, and every standalone writer holds term 0, so the old
 // row is not fenced and is appended after the successor has read the log. A
-// probe on the 2 s → 4 s restart at 7 s (#955), before the wait, saw no row at
+// probe on the 2 s → 4 s restart at 7 s (dev-955), before the wait, saw no row at
 // the successor's open, its Period start at 11:00:04 where the predecessor had
 // listed through 11:00:06, and the row appended once the old Drain ended. A panic inside the packager's
 // close no longer skips the writer's close, which closeGeneration defers. A
 // durable log adds a crash, and the floor must then come from evidence that
 // survives one, such as the predecessor's published packaged-through watermark
-// (#724).
+// (dev-724).
 //
 // Only on a coarser grid. On a finer grid or the same one a quick restart loses
 // only the old run's partial last cell, whose nominal end the restart came
@@ -1643,7 +1643,7 @@ func lastClosed(events []api.TimelineEvent, configID api.ConfigID) (time.Time, b
 // settledThrough is the newest position any track of one Configuration has
 // completed in the store, read off the log's watermarks, or unoccupied where the
 // timeline cannot answer. Every track's and not one's, for handoverFloor's
-// reason: a handover is one position for the whole channel (#923).
+// reason: a handover is one position for the whole channel (dev-923).
 //
 // It reads this process's checkpoints and never the volume (packagedThrough):
 // it floors the handover, and a handover floored past what a previous process
@@ -1651,7 +1651,7 @@ func lastClosed(events []api.TimelineEvent, configID api.ConfigID) (time.Time, b
 // which an hls-pull channel does on every restart, since it rejoins its origin
 // at a position its PDT says the previous run already packaged. A node without
 // the database never dropped that, and the per-track raise trackHandovers reads
-// off the volume is what keeps EXT-X-GAP off the media it holds (#21, #2269).
+// off the volume is what keeps EXT-X-GAP off the media it holds (dev-21, dev-2269).
 func (s *Sink) settledThrough(configID api.ConfigID) int64 {
 	settled := unoccupied
 	if published, ok := s.options.Timeline.(packagedWatermarks); ok {
@@ -1662,7 +1662,7 @@ func (s *Sink) settledThrough(configID api.ConfigID) int64 {
 	return settled
 }
 
-// catchUpFrom is where a resumed channel catches up from (#2520): one position
+// catchUpFrom is where a resumed channel catches up from (dev-2520): one position
 // for the whole channel, the lowest track's newest position held plus one, so
 // no track opens the generation above another's watermark and leaves it a span
 // (unsettled). Asked at the stage build, ahead of the first unit nextConfigID
@@ -1710,7 +1710,7 @@ func (s *Sink) catchUpFrom() (int64, bool) {
 // volume: the newest position each of tracks holds in a committed pack.
 //
 // That second answer is for a log that outlived the process that published its
-// checkpoints (HA-1, #2259). The rows survive a restart and the checkpoints do
+// checkpoints (HA-1, dev-2259). The rows survive a restart and the checkpoints do
 // not (internal/timeline's charter), and three readers here ask how far each
 // track got: the restart's outage (unsettled), each track's first ruling
 // (trackHandovers) and a retired Configuration's tail (retiredTail). The
@@ -1764,14 +1764,14 @@ func gridDuration(grid api.GridConfig) time.Duration {
 // whole window the previous Configuration had spilled; it now resumes, because
 // an init is its fields and not the bytes those fields were read out of. The
 // direction is deliberate — more restarts resume — but it changes which configID
-// a restart lands on, so the resume path (#116, #119) is asserted under both
+// a restart lands on, so the resume path (dev-116, dev-119) is asserted under both
 // carriages rather than left to follow.
 func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 	if prior.Grid != observed.grid.Config() {
 		return false
 	}
 
-	// The declared reference is part of the identity (#1664): it decides which
+	// The declared reference is part of the identity (dev-1664): it decides which
 	// track's IDR opens an Interval, so a run under another one would place the
 	// same media differently in the namespace it resumes. An old row and a
 	// channel that declares none both carry empty, and still match.
@@ -1795,7 +1795,7 @@ func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 		// finds nothing, which is a Configuration that changed — so a restart
 		// that changed nothing would mint a namespace and strand the whole
 		// window the previous one spilled. A thumbnail track's init carries its
-		// parent's parameter sets too (#477), so it is compared the same way.
+		// parent's parameter sets too (dev-477), so it is compared the same way.
 		track := ref.Track
 		switch parent, kind := iframe.ParentOf(track); kind {
 		case iframe.KindIFrame, iframe.KindThumbnail:
@@ -1805,7 +1805,7 @@ func (s *Sink) matches(prior api.TimingLock, observed observation) bool {
 		stated, known := observed.sets[track]
 		// sameSliceShape as well, because this is also where a Configuration
 		// reconfigureIfChanged adopted for its slice shape alone takes its
-		// ConfigID (#373): resuming the one it left would store the encoder's
+		// ConfigID (dev-373): resuming the one it left would store the encoder's
 		// init over the declared one. No sample is at hand here, so a resume
 		// requires the shape whatever the carriage.
 		if !known || !describesTheSameInit(ref.ParamSets, stated) || !sameSliceShape(ref.ParamSets, stated) {
@@ -1877,7 +1877,7 @@ func (s *Sink) describeTrack(id api.TrackID, sets api.ParamSets, grid timing.Gri
 	// the declaration it borrows is its parent's: the same timescale, the same
 	// bandwidth and language fields (which the caller then clears), and the same
 	// refusal if the parent is not declared either. A thumbnail track has no
-	// sample entry to prove: its init is thumbnailInit's, with no bytes (#481).
+	// sample entry to prove: its init is thumbnailInit's, with no bytes (dev-481).
 	lookup := id
 	switch parent, kind := iframe.ParentOf(id); kind {
 	case iframe.KindIFrame:
@@ -1928,7 +1928,7 @@ func (s *Sink) describeTrack(id api.TrackID, sets api.ParamSets, grid timing.Gri
 //
 // The writer closes whatever the packager does, a panic included: its close is
 // what appends IntervalClosed, and a Configuration with no such row leaves its
-// successor nothing to read #611's floor off (#724). The panic goes on
+// successor nothing to read dev-611's floor off (dev-724). The panic goes on
 // unwinding afterwards, to the hub's recover, exactly as before.
 func (g *generation) close() (err error) {
 	if g == nil {
@@ -1942,8 +1942,8 @@ func (g *generation) close() (err error) {
 // abandon tears the generation down the way a SIGKILL would have: the packager
 // completes nothing and the writer records nothing (output.Writer.Abandon), so
 // the position being built reaches no pack and the Interval stays open. It is
-// the close of a graceful stop the drain deadline cut short (#2318): that
-// position is a gap, never served half-built (#2315), and the next process
+// the close of a graceful stop the drain deadline cut short (dev-2318): that
+// position is a gap, never served half-built (dev-2315), and the next process
 // holds it as killedBuilding does a SIGKILL's.
 func (g *generation) abandon() error {
 	if g == nil {
@@ -1991,7 +1991,7 @@ func lastInterval(events []api.TimelineEvent, configID api.ConfigID) api.Interva
 
 // leftAnchor is the map this channel's log last published, for the anchoring
 // stage to keep when the feed continues it (timing.StageOptions.Adopt, OUT-8,
-// #2260): the newest Interval of the Configuration in force, still open after a
+// dev-2260): the newest Interval of the Configuration in force, still open after a
 // crash or closed by the stop before this run (writer.Close). Zero when the log
 // holds no Configuration, or one opened under another reference video, which
 // matches would not resume. It runs at every Sink build, so a supervised
@@ -2027,14 +2027,14 @@ func (s *Sink) leftAnchor() timing.Adoptable {
 		}
 	}
 	// The drift the Interval's gaps were last judged from, so a restart is
-	// judged as a live gap would have been (#2260).
+	// judged as a live gap would have been (dev-2260).
 	if drift, ok := measured[interval]; ok {
 		left.Drift = &drift
 	}
-	// Read when the first IDR is adopted: a takeover only while the running node still runs (#2333).
+	// Read when the first IDR is adopted: a takeover only while the running node still runs (dev-2333).
 	left.Takeover = s.predecessorRuns
 	// And a catch-up while a resumed arrival-time channel still fetches what its
-	// origin listed while the node was down (#2520): its media arrives late.
+	// origin listed while the node was down (dev-2520): its media arrives late.
 	left.CatchUp = s.options.Arrivals.CatchingUp
 	return left
 }
@@ -2115,17 +2115,17 @@ func describesTheSameInit(a, b api.ParamSets) bool {
 // absorbs is reconfigureIfChanged's question: can the epoch the unit states
 // join the Configuration whose track stated current, with no boundary?
 //
-// Describing the same init is not enough on its own (#373). An absorbed epoch
+// Describing the same init is not enough on its own (dev-373). An absorbed epoch
 // reaches no init, by design, so a decoder parses the encoder's slices against
 // whatever sets it has in force. When the sample opening the epoch carries the
 // encoder's own SPS and PPS in band, as a transport stream's IDR does, those are
-// the sets in force and any slice shape decodes: #371's declared channel over
+// the sets in force and any slice shape decodes: dev-371's declared channel over
 // UDP. When it does not, as over eRTMP (the sets ride in the FLV sequence
 // header) or CMAF-Ingest with avc1 (they ride in the avcC), the decoder keeps
 // the init's sets, and an epoch that shapes its slices differently decodes
 // against an SPS it was not coded for: measured on a declared 640x360 channel
 // joined by libx264 -preset ultrafast, 10 of 10 positions decoded 2-4 of their
-// 50 frames (measured for #373).
+// 50 frames (measured for dev-373).
 //
 // So such an epoch is absorbed only if it shapes its slices the way the
 // Configuration's own sets do (sameSliceShape), and otherwise it is adopted:
@@ -2141,7 +2141,7 @@ func absorbs(current, incoming api.ParamSets, sample []byte) bool {
 }
 
 // carriesItsOwnSets is whether an AVC sample carries an SPS and a PPS in band
-// ahead of its first slice. It is not asked of HEVC (#377). Over a transport
+// ahead of its first slice. It is not asked of HEVC (dev-377). Over a transport
 // stream an HEVC sample never carries them, because internal/demux strips the
 // sets out of every one (es/hevc.go), so the exception would never apply there,
 // and that is the carriage AVC keeps it for: every declared AVC channel's
@@ -2162,9 +2162,9 @@ func carriesItsOwnSets(sets api.ParamSets, sample []byte) bool {
 // already compares, and the PPS whole, since nothing in a PPS is anything else.
 // What it leaves out is the VUI, which is where a bitrate-only change lands
 // (bit_rate_value_minus1 in the HRD parameters), so that change stays absorbed
-// under any carriage: the #161 pair differs there alone.
+// under any carriage: the dev-161 pair differs there alone.
 //
-// HEVC is hevcSliceShapeOf's reading, for the same reason (#377).
+// HEVC is hevcSliceShapeOf's reading, for the same reason (dev-377).
 //
 // Records no reader can parse fall back to the byte comparison, for
 // describesTheSameInit's reason.
@@ -2247,7 +2247,7 @@ func sliceShapeOf(sets api.ParamSets) (sliceShape, error) {
 }
 
 // hevcSliceShape is sameSliceShape's comparable reading of one HEVC epoch
-// (#377), and HEVC needs it more than AVC does: internal/demux strips the VPS,
+// (dev-377), and HEVC needs it more than AVC does: internal/demux strips the VPS,
 // SPS and PPS out of every HEVC sample on every transport (es/hevc.go), so an
 // absorbed HEVC epoch is always decoded against the Configuration's sets.
 // Measured with libx265 restarted mid-channel with one option changed, which
@@ -2255,7 +2255,7 @@ func sliceShapeOf(sets api.ParamSets) (sliceShape, error) {
 // log2-max-poc-lsb=4 and slices=2 broke every position after the restart with
 // ffmpeg errors on UDP, SRT, eRTMP and CMAF-Ingest alike, and ctu=64 decoded
 // every frame to the wrong picture with no error at all
-// (measured for #377).
+// (measured for dev-377).
 //
 // The SPS fields are the ones a slice segment header (ISO/IEC 23008-2 7.3.6.1)
 // or the slice data under it (7.3.8) is parsed or reconstructed with, beyond
@@ -2382,7 +2382,7 @@ type initFields struct {
 	// paramsets.VideoColour, which is the one AVC reader that passes
 	// parseVUIBeyondAspectRatio true — the readers behind codecString and the
 	// dimensions pass false and report every field past the aspect ratio as
-	// absent rather than as an error (#104). A comparison built on those two
+	// absent rather than as an error (dev-104). A comparison built on those two
 	// alone would call two SPSs with different colour descriptions identical,
 	// and every test in this tree would pass, because no committed capture
 	// except capture-hevc-hdr10.ts describes its colour.
@@ -2542,9 +2542,9 @@ func trackNames(tracks []trackSpec) []api.TrackID {
 // since these records are hi264's or hi265's and no encoder writes them, and it
 // is the one place where "matching" is narrower than "the same format".
 //
-// Unreachable for video, and it is worth saying which video. #77 measured x264
+// Unreachable for video, and it is worth saying which video. dev-77 measured x264
 // against a synthesised AVC Configuration and got a boundary, because slate is
-// coded Baseline and x264 defaults to High. #107 measured x265 against a
+// coded Baseline and x264 defaults to High. dev-107 measured x265 against a
 // synthesised HEVC one and got the same answer for more reasons: hi265 writes a
 // VUI, a fixed Level 3.0 and a 16-sample coding tree block where x265 writes
 // its own colour description, a computed level and 64. Audio is the half that
@@ -2695,7 +2695,7 @@ func (s *Sink) journalProgramme(entry api.ProgrammeEntry) {
 }
 
 // recordedProgrammes reads back the Programmes the channel's log already
-// holds a row for, which the generation's writer then skips (#1293): a
+// holds a row for, which the generation's writer then skips (dev-1293): a
 // Configuration change, a channel restart or a new term opening inside a
 // Programme adds no second row for it. In the standalone profile a node
 // restart reads back nothing, since the log dies with the process.
@@ -2717,7 +2717,7 @@ func (s *Sink) recordedProgrammes() ([]api.ProgrammeID, error) {
 }
 
 // predecessorRuns is whether the process before this one is still running, the
-// running node of a takeover (#2264): nothing it left is unsettled or killed,
+// running node of a takeover (dev-2264): nothing it left is unsettled or killed,
 // since it still writes and seals it.
 func (s *Sink) predecessorRuns() bool {
 	return s.options.PredecessorRuns != nil && s.options.PredecessorRuns()

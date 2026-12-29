@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// open_origin_reanchors_total carries a cause label (#759), so a lane that reads
+// open_origin_reanchors_total carries a cause label (dev-759), so a lane that reads
 // the channel's re-anchors sums the causes: every reader in this package goes
 // through these, and none names a series by its labels.
 
@@ -63,7 +63,7 @@ func readReanchors(t *testing.T, h *Harness, channel string) float64 {
 	return value
 }
 
-// A real scrape labels the series cause first, then channel (#1457): the sum
+// A real scrape labels the series cause first, then channel (dev-1457): the sum
 // by labels sees it, and a prefix sum refuses to read it.
 func TestReanchorsSumSeesTheCauseLabelledSeries(t *testing.T) {
 	values := ParseMetrics([]byte(`# TYPE open_origin_reanchors_total counter

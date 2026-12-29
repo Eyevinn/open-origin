@@ -97,7 +97,7 @@ func TestStreamsReportsAChannelThatIsNotRunning(t *testing.T) {
 	testgolden.Assert(t, "one-failed-one-rejected", response.Body.Bytes())
 }
 
-// TestStreamsCarriesTheFirstReadFailureAfterTheToken is #1639: a channel held out
+// TestStreamsCarriesTheFirstReadFailureAfterTheToken is dev-1639: a channel held out
 // as awaiting_first_read while its read's last failure is held reads the token
 // and that sentence, through sanitise (64 runes, control and format characters
 // dropped), which keeps a failed fetch's object and reason and cuts its URL; one
@@ -150,7 +150,7 @@ func TestStreamsCarriesTheFirstReadFailureAfterTheToken(t *testing.T) {
 	}
 }
 
-// TestStreamsShowsAPulledMasterAsItsHostInAReason (#2538): /api/streams' reason
+// TestStreamsShowsAPulledMasterAsItsHostInAReason (dev-2538): /api/streams' reason
 // shows an hls-pull master as its host alone, as the endpoint does, since an
 // origin's token can ride in its path. The reasons are the stages' own words:
 // the start-deadline defect a failed channel carries (channel/defect.go), and a
@@ -280,7 +280,7 @@ func TestStreamsCarriesTheBudgetBehindAnOverBudgetRefusal(t *testing.T) {
 	}
 }
 
-// TestStreamsNamesEveryDeclaredInputAndWhatItIsOn is #166's gap: the inputs
+// TestStreamsNamesEveryDeclaredInputAndWhatItIsOn is dev-166's gap: the inputs
 // block was once built from the arrival readings, so it listed the datagram
 // transports and nothing else — an eRTMP or CMAF-Ingest input, live and
 // producing, appeared nowhere on this body at all, and no input on any transport
@@ -297,7 +297,7 @@ func TestStreamsCarriesTheBudgetBehindAnOverBudgetRefusal(t *testing.T) {
 // round from the transports: ch-a's three inputs include a CMAF-Ingest one and
 // all three say the grid is estimated, because ch-a declared no anchorSource;
 // ch-z's lone UDP input says it is not, because ch-z declared
-// `anchorSource: cmaf-ingest-tfdt` (#248). Whichever way a channel is
+// `anchorSource: cmaf-ingest-tfdt` (dev-248). Whichever way a channel is
 // configured, this package renders the description it was handed and derives
 // nothing from the transport's name — which is what the crossed fixture is here
 // to hold.
@@ -331,7 +331,7 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 	// access units rather than packets, and a rate rendered for them would be a
 	// live channel reporting that nothing arrives.
 	deps.Health.Channel("ch-a").IngestRate("main", 4_812_400, 1478, deps.Clock.Now())
-	// The SRT input's negotiated latency (#272): the only input here that has
+	// The SRT input's negotiated latency (dev-272): the only input here that has
 	// one, so the only one that may carry srt_latency_ms.
 	deps.Health.Channel("ch-a").SRTLatency("main", 500*time.Millisecond)
 
@@ -371,7 +371,7 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 					channel.ID, input.Name, input.Transport, input.Endpoint)
 			}
 			// srt_latency_ms is present on the SRT input that negotiated, and
-			// absent everywhere else, including ch-z's UDP input (#272).
+			// absent everywhere else, including ch-z's UDP input (dev-272).
 			if channel.ID == "ch-a" && input.Name == "main" {
 				if input.SRTLatencyMS == nil || *input.SRTLatencyMS != 500 {
 					t.Errorf("%s input %s srt_latency_ms = %v, want 500", channel.ID, input.Name, input.SRTLatencyMS)
@@ -387,7 +387,7 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 				}
 			}
 			// The channel's anchor, rendered as it was described and not
-			// re-derived from the door (#248): every input of ch-a is
+			// re-derived from the door (dev-248): every input of ch-a is
 			// estimated, including its CMAF-Ingest one, and ch-z's UDP input
 			// is not.
 			if want := channel.ID == "ch-z"; input.Inherited != want {
@@ -401,7 +401,7 @@ func TestStreamsNamesEveryDeclaredInputAndWhatItIsOn(t *testing.T) {
 }
 
 // TestStreamsSaysWhichInputCarriesTheChannel is a udp channel with an SRT
-// standby (#2471): each input's carrying is Health.Carrying's reading, as
+// standby (dev-2471): each input's carrying is Health.Carrying's reading, as
 // InputActive last reported it, and a failover moves it within the one report
 // the arbiter makes per leg. Before the arbiter reports, the channel reads as
 // one with no group: every input carries.
@@ -456,7 +456,7 @@ func TestStreamsSaysWhichInputCarriesTheChannel(t *testing.T) {
 }
 
 // TestAReapplyWithNoStandbyLeavesNoCarryingReading is the stale reading of
-// #2474: a udp active with an SRT standby is carried by the udp leg, and a
+// dev-2474: a udp active with an SRT standby is carried by the udp leg, and a
 // reapply declares no standby (both legs active, or the SRT leg alone). That
 // stage builds no arbiter, so nothing reports again; a reading kept across the
 // reopen would say the SRT leg does not carry, and the Restart confirm would
@@ -478,8 +478,8 @@ func TestAReapplyWithNoStandbyLeavesNoCarryingReading(t *testing.T) {
 // channel as /api/streams writes it. It is the one body with a declared track
 // set, metered and unmetered inputs, a service and a programme together, so
 // the channel page (ui/app/channel.test.mjs) reads every fact it shows from
-// what the server writes rather than from a hand-written fixture (#1508), as
-// the server-rendered detail page did until #1512 removed it.
+// what the server writes rather than from a hand-written fixture (dev-1508), as
+// the server-rendered detail page did until dev-1512 removed it.
 func TestStreamsCarriesEveryFactTheChannelPageShows(t *testing.T) {
 	handler, deps := control(t, declaring(map[api.ChannelID]string{
 		"ch-a": xmltvSchedule(t, "15m",
@@ -528,7 +528,7 @@ func TestStreamsCarriesEveryFactTheChannelPageShows(t *testing.T) {
 }
 
 // TestAnArrivalReadingIsStaleJustPastItsChannelsDerivedBound pins
-// rateStaleAfter at two settings of its source (#2677): a quarter of the
+// rateStaleAfter at two settings of its source (dev-2677): a quarter of the
 // channel's lossTimeout, never under two 1 s meter windows. At the default
 // lossTimeout of 2·d = 4 s that is the floor, 2 s; at a written 12 s it is 3 s.
 // Both are written out rather than read from rateStaleAfter, which a moved
@@ -589,7 +589,7 @@ channels: "long": inputs: main: {
 }
 
 // TestTheStaleFloorIsTwoOfTheMetersOwnWindows ties rateStaleAfter's floor to
-// the meter it judges (#2677): read against ingest.RateWindow, so a meter
+// the meter it judges (dev-2677): read against ingest.RateWindow, so a meter
 // whose window moved moves the floor with it, and a floor of one window, the
 // one that flaps, is red.
 func TestTheStaleFloorIsTwoOfTheMetersOwnWindows(t *testing.T) {

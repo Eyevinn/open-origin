@@ -45,7 +45,7 @@ channels: ladder: {
 				// 1280x720 rather than the 640x360 the ladder legs use: both
 				// dimensions must be multiples of 8 (ISO/IEC 23008-2 7.4.3.2.1,
 				// hi265's validateFrameDimensions), and this is the size the
-				// verification record's #107 measurements were taken at, so the
+				// verification record's dev-107 measurements were taken at, so the
 				// bound this lane asserts is comparable with the one recorded
 				// there.
 				{name: "v720", kind: "video", codec: "hevc", resolution: "1280x720", bandwidth: 1800000},
@@ -54,7 +54,7 @@ channels: ladder: {
 				// byte-identical to ffmpeg's, so the audio half of this channel
 				// adopts the real encoder with no boundary of its own and the
 				// discontinuity the lane observes is the video half's alone —
-				// #77's lesson applied before the fact.
+				// dev-77's lesson applied before the fact.
 				{name: "a-main", kind: "audio", codec: "aac", channels: 1, bandwidth: 128000},
 			]
 		}

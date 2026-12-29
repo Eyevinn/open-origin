@@ -104,7 +104,7 @@ export function heightOf(snapshot, player) {
 // exactly when it matters: both players read their rung table from the
 // manifest once at load and hls.js never reloads the multivariant playlist
 // during live playback, so across a reconfiguration `levelHeight` /
-// `qualityHeight` go on naming the ladder that *was* (#224 — a person read
+// `qualityHeight` go on naming the ladder that *was* (dev-224 — a person read
 // "1080p" through a 1080 -> 720 -> 900 change while the proxy log showed the
 // new Configuration's segments being fetched). `decodedHeight` is
 // videoHeight, what is on screen now. The fallback keeps the verdict
@@ -956,7 +956,7 @@ export function evaluateRecoveryAfterMutation({
   };
 }
 
-// --- a PDT step on an hls-pull channel (#1356) ------------------------------
+// --- a PDT step on an hls-pull channel (dev-1356) ------------------------------
 //
 // evaluatePDTStepRecovery is evaluateRecoveryAfterMutation with the stall
 // counters held as well. A backward PDT step stands the channel's live edge
@@ -964,7 +964,7 @@ export function evaluateRecoveryAfterMutation({
 // (ADR-0015's 2026-10-31 amendment), which leaves less buffer than a step of
 // 2·d stands still for, so a player may rebuffer on the way through it: the
 // user accepted that cost on 2026-10-31. One episode can fire `waiting` more
-// than once while the edge stands still (#1356's lane: twice, 3.5 s
+// than once while the edge stands still (dev-1356's lane: twice, 3.5 s
 // apart), so the episode is not counted. What fails the attempt is a stall in
 // the steady play before the step, a player that has not played a whole freeze
 // window of media since its last stall began by the end, and a dash.js player
@@ -1031,7 +1031,7 @@ export function evaluatePDTStepRecovery({ player, baseline, mutateSnapshot, samp
   });
 }
 
-// --- thumbnails (PKG-12, #485) ------------------------------------------
+// --- thumbnails (PKG-12, dev-485) ------------------------------------------
 //
 // dash.js 4.7.4 answers a thumbnail request with provideThumbnail(time, cb):
 // `time` is relative to the DVR window's start, as seek()'s is, and it maps it
@@ -1061,7 +1061,7 @@ function attribute(text, name) {
 // layout's tile count, a sheet's duration, and the first listed sheet's number
 // and presentation time with how many follow it — or sheets null when the
 // newest Period lists no image set, which the node leaves out until it has a
-// sheet to list (#316).
+// sheet to list (dev-316).
 export function imageSheetsOfLastPeriod(mpdText) {
   const periods = [...mpdText.matchAll(/<Period\b([^>]*)>([\s\S]*?)<\/Period>/g)];
   if (periods.length === 0) return null;
@@ -1100,7 +1100,7 @@ export function tileMidpoints(from, to, cadenceSeconds) {
 }
 
 // judgeThumbnail holds one provideThumbnail answer to the tile its presentation
-// time owes, within one cadence either way (#485), and to the sheet
+// time owes, within one cadence either way (dev-485), and to the sheet
 // being served.
 export function judgeThumbnail({ time, thumbnail, fetched }, { cadenceSeconds, tiles }) {
   const expectedTile = Math.floor(time / cadenceSeconds + 1e-9);
@@ -1146,7 +1146,7 @@ export function evaluateThumbnailPoints({ judged, required = 3 }) {
 }
 
 // thumbnailFraction is the share of samples dash.js answered with a served,
-// right tile: #992's measurement of a Period whose image set the player had
+// right tile: dev-992's measurement of a Period whose image set the player had
 // not seen when it loaded.
 export function thumbnailFraction(judged) {
   const answered = judged.filter((j) => j.ok).length;
@@ -1155,12 +1155,12 @@ export function thumbnailFraction(judged) {
 
 // --- control refusal --------------------------------------------------
 
-// --- a programme played to its end (#1505) -----------------------------
+// --- a programme played to its end (dev-1505) -----------------------------
 //
 // play-programme plays a recorded programme and start-over the airing one, each
 // from its start through the page's programme= (index.html), and both are held
 // to the same end: the player's `ended`, with currentTime within half a segment of the
-// programme's length (#1505, Sources). Which programme is the driver's: the
+// programme's length (dev-1505, Sources). Which programme is the driver's: the
 // origin's programme list names it, and nothing else does.
 
 // The programme scenarios and the pick each plays (pickProgramme's kind).
@@ -1185,7 +1185,7 @@ export const PROGRAMME_SCENARIOS = Object.freeze({
 // programme's second segment, or the next programme's.
 //
 // behind is the airing programme between four and two segments before its end
-// (#1532): a player started then plays from the start at least the programme's
+// (dev-1532): a player started then plays from the start at least the programme's
 // length less four segments behind the live edge, which the lane's programme
 // length puts further behind than dash.js buffers
 // (internal/live/programmeplayer_live_test.go), and two segments leave it time
@@ -1220,7 +1220,7 @@ export function pickProgramme(list, kind, nowMs, segmentSeconds = SEGMENT_DURATI
 
 // programmeOf is the pick a player is judged against. Its length is what the
 // documents state: from the start of the position holding From, which an
-// off-grid From keeps, to To (#1577); the grid is
+// off-grid From keeps, to To (dev-1577); the grid is
 // epoch-anchored (ADR-0002), and on an on-grid From it is To − From.
 function programmeOf(p, d) {
   const startMs = Math.floor(p.fromMs / d) * d;
@@ -1231,7 +1231,7 @@ function programmeOf(p, d) {
 // played within one segment of the programme's start, the first document it
 // loaded was open exactly when the programme was airing, it fired `ended` with
 // currentTime within half a segment of the programme's length (one whole
-// segment lost at the end is a fail, #1525), and it took the
+// segment lost at the end is a fail, dev-1525), and it took the
 // wall-clock time that playing that far takes, less a segment, so a jump to the
 // end is not a pass. A fatal error fails it whatever came after (trap 3).
 //
@@ -1241,7 +1241,7 @@ function programmeOf(p, d) {
 // still open is the origin's: measured-not-passed. A document whose seekable
 // range starts more than a segment past the programme's start was packaged by a
 // channel that joined it late, which no player can play from its start:
-// blocked-not-failed (#2400).
+// blocked-not-failed (dev-2400).
 export function evaluateProgrammeEnded({
   baseline,
   samples,
@@ -1279,7 +1279,7 @@ export function evaluateProgrammeEnded({
   // number.go's availabilityStart), so on a programme the channel joined late
   // its seekable range starts past the programme's start and a player rightly
   // starts there: the start the check below asks for is not there to play
-  // (#2400). The bound is the same segment that check allows. hls.js counts 0
+  // (dev-2400). The bound is the same segment that check allows. hls.js counts 0
   // from its first listed segment, so its range starts near 0 either way: a late
   // join is seen here on dash.js alone.
   if (baseline.seekable && baseline.seekable.start > segmentSeconds) {
@@ -1292,7 +1292,7 @@ export function evaluateProgrammeEnded({
     return failed(`the player first played at ${baseline.firstPlayingTime}s, not within a segment of the programme's start`);
   }
   // One that first played at the start and then jumped towards the live edge
-  // before the baseline (dash.js 4.7.4 on timeline.mpd, #1532) is not playing
+  // before the baseline (dash.js 4.7.4 on timeline.mpd, dev-1532) is not playing
   // the programme from its start either, and "played" below would be measured
   // from where it landed.
   if (!(baseline.currentTime <= segmentSeconds)) {
@@ -1308,7 +1308,7 @@ export function evaluateProgrammeEnded({
       return failed(`ended at ${endedAt.currentTime}s, not within half a segment of the programme's ${length}s`);
     }
     // No track's media runs past the programme's stated end
-    // (#1532), and endOfStream raises the element's duration to the
+    // (dev-1532), and endOfStream raises the element's duration to the
     // furthest media buffered, so an ended duration past the length is media
     // past To: the last audio frame's phase (up to 16 ms on a 2 s grid) or a
     // position past it. Media past the end is what traps dash.js 5.2.1 paused
@@ -1318,7 +1318,7 @@ export function evaluateProgrammeEnded({
       return failed(`ended with duration ${endedAt.duration}s: media runs past the programme's ${length}s`);
     }
     // The same duration a quarter segment short is media that stops before
-    // the end (#1577): a programme whose To is off the grid ended To mod d
+    // the end (dev-1577): a programme whose To is off the grid ended To mod d
     // short, at least 1 s on a 2 s grid, which half a segment of currentTime
     // admits. A whole programme ends short by at most its last audio frame
     // (21 ms) or, on B-frames, the frames between two anchors (120 ms at
@@ -1339,10 +1339,10 @@ export function evaluateProgrammeEnded({
 
 // --- node-restart: a player across a press on the console's Restart ------
 //
-// node-restart (#2400) presses POST /api/node/restart on the node's control
+// node-restart (dev-2400) presses POST /api/node/restart on the node's control
 // listener mid-playback, or, with --observe, watches a press something else
-// makes (rig.py press, #2401), and judges the player across it. The pass rule is
-// #2400's, and it has no threshold: every count is zero or rising.
+// makes (rig.py press, dev-2401), and judges the player across it. The pass rule is
+// dev-2400's, and it has no threshold: every count is zero or rising.
 // From the start-up baseline on, no new `waiting`, `stalled` or
 // `error` event and no fatal error, `framesPresented` rising from each of the
 // driver's samples to the next until the player ends, and no slate (README.md, "Driving it without a
@@ -1353,7 +1353,7 @@ export function evaluateProgrammeEnded({
 // a reason, or null; inconclusive is set instead when the page reports no
 // frame count to judge. Frames are judged from the second sample on, each
 // against the sample before it, never against the baseline: the driver samples
-// at once after it, within one frame (#2486). So a player decided on its first
+// at once after it, within one frame (dev-2486). So a player decided on its first
 // sample has no frames judged, and evaluateNodeRestart does not pass it.
 export function playbackFaultAcrossPress(baseline, samples) {
   let previous = null;
@@ -1397,7 +1397,7 @@ export function playbackFaultAcrossPress(baseline, samples) {
 // also play to its end as evaluateProgrammeEnded holds it.
 //
 // A pass needs frames judged, so a load that would pass on fewer than two
-// samples is blocked-not-failed (#2486): a load the driver
+// samples is blocked-not-failed (dev-2486): a load the driver
 // starts after --observe's window reads press "none" on its first sample. A
 // fault, which is judged against the baseline, still fails on one sample.
 export function evaluateNodeRestart(args) {
@@ -1452,7 +1452,7 @@ function judgeNodeRestart({ baseline, samples, press, programme = null, segmentS
 }
 
 // observedRunVerdict is a node-restart --observe run's verdict over every
-// attempt's outcome on every player (#2486): a
+// attempt's outcome on every player (dev-2486): a
 // run in which no attempt saw a press decided, handed over or refused, measured
 // nothing across a press, so it is blocked-not-failed, "no press seen", and
 // exits non-zero; one that saw at least one keeps the attempts' combined
@@ -1478,7 +1478,7 @@ export function runVerdict(attempts, players, observe) {
   return { overall: observed ? observed.verdict : combineVerdicts(outcomes.map((o) => o.verdict)), observed };
 }
 
-// A load not started (#2486): node-restart --observe
+// A load not started (dev-2486): node-restart --observe
 // on the live edge starts no load once its --soak-seconds window is over, since
 // a load whose first sample falls after it watches nothing. Such a load is
 // listed in its attempt's notStarted, never in its outcome, so it is never a
@@ -1526,8 +1526,8 @@ export function firstVariantOf(masterPlaylist) {
 
 // pressOutcomeBoundSeconds is how long a press can take to be decided, by the
 // node's own bounds (cmd/open-origin/takeover.go): the same-cut gate's five
-// positions of d (#2469), the seal at its floor, the drain timeout (#2359), the
-// taker's answer, waited for the drain timeout from the seal (#2331), and 10 s
+// positions of d (dev-2469), the seal at its floor, the drain timeout (dev-2359), the
+// taker's answer, waited for the drain timeout from the seal (dev-2331), and 10 s
 // for the successor to start; internal/live's press lanes wait the same.
 export function pressOutcomeBoundSeconds(segmentSeconds, drainTimeoutSeconds) {
   return 5 * segmentSeconds + 2 * drainTimeoutSeconds + 10;

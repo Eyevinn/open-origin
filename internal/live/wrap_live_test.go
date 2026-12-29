@@ -19,7 +19,7 @@ import (
 )
 
 // This file's one scenario feeds a transport stream whose PTS crosses the
-// 33-bit wrap a few seconds after the channel goes live (#1061, TIME-8).
+// 33-bit wrap a few seconds after the channel goes live (dev-1061, TIME-8).
 
 // wrapPTSStart is where test/tsfeed's --pts-start puts the feed's first PTS, in
 // seconds on the 90 kHz clock. 2^33 ticks is 95443.7 s, so the feed wraps
@@ -82,7 +82,7 @@ func openedNearWrap(t *testing.T, h *Harness, ptsStart int) []int64 {
 
 // timelineSegmentDuration and timelineWindow are the segmentDuration and the
 // window the wrap and splice lanes' channel documents declare, and what the two
-// lanes size their waits and counts from (#1228): a full window lists
+// lanes size their waits and counts from (dev-1228): a full window lists
 // timelineWindow/timelineSegmentDuration positions, a position is listed within
 // one segment of the instant it ends at, and each wait's margin past that is
 // one segment more.
@@ -95,7 +95,7 @@ const (
 // adoption template's channel under a name of its own. Its periodPolicy is
 // "interval", under which a re-anchor opens a Period, so the MPD's one Period
 // says the wrap opened no Interval; under the default it would hold one either
-// way (#1114).
+// way (dev-1114).
 const wrapDocument = `listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
 	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
@@ -150,22 +150,22 @@ func listing(h *Harness, channel, track string) (string, []Position, time.Time, 
 	return string(body), positions, through, nil
 }
 
-// TestAPTSWrapKeepsOneInterval is #1061: a TS feed that crosses 2^33 is one
+// TestAPTSWrapKeepsOneInterval is dev-1061: a TS feed that crosses 2^33 is one
 // Interval. Across the wrap the re-anchor counter does not move, the HLS
 // playlists carry no EXT-X-DISCONTINUITY and no EXT-X-GAP, and the MPD holds
-// one Period. Before #1061 the wrap re-anchored: one counted re-anchor, one
+// one Period. Before dev-1061 the wrap re-anchored: one counted re-anchor, one
 // discontinuity and one new Period every 26.5 hours.
 //
 // The broken arm runs the same feed through the same observer with a real
-// timeline break where the wrap is (#1228), and expects what an encoder restart
+// timeline break where the wrap is (dev-1228), and expects what an encoder restart
 // does: one re-anchor, one discontinuity in each playlist and, under "interval",
 // a second Period. An observer that sees nothing fails it.
 //
 // The encode keeps libx264's B-frames, so the stream's PTS crosses the wrap
 // ahead of its DTS, which is the reordered case the unit tests build by hand.
 //
-// The jitter arm is #1255: the same wrap with tsfeed's --jitter 1 on every PES.
-// Jitter alone may open Intervals, wherever an IDR's offset persists (#1254),
+// The jitter arm is dev-1255: the same wrap with tsfeed's --jitter 1 on every PES.
+// Jitter alone may open Intervals, wherever an IDR's offset persists (dev-1254),
 // so that arm counts nothing. It claims that the wrap opens none: on the IDRs
 // within one GOP of it, it opens exactly the Intervals the steady arm opens,
 // which sends the same file with the same draws and starts its PTS where
@@ -189,13 +189,13 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 		t.Fatalf("generating the wrap encode: %v\n%s", err, out)
 	}
 
-	// What each jittered arm saw, compared once both are done. Before #1257 a
+	// What each jittered arm saw, compared once both are done. Before dev-1257 a
 	// misread wrap shows under jitter in what it costs rather than in an
 	// Interval, since no IDR after it opens one there: with the unwrap disabled,
 	// 194 to 202 v1080 units refused as implausible over two runs; misread by
 	// one frame, 103 more v1080 units dropped on the packager edge than the
-	// steady arm's; stalled silently past the wrap, 92 fewer (#1385). Since
-	// #1257 jitter loses no position on either arm. A wrap misread by a frame is
+	// steady arm's; stalled silently past the wrap, 92 fewer (dev-1385). Since
+	// dev-1257 jitter loses no position on either arm. A wrap misread by a frame is
 	// a one-frame late step, re-anchored within a GOP, mostly at the cost of a
 	// position: measured at unit level over 40 draws, it opens an Interval the
 	// steady arm does not in 18 mid-GOP (23 on the IDR), and loses a position in
@@ -258,15 +258,15 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 			if arm.jitter {
 				args = append(args, "--jitter", "1")
 				h.expectsReanchors(arm.channel, 0, "judged jump", anyAmount, jitterReanchors+": 9 on each "+
-					"jittered arm in the survey of #1674, compared between the arms below")
+					"jittered arm in the survey of dev-1674, compared between the arms below")
 			}
 			if arm.broken {
 				h.expectsReanchors(arm.channel, 1, "break at the wrap", requiredAtEvents, "the lane asserts it below, "+
-					"and the survey of #1674 showed it")
+					"and the survey of dev-1674 showed it")
 				h.expectsReanchorDiscards(boundedByEvents, "the break at the wrap is re-anchored, and the units "+
 					"no Interval can place, ahead of the next IDR or below its boundary, are discarded")
 				h.expectsTruncationDiscards(boundedByEvents, "the new run's media for the position the closed "+
-					"Interval still holds at the break (#765): 10 units of a-main in the run that first counted it")
+					"Interval still holds at the break (dev-765): 10 units of a-main in the run that first counted it")
 				// Unsignalled, as an encoder restart is: from the first video PES
 				// start past the wrap, every timestamp steps by wrapBreak.
 				args = append(args, "--signal-at", fmt.Sprintf("%g:%d", wrapAfter.Seconds(), wrapBreak), "--unsignalled")
@@ -276,7 +276,7 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 			// The wrap is timed from tsfeed's first datagram, which it announces with
 			// its plan's first phase, and not from the spawn: before it sends, Python
 			// starts and rebases the whole file, and that would come off the margin
-			// after the wrap (#1069).
+			// after the wrap (dev-1069).
 			h.WaitFor(15*time.Second, "tsfeed sending", func() (bool, string, error) {
 				log := processText(h.feed)
 				return strings.Contains(log, "-> clean"), log, nil
@@ -312,7 +312,7 @@ func TestAPTSWrapKeepsOneInterval(t *testing.T) {
 				readAt = full
 			}
 			if arm.jitter {
-				// On the clock and not on the window: before #1257, per-PES
+				// On the clock and not on the window: before dev-1257, per-PES
 				// jitter loses positions on its own, wrap or no wrap (both
 				// jittered arms, in step), so a jittered playlist need never
 				// list a full one. By readAt every IDR within a GOP of the wrap has been

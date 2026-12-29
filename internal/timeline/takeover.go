@@ -9,12 +9,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A takeover (#2264) runs two processes on one timeline file for a while, and
+// A takeover (dev-2264) runs two processes on one timeline file for a while, and
 // only one of them may write rows. The taker holds from its start until the
 // running node has sealed and it answers; the running node holds from its seal
 // on and drops once the taker answered. A held log still takes every row in
 // memory, so the process reads its own appends as before; only the file waits.
-// A dropped log takes no row at all, in memory or for its watchers (#2389). The
+// A dropped log takes no row at all, in memory or for its watchers (dev-2389). The
 // states are internal/held's; the rows and their Release are this log's.
 
 // Hold keeps every later row out of the file until Release or Drop.
@@ -38,7 +38,7 @@ func (t *InProcess) Drop() {
 // TakeBack is the running node's take-back before its seal, which held nothing
 // and so runs no Release: a file the taker marked untrusted meanwhile, at a
 // failed Open, is said once, closed and gone on from in memory, as Release
-// does (#2686).
+// does (dev-2686).
 func (t *InProcess) TakeBack() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -54,15 +54,15 @@ func (t *InProcess) TakeBack() {
 // the other process marked untrusted while this one held, at a failed write or
 // a failed Open, is set aside at the next start whatever this one writes: the
 // release adopts the other process's unkept rows from it as below, then says so
-// once, closes it and goes on in memory (#2686).
+// once, closes it and goes on in memory (dev-2686).
 //
 // A held segment.concealed row for a position fromVolume names, which the
 // taker serves as the volume holds it, the running node's cut, not as it cut it
-// (store.Yielded.FromVolume, #2489), describes bytes nobody serves: it is not
+// (store.Yielded.FromVolume, dev-2489), describes bytes nobody serves: it is not
 // written, and QueryChannel no longer reads it. So is a held segments.missing
 // row whose whole span, at the widest extent its held rows give it, fromVolume
 // names: the running node completed it while the taker ruled it missing
-// (#2501). A row for a position the taker serves as it cut it stays, and so
+// (dev-2501). A row for a position the taker serves as it cut it stays, and so
 // does a span the volume holds only in part, whole. A withdrawn row keeps its
 // place in the records, whose offsets WatchRecordsFrom counts; a watcher saw
 // it at append, as it saw every held row. The row is named by its index, so a
@@ -73,7 +73,7 @@ func (t *InProcess) TakeBack() {
 // It also adopts into memory, not into the file again, each segments.missing
 // row the volume did not keep (Unkept) that another process wrote to the file
 // after this one loaded it: the running node's marks, made after the taker's
-// start or at its answer (#2576). A taker reads the file once, at Open, so
+// start or at its answer (dev-2576). A taker reads the file once, at Open, so
 // without them it would list each of those positions with no gap mark.
 // Release adopts every such row whole; ReleaseServing leaves out the
 // positions this process serves itself.
@@ -83,7 +83,7 @@ func (t *InProcess) Release(fromVolume func(api.TrackRef, int64) bool) error {
 
 // ReleaseServing is Release, adopting each unkept span without the positions
 // serves names: the taker's own copies, which its ring serves until it lets
-// them go and marks then (store.Spill.Release, #2576). A span adopted over
+// them go and marks then (store.Spill.Release, dev-2576). A span adopted over
 // them would list a gap over media the taker serves, and mark them twice.
 func (t *InProcess) ReleaseServing(fromVolume, serves func(api.TrackRef, int64) bool) error {
 	t.mu.Lock()
@@ -240,7 +240,7 @@ func (t *InProcess) adopt(record Record) {
 // segments.missing row the volume did not keep (Unkept) whose span's other row
 // is held too, after the file's newest row, and keeps the hold: Release does
 // not write them again, and Drop leaves them in the file. It is the running
-// node's, once a taker's answer has succeeded and before it drops (#2576):
+// node's, once a taker's answer has succeeded and before it drops (dev-2576):
 // those marks are true of the volume the taker serves from, and every other
 // held row describes positions the taker cut itself. A log not held, or with
 // no file, writes nothing.
@@ -343,7 +343,7 @@ func (t *InProcess) withdraw(i int) {
 }
 
 // closeWithdrawnSpan judges a segments.missing row appended after Release, at
-// index i, whose span Release withdrew: its closing row (#2501). Written alone
+// index i, whose span Release withdrew: its closing row (dev-2501). Written alone
 // it would read as a span still open, growing to the live edge. If the volume
 // holds its span too, it is withdrawn with the rest; if not, the span is the
 // taker's gap after all and stays whole: the rows withdrawn before it are

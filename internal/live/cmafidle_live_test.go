@@ -10,15 +10,15 @@ import (
 	"time"
 )
 
-// TestOneQuietCMAFTrackFillsAloneAndTheInputIsNotRebound is #1271's live guard:
+// TestOneQuietCMAFTrackFillsAloneAndTheInputIsNotRebound is dev-1271's live guard:
 // the CMAF-Ingest door's idle bound is per track.
 //
 // **The case.** One of a two-track encoder's tracks goes quiet past the door's
 // sourceIdleTimeout while the other goes on delivering: on a pulled ladder, one
-// rendition's late segment (#1245). Before #1271 the door reported the whole
+// rendition's late segment (dev-1245). Before dev-1271 the door reported the whole
 // input gone on that one track's bound, so the branch rebound, the fresh
 // session refused every track's next fragment `no-init`, and the track that
-// never stopped filled too. The rule is #1246's: an idle track goes to filler
+// never stopped filled too. The rule is dev-1246's: an idle track goes to filler
 // alone, and the input is gone only when every track is idle.
 //
 // **The claim, by kind:** the track that kept delivering fills nothing, the
@@ -40,7 +40,7 @@ func TestOneQuietCMAFTrackFillsAloneAndTheInputIsNotRebound(t *testing.T) {
 		"cmafposter")
 	r.expectsWarning("a cmaf-ingest input delivered nothing for the door's idle bound on one track",
 		"the lane holds one track quiet past the door's bound on purpose; this is the door "+
-			"counting that track idle and keeping the input (#1271)")
+			"counting that track idle and keeping the input (dev-1271)")
 	r.expectsFillerReturnDiscards(boundedByEvents, "the quiet track fills alone, and its media "+
 		"for the positions the fill already wrote when it returns is dropped")
 
@@ -110,15 +110,15 @@ func TestOneQuietCMAFTrackFillsAloneAndTheInputIsNotRebound(t *testing.T) {
 	}
 	if got := filled(r.video); got != 0 {
 		t.Errorf("%s, which never stopped delivering, filled %.0f positions while %s was quiet; "+
-			"an idle track goes to filler alone (#1271)", r.video, got, r.audio)
+			"an idle track goes to filler alone (dev-1271)", r.video, got, r.audio)
 	}
 	if strings.Contains(window, "the input went away; rebinding") {
 		t.Errorf("one quiet track under a live one reported the whole input gone and rebound it; " +
-			"the input is gone only when every track is idle (#1271)")
+			"the input is gone only when every track is idle (dev-1271)")
 	}
 	if got := refusals("no-init"); got != 0 {
 		t.Errorf("%.0f fragments were refused for a missing CMAF header, which only a rebound "+
-			"session does: the input was rebound for one quiet track (#1271)", got)
+			"session does: the input was rebound for one quiet track (dev-1271)", got)
 	}
 	t.Logf("%s quiet for %s against a %s bound: idle counted %.0f, %s filled %.0f, %s filled %.0f",
 		r.audio, quiet, bound, refusals("idle"), r.video, filled(r.video), r.audio, filled(r.audio))

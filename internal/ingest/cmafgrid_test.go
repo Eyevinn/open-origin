@@ -32,7 +32,7 @@ const testGridTicks = 2 * deliveredTimescale
 // Unix epoch — which is the instant a conforming encoder delivers that fragment
 // at, and therefore the arrival these tests should hand the door.
 //
-// It exists because of #173: the door now refuses a *first* fragment whose tfdt
+// It exists because of dev-173: the door now refuses a *first* fragment whose tfdt
 // is nowhere near the arrival it came with, and a test that paired a fixed tfdt
 // with `time.Now()` was asserting a pairing no encoder produces. Using the
 // instant the tfdt itself names keeps each test's own subject — the conversion,
@@ -62,7 +62,7 @@ func TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives(t *tes
 	arrival := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
 	// Positions counted from this arrival's own place on the grid rather than
 	// from zero, so the fragments are where an encoder feeding at that instant
-	// would put them (#173). The offsets, which are this test's subject, are
+	// would put them (dev-173). The offsets, which are this test's subject, are
 	// untouched.
 	base := int64(wallclockTfdt(arrival, testGridTicks))
 
@@ -147,7 +147,7 @@ func TestTheDoorAcceptsExactlyTheBoundariesTheAnchorCanPlace(t *testing.T) {
 
 	// **The offsets are measured from a wall-clock base rather than from zero**,
 	// and that is this test's property being kept rather than weakened. Since
-	// #173 the door also refuses a *first* fragment whose timeline is nowhere
+	// dev-173 the door also refuses a *first* fragment whose timeline is nowhere
 	// near this node's clock — a question `InheritedSegment` cannot answer,
 	// because a zero-based timeline is perfectly on the grid — so a table of
 	// zero-based tfdts would make the door refuse everything and the comparison
@@ -338,7 +338,7 @@ func deliverBody(t *testing.T, session *cmafSession, body []byte, arrival time.T
 	return accepted, reason
 }
 
-// TestTheDoorsGridIsInTheTicksItChecksAtEveryEncoderTimescale is #551. Every
+// TestTheDoorsGridIsInTheTicksItChecksAtEveryEncoderTimescale is dev-551. Every
 // inherited-timeline rule reads the grid against a tfdt already converted into
 // the delivered 90 kHz, so the grid must be in 90 kHz whatever the encoder's
 // mdhd timescale. It was computed in the mdhd timescale: at 12800 (ffmpeg's mp4
@@ -498,7 +498,7 @@ func TestAWallClockDerivedTfdtIsAcceptedAndConvertsExactly(t *testing.T) {
 }
 
 // TestAPositiveIDROffsetWithNoEditListIsNamedOnceOnTheInheritedAnchor is the
-// operator's half of #317's normalisation. On this anchor the packager lands
+// operator's half of dev-317's normalisation. On this anchor the packager lands
 // every IDR at its grid start by writing a position's offsets less its IDR's,
 // which is what an encoder whose elst displaces its video by that offset meant.
 // One with no elst meant its first picture later against its audio, and is
@@ -572,7 +572,7 @@ func TestAPositiveIDROffsetWithNoEditListIsNamedOnceOnTheInheritedAnchor(t *test
 	}
 }
 
-// TestAVideoEditListPresentsTheIDRWhereItSaysOnTheArrivalAnchor is #739. An
+// TestAVideoEditListPresentsTheIDRWhereItSaysOnTheArrivalAnchor is dev-739. An
 // encoder that reorders gives its IDR a composition offset and its video track
 // an edit list of the same, which says to present the IDR at its decode time:
 // that is where its audio's composition times put it. The arrival anchor snaps
@@ -657,7 +657,7 @@ func TestAVideoEditListPresentsTheIDRWhereItSaysOnTheArrivalAnchor(t *testing.T)
 	}
 }
 
-// TestAnAudioEditListSkipsItsPrimingOnBothAnchors is #828. An AAC encoder
+// TestAnAudioEditListSkipsItsPrimingOnBothAnchors is dev-828. An AAC encoder
 // starts its track with a priming frame and an edit list whose media_time
 // skips it, so every sample presents one AAC frame earlier than its
 // composition time. Nothing downstream normalises audio, so the door hands
@@ -665,7 +665,7 @@ func TestAVideoEditListPresentsTheIDRWhereItSaysOnTheArrivalAnchor(t *testing.T)
 // audio played that frame late: +21.3 ms at 48 kHz. With no edit list the
 // times are the encoder's, and an empty edit (media_time -1, a presentation
 // delay) or an identity one (media_time 0) moves nothing: the door applies the
-// first entry with a positive media_time. The video rows of #739's test above
+// first entry with a positive media_time. The video rows of dev-739's test above
 // pin that video moves on the arrival anchor only.
 func TestAnAudioEditListSkipsItsPrimingOnBothAnchors(t *testing.T) {
 	const rate, frame = 48000, 1024 // an AAC frame, in samples at the track's rate
@@ -717,7 +717,7 @@ func TestAnAudioEditListSkipsItsPrimingOnBothAnchors(t *testing.T) {
 }
 
 // TestAnEditListPastTheDecodeTimeBoundIsRefused is the edit list's share of
-// maxIngestTicks (#955, G2 S4). Its media_time is the peer's number, applied to
+// maxIngestTicks (dev-955, G2 S4). Its media_time is the peer's number, applied to
 // every unit's times as the tfdt is, so it meets the tfdt's bound: past 2^52
 // delivered ticks the header is refused by name. 2^62 at 90 kHz moved every unit
 // 2^62 ticks before the epoch, and at a timescale of 1000 its conversion
@@ -760,7 +760,7 @@ func TestAnEditListPastTheDecodeTimeBoundIsRefused(t *testing.T) {
 }
 
 // TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor is
-// #346. On this anchor a position is tfdt / d, so an encoder's delivery delay is
+// dev-346. On this anchor a position is tfdt / d, so an encoder's delivery delay is
 // not absorbed by the anchor, and one that delivers more than the packager's
 // deadline grace (2·d) behind the wall clock loses every audio position to the
 // backstop. The door changes nothing for it, and names it once per input, with
@@ -768,7 +768,7 @@ func TestAnEditListPastTheDecodeTimeBoundIsRefused(t *testing.T) {
 // channel on the arrival anchor, which absorbs the same delay.
 //
 // The lag is counted from the end of the earliest position the fragment
-// completes (#1266). A short fragment leaves its position open, so the next
+// completes (dev-1266). A short fragment leaves its position open, so the next
 // one completes it on its first unit and the bound runs from that fragment's
 // tfdt; a whole-segment fragment completes its own position on its last
 // sample, so the bound runs from its own end, 2·d past it.
@@ -845,7 +845,7 @@ func TestAFeedFurtherBehindThanTheDeadlineGraceIsNamedOnceOnTheInheritedAnchor(t
 	}
 }
 
-// TestATrackBackFromAGapIsMeasuredAgainstItsOwnPosition is #1275. A track whose
+// TestATrackBackFromAGapIsMeasuredAgainstItsOwnPosition is dev-1275. A track whose
 // last fragment left its position open, and that then goes quiet on the same
 // session, comes back with a fragment past that position: the deadline backstop
 // closed the open one during the gap, so the fragment completes nothing it was

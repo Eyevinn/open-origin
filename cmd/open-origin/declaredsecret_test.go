@@ -15,13 +15,13 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// This file is #490: a *declared* credential reference that resolves to a value
+// This file is dev-490: a *declared* credential reference that resolves to a value
 // no peer could present is refused where an unreadable one is, rather than
 // installed. config.ResolveSecret returns an empty value without refusing it,
 // and before the fix srtPassphrases stored one for its route, SRTDoor.keyFor
 // read it as absent and served the door's key instead — or, on a door with
 // none, skipped the encryption check and admitted an unencrypted peer that
-// knew the streamid. Scope C of #489 folded in the length: SRT's spec gives a
+// knew the streamid. Scope C of dev-489 folded in the length: SRT's spec gives a
 // passphrase 10 to 79 bytes, and gosrt checks that only on Dial, so an
 // out-of-range key on the door or a listener input loaded and then admitted no
 // spec-conforming encoder ever.
@@ -78,7 +78,7 @@ func TestADeclaredSRTPassphraseOutsideTheSpecsRangeFailsTheStart(t *testing.T) {
 // TestAnSRTInputKeyThatResolvesToNoKeyRefusesTheGeneration is the reload half:
 // a channel added by SIGHUP, the control API or its dry run, whose SRT listener
 // input's passphraseRef resolves empty or to 9 bytes, is refused before the swap
-// — #450's resolve-error path — and the node keeps the generation it has. Before
+// — dev-450's resolve-error path — and the node keeps the generation it has. Before
 // the fix the generation was applied and the route installed with an empty key,
 // which the door, having none of its own, read as "no encryption".
 //
@@ -128,9 +128,9 @@ func TestAnSRTInputKeyThatResolvesToNoKeyRefusesTheGeneration(t *testing.T) {
 // stream key can never match — the door refuses an empty presented key — so it
 // used to be installed without a word, and every publish on its input was then
 // refused as matching no stream key with nothing naming the cause. It is now
-// reported as an unreadable key is (#456): it fails the start. A later
+// reported as an unreadable key is (dev-456): it fails the start. A later
 // generation that leaves the reference as it was is applied with a warning
-// naming the field and the reference (#648), and every tenant keeps the table
+// naming the field and the reference (dev-648), and every tenant keeps the table
 // the node runs, the emptied one with the key it last read.
 func TestAnEmptyERTMPStreamKeyIsReported(t *testing.T) {
 	const env = "OPEN_ORIGIN_TEST_RTMP_KEY_THAT_EMPTIES"
@@ -169,7 +169,7 @@ func TestAnEmptyERTMPStreamKeyIsReported(t *testing.T) {
 				}
 			}
 			if answer := node.publishRTMP(t, app, "the-stream-key"); answer != ertmpRouted {
-				t.Errorf("a publish with the key the node last read was %s, want %s (#648)", answer, ertmpRouted)
+				t.Errorf("a publish with the key the node last read was %s, want %s (dev-648)", answer, ertmpRouted)
 			}
 			if answer := node.publishRTMP(t, app+"other", "the-other-tenants-key"); answer != ertmpRouted {
 				t.Errorf("another tenant's publish was %s after the generation, want %s",

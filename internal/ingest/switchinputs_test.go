@@ -6,7 +6,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASwitchNamesBothInputsInItsFields is #510's switch half: the inputs a
+// TestASwitchNamesBothInputsInItsFields is dev-510's switch half: the inputs a
 // SourceSwitched moved between are the frozen event's Input and Previous, so a
 // consumer reads them without parsing Detail, which is for humans.
 func TestASwitchNamesBothInputsInItsFields(t *testing.T) {

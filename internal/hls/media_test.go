@@ -21,7 +21,7 @@ import (
 // anchored.
 
 // TestAMediaPlaylistSpansThreeTargetDurationsAtEveryPhase is RFC 8216 §6.2.2
-// held end to end (#607): at the shortest window the loader accepts,
+// held end to end (dev-607): at the shortest window the loader accepts,
 // timing.MinimumWindow, a media playlist lists at least three target durations
 // at every instant across a segment, not only at a boundary. The playlist lists
 // whole segments, so at some phases a window of exactly three target durations
@@ -30,7 +30,7 @@ import (
 // millisecond of one segment is every phase there is. The I-frame playlist
 // lists its parent's positions, so it is swept too.
 //
-// The playlist's top is the packaged-through watermark, not the clock (#662):
+// The playlist's top is the packaged-through watermark, not the clock (dev-662):
 // the segment that just ended is listed once its completion is published, and
 // in an outage the watermark waits up to timing.DeadlineGraceSegments for the
 // backstop. So every phase is swept with the watermark at the segment that just
@@ -210,7 +210,7 @@ func TestAShorterWindowTrimsTheOldSegments(t *testing.T) {
 // TestNeitherHLSDocumentIsServedUntilTheFirstSegment: a Configuration that opened
 // this second has no complete segment, and a live playlist with EXT-X-MAP and no
 // segment is one players do not reload — Safari's native engine fails it with
-// MEDIA_ERR_DECODE, hls.js raises levelEmptyError (#338). So until the first
+// MEDIA_ERR_DECODE, hls.js raises levelEmptyError (dev-338). So until the first
 // segment completes, the media playlist and the multivariant playlist that
 // names it are api.ErrNothingListed, on which the origin holds the request
 // (internal/output's hold_test.go). From the first segment both render, and the
@@ -245,7 +245,7 @@ func TestNeitherHLSDocumentIsServedUntilTheFirstSegment(t *testing.T) {
 // TestTheLadderWaitsForEveryRenditionAPlayerStartsOn: the multivariant playlist
 // is the document a client asks for first, so it is held until every video and
 // audio playlist it names lists a segment — one that sent a client to a
-// rendition answering 404 would be a ladder it cannot start on (#338). An
+// rendition answering 404 would be a ladder it cannot start on (dev-338). An
 // I-frame playlist does not hold it: no player starts on one, which is also why
 // internal/dash names none.
 func TestTheLadderWaitsForEveryRenditionAPlayerStartsOn(t *testing.T) {
@@ -397,7 +397,7 @@ func TestAMissingSpanOutsideTheWindowIsNotRendered(t *testing.T) {
 // on, which is the false mark TestAPositionPastItsEndButNotItsDeadlineIsNotListed
 // refuses at the other end of the same window. Live, those were the positions a
 // fill was about to write, and the mark was taken back when the span closed:
-// Apple's `gap mode not match previous playlist`, four CRITICAL MUST fix (#21).
+// Apple's `gap mode not match previous playlist`, four CRITICAL MUST fix (dev-21).
 func TestAStillOpenSpanExtendsToTheBackstopsFrontier(t *testing.T) {
 	in := oneTrack(viewInstant10s, "v720")
 	// The track died before the window opened, which is what leaves the whole
@@ -634,7 +634,7 @@ func TestATrackWithNoWatermarkKeepsThePredictiveEdge(t *testing.T) {
 	}
 }
 
-// TestAShortConcealedPositionListsItsRealDuration is #70's first defect. EXTINF
+// TestAShortConcealedPositionListsItsRealDuration is dev-70's first defect. EXTINF
 // is the segment's duration (RFC 8216 §4.3.2.1), and a position the packager
 // completed short under GEN-8's short policy holds less than the grid says —
 // measured, 6 frames and 0.24 s advertised as 2.000, which a player buffers and
@@ -681,7 +681,7 @@ func TestAShortConcealedPositionListsItsRealDuration(t *testing.T) {
 	}
 }
 
-// TestAPadItsGeneratorLeftShortListsItsRealDuration is #1412's half in this
+// TestAPadItsGeneratorLeftShortListsItsRealDuration is dev-1412's half in this
 // renderer: an audio position pad was configured for and the generator returned
 // nothing for holds one AAC frame (1024 ticks at 48 kHz), and the packager's
 // row states the answer applied, short, with the 94976 ticks it lacks. It is
@@ -762,7 +762,7 @@ func oneTrack(at time.Time, track api.TrackID) api.ManifestInput {
 	return in
 }
 
-// TestAnAdoptedWindowListsItsOutageInsideOneRun is #119's half of this renderer:
+// TestAnAdoptedWindowListsItsOutageInsideOneRun is dev-119's half of this renderer:
 // nothing new, which is the claim worth asserting.
 //
 // A restart that resumes its namespace reaches its Configuration's anchor back
@@ -822,7 +822,7 @@ func TestAnAdoptedWindowListsItsOutageInsideOneRun(t *testing.T) {
 	if want := "#EXT-X-MEDIA-SEQUENCE:" + decimal(int(firstSegment)); !strings.Contains(body, want) {
 		t.Errorf("the playlist does not begin at the oldest position the volume holds (%s); a "+
 			"resumed run that began at the live edge would list the previous window for nobody "+
-			"(#119):\n%s", want, body)
+			"(dev-119):\n%s", want, body)
 	}
 	if got, want := strings.Count(body, "#EXTINF:"), 10; got != want {
 		t.Errorf("the playlist lists %d positions, want %d — the adopted window, the outage and "+

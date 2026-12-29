@@ -50,7 +50,7 @@ type Policy string
 
 // The three GEN-8 answers. The zero value is PolicyShort because it is the only
 // one of the three that publishes nothing the encoder did not send — the answer
-// a caller that has said nothing wants. The schema's default is pad (#89): a
+// a caller that has said nothing wants. The schema's default is pad (dev-89): a
 // declared channel arrives here with its policy stated.
 const (
 	// PolicyShort publishes what decodes and lets the position be under its
@@ -105,7 +105,7 @@ type Concealment struct {
 	// Last unless the stream reorders: a tail cut after I, P4, B2 decodes B2
 	// last and shows P4 last. Pad continues Last's frame numbering and Latest's
 	// picture order count, so every pad frame orders after the whole tail
-	// (#340).
+	// (dev-340).
 	Latest []byte
 
 	// Step is that sample's duration: the cadence the covering frames continue
@@ -172,7 +172,7 @@ type ConcealRecorder interface {
 // where the step lands: inside the open position, where the media is truncated
 // and the units that follow it dropped, and across the boundary into a later
 // one, where there is nothing left to drop and what the answer buys is the held
-// sample keeping its nominal duration rather than the whole step (#86).
+// sample keeping its nominal duration rather than the whole step (dev-86).
 func (f *fragmenter) lostFrames(step int64) bool {
 	return f.frameDuration > 0 && step >= 2*f.frameDuration
 }
@@ -189,7 +189,7 @@ func (f *fragmenter) lostFrames(step int64) bool {
 // The held sample keeps its *nominal* duration rather than the measured step.
 // Measuring it would stretch one frame across the hole, which is the concealed
 // tail ADR-0008 forbids and which no policy asked for. A tail cut mid-reorder
-// adds the decode time its own pictures already present over (#327, emitHeld),
+// adds the decode time its own pictures already present over (dev-327, emitHeld),
 // which puts nothing new on screen.
 //
 // The unit that showed the hole is the first of the dropped ones, and it is
@@ -208,7 +208,7 @@ func (f *fragmenter) truncate(seg int64) error {
 }
 
 // loseHead answers for a position whose head was lost: a unit that would open a
-// segment and is not a sync sample (#70).
+// segment and is not a sync sample (dev-70).
 //
 // Every video position starts on a sync sample — the anchor is an IDR, the
 // sink's checkSegmentStart judges the boundary units, and the demux derives
@@ -220,14 +220,14 @@ func (f *fragmenter) truncate(seg int64) error {
 // and this is where degraded is decided. Audio never arrives here: every audio
 // unit is a sync sample, so the rule is video-only in effect with no kind check.
 //
-// Measured before this existed (#70, a 500 ms flap): the position opened on its
+// Measured before this existed (dev-70, a 500 ms flap): the position opened on its
 // first surviving P-frame at .48, eleven undecodable frames were published ahead
 // of the slate's IDR, every boundary carried a 0.52 s hole, the shortfall was
 // recorded as 1.08 s over a position with nothing decodable in it, and hls.js
 // and dash.js both stalled.
 //
 // The whole position is dropped, a later sync sample included. Opening late on
-// one is the shape #70 measured as the stall — a hole at the boundary no HLS
+// one is the shape dev-70 measured as the stall — a hole at the boundary no HLS
 // tag can state and hls.js's maxBufferHole will not cross — and a decision taken
 // at the first unit is the same on every node (HA-4). What covers the position
 // is then the policy's, from the position's start:
@@ -247,7 +247,7 @@ func (f *fragmenter) truncate(seg int64) error {
 // completion, so a lost head that is the first position a track ever reaches is
 // made expected here, under every policy: a reconfiguration committed on a
 // non-sync unit opens its Configuration on exactly that position, and judged by
-// nobody it was listed bare and answered 404 (#719). A position splice covers
+// nobody it was listed bare and answered 404 (dev-719). A position splice covers
 // completes and moves expected past it, as any completion does.
 func (f *fragmenter) loseHead(gu timing.GridUnit) error {
 	f.discarded()
@@ -271,13 +271,13 @@ func (f *fragmenter) loseHead(gu timing.GridUnit) error {
 	// the position just completed on this anchor decodes past it. That happens
 	// when the stage put a rendition's early IDR and the frame after it in that
 	// position: its last sample keeps its nominal duration across the lost head
-	// (push). Laid from d·N, the slate then overlapped that media (#1477).
+	// (push). Laid from d·N, the slate then overlapped that media (dev-1477).
 	// Laid from where the media ends and still ending at d·(N+1) (conceal cuts
 	// its last frame), the slate is shorter, the row states the real shortfall
-	// (#70), and no media is dropped. "On this anchor" is the anchor that
+	// (dev-70), and no media is dropped. "On this anchor" is the anchor that
 	// media's last unit came on, not the one its position opened on: a ladder's
 	// rendition re-anchored inside the position ends on the lost head's anchor,
-	// and its last sample decodes past d·N the same way (#1831).
+	// and its last sample decodes past d·N the same way (dev-1831).
 	start := trackGrid.PresentationStart(gu.Segment)
 	if f.chainSeg == gu.Segment-1 && f.lastAnchor == gu.Anchor &&
 		f.chainEnd > start && f.chainEnd < start+trackGrid.SegmentDuration {
@@ -332,13 +332,13 @@ func (f *fragmenter) conceal(next int64) error {
 	// boundary, and it is what the policy covers. The head is where the media
 	// began after the boundary — a position whose opening frames were lost
 	// opens late, which every audio unit can do since every one is a sync
-	// sample — and no policy covers it, but the row states it: #70 read a row
+	// sample — and no policy covers it, but the row states it: dev-70 read a row
 	// saying 0.72 s was missing over a segment holding 0.47 s, because only the
 	// tail had been counted. The head is judged the way lostFrames judges a
 	// step, against the cadence measured from the stream, so audio's ordinary
 	// first frame a few ticks past d·N is not a head. The measure is the mean
 	// step, not the frozen frameDuration: on a millisecond clock the first step
-	// is 21 ms of a 21.333 ms frame, and a 21 ms head is then lawful (#1737).
+	// is 21 ms of a 21.333 ms frame, and a 21 ms head is then lawful (dev-1737).
 	// The price is stated: a first frame truly lost at phase 0 or 1/64 stamps
 	// 21 ms too, and is not counted. A video position opens on its IDR at d·N
 	// (TIME-3), so a video head counts once it is beyond half the mean step,
@@ -346,7 +346,7 @@ func (f *fragmenter) conceal(next int64) error {
 	// that lands the IDR 2,970 ticks late on a 3,003-tick frame is a
 	// re-anchor's tfdt gap, and the row is what tells a tfdt that is not the
 	// previous position's plus its duration from one that is, while a late IDR
-	// the previous position's last frame runs up to loses nothing (#1937).
+	// the previous position's last frame runs up to loses nothing (dev-1937).
 	tail := max(end-f.segEnd, 0)
 	head := int64(0)
 	opened := f.segStart - start
@@ -390,7 +390,7 @@ func (f *fragmenter) conceal(next int64) error {
 	}
 	if len(units) == 0 {
 		// Nothing covered the tail, so the answer applied is short, and the
-		// row says so (#1412): internal/hls lists a pad or splice row at
+		// row says so (dev-1412): internal/hls lists a pad or splice row at
 		// nominal, which would advertise the uncovered tail as media.
 		f.stageConcealed(PolicyShort, head+tail)
 		return nil
@@ -406,10 +406,10 @@ func (f *fragmenter) conceal(next int64) error {
 	// A lost head loseHead opened late, where the previous position's media
 	// ends, would run whole frames past end by that much, over the next
 	// position's media. Its last frame is cut to end there, so the slate spans
-	// exactly the shortfall its row states (#1477) — or to where the next
+	// exactly the shortfall its row states (dev-1477) — or to where the next
 	// position's media starts, when push closed this one on that media's first
 	// unit and it starts within a frame past end: a leg whose every position
-	// starts that far past d·N left a hole of it after the slate (#1799). A
+	// starts that far past d·N left a hole of it after the slate (dev-1799). A
 	// lost head's run that ends short of there, opened at d·N or a run too
 	// short for the offset, stretches its last frame to meet it, by under a
 	// frame. With nothing in hand, the deadline's close, the slate ends at end.
@@ -424,19 +424,19 @@ func (f *fragmenter) conceal(next int64) error {
 	// reaches end, which is where the next position's media starts. A slate at
 	// the track's rate lands there by itself. One at half a double-rate leg's
 	// rate, laid from an odd count of the leg's frames, reached end on the middle
-	// of a frame and ran half a frame over that media (#1820), so its frame
+	// of a frame and ran half a frame over that media (dev-1820), so its frame
 	// across that point is cut to it. On a clock coarser than the frame,
-	// frameDuration is only the first step (#1737), so it says nothing about
+	// frameDuration is only the first step (dev-1737), so it says nothing about
 	// where the next media starts: segEnd sits off the slate's cadence, and the
 	// run laid its whole frame across end, about a frame over that media
-	// (#1827). There the frame across end, or across the next position's first
+	// (dev-1827). There the frame across end, or across the next position's first
 	// unit when push closed this one on it later, is cut to it. With nothing in
 	// hand only video's is: its next position opens on d·N (TIME-3), while
 	// audio's opens on its first frame at or after it (TIME-4), where whole
 	// frames from its media already end. On an exact clock too, that unit in
 	// hand is where the next media starts, and the cadence only predicts it:
 	// where that unit starts sooner, the run's whole last frame ran 640 ticks
-	// over a video unit at end and 184 over an audio unit (#1830).
+	// over a video unit at end and 184 over an audio unit (dev-1830).
 	limit := int64(math.MaxInt64)
 	switch {
 	case lost:
@@ -459,7 +459,7 @@ func (f *fragmenter) conceal(next int64) error {
 		// the track's: nothing measured the track's yet when the lost head is
 		// the first position it reaches, and a track at another rate than the
 		// slate has its own, either of which left the slate a frame or all but
-		// a tick short (#1799). A spliced tail keeps the track's, which ends
+		// a tick short (dev-1799). A spliced tail keeps the track's, which ends
 		// its run at end after media at the track's rate.
 		step := f.frameDuration
 		switch {
@@ -501,11 +501,11 @@ func (f *fragmenter) conceal(next int64) error {
 // arithmetic measured and the answer that was applied to it. A generator that
 // then hands back nothing has published short, which is what the seam's own
 // contract says returning nothing means, and conceal settles the row again as
-// short (#1412), since a pad or splice row is listed at nominal.
+// short (dev-1412), since a pad or splice row is listed at nominal.
 //
 // Settled here, appended by recordConcealed once the archive has accepted the
 // completion. The two are apart because the row now renders — internal/hls
-// reads it for EXTINF (#70) — and a row for a completion the archive refuses
+// reads it for EXTINF (dev-70) — and a row for a completion the archive refuses
 // would state a duration for bytes the origin never serves: a real flicker
 // completing short behind a position the fill had already published was
 // exactly that, and the playlist advertised 0.6 s over two seconds of slate.

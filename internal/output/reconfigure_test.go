@@ -140,7 +140,7 @@ func reconfigure(t *testing.T, written writtenChannel, at time.Time, from, segme
 }
 
 // secondGrid is the fixture's grid with another segmentDuration, which is what a
-// segmentDuration change mints a Configuration on (#533).
+// segmentDuration change mints a Configuration on (dev-533).
 func secondGrid(d int64) api.GridConfig {
 	return api.GridConfig{
 		SegmentDuration:   d,

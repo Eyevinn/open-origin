@@ -93,16 +93,16 @@ const heldStillDraining = time.Second
 // **It has been half a segment duration, then a tenth of a second, and is half a
 // segment duration again, and the number is a consequence of the instrument the
 // lane lands with rather than an opinion about drains.** It was half a segment
-// until #183, on the reading that a signal sent just after the live edge turns
+// until dev-183, on the reading that a signal sent just after the live edge turns
 // leaves the channel nearly a whole position to finish. The landing was right and
 // the inference was not: the playlist edge is two lags in front of the packager
-// (#192), the signal landed anywhere in the first three quarters of a position,
+// (dev-192), the signal landed anywhere in the first three quarters of a position,
 // and the lane failed four runs in ten measuring a drain that completed the
-// position every time. So #183 dropped it to a hundred milliseconds — twenty
+// position every time. So dev-183 dropped it to a hundred milliseconds — twenty
 // times the 5.2 ms a drain with nothing in flight takes — which is all a lane
 // with an uncontrolled landing can honestly claim.
 //
-// #192 gave the lane a controlled landing instead
+// dev-192 gave the lane a controlled landing instead
 // (requireThePackagerJustClosedAPosition), and with it the strong floor is
 // reachable again with room to spare. Ten consecutive runs at this tip measured
 // the channels phase at **2.416–2.436 s** — a spread of 20 ms, against the 464 ms
@@ -178,15 +178,15 @@ func TestASIGTERMDrainFailsReadinessBeforeItFinishesAnInFlightSegment(t *testing
 	}
 
 	// (6) The channels stopped *after* delivery had drained, which is the whole
-	// of what #45 reordered. The held response is not released until step (4),
+	// of what dev-45 reordered. The held response is not released until step (4),
 	// which requireStillDraining puts a full second after the signal, so a
 	// channel stop inside half of that is a channel stopped before delivery
-	// finished — the pre-#45 order, in which the deadline was never spent on
+	// finished — the pre-dev-45 order, in which the deadline was never spent on
 	// anything the requirement asks for.
 	stoppedAfter := logInstant(t, log, channelStoppedEvent).Sub(logInstant(t, log, drainBegunLine))
 	if floor := heldStillDraining / 2; stoppedAfter < floor {
 		t.Errorf("the channels stopped %s into the drain, inside the %s floor: they are phase two of "+
-			"four and delivery had not finished (NFR-13, #45)\n%s", stoppedAfter, floor, log)
+			"four and delivery had not finished (NFR-13, dev-45)\n%s", stoppedAfter, floor, log)
 	}
 	if strings.Contains(log, "drain deadline expired") {
 		t.Errorf("a drain that finished logged the overrun outcome as well; NFR-13's two outcomes are logged apart\n%s", log)
@@ -243,7 +243,7 @@ func TestADrainThatOverrunsItsDeadlineSaysSoAndStillExitsZero(t *testing.T) {
 	log := processText(h.node)
 	// The phase is asserted with the message rather than beside it. With three
 	// phases able to spend one deadline, "the drain ran out of time" on its own
-	// sends an operator to lengthen a deadline that was not the problem (#50) —
+	// sends an operator to lengthen a deadline that was not the problem (dev-50) —
 	// and this scenario is the only one that knows which phase it held open.
 	if !strings.Contains(log, `msg="drain deadline expired" phase=control`) {
 		t.Errorf("the overrun was not logged as its own outcome, naming the phase that spent the "+
@@ -259,9 +259,9 @@ func TestADrainThatOverrunsItsDeadlineSaysSoAndStillExitsZero(t *testing.T) {
 	// that is the assertion that pins the control phase *as* the last one. Nothing
 	// is in flight on the delivery side here, so a correctly ordered drain reaches the
 	// channel stop as soon as the position each track is writing is finished —
-	// one segment duration at the most (#52) — and only then blocks on the held
+	// one segment duration at the most (dev-52) — and only then blocks on the held
 	// control request. Drain the control plane before the channels — the naive
-	// reordering #45 warns about, which would leave the interesting part of a
+	// reordering dev-45 warns about, which would leave the interesting part of a
 	// drain unobservable — and the channels do not stop until the deadline
 	// expires, six seconds later. The ceiling separates those two answers and is
 	// deliberately generous about the first.
@@ -357,16 +357,16 @@ func (h *heldControlRequest) Close() { _ = h.conn.Close() }
 // a scenario that recorded a finding rather than a property: stopping a channel
 // cancelled it, `channel.Sink.consume` returned on `<-ctx.Done()`, and
 // `closeGeneration` concluded every open position by concealment — wherever in
-// the drain the stop landed. #45 reordered the drain's phases and left
+// the drain the stop landed. dev-45 reordered the drain's phases and left
 // that standing, because what concludes the position is not *when* the channel
-// is stopped but *how*. #52 built the graceful stop the pin asked for, so the
+// is stopped but *how*. dev-52 built the graceful stop the pin asked for, so the
 // finding is gone and this asserts the property in its place.
 //
 // The concealment row is the whole assertion, and it is a statement about the
 // published duration rather than a proxy for one: internal/hls reads a position's
-// `segment.concealed` row for its EXTINF (#70), so a drained channel whose last
+// `segment.concealed` row for its EXTINF (dev-70), so a drained channel whose last
 // position carries no such row is one whose last position is listed at the grid's
-// full segment duration. Under the channel's default policy — `pad` since #89 — a
+// full segment duration. Under the channel's default policy — `pad` since dev-89 — a
 // concealed position is padded to its boundary and still listed at full duration,
 // which is exactly why the row and not the duration is what separates a position
 // that was *completed* from one that was covered over.
@@ -375,7 +375,7 @@ func (h *heldControlRequest) Close() { _ = h.conn.Close() }
 // actually finished the position rather than merely suppressing the row. The
 // signal is sent just after the live edge turns over, which lands it inside a
 // position the channel is still writing — but not, as this file claimed until
-// #183, at the *top* of one: the edge is read off the playlist, and the
+// dev-183, at the *top* of one: the edge is read off the playlist, and the
 // playlist lists a position some way into it. What is left to wait for is
 // therefore a fraction of a segment rather than all of one, and the fraction
 // varies; the numbers are at the assertion. So what the phase excludes is an
@@ -429,20 +429,20 @@ func TestADrainCompletesTheSegmentItWasWriting(t *testing.T) {
 	// log, so this matches the bytes an external timeline adapter would store —
 	// the escaping is the text handler's, not this test's invention. Matched by
 	// kind and not by policy, because which policy covers a shortfall is the
-	// channel's configuration and has moved once already (#89): what this
+	// channel's configuration and has moved once already (dev-89): what this
 	// asserts is that nothing was short in the first place.
 	const concealedRow = `type=segment.concealed`
 	if strings.Contains(log[shutdown:drained], concealedRow) {
 		t.Errorf("a position was concealed while the channel was being drained. NFR-13 asks a stopping "+
 			"channel to complete the segment it is writing, and a concealed position is one that was "+
 			"concluded short of its boundary and covered over — which is what hub.Channel.Stop's "+
-			"cancellation used to do to whatever position the drain landed in (#45, #52)\n%s", log)
+			"cancellation used to do to whatever position the drain landed in (dev-45, dev-52)\n%s", log)
 	}
 
 	// The channels are phase two of four, and they now wait for the position in
-	// flight — for what is left of it, which is the correction #183 made here.
+	// flight — for what is left of it, which is the correction dev-183 made here.
 	//
-	// **The landing was the loose end, and #192 is where it stopped being one.**
+	// **The landing was the loose end, and dev-192 is where it stopped being one.**
 	// The grid is not what the channel is waiting for: a packager opens a
 	// position when that position's first unit arrives, which on this fixture
 	// trails the wall clock by 242–880 ms, and the playlist listed it a further
@@ -612,12 +612,12 @@ func settledSegment(t *testing.T, h *Harness, track string) string {
 // and returns its number.
 //
 // **It names a position. It does not land in one, and a lane that needs the
-// second wants requireThePackagerJustClosedAPosition instead** (#192). The
+// second wants requireThePackagerJustClosedAPosition instead** (dev-192). The
 // sentence this comment used to carry — "the live edge advancing *is* the
 // packager closing one position and opening the next" — is what was wrong with
 // it. An LL-HLS playlist lists the position that is being *written*, so what
 // advances here is a publisher's advertisement and not a producer's event, and
-// #183 measured the two lags in between: the packager opens a position 242–880 ms
+// dev-183 measured the two lags in between: the packager opens a position 242–880 ms
 // behind the wall clock, and the playlist lists it a further 0.12–1.23 s after
 // that. A signal aimed at this edge therefore lands anywhere in roughly the first
 // three quarters of a position — measured as 464 ms to 1.063 s of remainder over
@@ -655,9 +655,9 @@ func requireTheLiveEdgeJustTurned(t *testing.T, h *Harness, track string) int64 
 // `open_origin_segments_produced_total` moves for one track, and returns the count
 // it moved to.
 //
-// **This is the observable requireTheLiveEdgeJustTurned is not** (#192), and the
+// **This is the observable requireTheLiveEdgeJustTurned is not** (dev-192), and the
 // difference is which instrument the instant comes off. The playlist edge is the
-// *publisher's* reading of a position that is still being written, and #183
+// *publisher's* reading of a position that is still being written, and dev-183
 // measured two independent lags in front of it: the packager opens a position
 // 242–880 ms behind the wall clock, and the playlist lists it a further
 // 0.12–1.23 s after it opens. Neither is controllable from the playlist, so a
@@ -732,7 +732,7 @@ func requireThePackagerJustClosedAPosition(t *testing.T, h *Harness, track strin
 // uncertainty a caller that signals on its return is signalling with.
 //
 // A twentieth of the fixture's segment duration. It is a bound on this loop's own
-// scrape gap and on nothing else — the two lags #192 is about are in front of the
+// scrape gap and on nothing else — the two lags dev-192 is about are in front of the
 // playlist, not in front of this counter — so it is set at what a 10 ms poll
 // against a loopback /metrics comfortably meets while leaving room for a
 // scheduler that is sharing the box with three other harnesses.
@@ -939,7 +939,7 @@ func requireExit(t *testing.T, h *Harness, signalled time.Time, within time.Dura
 	}
 }
 
-// TestAControlTransactionDuringTheDrainIsRefusedAndRestartsNothing is #573 on a
+// TestAControlTransactionDuringTheDrainIsRefusedAndRestartsNothing is dev-573 on a
 // real node. A PUT that reconciled during the drain started again every channel
 // the drain was stopping — stopped is terminal, so every channel plans as a
 // restart — and those channels ran past the seal, unstopped, until the process
@@ -992,7 +992,7 @@ func TestAControlTransactionDuringTheDrainIsRefusedAndRestartsNothing(t *testing
 	status, body := controlPut(t, h, "/api/config", tag, edited)
 	if status != http.StatusServiceUnavailable || !bytes.Contains(body, []byte("draining")) {
 		t.Errorf("a PUT %s into the drain = %d, want 503 naming the drain: a transaction during the drain "+
-			"restarts the channels the drain is stopping (#573)\n%s", time.Since(signalled), status, body)
+			"restarts the channels the drain is stopping (dev-573)\n%s", time.Since(signalled), status, body)
 	}
 
 	held.finish(t, opening, reference)
@@ -1005,7 +1005,7 @@ func TestAControlTransactionDuringTheDrainIsRefusedAndRestartsNothing(t *testing
 	for _, restarted := range []string{"kind=reconcile", `msg="channels reconciled"`, `msg="channel started"`} {
 		if strings.Contains(draining, restarted) {
 			t.Errorf("the node logged %s after the drain began: a channel was planned or started on its way "+
-				"out (#573)\n%s", restarted, tail(draining))
+				"out (dev-573)\n%s", restarted, tail(draining))
 		}
 	}
 	if !strings.Contains(log, "outcome=refused") || !strings.Contains(log, "status=503") {
@@ -1032,7 +1032,7 @@ func TestAControlTransactionDuringTheDrainIsRefusedAndRestartsNothing(t *testing
 	}
 }
 
-// TestASIGTERMDuringASIGHUPReapplyFailsReadinessBeforeTheReapplyEnds is #577 on
+// TestASIGTERMDuringASIGHUPReapplyFailsReadinessBeforeTheReapplyEnds is dev-577 on
 // a real node. The signal loop ran a SIGHUP's reapply inline, so a SIGTERM that
 // arrived during one waited behind it, and the node answered ready the whole
 // time. Readiness fails at the signal, and the reapply ends after it.
@@ -1089,7 +1089,7 @@ func TestASIGTERMDuringASIGHUPReapplyFailsReadinessBeforeTheReapplyEnds(t *testi
 	}
 	readinessAt := requireDrainingReadiness(t, h, signalled)
 	if readinessAt > time.Second {
-		t.Errorf("/readyz reported the drain %s after SIGTERM; readiness fails at the signal (#577, NFR-13)",
+		t.Errorf("/readyz reported the drain %s after SIGTERM; readiness fails at the signal (dev-577, NFR-13)",
 			readinessAt)
 	}
 	if got := strings.Count(processText(h.node), `msg="configuration applied"`); got != applied {
@@ -1115,7 +1115,7 @@ func TestASIGTERMDuringASIGHUPReapplyFailsReadinessBeforeTheReapplyEnds(t *testi
 	}
 	if begun, ended := logInstant(t, log, drainBegunLine), lastLogInstant(t, log, `msg="configuration applied"`); !begun.Before(ended) {
 		t.Errorf("readiness failed at %s and the reapply in flight applied at %s: the SIGTERM waited behind "+
-			"the reapply (#577)", begun.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano))
+			"the reapply (dev-577)", begun.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano))
 	}
 	h.persistReport("drain-during-reapply", map[string]any{
 		"drainTimeout":      drainDeadline.String(),
@@ -1136,11 +1136,11 @@ func lastLogInstant(t *testing.T, log, marker string) time.Time {
 }
 
 // TestEveryDoorKeepsItsSessionAndRefusesANewOneThroughTheDrain is SM3 on every
-// contribution door (NFR-13, #1724): a drain refuses a new session as
+// contribution door (NFR-13, dev-1724): a drain refuses a new session as
 // `draining`, keeps the live one, and closes the door only after the channel
 // phase, so each channel finishes the position it was writing on its own feed.
 //
-// Before #1724 only CMAF-Ingest was told about the drain, and every door was
+// Before dev-1724 only CMAF-Ingest was told about the drain, and every door was
 // closed at the start of DrainDelivery: the encoder's session ended while the
 // channels still had a position to finish, and they finished it on filler or
 // concealed it. So the lane reads, per door, the three things that bug moved:
@@ -1171,11 +1171,11 @@ func TestEveryDoorKeepsItsSessionAndRefusesANewOneThroughTheDrain(t *testing.T) 
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 				Passphrase: arm.transport == "srt", SourceIdleTimeout: arm.idle}, sender)
 			r.expectsWarning(drainRefusalLine[arm.transport],
-				"the lane's own new connect during the drain, which the door refuses draining (#1724)")
+				"the lane's own new connect during the drain, which the door refuses draining (dev-1724)")
 			if arm.transport == "cmaf-ingest" {
 				r.expectsWarning("reason=fragment-malformed",
 					"CloseIngest closes the encoder's POST wherever it is once the channel phase is over, "+
-						"or the encoder cuts it inside a fragment while the door drains (#1958, #1960)")
+						"or the encoder cuts it inside a fragment while the door drains (dev-1958, dev-1960)")
 			}
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
@@ -1202,7 +1202,7 @@ func TestEveryDoorKeepsItsSessionAndRefusesANewOneThroughTheDrain(t *testing.T) 
 			refusals := r.drainRefusals(arm.transport)
 			if refusals == 0 {
 				t.Errorf("%s: a new connect during the drain (%s) moved no %s refusal under reason=\"draining\"; "+
-					"a draining door refuses a new session on its own refusal path (SM3, #1724)",
+					"a draining door refuses a new session on its own refusal path (SM3, dev-1724)",
 					arm.name, connect, arm.transport)
 			}
 
@@ -1225,7 +1225,7 @@ func TestEveryDoorKeepsItsSessionAndRefusesANewOneThroughTheDrain(t *testing.T) 
 				t.Errorf("%s: during the drain the channel lost its input: %t, opened a filler span: %t, "+
 					"concealed a position: %t. A door keeps its live session until the channel phase is "+
 					"over, so the channel finishes the position it was writing on its own feed "+
-					"(NFR-13, SM3, #1724)\n%s", arm.name, lost, filled, concealed, window)
+					"(NFR-13, SM3, dev-1724)\n%s", arm.name, lost, filled, concealed, window)
 			}
 
 			dir := r.persistReport("drain-every-door-"+arm.name, map[string]any{

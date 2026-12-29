@@ -19,7 +19,7 @@ import (
 // copy of one data packet from the peer: the original and each retransmission a
 // NAK asks for. The packet is named by its place among the peer's data packets,
 // counted from its first, so the hole is never recovered and TSBPD has to skip
-// it once the packet after it is due (TLPKTDROP, #2239).
+// it once the packet after it is due (TLPKTDROP, dev-2239).
 type holeRelay struct {
 	front, back *net.UDPConn
 	peer        atomic.Pointer[net.UDPAddr]
@@ -86,7 +86,7 @@ func newHoleRelay(t *testing.T, target string, hole uint32) *holeRelay {
 }
 
 // TestAPacketTSBPDSkippedIsTheConnectionsDropAndTheReadersGap is MON-17's drop
-// count against a real gosrt receiver (#2239): one packet the sender sent and
+// count against a real gosrt receiver (dev-2239): one packet the sender sent and
 // retransmitted, none of which arrived, is skipped by TSBPD, and that skip is
 // what the connection's Dropped reads, the same gap the reader reports on the
 // ingest-demux edge.

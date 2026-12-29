@@ -55,7 +55,7 @@ type Picture struct {
 	// attempt sets it, failures included, and so do the two that refuse before
 	// any decode runs: an `unsupported` codec and a `budget` refusal while
 	// waiting for the permit. A caller that acts on a failure once per attempt,
-	// not once per request, reads it (#1139).
+	// not once per request, reads it (dev-1139).
 	Decoded bool
 }
 
@@ -69,7 +69,7 @@ type Picture struct {
 //     mutex and a comment: a token that a goroutine takes and returns is a thing
 //     a reviewer can count, and decoder_test.go counts it at runtime through the
 //     work seam. No permit is shared between channels, so one channel's slow
-//     decode never refuses another's (#1604); what bounds the
+//     decode never refuses another's (dev-1604); what bounds the
 //     node's decode work is the cadence and the deadline per channel, and
 //     admission's per-channel unit for a thumbnails channel (ADR-0010 O6).
 //   - A deadline and a pixel budget, the second of them applied to the
@@ -84,7 +84,7 @@ type Decoder struct {
 	clock timing.Scheduler
 
 	// limits is the cadence and the budget, swapped whole by SetLimits when a
-	// reload changes the document's preview block (#534). JPEG loads it once, so
+	// reload changes the document's preview block (dev-534). JPEG loads it once, so
 	// a decode finishes on the budget it started with and never on half of each.
 	limits atomic.Pointer[limits]
 
@@ -110,7 +110,7 @@ type Decoder struct {
 	work func(*IDR, Budget) ([]byte, error)
 
 	// picture is the same seam for Image, the decode-to-image half a thumbnail
-	// tile is made from (#479). Production is pictureByCodec, which is also what
+	// tile is made from (dev-479). Production is pictureByCodec, which is also what
 	// work's production encodes, so the decoder behind both is one function.
 	//
 	// It is a second seam, and that does not reopen the argument above: the
@@ -155,7 +155,7 @@ type attempt struct {
 	err     error
 
 	// permit is the channel's one decode permit, which its `/preview.jpg`
-	// decodes and its thumbnail tiles share (#1604). It is taken by the caller
+	// decodes and its thumbnail tiles share (dev-1604). It is taken by the caller
 	// and released by the decoding goroutine, never the other way round: a
 	// caller that has given up on a slow decode must not let a second one start
 	// beside it, and the goroutine is the only thing that knows the first has
@@ -229,7 +229,7 @@ func New(o Options) *Decoder {
 			// reason has four possible values and nothing from the bitstream,
 			// which is attacker-controlled. channel is an id MON-12 bounds and
 			// validates, of a channel the node runs: monitor answers 404 for any
-			// other before asking, and Forget drops its series (#1604).
+			// other before asking, and Forget drops its series (dev-1604).
 		}, []string{"channel", "reason"}),
 		duration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Namespace: "open_origin",
@@ -247,7 +247,7 @@ func New(o Options) *Decoder {
 }
 
 // SetLimits replaces the cadence and the budget, and is safe beside JPEG and
-// Status. Every generation's install calls it (#534), so a reload that changes
+// Status. Every generation's install calls it (dev-534), so a reload that changes
 // the preview block applies it to the next request. A decode already running
 // finishes under the budget it started with, and a picture already cached is
 // judged against the new cadence from now on.
@@ -265,8 +265,8 @@ func (d *Decoder) SetLimits(cadence time.Duration, budget Budget) {
 }
 
 // Forget drops a channel's cached answer, beside Cells.Forget for the same
-// channel (hub.Options.Forget, #572), so the table of answers is the size of the
-// channels the node runs rather than of every id it was ever asked for (#579). A
+// channel (hub.Options.Forget, dev-572), so the table of answers is the size of the
+// channels the node runs rather than of every id it was ever asked for (dev-579). A
 // decode still running for it writes into an attempt nothing reads, and its
 // failure is not counted (fail).
 func (d *Decoder) Forget(channel api.ChannelID) {
@@ -400,7 +400,7 @@ func (d *Decoder) Status(channel api.ChannelID) error {
 }
 
 // Image decodes one of channel's access units to a picture, for a thumbnail
-// tile (PKG-12, #479), under the whole of MON-4's boundary: the channel's decode
+// tile (PKG-12, dev-479), under the whole of MON-4's boundary: the channel's decode
 // permit, the pixel budget read off the sequence parameter set before any slice,
 // the deadline, and the recover. It runs through hardened, the same code JPEG's
 // decode does, so a channel's tile and its preview can never decode at once.
@@ -414,7 +414,7 @@ func (d *Decoder) Status(channel api.ChannelID) error {
 //   - Skip-on-error is the caller's, and it holds by construction: Image never
 //     retries, and the thumbnail stage asks once per position, so a malformed
 //     IDR costs one decode and one blank tile.
-//   - It moves none of the open_origin_preview_* series (#479). Those
+//   - It moves none of the open_origin_preview_* series (dev-479). Those
 //     keep meaning `/preview.jpg`, as their help text says; tile failures are
 //     counted by the thumbnail stage under the same Reason values.
 //
@@ -441,7 +441,7 @@ func (a *attempt) answer(at time.Time, picture Picture, err error) {
 // open_origin_preview_* series, which only `/preview.jpg`'s decodes do (see Image).
 //
 // The deadline is a one-shot ticker on the injected clock, as the cadence is
-// (#1433). On the node that clock is the real one, so the deadline still bounds
+// (dev-1433). On the node that clock is the real one, so the deadline still bounds
 // real compute; under a scripted clock a test fires it by advancing, and a
 // decode's verdict no longer depends on how fast the machine running the test is.
 // The 2 s default keeps its measured derivation (budget.go).

@@ -3,5 +3,5 @@
 # pts is the one phase whose damage passes the demuxer intact: it is what
 # reaches the timing stage (pts_implausible_total) and the packager's
 # settled-position guard; every other corrupt phase is dropped at the
-# ingest-demux edge and counted there (#223).
+# ingest-demux edge and counted there (dev-223).
 clean:8,bitflip:4,pts:4,syncloss:4,header:4,truncate:4,garbage:4,drop:4,jumbo:4,runt:4,clean:8

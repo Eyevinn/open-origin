@@ -37,14 +37,14 @@ import (
 //
 // Twenty at first: thirteen over the transport-stream demux and the preview decoder; six
 // in this package, one per parser of its doors plus FuzzRTPDepacketize; and one over the
-// mp4ff parameter-set wrap, which #158 found was where the allocations mp4ff v0.56.0
+// mp4ff parameter-set wrap, which dev-158 found was where the allocations mp4ff v0.56.0
 // bounded are actually reached. Twenty-one since FuzzPreviewImage, over the
-// decode-to-image half a thumbnail tile is made from (#479). Twenty-four since #1090's
+// decode-to-image half a thumbnail tile is made from (dev-479). Twenty-four since dev-1090's
 // three law targets, which search a property over generated inputs rather than a parser
 // over bytes, and twenty-five since its fourth, law 1's, which landed with the fix it
-// exposed (#1239). Twenty-six since FuzzHLSPlaylist, over hls-pull's playlist parser
-// (#1248), and twenty-seven since FuzzHLSPullPlace, over hls-pull's PDT placement
-// (#1335).
+// exposed (dev-1239). Twenty-six since FuzzHLSPlaylist, over hls-pull's playlist parser
+// (dev-1248), and twenty-seven since FuzzHLSPullPlace, over hls-pull's PDT placement
+// (dev-1335).
 const fuzzTargetFloor = 27
 
 // ingestFuzzTargets is every fuzz target in this package, named.
@@ -116,7 +116,7 @@ func TestEveryNewParserIsAFuzzTargetAndTheFloorNeverDrops(t *testing.T) {
 // contributionFuzzTargets are the contribution doors' targets, mapped to the
 // package each lives in.
 //
-// The four that arrived with the three doors, the paramset wrap #158 found was
+// The four that arrived with the three doors, the paramset wrap dev-158 found was
 // uncovered, and FuzzRTPDepacketize — which is older than the doors and is here
 // because its layout is the one every new corpus copies.
 var contributionFuzzTargets = map[string]string{
@@ -176,9 +176,9 @@ func TestEveryContributionFuzzTargetCarriesACommittedSeedCorpus(t *testing.T) {
 //
 // Four shapes came out of the mp4ff v0.56.0 changelog — a malformed SPS, a
 // malformed PPS, a malformed VPS, and a header missing a box the receiver reads
-// — and #158 found a fifth the changelog does not mention: an `alst` sample-group
+// — and dev-158 found a fifth the changelog does not mention: an `alst` sample-group
 // entry whose declared description length is not bounded against the box it came
-// out of, which turns 478 bytes into about 4 GB of `[]uint16` (#170). That one is
+// out of, which turns 478 bytes into about 4 GB of `[]uint16` (dev-170). That one is
 // the reason this test names shapes: it is unfixed upstream, so its seed is the
 // only thing standing between the next reader and re-finding it.
 func TestTheFragmentCorpusCarriesEveryAllocationShapeTheBumpBounded(t *testing.T) {
@@ -194,11 +194,11 @@ func TestTheFragmentCorpusCarriesEveryAllocationShapeTheBumpBounded(t *testing.T
 	}
 
 	for shape, substring := range map[string]string{
-		"a malformed SPS inside an avcC":                    "avcc-malformed-sps",
-		"a malformed PPS inside an avcC":                    "avcc-malformed-pps",
-		"a malformed VPS inside an hvcC":                    "hvcc-malformed-vps",
-		"a header missing a box the receiver reads":         "trak-with-no-tkhd",
-		"the alst description length nothing bounds (#170)": "alst",
+		"a malformed SPS inside an avcC":                       "avcc-malformed-sps",
+		"a malformed PPS inside an avcC":                       "avcc-malformed-pps",
+		"a malformed VPS inside an hvcC":                       "hvcc-malformed-vps",
+		"a header missing a box the receiver reads":            "trak-with-no-tkhd",
+		"the alst description length nothing bounds (dev-170)": "alst",
 	} {
 		if !slices.ContainsFunc(names, func(name string) bool {
 			return strings.Contains(name, substring)

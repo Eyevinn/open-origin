@@ -13,12 +13,12 @@ import (
 	"github.com/Eyevinn/open-origin/internal/ingest"
 )
 
-// This file is the guard #641 asked for. A start reads some #SecretRefs and
-// refuses to start over one it cannot read, and since #608 a running node
+// This file is the guard dev-641 asked for. A start reads some #SecretRefs and
+// refuses to start over one it cannot read, and since dev-608 a running node
 // reads the same ones for every generation (startupSecrets). Both lists are held
 // against the schema's own: every position config.SecretRefPositions finds is
 // classified below, as one a start reads or as one it does not, with the
-// reason. For each one a start reads the test proves both of #648's arms: a
+// reason. For each one a start reads the test proves both of dev-648's arms: a
 // generation that adds it broken is refused, and one that leaves it as the node
 // runs it, broken on disk, is applied with a warning naming it. A
 // #SecretRef added to the schema fails here until it is classified, so the next
@@ -29,7 +29,7 @@ const unsetSecretEnv = "OPEN_ORIGIN_TEST_641_NOBODY_SETS"
 
 // readAtStart are the positions a start reads. Each document puts the position
 // at field, with %s for the reference; the generation must be refused naming
-// field, and not the unset variable (#799).
+// field, and not the unset variable (dev-799).
 var readAtStart = map[string]struct{ field, document string }{
 	"channels.*.inputs.*.address.passphraseRef": {"channels.c.inputs.main.address.passphraseRef", `
 listeners: srt: {host: "127.0.0.1", port: 6000}
@@ -108,7 +108,7 @@ func TestEverySecretAStartReadsIsReadByALiveGeneration(t *testing.T) {
 	for position, c := range readAtStart {
 		document := strings.ReplaceAll(fmt.Sprintf(c.document, reference), "@CERT@", cert)
 		// Added: the node runs a generation without the reference, so the
-		// edit adds it, and it is refused as a start would refuse it (#608).
+		// edit adds it, and it is refused as a start would refuse it (dev-608).
 		t.Run(position+"/added", func(t *testing.T) {
 			next := loadDocument(t, reapplyDocument+document+"\n")
 			applied := config.NewStore(loadDocument(t, reapplyDocument))
@@ -121,7 +121,7 @@ func TestEverySecretAStartReadsIsReadByALiveGeneration(t *testing.T) {
 		})
 		// Unchanged: the node runs the same reference, broken on disk, and a
 		// generation that leaves it as it is is applied with a warning naming
-		// it (#648). An SRT input's key the node holds is kept.
+		// it (dev-648). An SRT input's key the node holds is kept.
 		t.Run(position+"/unchanged", func(t *testing.T) {
 			next := loadDocument(t, reapplyDocument+document+"\n")
 			held := &srtKeyring{}
@@ -149,7 +149,7 @@ var installedLive = map[string]bool{
 	"listeners.rtmp.streamKeyRef":               true,
 }
 
-// TestASecretRotatedBehindAnUnchangedReferenceIsNamedForRestart is #669, for
+// TestASecretRotatedBehindAnUnchangedReferenceIsNamedForRestart is dev-669, for
 // every position a start reads, which the guard above holds to the schema: the
 // operator rewrites the file behind an unchanged reference and reloads. A
 // restart-only secret — the SRT door's passphrase, the CMAF-Ingest credential,
@@ -202,7 +202,7 @@ func TestASecretRotatedBehindAnUnchangedReferenceIsNamedForRestart(t *testing.T)
 	}
 }
 
-// TestARotatedRestartOnlySecretIsInTheAnswerAndTheWarning is #669 through the
+// TestARotatedRestartOnlySecretIsInTheAnswerAndTheWarning is dev-669 through the
 // two ways a generation arrives: a SIGHUP's restart WARN line, and a
 // transaction's takes_effect_on_restart and the same line, name the rotated
 // reference's path, and quote neither the value the node started with nor the

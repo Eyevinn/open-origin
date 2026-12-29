@@ -41,7 +41,7 @@ type Packet struct {
 
 	// Signalled is the encoder's own word that its timeline breaks here, which
 	// no lost packet raises (DEMUX-10). The caller passes the PCR PID's
-	// discontinuity_indicator, latched for this PID's next PES start (#1124),
+	// discontinuity_indicator, latched for this PID's next PES start (dev-1124),
 	// not this packet's own.
 	Signalled bool
 }

@@ -9,17 +9,17 @@ import (
 // This file is the composition root's guard on itself, and it exists because
 // the hermetic gate did not describe the root at all.
 //
-// The exposure was measured before it was chosen (#188). At that time serve and
+// The exposure was measured before it was chosen (dev-188). At that time serve and
 // the helpers it calls assemble **78 option fields across 12 structs**. Each
 // one was dropped in turn and the whole suite re-run: 9 were caught by a test,
 // 4 by nothing but an unused-variable compile error — which is not a guard but
 // the accident that the local had no second reader, and goes away the day it
 // gets one — and **65 by nothing at all**. `Describe: channel.DescribeInputs`,
-// the line #166 added so /api/streams reports what a channel actually ingests,
+// the line dev-166 added so /api/streams reports what a channel actually ingests,
 // was one of the 65, and removing it is still what filed this issue.
 //
 // The nine that were covered all came from the two places an earlier instance
-// of this same class had already forced open: newOrigin, extracted for #15, and
+// of this same class had already forced open: newOrigin, extracted for dev-15, and
 // the three contribution doors, extracted so their credentials could be tested.
 // That is the argument against closing this by decomposing further. Two rounds
 // of decomposition, each written to close a real defect, bought coverage of
@@ -39,7 +39,7 @@ import (
 // exception is a sentence a reviewer reads rather than a silence.
 //
 // The walk itself is testsupport.Wiring, and it is there rather than here
-// because #205 measured the same class one level below this file's reach: the
+// because dev-205 measured the same class one level below this file's reach: the
 // guard covered cmd/open-origin only, and internal/channel assembles the source,
 // the sink, the anchoring stage, the packager and the writer with nothing
 // watching any of it. The lists below are this package's; everything that reads
@@ -91,17 +91,17 @@ var deliberatelyZero = map[string]string{
 	"ingest.CMAFIngestOptions.FragmentBudget": "zero is internal/ingest's own defaultFragmentBudget; " +
 		"no document declares a per-fragment budget.",
 	"ingest.SRTDoorOptions@srtDoorOptions.BindLater": "srtDoor sets it on the next line, for " +
-		"serve --takeover's door alone (#2264).",
+		"serve --takeover's door alone (dev-2264).",
 	"monitor.Options.Prometheus": "nil is http.DefaultClient, which is the root's client; the " +
 		"server is prometheus.url, read per request, and only a test supplies a client of its own.",
 	"supervision@serve.reloadOwed": "serve sets it from start.end() after the literal, which is built " +
-		"before a taker waits for the seal so its first reads' re-apply exists (#2402); " +
+		"before a taker waits for the seal so its first reads' re-apply exists (dev-2402); " +
 		"TestASIGHUPBeforeTheSignalLoopIsItsFirstReapply runs serve itself and holds it wired.",
 	"supervision@serve.interrupted": "serve sets it from start.end() after the literal, as reloadOwed " +
-		"(#2402); TestASIGTERMBeforeTheSignalLoopDrainsAndExitsCleanly runs serve itself and holds it wired.",
+		"(dev-2402); TestASIGTERMBeforeTheSignalLoopDrainsAndExitsCleanly runs serve itself and holds it wired.",
 }
 
-// TestTheRootWiresEveryFieldOfEveryOptionStructItBuilds is #188.
+// TestTheRootWiresEveryFieldOfEveryOptionStructItBuilds is dev-188.
 //
 // It reads the composition root's own source, finds every option struct it
 // assembles, and requires the literal to name every field the struct declares.

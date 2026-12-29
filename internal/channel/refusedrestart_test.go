@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #585 is #562 one layer up. internal/timing's
+// dev-585 is dev-562 one layer up. internal/timing's
 // TestARefusedRunHandsItsParameterSetsToTheLegsNextUnit pins that a refused
 // run's parameter sets reach the leg's next placed unit. This file pins what that
 // is for: the init the leg is packaged under once it is released.
@@ -34,7 +34,7 @@ const refusedRestartLeg api.TrackID = "v540"
 // and in no sample. The siblings and the audio, one mux, keep counting until
 // siblingsGone; there the siblings' encoder restarts onto the leg's clock and
 // the audio ends, and the reference's re-anchor is what places the leg's new
-// timeline: only the reference moves the map (#1262). Every leg runs on until
+// timeline: only the reference moves the map (dev-1262). Every leg runs on until
 // frames.
 //
 // For one picture the restarted leg's unit arrives after its siblings' do, as
@@ -110,7 +110,7 @@ func (c *countingRefusals) UnitsUnanchorable(track api.TrackID, seg int64) {
 	c.Reporter.UnitsUnanchorable(track, seg)
 }
 
-// TestARefusedLegIsPackagedUnderItsRestartedEncodesInit is #585: a ladder leg
+// TestARefusedLegIsPackagedUnderItsRestartedEncodesInit is dev-585: a ladder leg
 // whose encoder restarted alone with a changed SPS, stated out of band, is
 // refused (ADR-0012) while its siblings agree with the anchor, and released when
 // the reference's encoder restarts onto its clock. The init its new timeline is
@@ -121,7 +121,7 @@ func (c *countingRefusals) UnitsUnanchorable(track api.TrackID, seg int64) {
 // frames), so the siblings restart after it, at frame 400, the leg's IDR. The
 // feed runs on past it for long enough that the reconfiguration the epoch opens
 // leaves the position it opened in, which is what commits it
-// (pendingReconfigure.ready). Before #2090 the fixture's siblings simply ended
+// (pendingReconfigure.ready). Before dev-2090 the fixture's siblings simply ended
 // at frame 160, and the leg's second refused run was concealed at the input's
 // close, which is what released it: nothing moves the map but the reference.
 func TestARefusedLegIsPackagedUnderItsRestartedEncodesInit(t *testing.T) {

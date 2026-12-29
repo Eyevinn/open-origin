@@ -21,7 +21,7 @@ import (
 )
 
 // A concern file: a plain restart of an hls-pull channel over a segdir, whose
-// origin still lists what the node missed while it was down (#2520: a pulled
+// origin still lists what the node missed while it was down (dev-2520: a pulled
 // channel loses nothing, even on a plain restart). Both runs are the stages a
 // node builds, over one spill directory and its timeline database, pulling one
 // origin on the wall clock.
@@ -158,7 +158,7 @@ func runPulled(t *testing.T, ch config.ChannelConfig, segments *store.Memory, ev
 }
 
 // TestARestartedPulledChannelMarksNothingMissingThatTheOriginStillLists is
-// #2520. A node with a segdir pulls an origin, stops and seals, stays down for
+// dev-2520. A node with a segdir pulls an origin, stops and seals, stays down for
 // three segments, and starts again over the same volume and timeline database,
 // so the same Configuration resumes. The origin lists a 40 s window, so every
 // segment the node missed is still listed when it comes back: no
@@ -243,17 +243,17 @@ func TestARestartedPulledChannelMarksNothingMissingThatTheOriginStillLists(t *te
 	}
 }
 
-// TestALongDowntimeOnTheArrivalTimeAnchorLeavesNoSpanAndKeepsItsMap is #2520's
-// #2520 at a downtime past every tolerance: d = 6 s, the channel a 120 s
+// TestALongDowntimeOnTheArrivalTimeAnchorLeavesNoSpanAndKeepsItsMap is dev-2520's
+// dev-2520 at a downtime past every tolerance: d = 6 s, the channel a 120 s
 // window (W = 20·d). The resumed channel catches up from the volume's newest
 // position: it writes every position of the downtime, no segments.missing row
 // covers one, and every Interval anchors on the map the first run opened,
 // though its media arrives the downtime late.
 //
 // Down 6·d; 10·d, W/2, whose media arrives past the plausibility clamp's 60 s
-// (#2520), and whose first segment is listed W − 2·d behind the origin's edge
+// (dev-2520), and whose first segment is listed W − 2·d behind the origin's edge
 // in this rig, which runs about 8·d ahead of the volume on top of the
-// downtime; and 18·d, near W, where the window bound (#2520) starts the
+// downtime; and 18·d, near W, where the window bound (dev-2520) starts the
 // catch-up W behind the edge: what lies below that start is one closed span,
 // and every position from it on is written, on the same map.
 func TestALongDowntimeOnTheArrivalTimeAnchorLeavesNoSpanAndKeepsItsMap(t *testing.T) {

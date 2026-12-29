@@ -16,14 +16,14 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// This file is #608: a document the node accepted live could stop it on its next
+// This file is dev-608: a document the node accepted live could stop it on its next
 // restart. A start refuses an eRTMP streamKeyRef it cannot read (ertmpAccept)
 // and an SRT door passphraseRef it cannot read or that is outside 10 to 79 bytes
 // (srtDoor), but a SIGHUP, a transaction and a dry run accepted both: the
 // stream key was logged and skipped, and the door's key was not read at all.
 // Live turns strict, refused with 422 as a start refuses it,
 // naming the field and the reference and never the value (OPS-5). Revised
-// 2026-10-03 (#648): refused only when the edit adds or changes the reference.
+// 2026-10-03 (dev-648): refused only when the edit adds or changes the reference.
 //
 // So each case has two arms. "changed": the edit points the reference at one a
 // start refuses, and it is refused. "unchanged": the node starts with a good
@@ -81,7 +81,7 @@ func (n *reapplyNode) refuseEdit(t *testing.T, arrival, edited string) string {
 
 // warnGeneration applies a generation that leaves every reference as it was —
 // a SIGHUP over the file as it is, a PUT of the template the fixture edits, or a
-// dry run of the file — and wants it applied, with a warning (#648): a SIGHUP or
+// dry run of the file — and wants it applied, with a warning (dev-648): a SIGHUP or
 // a PUT moves the node to generation 2 and logs the WARN, a PUT and a dry run
 // answer 200 carrying "warnings". It returns what the warning said.
 func (n *reapplyNode) warnGeneration(t *testing.T, arrival string) string {
@@ -193,14 +193,14 @@ channels: keyed: inputs: hi: {
 					return newReapplyNode(t, reapplyRig{document: document, srt: c.srt, rtmp: !c.srt})
 				}
 				// An edit that changes the reference to one a start refuses is
-				// refused (#608, kept by #648).
+				// refused (dev-608, kept by dev-648).
 				t.Run(arrival+"/changed", func(t *testing.T) {
 					node := start(t)
 					said := node.refuseEdit(t, arrival, strings.Replace(document, ref, brokenRef, 1))
 					requireNamesNotValue(t, said, c.field, unsetVariable(brokenEnv), short, good)
 				})
 				// The reference left as it is and broken behind the node is
-				// applied, with a warning that the next start refuses it (#648).
+				// applied, with a warning that the next start refuses it (dev-648).
 				t.Run(arrival+"/unchanged", func(t *testing.T) {
 					node := start(t)
 					named := c.breakKey(t, ref)
@@ -248,8 +248,8 @@ channels: keyed: inputs: hi: {
 	}
 }
 
-// TestACMAFIngestCredentialAStartWouldRefuseIsRefusedLive is #641, the third
-// door under #608's decision: cmafIngestHandler refuses a start over a
+// TestACMAFIngestCredentialAStartWouldRefuseIsRefusedLive is dev-641, the third
+// door under dev-608's decision: cmafIngestHandler refuses a start over a
 // credentialRef it cannot read, and a running node read it nowhere, so a dry run
 // answered 200 and a SIGHUP or a transaction applied a generation the next start
 // refused. It is refused live the same way, naming the field and the reference.
@@ -336,7 +336,7 @@ func TestACMAFIngestCredentialAStartWouldRefuseIsRefusedLive(t *testing.T) {
 	}
 }
 
-// TestAnSRTInputKeyThatBreaksBehindTheNodeKeepsTheKeyItLastRead is #648 for the
+// TestAnSRTInputKeyThatBreaksBehindTheNodeKeepsTheKeyItLastRead is dev-648 for the
 // one kind besides eRTMP whose value a running node holds. An SRT listener
 // input's passphraseRef file is removed behind the node; an unrelated edit is
 // applied with a warning, and the door still demands, and admits, the key the
@@ -360,7 +360,7 @@ func TestAnSRTInputKeyThatBreaksBehindTheNodeKeepsTheKeyItLastRead(t *testing.T)
 			said := node.warnGeneration(t, arrival)
 			requireNamesNotValue(t, said, "channels."+channel+".inputs.hi.address.passphraseRef", keyFile, key)
 			requireSRTKey(t, node.door, channel, key, "to an input whose key file broke behind the node: "+
-				"the generation dropped the key it held instead of keeping it (#648)")
+				"the generation dropped the key it held instead of keeping it (dev-648)")
 
 			if _, err := srtPassphrases(loadDocument(t, document)); err == nil {
 				t.Error("a start on the document read the removed key file")
@@ -369,7 +369,7 @@ func TestAnSRTInputKeyThatBreaksBehindTheNodeKeepsTheKeyItLastRead(t *testing.T)
 	}
 }
 
-// TestAnUnchangedBrokenSRTInputKeyTheNodeDoesNotHoldIsRefused is #648's one
+// TestAnUnchangedBrokenSRTInputKeyTheNodeDoesNotHoldIsRefused is dev-648's one
 // exception to "unchanged warns". An SRT input with no key of its own falls back
 // to the door's key, or on a door with none to no encryption at all, so a route
 // must never be missing from the installed map: an unchanged reference that
@@ -400,7 +400,7 @@ channels: c: inputs: main: {
 	}
 }
 
-// TestAnERTMPInputMovingBetweenItsOwnKeyAndTheDoorsIsAChange is #648's
+// TestAnERTMPInputMovingBetweenItsOwnKeyAndTheDoorsIsAChange is dev-648's
 // definition of a change at the one position that has two places to come
 // from: an eRTMP input that drops its own streamKeyRef for the door-wide one,
 // or takes one of its own over the door's, changes which reference routes it,
@@ -445,7 +445,7 @@ channels: c: inputs: main: {
 	}
 }
 
-// TestADryRunBesideReloadsReadsTheSRTKeysWithoutARace is #648's race. Since
+// TestADryRunBesideReloadsReadsTheSRTKeysWithoutARace is dev-648's race. Since
 // resolving reads the SRT keys the node holds, and the dry run resolves outside
 // the transaction lock, a POST /api/config/validate running beside a SIGHUP or a
 // transaction read the keyring's map while the other replaced it. Under -race
@@ -487,7 +487,7 @@ func TestADryRunBesideReloadsReadsTheSRTKeysWithoutARace(t *testing.T) {
 	}
 }
 
-// TestABrokenDoorWideStreamKeyIsOneWarningNamingEveryInput is #648's warning for
+// TestABrokenDoorWideStreamKeyIsOneWarningNamingEveryInput is dev-648's warning for
 // the RTMP door's own key: every input without a key of its own falls back to
 // it, so one broken door key is one warning, at listeners.rtmp.streamKeyRef,
 // naming the inputs — not one per input with a path that is prose — and every
@@ -522,10 +522,10 @@ channels: b: inputs: hi: {
 }
 
 // TestAnERTMPKeyOnAGenerationThatDropsTheDoorKeepsTheKeyItLastRead is the gap
-// before #648 that its decision covers too. A generation that removes
+// before dev-648 that its decision covers too. A generation that removes
 // listeners.rtmp leaves the door bound at start serving until a restart. Its
-// key used to be dropped, refusing that publisher at its next reconnect; #648
-// kept the key the node last read. Since #776 such a generation does not load
+// key used to be dropped, refusing that publisher at its next reconnect; dev-648
+// kept the key the node last read. Since dev-776 such a generation does not load
 // at all: its eRTMP inputs sit behind a door the document does not declare, so
 // a start on it could reach none of them. It is refused naming the door, and
 // the publisher keeps the key the node last read because nothing was applied.
@@ -564,11 +564,11 @@ func TestAnERTMPKeyOnAGenerationThatDropsTheDoorKeepsTheKeyItLastRead(t *testing
 			}
 			if said := node.log.String() + response.Body.String(); !strings.Contains(said,
 				"add a listeners.rtmp block") {
-				t.Errorf("the refusal does not name the door to add (#776):\n%s", said)
+				t.Errorf("the refusal does not name the door to add (dev-776):\n%s", said)
 			}
 			if answer := node.publishRTMP(t, app, "the-stream-key"); answer != ertmpRouted {
 				t.Errorf("a publish with the key the node last read was %s after a generation that drops "+
-					"listeners.rtmp, want %s: the key was dropped instead of kept (#648)", answer, ertmpRouted)
+					"listeners.rtmp, want %s: the key was dropped instead of kept (dev-648)", answer, ertmpRouted)
 			}
 		})
 	}
@@ -577,7 +577,7 @@ func TestAnERTMPKeyOnAGenerationThatDropsTheDoorKeepsTheKeyItLastRead(t *testing
 // requireWarned is requireNamesNotValue for a warning, which names field as a
 // refusal does, except for the door-wide eRTMP key an input falls back to: its
 // warning is the door key's, listeners.rtmp.streamKeyRef, once, and names the
-// input among those that fall back to it (#648).
+// input among those that fall back to it (dev-648).
 func requireWarned(t *testing.T, said, field, ref string, values ...string) {
 	t.Helper()
 	if door, input, ok := strings.Cut(field, ", which "); ok {
@@ -628,14 +628,14 @@ func unsetForTest(t *testing.T, name string) {
 
 // unsetVariable is what a case passes requireNamesNotValue as ref for a
 // variable this process does not set: one the refusal must not name, because
-// the name may be a credential pasted where the field wants a name (#799).
+// the name may be a credential pasted where the field wants a name (dev-799).
 func unsetVariable(name string) string { return unsetMark + name }
 
 const unsetMark = "unset variable "
 
 // requireNamesNotValue wants a refusal that names field and ref, and that quotes
 // none of values (OPS-5). A ref from unsetVariable is a name it must not quote
-// either (#799).
+// either (dev-799).
 func requireNamesNotValue(t *testing.T, said, field, ref string, values ...string) {
 	t.Helper()
 	if !strings.Contains(said, field) {
@@ -653,7 +653,7 @@ func requireNamesNotValue(t *testing.T, said, field, ref string, values ...strin
 	}
 }
 
-// TestARejectedReloadLogsNoPartOfAnUnquotedSecret is #670 in the reload's log:
+// TestARejectedReloadLogsNoPartOfAnUnquotedSecret is dev-670 in the reload's log:
 // a passphrase pasted into the file without quotes, whose own punctuation
 // breaks CUE's syntax, is refused with a `configuration rejected` line that
 // quotes no piece of it.

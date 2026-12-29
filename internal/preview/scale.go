@@ -11,11 +11,11 @@ const tileWidth = 320
 // aspect ratio makes it, rounded to the nearest even number of rows. The display
 // width is width·sarWidth/sarHeight, so an anamorphic source's tile is drawn
 // unsquashed: 720x576 at 16:11 and 720x480 at 40:33 are 320x176, and 1440x1080
-// at 4:3 is 320x180 (#1160).
+// at 4:3 is 320x180 (dev-1160).
 //
 // A tile is never upscaled: its width is the least of 320, the picture's
 // width and its display width, and its height follows the display aspect at that
-// width (#1160). So below 320 px wide samples shorten the tile rather than widen
+// width (dev-1160). So below 320 px wide samples shorten the tile rather than widen
 // it (240x180 at 4:3 is 240x135), tall ones narrow it to the display width, and
 // both round to the nearest pixel. A square-sampled picture no wider than 320 px
 // is its own size.

@@ -11,7 +11,7 @@ import (
 )
 
 // TestEveryEdgeIsReadInTheRunbookAndInTheHelp holds AllEdges, the runbook and
-// the series help to one vocabulary (#658). TestEveryExportedFamilyIsNamedByARule
+// the series help to one vocabulary (dev-658). TestEveryExportedFamilyIsNamedByARule
 // OrByTheRunbook asks it of a family, and open_origin_dropped_units_total is one
 // family whose edges mean different things — a bug on demux-trunk, a lossy
 // network on ingest-demux, the cost of a stop on sink — so an edge added without
@@ -34,8 +34,8 @@ func TestEveryEdgeIsReadInTheRunbookAndInTheHelp(t *testing.T) {
 
 // TestTheReanchorEdgeNamesTheLateReturn holds the help and the runbook's
 // timing-reanchor row to the third thing that moves the edge: a late return whose
-// IDR stays on the map in force (#1421) drops the video ahead of its first IDR
-// with no Interval and no re-anchor counter beside it (#2100), so a reader who
+// IDR stays on the map in force (dev-1421) drops the video ahead of its first IDR
+// with no Interval and no re-anchor counter beside it (dev-2100), so a reader who
 // knows only the re-anchor and the audio re-map takes it for a climb with no
 // event. The stage reads no fill state there, so the text names the late return,
 // not a filler.
@@ -58,18 +58,18 @@ func TestTheReanchorEdgeNamesTheLateReturn(t *testing.T) {
 		"runbook's row": row,
 	} {
 		if !strings.Contains(text, "late return") || !strings.Contains(text, "stays on the map in force") {
-			t.Errorf("the %s never says a late return whose IDR stays on the map in force (#1421) moves timing-reanchor", name)
+			t.Errorf("the %s never says a late return whose IDR stays on the map in force (dev-1421) moves timing-reanchor", name)
 		}
 	}
 }
 
 // TestAStageDropLandsOnItsTrack holds open_origin_dropped_units_total's label set
-// (#768). A stage edge's count is in units of one track — a 40 ms frame, a
+// (dev-768). A stage edge's count is in units of one track — a 40 ms frame, a
 // 16.7 ms one, a 21.3 ms AAC frame — so it is only convertible to seconds per
 // track: each stage edge has a series per declared track, at zero until
 // something is dropped, and none under track="". A transport edge's units belong
 // to no track and keep their one series, under track="". A reopen onto fewer
-// tracks cuts the one it dropped, as every per-track series is cut (#572).
+// tracks cuts the one it dropped, as every per-track series is cut (dev-572).
 func TestAStageDropLandsOnItsTrack(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	report := health.Open("ch", []api.TrackID{"v", "a"}, []string{"in"}, false)
@@ -105,10 +105,10 @@ func TestAStageDropLandsOnItsTrack(t *testing.T) {
 	}
 }
 
-// TestAnAllowlistDropIsCountedOnTheDoorEdgeAndSurvivesAReopen is D3 on #955: a
+// TestAnAllowlistDropIsCountedOnTheDoorEdgeAndSurvivesAReopen is D3 on dev-955: a
 // UDP or RTP datagram from an address allowSources does not name is the door's
 // refusal, counted on ts-ingest and not on ingest-demux, which is demux faults
-// only and pages A10 (#827). A datagram is no track's, so it lands under
+// only and pages A10 (dev-827). A datagram is no track's, so it lands under
 // track="" beside the edge's per-track tail series, and a reopen keeps it, as a
 // supervised rebuild keeps every series it does not cut.
 func TestAnAllowlistDropIsCountedOnTheDoorEdgeAndSurvivesAReopen(t *testing.T) {
@@ -133,7 +133,7 @@ func TestAnAllowlistDropIsCountedOnTheDoorEdgeAndSurvivesAReopen(t *testing.T) {
 // in deploy/alerts.yaml and in the runbook's copy of the rule. A stage edge the
 // rule leaves out is a discard nothing tickets on however long it climbs, which
 // is what a door edge added to the vocabulary and not to the rule would be
-// (#827).
+// (dev-827).
 func TestTheDiscardRuleWatchesEveryStageEdge(t *testing.T) {
 	selector := `open_origin_dropped_units_total{edge=~"` + strings.Join(StageEdges(), "|") + `"}`
 	for _, path := range []string{alertsPath, runbookPath} {

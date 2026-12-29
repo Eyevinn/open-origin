@@ -1,4 +1,4 @@
-// The node's UTCTiming against dash.js's own clock sync (#2626). The pinned
+// The node's UTCTiming against dash.js's own clock sync (dev-2626). The pinned
 // dash.js's TimeSyncController is sliced verbatim from its debug build and run
 // under a fake clock against the UTCTiming sources of the committed manifest
 // golden, with a node whose clock is the player's (true offset 0) and which

@@ -15,7 +15,7 @@ package ingest
 // CMAF-Ingest is the first transport for which that sentence is false. Interface
 // 1 delivers a CMAF *segment* at a time — one object, complete, arriving whole —
 // so a healthy track's last accepted unit is on average half a segment old and
-// at worst a whole one, before anything the node does is counted. #175 is what
+// at worst a whole one, before anything the node does is counted. dev-175 is what
 // that costs when it is not named: a CMAF-Ingest channel whose encoder never
 // missed a fragment flapped LIVE ↔ DEGRADED about once a second for as long as
 // it ran, because every second poll landed between two fragments.
@@ -36,10 +36,10 @@ package ingest
 //
 // hls-pull is the second: it fetches a whole segment and hands its units over
 // at once, so a healthy pulled track is silent for one source segment between
-// fetches (#1248, whose missing-segment lane measured a fill that never ended
+// fetches (dev-1248, whose missing-segment lane measured a fill that never ended
 // while this answered false). That segment is the source's EXTINF, not d, and
 // is longer than d whenever d is pinned below it or left to arrival-time's
-// 2 s default (#1285), so the bound is not d there: the first read carries the
+// 2 s default (dev-1285), so the bound is not d there: the first read carries the
 // EXTINF to the channel (config.ChannelConfig.SourceSegmentDuration), which
 // widens the threshold by k = ceil(EXTINF / d) segments per delivery. The
 // boolean stays the transport's fact; the span is the source's.

@@ -85,7 +85,7 @@ func TestEveryFixtureClaimHasAMatrixRowAndAProvingTest(t *testing.T) {
 // baseline test/fixtures.md documents first. It is
 // the ordinary stream every claimed capture departs from (-bf 0, stereo, no
 // damage), so it has no shape of its own to claim. When this gate was written it
-// was the only capture no row named (#428).
+// was the only capture no row named (dev-428).
 func TestEveryCommittedCaptureCarriesAFixtureClaim(t *testing.T) {
 	const baseline = "internal/channel/testdata/capture.ts"
 	root := repositoryRoot(t)

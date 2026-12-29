@@ -14,7 +14,7 @@ import (
 // packager's own numbering.
 
 // TestTheStoresRecoveryAdmitsThePackagersOwnNumbering runs the packager's real
-// output, video and audio, through the store's crash recovery (#2261). Each
+// output, video and audio, through the store's crash recovery (dev-2261). Each
 // track's segments are spilled into a pack a crash leaves open, and the reader the
 // start-up sweep and store.OpenPack share must recover every
 // one of them. The recovery checks each segment's first mfhd against its marker's

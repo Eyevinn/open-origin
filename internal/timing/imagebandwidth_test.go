@@ -61,7 +61,7 @@ func TestAnImageTrackStatesItsSheetsRateAndNotASegments(t *testing.T) {
 	}
 }
 
-// TestASheetIsKeyedByItsLastTilesPosition pins V1 on #481: sheet s is stored
+// TestASheetIsKeyedByItsLastTilesPosition pins V1 on dev-481: sheet s is stored
 // under s·3k+2k, the position its last tile is taken at, on both of the
 // issue's grids. SheetsIn is the same key read back: a run lists a sheet when
 // that position is inside it and not one position earlier.

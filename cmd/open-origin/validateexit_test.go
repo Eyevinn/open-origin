@@ -11,7 +11,7 @@ import (
 // validate exits "0 if accepted, 1 with the refusal"; 2 is Go's flag.ExitOnError
 // status for a usage error. The tests beside this one compare the code with the
 // exitOK, exitFailure and exitUsage symbols, so a constant moved to 3 agrees with
-// itself and every one of them passes (#2674).
+// itself and every one of them passes (dev-2674).
 func TestValidateExitsWithTheIntegersTheGuideStates(t *testing.T) {
 	refused := filepath.Join(t.TempDir(), "bad.cue")
 	if err := os.WriteFile(refused, []byte("channels: demo: segmentDuration: \"banana\"\n"), 0o600); err != nil {

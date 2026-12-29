@@ -40,7 +40,7 @@ func TestATracksDerivedNameRoundTrips(t *testing.T) {
 
 // TestTheSuffixesAreTheOnesTheDecisionSpelt. The suffixes are storage-key
 // components, so a change to either one moves every key a running channel wrote:
-// it has to be made here as well as in iframe.go, deliberately (#477, O1).
+// it has to be made here as well as in iframe.go, deliberately (dev-477, O1).
 func TestTheSuffixesAreTheOnesTheDecisionSpelt(t *testing.T) {
 	if got := iframe.KindIFrame.Suffix(); got != "-iframe" {
 		t.Errorf("the I-frame suffix is %q, want -iframe", got)

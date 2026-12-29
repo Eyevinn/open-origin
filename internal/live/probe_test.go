@@ -67,7 +67,7 @@ type Position struct {
 	URI    string
 	Gap    bool
 	// Duration is the EXTINF the URI is listed under — the duration the
-	// playlist advertises, which #70's flap lane holds the bytes to.
+	// playlist advertises, which dev-70's flap lane holds the bytes to.
 	Duration time.Duration
 	// Init is the EXT-X-MAP in force for the URI, resolved the way the URI is.
 	Init string
@@ -786,7 +786,7 @@ func TestAGapMarkerAppliesToTheNextURI(t *testing.T) {
 	}
 }
 
-// TestAPositionCarriesItsEXTINFAndItsInit: #70's flap lane holds a segment's
+// TestAPositionCarriesItsEXTINFAndItsInit: dev-70's flap lane holds a segment's
 // bytes to the duration its playlist advertises, so a position has to carry the
 // EXTINF its URI is listed under and the EXT-X-MAP in force for it — resolved
 // the way the URI is, since the playlist writes both relative to itself.

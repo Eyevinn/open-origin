@@ -49,7 +49,7 @@ type ertmpRig struct {
 }
 
 // ertmpRefusalCounter is the refusal counter's local stand-in: the reasons a
-// door reported, in order. #156 lands the real series; this is what this
+// door reported, in order. dev-156 lands the real series; this is what this
 // package can assert about its own calls.
 type ertmpRefusalCounter struct {
 	mu      sync.Mutex
@@ -192,11 +192,11 @@ type ertmpRigOptions struct {
 
 	// idleTimeout is the door's patience with an admitted publisher that has
 	// stopped sending. Zero is no bound, which is what every test that is not
-	// about the idle clock wants — and what this door had before #236.
+	// about the idle clock wants — and what this door had before dev-236.
 	idleTimeout time.Duration
 
 	// readHeaderTimeout and writeTimeout are the door's other two deadlines
-	// (#285). Zero is no bound, which is what every test not about them wants.
+	// (dev-285). Zero is no bound, which is what every test not about them wants.
 	readHeaderTimeout, writeTimeout time.Duration
 
 	// wrap, if set, wraps the door's listener, so a test can see what the door
@@ -503,7 +503,7 @@ func assertOneERTMPEpoch(t *testing.T, units []api.MediaUnit, kind string) {
 }
 
 // TestAnAC3PublishBecomesUnitsAndADac3Epoch is the carrying half of the ac-3
-// the door advertises (#283): each syncframe published is a unit on the
+// the door advertises (dev-283): each syncframe published is a unit on the
 // declared audio track, and the epoch opens on the first with the dac3 the
 // transport-stream path derives from the same syncframe, so the track reaches
 // the packager identically whichever door it came in by.
@@ -558,7 +558,7 @@ func TestAnAC3PublishBecomesUnitsAndADac3Epoch(t *testing.T) {
 }
 
 // A publisher whose audio changes mid-publish opens a new audio epoch, which is
-// what the transport-stream door does (#1144). The AC-3 half goes from 2.0 to
+// what the transport-stream door does (dev-1144). The AC-3 half goes from 2.0 to
 // 5.1; the AAC half re-sends the config in force at frame 25, which must open
 // nothing, and announces a 44.1 kHz config in the legacy audio tag at frame 50.
 func TestAMidPublishAudioChangeOpensAnEpoch(t *testing.T) {
@@ -752,12 +752,12 @@ func TestASequenceHeaderNoReaderCanUseIsRefusedAtTheDoor(t *testing.T) {
 	}
 }
 
-// TestAParameterSetRecordIsBoundByWhatAnAvcCCanCarry (#2677): eRTMP bounds one
+// TestAParameterSetRecordIsBoundByWhatAnAvcCCanCarry (dev-2677): eRTMP bounds one
 // parameter-set record by paramsets.MaxRecord, the 16-bit length an avcC or hvcC
 // writes, the bound internal/demux/es holds a transport stream's to
 // (TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry). A record at the
 // bound is taken; one past it, and one at the 1 MiB this door held alone until
-// #2677, are refused. Each is an SPS the readers take, padded, so only the bound
+// dev-2677, are refused. Each is an SPS the readers take, padded, so only the bound
 // decides.
 func TestAParameterSetRecordIsBoundByWhatAnAvcCCanCarry(t *testing.T) {
 	if paramsets.MaxRecord != 65535 {
@@ -881,7 +881,7 @@ func TestAnExtendedSequenceHeaderTheDoorCannotUseIsRefusedByName(t *testing.T) {
 }
 
 // The same rule over the *extended* path, which is the one the library's reader
-// cannot see (#167).
+// cannot see (dev-167).
 //
 // The test above drives legacy FLV video messages end to end — gortmplib's
 // Writer announces an AVC track at track zero as a legacy sequence header and
@@ -936,7 +936,7 @@ func TestAnExtendedSequenceHeaderOpensAnEpochOnlyWhenItChanges(t *testing.T) {
 		}
 		t.Fatalf("the publish opened %d epochs at %v ms, want two: the opening announcement and "+
 			"the Main → Main 10 change at %d ms. One epoch means the extended sequence header "+
-			"was never observed at all (#167); three means an announcement that changed nothing "+
+			"was never observed at all (dev-167); three means an announcement that changed nothing "+
 			"opened one — the repeat at %d ms, or the opening one the rewindable connection "+
 			"replays", len(epochs), at, 120*40, 60*40)
 	}
@@ -1265,7 +1265,7 @@ func TestASecondPublisherReplacesTheFirstAndTheBranchReAnchors(t *testing.T) {
 	}()
 
 	// **The incumbent publishes until this test releases it, and that is the
-	// whole of #174.** It used to publish a fixed 400 frames — sixteen seconds
+	// whole of dev-174.** It used to publish a fixed 400 frames — sixteen seconds
 	// of media, written as fast as the socket accepts it, so typically well
 	// under a second — and when it drained before the replacement connected
 	// there was no incumbent to replace: the door admitted the second publisher
@@ -1275,7 +1275,7 @@ func TestASecondPublisherReplacesTheFirstAndTheBranchReAnchors(t *testing.T) {
 	// precondition it asserts about, which is why the assertion below is
 	// unchanged: nothing was ever observed out of order.
 	incumbent := make(chan struct{})
-	waitForERTMPRoute(t, rig.branch) // the same race as the disconnect test's (#2433)
+	waitForERTMPRoute(t, rig.branch) // the same race as the disconnect test's (dev-2433)
 	go publishERTMPUntil(t, rig.listener.Addr(), "live", "the-key", incumbent)
 	kinds := collectERTMPEvents(t, rig, nil, api.SourceConnected)
 
@@ -1309,13 +1309,13 @@ func TestASecondPublisherReplacesTheFirstAndTheBranchReAnchors(t *testing.T) {
 	if len(seen) != len(wantOrder) || !slices.Equal(seen, wantOrder) {
 		hint := ""
 		if !slices.Contains(seen, api.SourceRepublished) {
-			// The shape #174 was: not a reordering but a missing event, and it
+			// The shape dev-174 was: not a reordering but a missing event, and it
 			// means the incumbent was already gone when the replacement
 			// arrived — so the door admitted a fresh publish, correctly, and
 			// this test measured nothing.
 			hint = " — no republished at all, so the incumbent had already left and the second " +
 				"publisher was admitted as a fresh publish; that is the door behaving correctly " +
-				"and the fixture failing to hold an incumbent open (#174)"
+				"and the fixture failing to hold an incumbent open (dev-174)"
 		}
 		t.Fatalf("the replace produced %v, want %v%s", seen, wantOrder, hint)
 	}
@@ -1358,7 +1358,7 @@ func TestADisconnectIsAnImmediateSourceLostAndTheNextPublishIsAReconnect(t *test
 
 	// The branch registers its route on its own goroutine after Start returns,
 	// and a publish that arrives first is refused as RefusedRoute, correctly:
-	// no input is waiting yet (#2433).
+	// no input is waiting yet (dev-2433).
 	waitForERTMPRoute(t, rig.branch)
 
 	// The heartbeat is an hour away, so a SourceLost that arrived on one would
@@ -1393,7 +1393,7 @@ func TestADisconnectIsAnImmediateSourceLostAndTheNextPublishIsAReconnect(t *test
 // returns everything it read including it. published is the result of the
 // publish the wait is on, or nil: a publish that failed delivers nothing more,
 // so the wait ends there and names the failure and the door's refusals, rather
-// than sitting out the run's whole cap on a dropped error (#2433).
+// than sitting out the run's whole cap on a dropped error (dev-2433).
 func collectERTMPEvents(
 	t *testing.T, rig *ertmpRig, published <-chan error, want api.SourceEventKind,
 ) []api.SourceEvent {
@@ -1562,7 +1562,7 @@ func TestAPanicInOneConnectionLeavesTheDoorAccepting(t *testing.T) {
 	}
 
 	// And it returns when the listener closes, which is the AcceptLoop
-	// contract (#155).
+	// contract (dev-155).
 	_ = listener.Close()
 	select {
 	case err := <-stopped:
@@ -1624,7 +1624,7 @@ func TestTheDoorsConnectionBoundRefusesAndIsCountedByTheLimiter(t *testing.T) {
 }
 
 // The door's byte bound protects the parser, and it is wired to the bytes this
-// transport actually reads (#163's limit-case table found it wired to nothing).
+// transport actually reads (dev-163's limit-case table found it wired to nothing).
 //
 // **The refusal has to happen before the parse, which is why it is a reader and
 // not a check.** The cost this bound protects is the cost of parsing — a
@@ -1708,12 +1708,12 @@ func TestAPublisherInsideTheDoorsByteBoundIsAdmitted(t *testing.T) {
 	}
 }
 
-// ertmpUncarriableASC is the AudioSpecificConfig #177 taught internal/paramsets
+// ertmpUncarriableASC is the AudioSpecificConfig dev-177 taught internal/paramsets
 // to refuse: two bytes, object type 2 (AAC-LC) at 48 kHz with **channel
 // configuration 0**, which says "the channel layout is in the bitstream" and is
 // therefore a layout this build's audio cannot describe.
 //
-// The same two bytes are #177's own committed fuzz seed
+// The same two bytes are dev-177's own committed fuzz seed
 // (internal/paramsets/testdata/fuzz/FuzzParamSets/aac-asc-with-no-channel-configuration),
 // and mediacommon round-trips them exactly — Unmarshal gives ChannelConfig 0 and
 // Marshal gives the two bytes back — so this is what an encoder sending it puts
@@ -1725,7 +1725,7 @@ func ertmpUncarriableASC() *mpeg4audio.AudioSpecificConfig {
 }
 
 // A sequence header internal/paramsets refuses is counted, not merely dropped
-// (#178).
+// (dev-178).
 //
 // The connection was always closed correctly: the error travelled bind →
 // newERTMPProducer, which hangs up and releases the route.
@@ -1735,7 +1735,7 @@ func ertmpUncarriableASC() *mpeg4audio.AudioSpecificConfig {
 // and no line saying why, which is the failure mode a door refusing by name
 // exists to prevent.
 //
-// All three are asserted and not only the audio one #177 created, because the
+// All three are asserted and not only the audio one dev-177 created, because the
 // shape is the same in all three and a fix that counted one of them would leave
 // the other two exactly as quiet.
 func TestASequenceHeaderTheReaderRefusesIsCountedAtTheTrackGate(t *testing.T) {
@@ -1773,11 +1773,11 @@ func TestASequenceHeaderTheReaderRefusesIsCountedAtTheTrackGate(t *testing.T) {
 				t.Errorf("the refusal is %q and does not say it is about the sequence header", err)
 			}
 			// The reason is the CMAF-Ingest door's for this same fact, and it
-			// was RefusedUnsupportedCodec until #180 — which is the label the
+			// was RefusedUnsupportedCodec until dev-180 — which is the label the
 			// *other* door spends on a codec it has no packager for.
 			if got := counted(); len(got) != 1 || got[0] != "ertmp/"+RefusedInitUnpackageable {
 				t.Errorf("%s counted %v, want one %s — the connection was always dropped; the "+
-					"counter is what was missing (#178)", no.what, got, RefusedInitUnpackageable)
+					"counter is what was missing (dev-178)", no.what, got, RefusedInitUnpackageable)
 			}
 		})
 	}
@@ -1856,7 +1856,7 @@ func publishERTMPAudio(t testing.TB, addr net.Addr, config *mpeg4audio.AudioSpec
 // write fails, which is what a test needs when the *incumbent* is the fixture:
 // a publisher that runs out of frames stops being an incumbent, and a door that
 // then admits the next publisher as a fresh publish is a door behaving
-// correctly while the test measures nothing (#174).
+// correctly while the test measures nothing (dev-174).
 //
 // A write failure is the ordinary end and is not reported: once a replacement
 // has taken the route, this publisher's connection has been hung up and its

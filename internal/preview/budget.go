@@ -62,7 +62,7 @@ type Failure struct {
 	Detail string
 
 	// Codec is the codec of the access unit a recovered panic was decoding, for
-	// the caller's log line (#1139); it is empty under every other reason.
+	// the caller's log line (dev-1139); it is empty under every other reason.
 	Codec api.CodecID
 }
 
@@ -156,7 +156,7 @@ type Budget struct {
 
 // maxAccessUnitNALUs bounds the walk below: the slices a legal picture of the
 // codec may carry at this budget, plus room for one of each parameter set it
-// may name (#2677). A real access unit carries a handful; a crafted one can
+// may name (dev-2677). A real access unit carries a handful; a crafted one can
 // carry a million four-byte ones, and while each is cheap the walk over them is
 // not free and neither is the slice that holds them. It is a bound on this
 // package's own work before a decoder sees anything, so it is read before any
@@ -289,7 +289,7 @@ func (b Budget) admitAVC(nalus [][]byte) error {
 // parameter sets this same walk has already parsed — which is why the map is
 // built rather than each set measured and dropped. hevc.ParsePPSNALUnit needs an
 // SPS map to parse a PPS at all, and admitHEVCPPS is where the tile-grid bound
-// lives (#112).
+// lives (dev-112).
 //
 // The map is filled as the walk reaches each set rather than in a pass of its
 // own, so a picture parameter set is measured against exactly the sequence
@@ -375,7 +375,7 @@ func decodedSegment(kind hevc.NaluType) bool {
 // The parse is also where the coding tree block is bounded. hi265 bounds neither
 // field CtbLog2SizeY is made of, and walks a prediction unit as large as the
 // block, so a set declaring 2^40 pins a core and one declaring 2^64 divides by
-// zero (#1226). mp4ff v0.61.0 refuses a CtbLog2SizeY outside Annex A's 4 to 6,
+// zero (dev-1226). mp4ff v0.61.0 refuses a CtbLog2SizeY outside Annex A's 4 to 6,
 // and a picture that is not a multiple of the minimum coding block, before
 // returning the set.
 //
@@ -448,7 +448,7 @@ func (b Budget) admitHEVCSPS(nalu []byte) (*hevc.SPS, error) {
 // reached from /preview.jpg. The pixel budget cannot see it, because it is read
 // off the SPS and this count is in the PPS; the recover cannot save a process
 // from an allocation that *succeeds*; and the deadline cannot either, because a
-// large allocation is fast (#112).
+// large allocation is fast (dev-112).
 //
 // The value is read through mp4ff rather than by a bit walk of this package's
 // own, which is the one place this differs from boundSPS beside it. boundSPS has
@@ -519,7 +519,7 @@ func (b Budget) admitAVCSPS(nalu []byte) error {
 
 	// Named refusals, for the reason admitHEVCSPS gives: hi264 reconstructs
 	// 8-bit 4:2:0 alone, and on real x264 IDRs High 10 panics, 4:2:2 and MBAFF
-	// fail (#1157). Interlace is refused only as MBAFF: a progressive picture
+	// fail (dev-1157). Interlace is refused only as MBAFF: a progressive picture
 	// that clears frame_mbs_only_flag without MBAFF (x264 --fake-interlaced)
 	// decodes, and refusing it would cost a working channel its pictures.
 	if depth := 8 + int(sps.BitDepthLumaMinus8); depth != 8 {
@@ -556,7 +556,7 @@ func (b Budget) admitAVCSPS(nalu []byte) error {
 	// bound would wrap back into a number that passes.
 	//
 	// internal/paramsets now bounds the same underflow for the two manifest
-	// writers and for internal/slate (#48), and this stays a separate check
+	// writers and for internal/slate (dev-48), and this stays a separate check
 	// rather than a call into it, for two reasons. It is a budget and not a
 	// sanity bound: the ceiling is a per-node configuration value, and each of
 	// the three outcomes below carries a different MON-12 label — a degenerate
@@ -597,7 +597,7 @@ func (b Budget) fits(width, height uint64) error {
 // Admits is the refusal, or nil, of a width x height picture under the budget
 // this decoder holds now. The thumbnail stage asks it once per Configuration: a
 // tile track every decode would refuse opens no image track, rather than a sheet
-// of blank tiles sized by the parameter set alone, up to 32,768 a side (#1158).
+// of blank tiles sized by the parameter set alone, up to 32,768 a side (dev-1158).
 // A budget SetLimits raises later reaches that stage at its next Configuration.
 func (d *Decoder) Admits(width, height int) error {
 	return d.limits.Load().budget.fits(uint64(width), uint64(height))

@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// restartedFragmentFeed is #2432's shape, as the Sink is handed it: a
+// restartedFragmentFeed is dev-2432's shape, as the Sink is handed it: a
 // per-fragment CMAF-Ingest encoder (2 s fragments POSTed whole when complete)
 // runs 2.2 s of media, is killed and started again on the timestamps it began
 // on. Its first fragment arrives `again` after the first run's, and its video
@@ -81,13 +81,13 @@ func drainRestartedFragmentFeed(t *testing.T, again, videoLag time.Duration) (au
 	return report.droppedOnTracks(packager.StageEdge)["a-main"], logged.String()
 }
 
-// TestARestartedAudioReturningPastDCutsTheRestOfItsPosition is #2461's shape,
-// the past-d half of #2432: the restarted audio returns 2.3 s after the first
+// TestARestartedAudioReturningPastDCutsTheRestOfItsPosition is dev-2461's shape,
+// the past-d half of dev-2432: the restarted audio returns 2.3 s after the first
 // run's, so its media 0 lands 0.1 s after the first run's last frame, inside
 // the position that frame left open. A forward step of two frames or more is a
-// hole inside a position (GEN-8; ADR-0008 correction 2026-10-19, #1156): the
+// hole inside a position (GEN-8; ADR-0008 correction 2026-10-19, dev-1156): the
 // packager ends the position's media at the hole and drops every later unit of
-// the track for it. #2461 keeps that behaviour; this test holds that each unit
+// the track for it. dev-2461 keeps that behaviour; this test holds that each unit
 // is counted on the packager edge and the hole is said once.
 //
 // The count is worked out from the feed, not asked of the packager: the
@@ -115,7 +115,7 @@ func TestARestartedAudioReturningPastDCutsTheRestOfItsPosition(t *testing.T) {
 	dropped, logged := drainRestartedFragmentFeed(t, again, videoLag)
 	if dropped != cut {
 		t.Errorf("audio restarted %s after the first run's counted %d units on %q, want %d: the hole cuts "+
-			"every restarted unit the open position would have held (GEN-8, #2461)",
+			"every restarted unit the open position would have held (GEN-8, dev-2461)",
 			again, dropped, packager.StageEdge, cut)
 	}
 	if got := strings.Count(logged, warning); got != 1 {
@@ -125,19 +125,19 @@ func TestARestartedAudioReturningPastDCutsTheRestOfItsPosition(t *testing.T) {
 }
 
 // TestARestartedAudioReturningInsideDIsCountedAndSaidOnce is the whole of
-// #2432, end to end through the Sink: the restarted encoder's audio, back less
+// dev-2432, end to end through the Sink: the restarted encoder's audio, back less
 // than d after the first run's, lands behind the position its track holds open.
-// The packager refuses those units as settled (#869) and the refusal is the
+// The packager refuses those units as settled (dev-869) and the refusal is the
 // behaviour, not a defect: each unit is counted on the packager edge, and the
 // position is said once. internal/live's matrix lane only allows the WARN
 // (expectsWarning); nothing asserted the count or the once.
 //
 // The edge also counts the units a lost head, a concluded position and the
-// #264 held-audio overlap (fragment.go:866) drop, so "something was counted"
+// dev-264 held-audio overlap (fragment.go:866) drop, so "something was counted"
 // cannot see this branch. What can is the audio track's count across two
 // returns inside d: the units that differ between them are the units the later
 // one lands further behind, a number worked out from the arithmetic of the feed
-// and not asked of the packager. The delta assumes the #264 branch counts the
+// and not asked of the packager. The delta assumes the dev-264 branch counts the
 // same at both returns (9 at each); it is not constant in `again`, so these two
 // returns are chosen where it is flat. A constant per-position miscount cancels
 // in the delta: TestEveryFedUnitIsPublishedOrCounted holds it, not this test.
@@ -166,12 +166,12 @@ func TestARestartedAudioReturningInsideDIsCountedAndSaidOnce(t *testing.T) {
 
 	if earlyWarned != 1 || lateWarned != 1 {
 		t.Errorf("audio restarted %s and %s after the first run's logged %d and %d %q lines, want one "+
-			"each: a position is said once however many units it refuses (#869, #2432)",
+			"each: a position is said once however many units it refuses (dev-869, dev-2432)",
 			early, late, earlyWarned, lateWarned, warning)
 	}
 	if got, want := earlyDropped-lateDropped, behind(early)-behind(late); got != want {
 		t.Errorf("the audio track counted %d units more on %q when it returned %s after the first run's "+
-			"than %s after, want %d: the count grows with the units refused for a settled position (#2432); "+
+			"than %s after, want %d: the count grows with the units refused for a settled position (dev-2432); "+
 			"the exact per-unit count is TestEveryFedUnitIsPublishedOrCounted's",
 			got, packager.StageEdge, early, late, want)
 	}

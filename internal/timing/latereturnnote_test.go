@@ -10,17 +10,17 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the one-time note a late return writes when it moves the map (#1432).
+// Concern: the one-time note a late return writes when it moves the map (dev-1432).
 
-// lateReturnLine is the fixed text of breakAnchor's line for a run #253's
-// backward half held, which the HEVC filler lane counts (#1432).
+// lateReturnLine is the fixed text of breakAnchor's line for a run dev-253's
+// backward half held, which the HEVC filler lane counts (dev-1432).
 const lateReturnLine = "a track returned on its own timeline later than the drift tolerance"
 
-// TestALateReturnThatMovesTheMapSaysSoOnce is #1432. A return held as late by
+// TestALateReturnThatMovesTheMapSaysSoOnce is dev-1432. A return held as late by
 // more than DriftTolerance whose IDR moves the map opens an Interval by design
-// (#253, ADR-0002), and the node says so in one INFO line, so a reader can tell
+// (dev-253, ADR-0002), and the node says so in one INFO line, so a reader can tell
 // that Interval from one nothing explains. A return on time, one whose IDR
-// stays on the map in force (#1421), and an encoder restart say nothing.
+// stays on the map in force (dev-1421), and an encoder restart say nothing.
 func TestALateReturnThatMovesTheMapSaysSoOnce(t *testing.T) {
 	t.Parallel()
 	restartThenLate := lateReturn(1000, lateCut{from: 503, to: 690, late: 1300 * time.Millisecond})
@@ -69,14 +69,14 @@ func TestALateReturnThatMovesTheMapSaysSoOnce(t *testing.T) {
 }
 
 // behindItsAudioLine is the fixed text of breakAnchor's line for a late return
-// placed on the anchor in force behind audio that went on on time (#2355).
+// placed on the anchor in force behind audio that went on on time (dev-2355).
 const behindItsAudioLine = "a track returned later than the drift tolerance behind audio that went on on time"
 
-// TestALateReturnPlacedBehindItsAudioSaysSoOnce is #2355's note. A video
+// TestALateReturnPlacedBehindItsAudioSaysSoOnce is dev-2355's note. A video
 // return late by more than the tolerance, behind audio fetched apart that
 // went on on time, is placed on the anchor in force and opens no Interval, so
 // the node says so in one INFO line, as a return that moves the map does
-// (#1432): an operator sees the lateness the map did not take. A feed that
+// (dev-1432): an operator sees the lateness the map did not take. A feed that
 // came back late on both tracks moves the map and says that line instead, and
 // a pulled feed with nothing lost says nothing.
 func TestALateReturnPlacedBehindItsAudioSaysSoOnce(t *testing.T) {

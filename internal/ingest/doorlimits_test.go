@@ -25,7 +25,7 @@ import (
 // themselves (ING-12, NFR-6).
 //
 // This is TestTheDoorsThreeBoundsEachRefuseAndAreCounted carried from one door
-// to three. That test wired #155's limiter to the SRT door for the first time
+// to three. That test wired dev-155's limiter to the SRT door for the first time
 // and drove each bound over the wire; these drive the same three bounds at each
 // door's own admission call, which is the only level at which the three doors
 // have anything in common — one is a UDP handshake, one a TCP accept and one an
@@ -41,7 +41,7 @@ import (
 // would be a test nobody can run in `make check` — so the window is crossed by
 // advancing the clock (NFR-5). ScriptedClock.Advance and not
 // AdvanceBetweenTicks: the latter needs a registered ticker and moves halfway to
-// the next one, which is the tool for landing a poll off its own grid (#64) and
+// the next one, which is the tool for landing a poll off its own grid (dev-64) and
 // not for crossing a window a minute wide.
 
 // limitCase is one (door, bound) cell of the matrix.
@@ -61,7 +61,7 @@ type limitCase struct {
 	//
 	// The counter is an interface because the three doors' rigs own different
 	// recorders — this file's recordingDoor for the two it builds itself, and
-	// #157's ertmpRefusalCounter for the RTMP rig, which is the rig that knows
+	// dev-157's ertmpRefusalCounter for the RTMP rig, which is the rig that knows
 	// how to route a publish. Adapting is cheaper than a fourth rig, and
 	// reusing theirs is what keeps the RTMP byte cell a reading of the door
 	// rather than of a door this file assembled.
@@ -74,7 +74,7 @@ type refusalCount interface {
 	count(door, reason string) int
 }
 
-// ertmpCounts adapts #157's rig recorder, which keeps "door/reason" strings in
+// ertmpCounts adapts dev-157's rig recorder, which keeps "door/reason" strings in
 // arrival order rather than a tally.
 type ertmpCounts struct{ from *ertmpRefusalCounter }
 
@@ -275,7 +275,7 @@ func TestTheRefusalCountersTransportLabelIsClosedAndCarriesNoIdentity(t *testing
 // TestAnOverLimitSourcesBytesNeverReachTheDemuxOrTheProducer is "enforced, not
 // metered" as a property.
 //
-// It is the whole of what separates #155's limiter from rateMeter
+// It is the whole of what separates dev-155's limiter from rateMeter
 // (`rate.go:5-10`), which accumulates arrivals and publishes a number for
 // MON-3: a meter's refusal is a count taken after the work was done, and a
 // limiter's is a decision taken before it. So the assertion is not that a
@@ -543,14 +543,14 @@ func driveERTMPAttempts(t *testing.T, over bool) (refusalCount, error) {
 }
 
 func driveERTMPBytes(t *testing.T, over bool) (refusalCount, error) {
-	// #157 wired this after #163's table found it wired to nothing: the door
+	// dev-157 wired this after dev-163's table found it wired to nothing: the door
 	// held the *Connection Admit returned and never called Deliver, so
 	// listeners.rtmp.limits.bytesPerSecond refused nobody. The bound is now a
 	// reader between the socket and ServerConn's own — ertmpBudget, ertmp.go —
 	// which is where srt.go and cmafingest.go put theirs, because the cost it
 	// protects is the cost of parsing rather than the cost of the wire.
 	//
-	// This cell drives it through #157's own rig, which is the rig that knows
+	// This cell drives it through dev-157's own rig, which is the rig that knows
 	// how to route a publish, and reads its recorder. The wire-level proof is
 	// theirs (TestAPublisherOverTheDoorsByteBoundIsCutOffBeforeItIsParsed and
 	// its inside-case twin); what this adds is the cell, so the matrix is nine
@@ -566,7 +566,7 @@ func driveERTMPBytes(t *testing.T, over bool) (refusalCount, error) {
 		// stalls and its connection closes — which arrives here as a refusal
 		// that is nothing to do with the bound. Measured: the first version of
 		// this cell published synchronously and failed after 30 s with "use of
-		// closed network connection". So the shape is #157's own: publish on
+		// closed network connection". So the shape is dev-157's own: publish on
 		// its own goroutine, open the session, drain.
 		rig := newERTMPRigWith(t, ertmpRigOptions{
 			app: "live", key: "the-key", republish: "refuse",
@@ -722,7 +722,7 @@ func driveCMAFAttempts(t *testing.T, over bool) (refusalCount, error) {
 	door, counted, clock := cmafLimitedDoor(t, Limits{AttemptsPerMinute: 2})
 	testBranch(t, door, clock, "/live/ch1", "v1080")
 
-	// **The requests are manifests and not fragments, and since #249 that is
+	// **The requests are manifests and not fragments, and since dev-249 that is
 	// the difference between this cell and nothing at all.** An attempt on
 	// this door is a source *turning up*: a peer already publishing into a
 	// bound session opens a request per track and, on the per-fragment shape,
@@ -766,7 +766,7 @@ func driveCMAFBytes(t *testing.T, over bool) (refusalCount, error) {
 	//
 	// Over it is a quarter of that. A bound reached on the *last* read of a body
 	// used to be answered 200, which was a refused read handing its bytes to
-	// io.ReadFull, which drops the error; since #492 a refused read hands over
+	// io.ReadFull, which drops the error; since dev-492 a refused read hands over
 	// nothing, and TestARequestOverItsBudgetIsRefusedWhicheverReadCrossesIt
 	// holds every rate between a half and the whole body.
 	rate := len(body)

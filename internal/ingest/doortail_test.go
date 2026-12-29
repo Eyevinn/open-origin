@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #827's: #766's ledger for the doors that are not CMAF-Ingest. A
+// This file is dev-827's: dev-766's ledger for the doors that are not CMAF-Ingest. A
 // channel stops while the trunk below a branch is not reading, so the branch
 // holds a batch it has forwarded part of when the cancelled context ends its
 // loop. The batch has left the transport, so nothing else can count its tail:
@@ -57,7 +57,7 @@ func balanced(t *testing.T, door string, b *branch, counting *countingReport, ed
 		t.Errorf("%s: %d in the batch: %d forwarded and %d counted on %q, so %d are unaccounted",
 			door, len(batch), forwarded, counted, edge, len(batch)-forwarded-counted)
 	}
-	// The tail is counted per track, as the units' own tracks (#768), and is
+	// The tail is counted per track, as the units' own tracks (dev-768), and is
 	// the batch's tail exactly: a unit already forwarded is not counted.
 	want := map[api.TrackID]int{}
 	for _, unit := range batch[forwarded:] {

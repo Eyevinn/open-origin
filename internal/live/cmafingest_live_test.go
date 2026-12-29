@@ -33,7 +33,7 @@ import (
 // and is not what §6.2 item 3 describes; ffmpeg's dash muxer posts one object
 // per request, which is. A lane that ran only the first would leave the
 // normative shape asserted and not measured, and a lane that ran only the
-// second would leave the shape this repository's own poster uses — and #159's
+// second would leave the shape this repository's own poster uses — and dev-159's
 // two-node lane depends on — unmeasured.
 //
 // **25 fps on the ffmpeg feeder, and -g 50, so a key frame lands on every
@@ -140,7 +140,7 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 	// recorded absence rather than an assertion: the inputs block was built from
 	// the arrival *rate* readings, and an access-unit producer reports no rate at
 	// all — it has no datagrams to count — so a live CMAF-Ingest input appeared
-	// nowhere on that body. #166 made the block the *declared* inputs, which is
+	// nowhere on that body. dev-166 made the block the *declared* inputs, which is
 	// what put this transport on it, and the field ING-14 says Describe exists for
 	// with it.
 	//
@@ -149,13 +149,13 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 	// same answer having travelled through internal/hub, internal/monitor and
 	// the node's own wiring.
 	//
-	// **And the answer for this scenario is false**, which is #248 and not a
+	// **And the answer for this scenario is false**, which is dev-248 and not a
 	// regression: cmaf-ingest.cue.tmpl declares no anchorSource, so this
 	// channel is on the arrival-time anchor and its timing stage estimates the
 	// grid from arrival — exactly like the same door's channel in
 	// cmaf-ingest-anchored.cue.tmpl does not. The field once said true here
 	// because it was read off the transport's name, and that reading is what sent
-	// #233's investigation to the wrong stage. The true half is asserted on the
+	// dev-233's investigation to the wrong stage. The true half is asserted on the
 	// anchored lane (anchor_live_test.go).
 	readout, body, err := streamsChannel(h, "ladder")
 	if err != nil {
@@ -169,7 +169,7 @@ func assertCMAFIngestServesTheChannel(t *testing.T, h *Harness) {
 	if input.Transport != "cmaf-ingest" || input.TimelineInherited {
 		t.Errorf("/api/streams renders the input as %s with timeline_inherited=%t, want "+
 			"cmaf-ingest with false — this scenario declares no anchorSource, so the node "+
-			"estimates its grid from arrival whatever door it came through (#248)",
+			"estimates its grid from arrival whatever door it came through (dev-248)",
 			input.Transport, input.TimelineInherited)
 	}
 	if input.Endpoint == "" {
@@ -276,9 +276,9 @@ func TestAnOversizeFragmentIsRefusedAndTheChannelKeepsProducing(t *testing.T) {
 // aimMidPost sleeps until half a fragment past the chunked poster's next post
 // and returns the post after it, which a stop aimed there has to finish
 // before. The poster posts fragment i at its session's start plus i fragments
-// (#1035), so post i goes out at about began + i·fragment on every track.
+// (dev-1035), so post i goes out at about began + i·fragment on every track.
 // Half a fragment past a post, a stop is not caught while a fragment's batch
-// is on its way to the trunk (#766). Each caller judges the stop's end on its
+// is on its way to the trunk (dev-766). Each caller judges the stop's end on its
 // own evidence.
 func aimMidPost(began time.Time, fragment time.Duration) time.Time {
 	next := int64(time.Since(began)/fragment) + 1
@@ -287,12 +287,12 @@ func aimMidPost(began time.Time, fragment time.Duration) time.Time {
 }
 
 // TestACMAFIngestChannelRestartedMidPostCountsTheFragmentItDrops is path (f)'s
-// first live run (#729, #830): a control-plane restart of the channel,
+// first live run (dev-729, dev-830): a control-plane restart of the channel,
 // with the node up and the poster's long-running POST open on each track.
 //
 // The restart closes the session that POST is attached to. The POST stays
 // open, so the encoder's next fragment is read into the closed session and
-// counted whole on cmaf-ingest (deliver, #658) before the door answers and
+// counted whole on cmaf-ingest (deliver, dev-658) before the door answers and
 // the encoder reconnects to the successor. That is one fragment a track a
 // stop, every time: eight restarts measured 50 video and 94 audio units each,
 // one grid position of each track, which is the fixture's fragment (one
@@ -301,7 +301,7 @@ func aimMidPost(began time.Time, fragment time.Duration) time.Time {
 //
 // The stop is aimed half a fragment past one of the poster's posts. A stop
 // that landed while a fragment's batch was still on its way to the trunk
-// would add that fragment's tail (#766) and could read up to two positions.
+// would add that fragment's tail (dev-766) and could read up to two positions.
 func TestACMAFIngestChannelRestartedMidPostCountsTheFragmentItDrops(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "cmaf-ingest")
@@ -322,9 +322,9 @@ func TestACMAFIngestChannelRestartedMidPostCountsTheFragmentItDrops(t *testing.T
 	}
 
 	h.declareDiscards("cmaf-ingest", eachPipelineEnd, requiredAtEvents, "the restart closes the session "+
-		"under the poster's open POST, whose next fragment is read into it and counted whole (#658, path (f))")
+		"under the poster's open POST, whose next fragment is read into it and counted whole (dev-658, path (f))")
 	h.expectsDiscards("timing", "the restart cancels the old pipeline's stage with media still held, "+
-		"and the restarted one starts again on the live feed (#658)")
+		"and the restarted one starts again on the live feed (dev-658)")
 	h.expectsPipelineEndDiscards("the restart ends the channel's pipeline with its feed posting")
 
 	began := h.startCMAFIngestFeed()
@@ -370,7 +370,7 @@ func TestACMAFIngestChannelRestartedMidPostCountsTheFragmentItDrops(t *testing.T
 	t.Logf("after the restart: %v (report %s)", evidence, h.persistReport("cmaf-ingest-restart-mid-post", evidence))
 }
 
-// TestASegmentPostOverTheFragmentBudgetIsPackaged is #553 on a real socket:
+// TestASegmentPostOverTheFragmentBudgetIsPackaged is dev-553 on a real socket:
 // §6.2 item 3's one POST per segment, the segment sent as three CMAF chunks
 // each padded to over 6 MiB, so every POST declares a Content-Length past the
 // 16 MiB per-fragment budget while every fragment in it is inside the budget.
@@ -412,7 +412,7 @@ func TestASegmentPostOverTheFragmentBudgetIsPackaged(t *testing.T) {
 	}
 }
 
-// TestAnInheritedChannelFedAtANon90kVideoTimescaleIsPackaged is #551 on a real
+// TestAnInheritedChannelFedAtANon90kVideoTimescaleIsPackaged is dev-551 on a real
 // socket: the inherited anchor fed with the fixture's 25 fps video counted at
 // mdhd 12800, the timescale ffmpeg's mp4 muxer writes for it. The door's grid
 // was computed in that timescale and checked against 90 kHz ticks, so seven of

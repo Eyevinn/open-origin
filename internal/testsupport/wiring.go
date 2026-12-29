@@ -17,21 +17,21 @@ import (
 // that package's non-test source, finds every option struct the package
 // assembles, and requires each literal to name every field the struct declares.
 //
-// It started life as cmd/open-origin/wiring_test.go, written for #188 after that
+// It started life as cmd/open-origin/wiring_test.go, written for dev-188 after that
 // issue measured the exposure: at the composition root, 78 option fields across
 // 12 structs, 65 of them guarded by nothing at all. The argument for a
 // completeness guard rather than a third round of decomposition is written up
 // there and is not repeated here.
 //
 // What is this file's own subject is the reason the machinery moved: **the
-// guard stopped one level too high.** #205 measured that too. internal/channel
+// guard stopped one level too high.** dev-205 measured that too. internal/channel
 // assembles wires one level below the root — the composite source, the sink,
 // the anchoring stage, the packager and the writer — and nothing in `make
 // check` described any of it. Dropping `Refusals: refusals` from
-// internal/channel/stages.go, which is the path #191 made the two
+// internal/channel/stages.go, which is the path dev-191 made the two
 // transport-stream doors' refusals reach ingest_refusals_total by, left the
 // whole gate green. A guard whose reach is one package is a guard over one
-// package's mistakes, and the class #188 named is not a property of the root:
+// package's mistakes, and the class dev-188 named is not a property of the root:
 // it is a property of every literal that is only ever built in production code.
 //
 // So the walk is a helper rather than a test, parameterised by the package it
@@ -42,7 +42,7 @@ import (
 //
 // It checks presence, not value. `Clock: someOtherClock` passes; what it
 // refuses is absence and the bare identifier nil. Its other limits are the ones
-// #188 wrote down for the root's copy and they travel with the machinery: it
+// dev-188 wrote down for the root's copy and they travel with the machinery: it
 // sees composite literals only, so a field assigned after the literal is
 // invisible to it; conditional construction and ordering are outside it; and it
 // is a source-text guard, so it is only as true as the source it is pointed at
@@ -50,7 +50,7 @@ import (
 //
 // An exception names the struct, and may name the literal. "pkg.Struct.Field"
 // exempts a field in every literal of the struct the package builds, and that
-// was the whole vocabulary until #212 pointed the walk at a third and fourth
+// was the whole vocabulary until dev-212 pointed the walk at a third and fourth
 // package and met a struct each builds at **two** sites with complementary
 // shapes: internal/output's boundServer — bind sets `server` and not `accept`,
 // bindDoor the reverse, which is the type's stated invariant — and
@@ -58,7 +58,7 @@ import (
 // at the other two. With no literal in the key the only expressible exception
 // exempted each field in the literal that is supposed to set it, which cancels
 // the guard while looking like one, so both types sat outside AlsoWired until
-// #215 added the second form.
+// dev-215 added the second form.
 //
 // That form is "pkg.Struct@owner", owner being the top-level declaration the
 // literal is built in: a function or method by its bare name, a package-level
@@ -117,7 +117,7 @@ type Wiring struct {
 	// catches that are not wiring, each with the reason.
 	//
 	// The suffix is a heuristic and it cuts both ways. At the composition root
-	// it only under-reached, and #188's alsoWired is that half. A level down it
+	// it only under-reached, and dev-188's alsoWired is that half. A level down it
 	// over-reaches: internal/channel builds a slate.Options, which is not a set
 	// of dependencies at all but the appearance an operator authored — a value
 	// type whose own doc says every field's zero value is the default the

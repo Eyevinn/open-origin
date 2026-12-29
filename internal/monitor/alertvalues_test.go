@@ -20,7 +20,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// SH1 (#1713). TestEveryAlertExpressionNamesAMetricTheRegistryExports holds a
+// SH1 (dev-1713). TestEveryAlertExpressionNamesAMetricTheRegistryExports holds a
 // rule's series names and labelnames_test.go its label names; neither holds the
 // value a matcher selects. Rename state="FILLER" at the emitter and the rule
 // matches an empty vector forever, which reads as healthy. The promtool inputs

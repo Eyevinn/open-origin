@@ -6,18 +6,18 @@ import (
 	"testing"
 )
 
-// This file is #639's control-plane half: #613's #SecretRef redaction asserted
+// This file is dev-639's control-plane half: dev-613's #SecretRef redaction asserted
 // on the 422 a refused document gets from the dry run and the transactions. The
 // SIGHUP log half is the file of the same name in package cmd/open-origin.
 
-// TestACredentialPastedIntoASecretRefNeverLeavesInA422 is #639: #613's
+// TestACredentialPastedIntoASecretRefNeverLeavesInA422 is dev-639: dev-613's
 // redaction asserted where it leaves the process, not only on config.Load's
 // error. A 422 from the dry run and from the transactions carries Load's fields
 // as they are (validateResponse, TransactionResult.Errors), so a credential
 // pasted into a #SecretRef position must be absent from the body, and the
-// placeholder #625's redactSecretRef writes must be there in its place.
+// placeholder dev-625's redactSecretRef writes must be there in its place.
 func TestACredentialPastedIntoASecretRefNeverLeavesInA422(t *testing.T) {
-	const words = "s3cr3t and more"  // CUE splits a conflict at " and " (#613)
+	const words = "s3cr3t and more"  // CUE splits a conflict at " and " (dev-613)
 	const numeric = "98765432109876" // a number, which CUE quotes in a conflict
 	input := func(ref string) string {
 		return `inputs: main: {
@@ -42,7 +42,7 @@ func TestACredentialPastedIntoASecretRefNeverLeavesInA422(t *testing.T) {
 					headers = []string{"If-Match", node.etag(t)}
 				}
 				response := node.send(t, route.method, route.target, []byte(route.body), headers...)
-				// The dry run names the file it replaced (#778), and this
+				// The dry run names the file it replaced (dev-778), and this
 				// fixture's file sits in a directory named after the subtest,
 				// which carries the credential: the path is not the leak.
 				body := strings.ReplaceAll(response.Body.String(), node.path, "<config.cue>")
@@ -51,7 +51,7 @@ func TestACredentialPastedIntoASecretRefNeverLeavesInA422(t *testing.T) {
 				}
 				for _, secret := range []string{"s3cr3t", numeric} {
 					if strings.Contains(body, secret) {
-						t.Errorf("the 422 quotes the credential %q (OPS-5, #613):\n%s", secret, body)
+						t.Errorf("the 422 quotes the credential %q (OPS-5, dev-613):\n%s", secret, body)
 					}
 				}
 				if !strings.Contains(body, "the value is not shown") &&

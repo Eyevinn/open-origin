@@ -114,7 +114,7 @@ func TestTheTimeoutIsNotReachedEarly(t *testing.T) {
 	}
 }
 
-// TestAShiftedStampIsThatMuchLater is #2520's half in this package: a caller
+// TestAShiftedStampIsThatMuchLater is dev-2520's half in this package: a caller
 // whose arrival stamps were taken on a clock held back, since let go, moves
 // them forward, and the timeout is then measured from where they moved.
 func TestAShiftedStampIsThatMuchLater(t *testing.T) {
@@ -179,7 +179,7 @@ func TestSourceLostSatisfiesTheTimeoutOutrightAndAUnitClearsIt(t *testing.T) {
 	}
 }
 
-// TestASourceLostNamingItsSubjectsLatchesOnlyThem is #349: a caller whose
+// TestASourceLostNamingItsSubjectsLatchesOnlyThem is dev-349: a caller whose
 // subjects arrive over several sources names the ones a SourceLost speaks for,
 // and the latch, the broken runs and the clearing unit stay inside them. The
 // neighbour is not down, keeps its run of real media, and cannot clear a latch
@@ -212,7 +212,7 @@ func TestASourceLostNamingItsSubjectsLatchesOnlyThem(t *testing.T) {
 }
 
 // TestAUnitClearsOnlyTheLatchesOfItsOwnLoss is SM2.A5's "and no other"
-// (#2666): two losses latch one subject each, and a unit on the first clears
+// (dev-2666): two losses latch one subject each, and a unit on the first clears
 // the first loss's latch and leaves the second's.
 func TestAUnitClearsOnlyTheLatchesOfItsOwnLoss(t *testing.T) {
 	d := open(t, policy())
@@ -316,7 +316,7 @@ func TestRecoverySustainedPastTheWindowEndsTheLoss(t *testing.T) {
 	}
 }
 
-// TestAUnitStampedBeforeTheBreakDoesNotStartTheRecovery is #72: a demux resuming
+// TestAUnitStampedBeforeTheBreakDoesNotStartTheRecovery is dev-72: a demux resuming
 // after an outage first completes the frame it was holding, stamped with that
 // frame's pre-cut arrival, and a run seeded from that stamp would be credited
 // with the whole outage.
@@ -341,7 +341,7 @@ func TestAUnitStampedBeforeTheBreakDoesNotStartTheRecovery(t *testing.T) {
 	}
 }
 
-// TestSilenceBreaksARunBeforeTheTimeoutWould is #71: the window is longer than
+// TestSilenceBreaksARunBeforeTheTimeoutWould is dev-71: the window is longer than
 // the timeout, so a return that dies again has to be discarded on the silence
 // the caller's own liveness tracker would have called, not on a gap that has
 // itself reached the timeout.
@@ -357,10 +357,10 @@ func TestSilenceBreaksARunBeforeTheTimeoutWould(t *testing.T) {
 	}
 
 	// The caller's own tick, on the unit that just arrived. It is here because
-	// the silence clause now reads delivery as well as stamps (#197, see
+	// the silence clause now reads delivery as well as stamps (dev-197, see
 	// Detector.delivered), and delivery expires on a decision: without a tick
 	// between the return and the silence below, this fixture would be asserting
-	// the one case that fix defers by a tick rather than the #71 case it is
+	// the one case that fix defers by a tick rather than the dev-71 case it is
 	// about. Every caller polls between the two — internal/channel twice a
 	// segment, the arbiter on every unit — so this is the shape being measured
 	// and not a concession to the machine.
@@ -548,16 +548,16 @@ func TestASubjectThatJustCameBackDoesNotGoStraightDownAgain(t *testing.T) {
 	}
 }
 
-// The three cases below are #197: the silence clause reads an arrival stamp
+// The three cases below are dev-197: the silence clause reads an arrival stamp
 // against a clock edge, and a delay line between the two is a lead and not a
 // silence.
 //
-// The fixture is what #185 measured on the eRTMP door and localised inside
+// The fixture is what dev-185 measured on the eRTMP door and localised inside
 // timing.StageOptions.PaceToArrival: a subject delivered to continuously, whose
 // newest stamp at every decision is a fixed age behind the caller's clock,
 // because the anchoring stage held each unit until the clock reached the grid
 // position it landed on. The age is drawn once per run and constant for the
-// Interval — 0.04 to 1.48 s across the runs #185 took, against a 1 s bound —
+// Interval — 0.04 to 1.48 s across the runs dev-185 took, against a 1 s bound —
 // which is why the defect is a per-run coin flip rather than a constant.
 //
 // They are here and not in internal/channel because this is where the clause
@@ -610,7 +610,7 @@ func TestASubjectStillBeingDeliveredToIsNotCalledQuiet(t *testing.T) {
 // consequence the incidental gate did not cover.
 //
 // presence gates Down, so the verdict cannot be reached wrongly there. Decide's
-// run-break arm reads Quiet ungated, so before #197 the returning feed's run was
+// run-break arm reads Quiet ungated, so before dev-197 the returning feed's run was
 // discarded at every tick and the fence moved past every stamp behind the delay
 // line — which means since never starts, the hysteresis window never closes, and
 // the channel stays on filler for as long as the lead stands. A filled track is
@@ -644,7 +644,7 @@ func TestAFillEndsOnAPacedReturn(t *testing.T) {
 //
 // One delivery, then nothing. The decision that consumed it is the last one it
 // counts for, so the gap is measured on stamps from there and the verdict lands
-// on the timeout exactly as it did before #197.
+// on the timeout exactly as it did before dev-197.
 func TestDeliveryStopsCountingAtTheNextDecision(t *testing.T) {
 	d := open(t, policy())
 

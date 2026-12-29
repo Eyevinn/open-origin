@@ -11,7 +11,7 @@ import (
 )
 
 // TestTheCapturesMuxDelaySeparatesTheIDRFromTheFramesAfterIt is MON-17's
-// measurement on the committed capture (#1662): PTS less the PCR last read, at
+// measurement on the committed capture (dev-1662): PTS less the PCR last read, at
 // each video PES start. ffmpeg's default -muxdelay is 0.7 s, and an IDR leaves
 // at it; the frames behind a large IDR leave late against their own PTS, so the
 // one after the first IDR is measured near 0.62 s and the GOP climbs back to
@@ -78,7 +78,7 @@ func TestAWrapOfTheProgramClockLeavesTheMuxDelayAsItWas(t *testing.T) {
 }
 
 // TestABreakInTheProgramClockIsNotMeasuredAcross is the reset and continue of
-// #1662. From a video PES start on, the capture moves to a new time base an hour
+// dev-1662. From a video PES start on, the capture moves to a new time base an hour
 // on, and that packet's PCR is taken off it, so the frame it opens has a PTS on
 // the new base and only the old PCR to meet: it is not measured. The next PCR is
 // the new base's, and every frame after it is measured against that one. The

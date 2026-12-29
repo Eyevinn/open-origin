@@ -12,7 +12,7 @@ import (
 )
 
 // The HTTP listeners' timeouts and bind host, from the document to the socket
-// (#284). #270 replaced each with its zero value, or bound every interface in
+// (dev-284). dev-270 replaced each with its zero value, or bound every interface in
 // place of the declared host, and every test stayed green: the fixtures above
 // set these fields and nothing read them back.
 
@@ -29,7 +29,7 @@ func TestAClientThatNeverFinishesItsHeadersIsClosedAtReadHeaderTimeout(t *testin
 	listeners, served := startWithDoors(t, cfg)
 	defer stop(t, listeners, served)
 
-	// The ceiling is the next timeout, not a number (#1433): the fallback arms
+	// The ceiling is the next timeout, not a number (dev-1433): the fallback arms
 	// readTimeout after accept, so a close it makes is seen no sooner than
 	// readTimeout after the dial began, and only readHeaderTimeout closes earlier.
 	next := cfg.Public.ReadTimeout.Duration()

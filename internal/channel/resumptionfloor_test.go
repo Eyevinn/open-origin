@@ -12,18 +12,18 @@ import (
 )
 
 // Where a run that resumes the same ConfigID over a surviving log may begin
-// writing: past every position its predecessor settled in the store (#923).
+// writing: past every position its predecessor settled in the store (dev-923).
 // The two runs share one store and one in-process timeline, the shape a hub
 // reapply that leaves `window` alone has.
 
-// TestAResumedRunDoesNotRewriteThePositionItsPredecessorSettled is #923. A
+// TestAResumedRunDoesNotRewriteThePositionItsPredecessorSettled is dev-923. A
 // channel restarted under a running encoder resumes the same ConfigID over the
 // log it ran on, and its returning feed can snap into the cell its predecessor's
 // stop had just completed. Before the fix nothing kept the successor out of that
 // cell: it wrote the position again, the store refused the replay (ErrConflict),
 // and an A7 refusal fired on a healthy channel. The successor now takes over at
 // the position after the last one its predecessor settled, and its media below
-// that is counted on the sink edge as below a handover (#611's drop).
+// that is counted on the sink edge as below a handover (dev-611's drop).
 func TestAResumedRunDoesNotRewriteThePositionItsPredecessorSettled(t *testing.T) {
 	t.Parallel()
 	segments, events := store.NewMemory(store.Options{}), newEvents(t)

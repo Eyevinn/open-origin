@@ -9,15 +9,15 @@ import (
 // This file keeps the console lane's choice of Docker in the ordinary test
 // suite: the lane itself (console_live_test.go) is behind `//go:build live`
 // and runs only under `make live-player`, so `make check` would never compile
-// the branch otherwise (#1549).
+// the branch otherwise (dev-1549).
 
 // consoleDockerSkip is requireDocker's reason to skip on the Docker that
 // `docker info --format {{.OperatingSystem}}` reported, or "" to run. On macOS
 // only Docker Desktop's host.docker.internal reaches the Mac's loopback, where
-// the node's control plane listens (measured on #1513). Any other macOS Docker
+// the node's control plane listens (measured on dev-1513). Any other macOS Docker
 // (Colima and the like) is unmeasured: its host network is its VM's, by the
 // issue's reading, and the lane would fail after a minute of scrapes that never
-// land rather than skip (#1549). Off macOS the container shares the host's
+// land rather than skip (dev-1549). Off macOS the container shares the host's
 // network (startPrometheus).
 func consoleDockerSkip(goos, operatingSystem string) string {
 	if goos != "darwin" || strings.Contains(operatingSystem, "Docker Desktop") {

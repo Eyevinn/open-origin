@@ -1,7 +1,7 @@
 // Runtime media scratch: @SEGDIR@
 //
 // spill.cue.tmpl's topology with one field changed: drainTimeout is stated,
-// and stated shorter than the segment duration. #52's drain asks a channel to
+// and stated shorter than the segment duration. dev-52's drain asks a channel to
 // finish the position it is writing before it is cancelled, so a deadline of
 // half a segment is one that phase must overrun when the signal lands just
 // after a position opens -- which is the branch supervise.drain skips its seal

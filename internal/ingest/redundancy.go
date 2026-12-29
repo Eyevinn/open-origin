@@ -84,10 +84,10 @@ type Redundancy struct {
 // input-only clock — which keeps the shape of the rule (a conjunction, not a
 // bare timeout) without a second measurement to disagree with.
 //
-// # What that entry condition can and cannot see, measured (#213)
+// # What that entry condition can and cannot see, measured (dev-213)
 //
-// #197 left open the worry that a big enough *lead* here would be a switch away
-// from a leg that is delivering, on the strength of #185's measurement that the
+// dev-197 left open the worry that a big enough *lead* here would be a switch away
+// from a leg that is delivering, on the strength of dev-185's measurement that the
 // anchoring stage's delay line (timing.StageOptions.PaceToArrival) can hold
 // media 0.04–1.48 s behind the instant it was stamped. **It cannot reach this
 // far, and the reason is structural rather than a matter of how large the lead
@@ -98,19 +98,19 @@ type Redundancy struct {
 //
 // Measured on the redundancy fixture with the delay line forced to hold five
 // seconds — fifty times the arbiter's own silence threshold on that grid, which
-// is one second — and with #197's delivered skip reverted on top of it: 71
+// is one second — and with dev-197's delivered skip reverted on top of it: 71
 // samples, `Quiet` false on every one, edge minus lastReal never above 89 ms,
 // and no switch. The same probe left the sink five seconds behind and the channel
 // on filler, which is what says the delay line really was holding.
 //
 // Two things follow, and the second is the one to carry forward.
 //
-// First, no lane can build the composition #213 asked for. There is no
+// First, no lane can build the composition dev-213 asked for. There is no
 // arrangement of doors and feeds that puts a PaceToArrival lead in front of this
 // predicate, so a lane that claimed to be testing it would be testing the steady
 // state under a different name.
 //
-// Second, **#197's delivered skip does not protect this caller, and should not
+// Second, **dev-197's delivered skip does not protect this caller, and should not
 // be read as if it did.** internal/loss says so from its own side ("a caller
 // that decides more often than it is delivered to … simply falls back to the
 // stamps") and this is the caller it means: reassess re-decides every leg on
@@ -138,13 +138,13 @@ type arbiter struct {
 	onStandby string
 
 	// delivered is every leg that has handed the merge a unit since this
-	// arbiter was built, which is the cold-start rule (#554). A standby that
+	// arbiter was built, which is the cold-start rule (dev-554). A standby that
 	// has never delivered is never a target: it is not a spare anyone has seen
 	// working. An active that has delivered is failed over from on its
 	// detector's verdict, as before. An active that has not is failed over
 	// from only once a delivering standby has been delivering for a full loss
 	// timeout while the active stayed silent: the silence is measured from the
-	// later of opened and the standby's first unit (#599), whatever the
+	// later of opened and the standby's first unit (dev-599), whatever the
 	// active's transport said in between. So a standby that is merely up
 	// first does not win the race against an active still starting, even
 	// when both arrive after the channel has been open a loss timeout; a
@@ -168,12 +168,12 @@ type arbiter struct {
 	// lost is every leg a switch took the channel away from that has not yet
 	// been told it has it back, which saw reports on the leg's first claimed
 	// unit. It is the switch and not a discarded unit that owes a leg its
-	// parameter sets (#651): an active that stalled carried no unit to discard,
+	// parameter sets (dev-651): an active that stalled carried no unit to discard,
 	// and under a zero hysteresis it is believed back on its very first one.
 	lost map[string]bool
 
 	// video is each leg's declared video tracks, which a preferred switch-back
-	// waits on once it is decided (#825, #718): the actives
+	// waits on once it is decided (dev-825, dev-718): the actives
 	// are believed back, and the standby keeps the channel until an active
 	// delivers a unit that opens it (reassess's opener). A unit opens it
 	// when it is a random-access unit on one of that active's declared video
@@ -181,7 +181,7 @@ type arbiter struct {
 	// it; a group whose actives declare no video track has nothing to wait for
 	// and switches back at once. The switch is then made on that unit, inside
 	// saw, so the unit is forwarded from the returning leg carrying the sets it
-	// owes (#605/#651) and is the first the channel hears from it.
+	// owes (dev-605/dev-651) and is the first the channel hears from it.
 	//
 	// The wait is re-derived on every evaluation rather than latched: an
 	// active that dies or stops qualifying before its unit arrives — its
@@ -205,7 +205,7 @@ type arbiter struct {
 
 	// back is whether the last switch was a switch-back made on an opening
 	// unit, which a leg it hands the channel to continues from that unit rather
-	// than from the trunk's last DTS (continuity, #763).
+	// than from the trunk's last DTS (continuity, dev-763).
 	back bool
 
 	thresholds loss.Policy
@@ -216,7 +216,7 @@ type arbiter struct {
 	log        *slog.Logger
 
 	// frontier is the clock every leg's silence is judged on: the wall clock,
-	// nil, on every channel but an hls-program-date-time one (#1342).
+	// nil, on every channel but an hls-program-date-time one (dev-1342).
 	frontier *inputclock.FrontierView
 }
 
@@ -286,12 +286,12 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 }
 
 // window is the longest continuity holds what a leg discarded, which it prunes
-// to what a takeover can replay (#969), and how far back it remembers the
-// trunk's DTS (#920): the longer of the loss timeout and the silence
+// to what a takeover can replay (dev-969), and how far back it remembers the
+// trunk's DTS (dev-920): the longer of the loss timeout and the silence
 // threshold, and one silence threshold more. 5 s on a 2 s grid at the
 // defaults, and 10 s with a segment-granular door, whose threshold is the
 // longer (5 s against 4 s). An hls-pull source of k segments per delivery
-// has a threshold of d/2 + 2·k·d (#1285), so a 6 s source on a 2 s grid
+// has a threshold of d/2 + 2·k·d (dev-1285), so a 6 s source on a 2 s grid
 // holds 26 s here (13 s and 13 s).
 //
 // The longer of the two is the span a leg can go without delivering before
@@ -305,8 +305,8 @@ func newArbiter(o CompositeOptions, events chan<- api.SourceEvent, log *slog.Log
 // (TestAFailoverOnSilenceContinuesEveryInstantOnce).
 //
 // The hysteresis Decide holds a verdict for after a leg's last transition is
-// not a term (D4.8 on #955): a switch it delays past the window forwards the
-// standby as it comes, re-anchored downstream as before #920.
+// not a term (D4.8 on dev-955): a switch it delays past the window forwards the
+// standby as it comes, re-anchored downstream as before dev-920.
 func (a *arbiter) window() time.Duration {
 	p := a.thresholds
 	return max(p.LossTimeout, p.Silence) + max(p.Silence, 0)
@@ -409,7 +409,7 @@ func (a *arbiter) observed(name string, event api.SourceEvent) {
 // voice is the pair's own SourceLost for each declared active whose tracks no
 // leg the channel is on carries any more, and its SourceReconnected for each
 // one whose tracks a leg carries again. They are the one Lost and Reconnected
-// the channel hears from a pair (relayEvents, #1723), each naming its active,
+// the channel hears from a pair (relayEvents, dev-1723), each naming its active,
 // which the channel maps to the tracks that active declares (lostTracks).
 //
 // The standby carries every active's tracks while it carries the channel, and
@@ -420,7 +420,7 @@ func (a *arbiter) observed(name string, event api.SourceEvent) {
 // own clause to read. On a pair with one active that is one Lost when no leg
 // the channel is on carries. On a split ladder, an active lost while a sibling
 // carries and no healthy standby takes over fills its own tracks at once and
-// none of its sibling's (#1992).
+// none of its sibling's (dev-1992).
 func (a *arbiter) voice() []api.SourceEvent {
 	var said []api.SourceEvent
 	for _, active := range a.actives {
@@ -476,7 +476,7 @@ type switchover struct {
 // closing.
 func (a *arbiter) reassess(opener string) *switchover {
 	// Silence is judged on the channel's clock, which on the
-	// hls-program-date-time anchor is the origin's edge (#1342): a backward
+	// hls-program-date-time anchor is the origin's edge (dev-1342): a backward
 	// step's repeats are dropped before they reach the merge, and on the wall
 	// clock their (k+1)·d of silence failed a stepped leg over. A switch is
 	// still dated on the wall clock, which every row is.

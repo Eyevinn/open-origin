@@ -6,7 +6,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// This file is #212 over internal/output — the delivery side: the origin, the
+// This file is dev-212 over internal/output — the delivery side: the origin, the
 // listeners, and the writer a generation packages through.
 //
 // **The one find worth reporting is `packager.Options` in filler.go.** Six of
@@ -26,7 +26,7 @@ import (
 // unset fields are locks, per-session state, and two the constructor assigns
 // below the literal.
 //
-// **`boundServer` is in alsoWired under #215's per-literal keys, and is the
+// **`boundServer` is in alsoWired under dev-215's per-literal keys, and is the
 // reason those keys exist.** It is built at two sites — `bind` for the HTTP pair
 // and `bindDoor` for a contribution door — and the type's own invariant is that
 // at most one of `server` and `accept` is ever set, so each literal is missing
@@ -86,18 +86,18 @@ var deliberatelyZero = map[string]string{
 	"packager.Options.Logger": "nil discards, and there is nothing here to discard from: the one " +
 		"thing internal/packager logs is a unit arriving for a position at or below the one " +
 		"already open, and this packager is handed one position's units in order. The Origin's " +
-		"own logger names manifests it could not project (#222), which is not this packager's " +
+		"own logger names manifests it could not project (dev-222), which is not this packager's " +
 		"business.",
 	"packager.Options.Handover": "nil leaves no position before the one regenerated for the " +
-		"track to rule on (#859): this packager is handed one position's units and no row it " +
+		"track to rule on (dev-859): this packager is handed one position's units and no row it " +
 		"could record would be written anyway (Missing is nil).",
 	"packager.Options.Window": "zero bounds the deadline backstop's catch-up by nothing, and there " +
 		"is no catch-up here to bound: CheckDeadlines is the caller's to invoke and this path never " +
-		"does (#2677).",
+		"does (dev-2677).",
 
 	// And one that is not about the read, but about what is being read.
 	"packager.Options.InheritedTimeline": "false, and it would change nothing if it were true: it " +
-		"normalises a position's composition offsets to its IDR's (#317), and every unit handed to " +
+		"normalises a position's composition offsets to its IDR's (dev-317), and every unit handed to " +
 		"this packager is the generator's slate, PTS == DTS, whose IDR offset is zero on either " +
 		"anchor — so the regenerated position is the one the live channel wrote, byte for byte.",
 
@@ -118,8 +118,8 @@ var deliberatelyZero = map[string]string{
 	"Writer.configuration": "assigned by w.open, on the next statement, which is what appends the " +
 		"ConfigurationOpened this field then keeps verbatim. It could not be in the literal: the " +
 		"event is not built until the writer exists to append it.",
-	"Writer.staleWarned":  "false: no failed Programme append of this kind has been logged yet (#1422).",
-	"Writer.appendWarned": "false: no failed Programme append of this kind has been logged yet (#1422).",
+	"Writer.staleWarned":  "false: no failed Programme append of this kind has been logged yet (dev-1422).",
+	"Writer.appendWarned": "false: no failed Programme append of this kind has been logged yet (dev-1422).",
 
 	// --- boundServer (listeners.go): one literal per way of answering --------
 
@@ -131,10 +131,10 @@ var deliberatelyZero = map[string]string{
 		"loop and no server at all (bindDoor's doc). The walk sees composite literals only, and " +
 		"a conditional assignment is outside it either way.",
 	"boundServer@bindDoor.draining": "a door is closed, not drained (DrainDelivery's doc), so " +
-		"nothing ever closes it; only the pair's requests carry one (drainingOf, #1932).",
+		"nothing ever closes it; only the pair's requests carry one (drainingOf, dev-1932).",
 }
 
-// TestDeliveryWiresEveryFieldOfEveryOptionStructItBuilds is #212 over
+// TestDeliveryWiresEveryFieldOfEveryOptionStructItBuilds is dev-212 over
 // internal/output.
 func TestDeliveryWiresEveryFieldOfEveryOptionStructItBuilds(t *testing.T) {
 	testsupport.Wiring{

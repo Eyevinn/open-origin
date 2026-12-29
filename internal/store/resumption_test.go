@@ -83,7 +83,7 @@ func TestTheResumptionRecordRoundTripsThroughTheVolume(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("the record this tier just wrote reads back as absent; a restart over it would " +
-			"mint a new namespace and strand the window it describes (#116)")
+			"mint a new namespace and strand the window it describes (dev-116)")
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the record read back as\n\t%+v\nand was written as\n\t%+v\n; `matches` compares "+

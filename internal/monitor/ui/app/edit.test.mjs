@@ -1,10 +1,10 @@
-// The configuration editor (edit.js, #1512, the drawer of #1550's visual spec
+// The configuration editor (edit.js, dev-1512, the drawer of dev-1550's visual spec
 // §10) over a fake fetch: it loads a channel and its template with their
-// ETags and what their expression fields evaluate to (#1547), saves through
+// ETags and what their expression fields evaluate to (dev-1547), saves through
 // PUT with If-Match, and a refusal shows the transaction's own reason and
 // keeps the operator's edit. The bodies are the shapes internal/monitor
 // answers (handler.go getDeclared and writeTransaction, transaction.go
-// TransactionResult, and the evaluated route of #1553). Run by
+// TransactionResult, and the evaluated route of dev-1553). Run by
 // `make console-check`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

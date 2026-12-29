@@ -8,7 +8,7 @@
 // bound, and a document that leaves one out gets the built-in bound rather than
 // none: the three knobs move the limits, they do not remove them.
 //
-// A reload applies all three (#534): each generation's install sets them on the
+// A reload applies all three (dev-534): each generation's install sets them on the
 // node's one decoder, and a decode already running finishes under the bounds it
 // started with.
 package schema

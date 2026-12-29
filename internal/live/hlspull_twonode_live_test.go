@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// Two hls-pull nodes on one origin (#1338; ING-14, ING-15, ADR-0015). The
+// Two hls-pull nodes on one origin (dev-1338; ING-14, ING-15, ADR-0015). The
 // sender is test/cmafposter -serve hls and no other: hls-pull has no feeder,
 // so the origin is this lane's one sender, and one origin process because two
 // would serve different audio bytes for one position (hlsbridge_live_test.go's
@@ -43,7 +43,7 @@ channels: %s: {
 `, identityChannel, master))
 }
 
-// TestTwoHLSPullNodesPublishIdenticalSegments is #1338's lane: two nodes, each
+// TestTwoHLSPullNodesPublishIdenticalSegments is dev-1338's lane: two nodes, each
 // pulling the one origin on its own, publish the same segment names and bytes
 // for every position both hold. The PDT anchor is stateless (PDT over d), so
 // two nodes that joined the origin at two instants still number one segment

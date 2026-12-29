@@ -9,7 +9,7 @@ import (
 )
 
 // Concern: GEN-8's head judgement on a whole-millisecond clock at d = 5.005 s
-// (#1737): a position's head is judged against the mean step, so a first frame
+// (dev-1737): a position's head is judged against the mean step, so a first frame
 // lawfully past d·N is not recorded concealed, and a first frame lost on an exact
 // clock still is.
 
@@ -74,7 +74,7 @@ func packageMillisecondAudio(t *testing.T, stamp func(frame int64) int64, drop f
 	return written, written.completed("a-main")
 }
 
-// TestAMillisecondClockedFeedAtD5005IsNotConcealedByAnUnlostHead is #1737: GEN-8
+// TestAMillisecondClockedFeedAtD5005IsNotConcealedByAnUnlostHead is dev-1737: GEN-8
 // judged a head against the first step measured, 21 ms of a 21.333 ms frame, so
 // every position whose first frame lawfully sat 21 ms past d·N was recorded
 // concealed ("pad", shortfall 21 ms) with nothing lost. A head is judged against

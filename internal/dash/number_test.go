@@ -62,7 +62,7 @@ func TestTheGridBecomesTheTemplatesArithmetic(t *testing.T) {
 }
 
 // TestTheClockAPlayerSyncsToIsTheNodesOwn: both documents name two UTCTiming
-// sources, both the node's (#2626): first an http-head of the document itself,
+// sources, both the node's (dev-2626): first an http-head of the document itself,
 // by its own relative name, which a player asks afresh on every sync; then
 // urn:mpeg:dash:utc:direct:2014, the view instant the document was rendered
 // for, to the second as publishTime is. A direct value alone goes stale in a
@@ -120,7 +120,7 @@ func TestEachRepresentationDeclaresItsOwnMediaTimescale(t *testing.T) {
 	}
 }
 
-// TestA441kHzTrackIsDeclaredInThePackagersTimescale (#660): the packager writes
+// TestA441kHzTrackIsDeclaredInThePackagersTimescale (dev-660): the packager writes
 // every audio track's mdhd in timing.AudioTimescale, a 44.1 kHz one included, so
 // that is the audio @timescale the $Number$ document states, and both documents
 // render wherever the packager can segment. Declaring the sample rate instead
@@ -165,7 +165,7 @@ func TestA441kHzTrackIsDeclaredInThePackagersTimescale(t *testing.T) {
 
 // TestTheAdvertisedDepthIsTheWindowTheCallerAsked: DASH's timeShiftBufferDepth is
 // the window the caller asked for, which is the channel's window, the depth the
-// node keeps; the HLS media playlists list hlsWindow of it (#1018).
+// node keeps; the HLS media playlists list hlsWindow of it (dev-1018).
 func TestTheAdvertisedDepthIsTheWindowTheCallerAsked(t *testing.T) {
 	at := renderEpoch.Add(10 * time.Minute)
 
@@ -178,7 +178,7 @@ func TestTheAdvertisedDepthIsTheWindowTheCallerAsked(t *testing.T) {
 	// Never zero: a depth of nothing is a manifest a player cannot seek in at all,
 	// and one segment is the floor a live edge always has. A window shorter than
 	// one segment still lists that segment; a window of nothing lists nothing,
-	// and is no document at all (#338).
+	// and is no document at all (dev-338).
 	in.Window = api.Window{From: at.Add(-time.Second)}
 	if body := mustRender(t, in); !strings.Contains(body, `timeShiftBufferDepth="PT2S"`) {
 		t.Errorf("a zero-length window did not floor at one segment:\n%s", body)
@@ -330,7 +330,7 @@ func TestATrackWhoseCodecIsNotPackagedIsRefusedByName(t *testing.T) {
 	}
 }
 
-// TestTheSmallestAcceptedDStatesItsStartNumberToTheEndOfTheHorizon (#567): the
+// TestTheSmallestAcceptedDStatesItsStartNumberToTheEndOfTheHorizon (dev-567): the
 // loader refuses a segmentDuration below 1 s because @startNumber is 32 bits,
 // and on a 1 s grid a second Configuration that takes over at the last
 // position 32 bits can state, 2106-02-07T06:28:15Z, still renders manifest.mpd.

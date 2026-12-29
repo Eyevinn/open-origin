@@ -7,9 +7,9 @@ import (
 )
 
 // A concern file: listeners that take the sockets of the node they replace in
-// place of binding (ADR-0017, #2263).
+// place of binding (ADR-0017, dev-2263).
 
-// TestABindTakesThePassedListenersAndBindsNone is #2263's TCP half (ADR-0017): a
+// TestABindTakesThePassedListenersAndBindsNone is dev-2263's TCP half (ADR-0017): a
 // node given the listening sockets of the node it takes over, by SocketKey,
 // takes each one, the pair and a contribution door alike, and binds no port of
 // its own; the ports the running node holds would refuse a second bind.

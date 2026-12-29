@@ -11,7 +11,7 @@ import (
 //
 // Plain, rather than internal/config's decoded shape, because this package
 // decides when a subject is down and not how an operator spells it. The config
-// plane validates and defaults (#3) and each caller translates; a detector that
+// plane validates and defaults (dev-3) and each caller translates; a detector that
 // imported the decoded shape would make every test here construct a channel
 // document to say "two seconds".
 type Policy struct {
@@ -29,7 +29,7 @@ type Policy struct {
 	// Silence is the liveness threshold a caller already publishes an SLI on —
 	// for internal/channel, presence's absolute threshold, d minus the poll
 	// interval — and it is what breaks a run of real media on a subject
-	// something else is feeding (#71, see the package doc). The caller sets it
+	// something else is feeding (dev-71, see the package doc). The caller sets it
 	// from that threshold rather than from a channel document, so nobody
 	// spells it twice. Non-positive leaves a run to break on the loss timeout
 	// alone.
@@ -80,10 +80,10 @@ type Detector[K comparable] struct {
 	// (timing.StageOptions.PaceToArrival), holding each unit until the wall
 	// clock reaches the grid position it landed on, so a feed that opens with a
 	// burst leaves every stamp a fixed lead behind the instant the sink sees it.
-	// #185 measured that lead at 0.04 to 1.48 s across runs of one door, drawn
+	// dev-185 measured that lead at 0.04 to 1.48 s across runs of one door, drawn
 	// once per run and constant for the Interval, against a bound of 1 s.
 	//
-	// #185 fixed the same construction next door, in internal/channel's presence
+	// dev-185 fixed the same construction next door, in internal/channel's presence
 	// tracker, by adding exactly this: a track the packager accepted a unit for
 	// since the previous poll is producing, whatever its stamps say. This clause
 	// was left reading the old way on the strength of a gate that does not hold
@@ -117,7 +117,7 @@ type Detector[K comparable] struct {
 	// broken is the edge at which a subject's run of real media last broke —
 	// the transition itself, or a silence or a loss after it. A unit stamped
 	// before it belongs to a run that is over and cannot start the next one
-	// (#72, both faces).
+	// (dev-72, both faces).
 	broken map[K]time.Time
 
 	// changed is when a subject's decision last moved, zero before its first
@@ -133,7 +133,7 @@ type Detector[K comparable] struct {
 	// feed carries and a unit on any one of them clears the lot — the numbering
 	// is what "the lot" is. Which subjects a feed carries is the caller's to
 	// say (Observe): every one of them for a channel fed by one input, and only
-	// the lost input's tracks on a channel fed by several (#349).
+	// the lost input's tracks on a channel fed by several (dev-349).
 	lost   map[K]int
 	losses int
 }
@@ -144,7 +144,7 @@ type Detector[K comparable] struct {
 // subject's last-real-unit stamp. Seeding rather than leaving them zero is what
 // makes a caller that never receives anything conclude on the loss timeout
 // after it opened, instead of on the loss timeout after the epoch (GEN-5's cold
-// start, #9, arrives at the same answer from the other side).
+// start, dev-9, arrives at the same answer from the other side).
 func New[K comparable](policy Policy, subjects []K, at time.Time) *Detector[K] {
 	d := &Detector[K]{
 		policy:    policy,
@@ -216,7 +216,7 @@ func (d *Detector[K]) Saw(subject K, at time.Time) {
 	// caller was handed.
 	d.delivered[subject] = true
 	// A run starts from the first unit stamped after the run last broke, not
-	// from the first unit to arrive (#72, see the package doc).
+	// from the first unit to arrive (dev-72, see the package doc).
 	if d.since[subject].IsZero() && at.After(d.broken[subject]) {
 		d.since[subject] = at
 	}
@@ -240,7 +240,7 @@ func (d *Detector[K]) Saw(subject K, at time.Time) {
 // subjects are the ones the event speaks for, and none means every subject.
 // A caller whose subjects arrive over more than one source names the ones the
 // event's source carries, so one input's closed socket is not a verdict on a
-// neighbour still delivering (#349); a subject outside the declared set is
+// neighbour still delivering (dev-349); a subject outside the declared set is
 // ignored, as Saw ignores it.
 func (d *Detector[K]) Observe(event api.SourceEvent, subjects ...K) {
 	d.Advance(event.At)
@@ -306,7 +306,7 @@ func (d *Detector[K]) Decide(subject K, down bool) {
 		// not the subject is already down. A subject still inside its window
 		// when the input dies again starts its next recovery from scratch —
 		// from the silence a liveness tracker would have called, not only from
-		// a gap that has reached the loss timeout (#71).
+		// a gap that has reached the loss timeout (dev-71).
 		if !d.since[subject].IsZero() {
 			// A run in progress is discarded, and the fence moves to here: a
 			// unit stamped before this instant belongs to the run that just
@@ -341,14 +341,14 @@ func (d *Detector[K]) Decide(subject K, down bool) {
 // Flowing is whether real media is arriving on a subject right now: a run is in
 // progress, by this package's own reading of what a run is — units stamped
 // after the last break, with no silence a liveness tracker would have called
-// since (#71, #72).
+// since (dev-71, dev-72).
 //
 // It is what a caller's own filler defers to (internal/channel's fillTracks). A
 // subject whose run is in progress owns the position the clock is in, whether
 // or not the detector has yet believed the recovery: the media for that
 // position is on its way, lagging the clock by ADR-0002's snap residual, and a
 // fill that took the position first would hand the returning feed nothing to
-// write into (#79).
+// write into (dev-79).
 func (d *Detector[K]) Flowing(subject K) bool {
 	return !d.since[subject].IsZero()
 }
@@ -357,7 +357,7 @@ func (d *Detector[K]) Flowing(subject K) bool {
 // covered the hysteresis window by the instant given: false with no run in
 // progress. At the leading edge it is the recovery half of Decide; ahead of it,
 // it is what a caller asks to learn whether a subject still down will be
-// believed back by then (internal/channel's evaluate, #319). The debounce's
+// believed back by then (internal/channel's evaluate, dev-319). The debounce's
 // other half, Settled, is not in it.
 func (d *Detector[K]) Sustained(subject K, by time.Time) bool {
 	start := d.since[subject]
@@ -367,22 +367,22 @@ func (d *Detector[K]) Sustained(subject K, by time.Time) bool {
 // Quiet is whether a subject has delivered nothing for the caller's liveness
 // threshold: the silence that tracker's absolute clause would report on a live
 // subject, read off this detector's own input-only clock because a filled
-// subject's liveness is fed by whatever is standing in for it (#71, see the
+// subject's liveness is fed by whatever is standing in for it (dev-71, see the
 // package doc).
 //
 // # It stands alone, and it has to
 //
 // This clause was written believing it would only ever be consulted behind a
 // caller's own starvation verdict — internal/channel gates Down on presence's —
-// and #197 was filed on the strength of that gate. It does not hold, in either
+// and dev-197 was filed on the strength of that gate. It does not hold, in either
 // caller.
 //
 // It does not hold here: Decide reads this predicate ungated, on every
-// evaluation, to break a run of real media (#71). So a subject the caller is
+// evaluation, to break a run of real media (dev-71). So a subject the caller is
 // still being handed media for was having its run discarded at every tick and
 // its fence moved past every arrival stamp behind the delay line — which stops
 // Flowing from ever being true again (internal/channel's fillTracks defers to
-// it, #79) and stops a fill from ever ending, because the hysteresis window is
+// it, dev-79) and stops a fill from ever ending, because the hysteresis window is
 // measured from a run that is restarted before it can close.
 //
 // And it does not hold in internal/ingest, where this predicate *is* the entry
@@ -411,7 +411,7 @@ func (d *Detector[K]) Quiet(subject K) bool {
 // and "the minimum spacing between one subject's transitions in either
 // direction" — so a recovery is believed at the later of the two, and an
 // observer timing one from the outside is timing max(the run, the spacing).
-// #59 measured which of them holds a live recovery and recorded it where such
+// dev-59 measured which of them holds a live recovery and recorded it where such
 // an observer reads it (internal/live/filler_live_test.go, the hysteresis
 // assertion). A redundancy switch-back inherits exactly that, and does not get
 // a second knob.
@@ -424,7 +424,7 @@ func (d *Detector[K]) Settled(subject K) bool {
 }
 
 // Shift moves every subject's last real arrival forward by by. Its caller
-// stamped them on a clock held back that has since been let go by by (#2520):
+// stamped them on a clock held back that has since been let go by by (dev-2520):
 // they were that much later than they read, and read as they were they would
 // be silence that never happened.
 func (d *Detector[K]) Shift(by time.Duration) {

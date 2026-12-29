@@ -190,7 +190,7 @@ func TestANALOverItsBoundIsRefused(t *testing.T) {
 	}
 }
 
-// TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry (#2677): a
+// TestATransportStreamParameterSetIsBoundByWhatAnAvcCCanCarry (dev-2677): a
 // parameter set in an AVC or HEVC access unit is held to paramsets.MaxRecord,
 // the bound eRTMP holds one to, far under the NAL bound a slice gets. At the
 // bound the epoch opens; one byte past it the access unit is refused and no unit
@@ -331,7 +331,7 @@ func adtsFrameChannels(payload []byte, channels int) []byte {
 }
 
 // TestAnADTSChannelConfigurationTheSlateCannotFillIsRefusedBeforeOpeningAnEpoch is
-// #148's regression. A corrupted header read as six channels passed validation,
+// dev-148's regression. A corrupted header read as six channels passed validation,
 // was copied into the AudioSpecificConfig verbatim, and — differing from the
 // announced one — opened an epoch describing a 5.1 track the slate has no
 // silence frame for, so the WARN arrived later and somewhere else, as a missing
@@ -471,7 +471,7 @@ func FuzzAVCAccessUnit(f *testing.F) {
 	f.Add(annexB(aud, sps, sliceGroupsPPS, idr))
 	f.Add(annexB(aud, refFrameCycleSPS, pps, idr))
 	// The same set leading a valid SDR one, so it is the one the HDR
-	// withdrawal check reads first (#652).
+	// withdrawal check reads first (dev-652).
 	f.Add(annexB(aud, refFrameCycleSPS, sps, pps, idr))
 	// The SEI extraction, which is the other allocation-shaped read on this
 	// path: a well-formed HDR pair, a message declaring far more payload than
@@ -524,7 +524,7 @@ func FuzzADTSFrames(f *testing.F) {
 	f.Add([]byte{0xFF, 0xF0})
 	f.Add([]byte{})
 
-	// #148's vector and the admitted configuration the seeds above do not reach.
+	// dev-148's vector and the admitted configuration the seeds above do not reach.
 	// 6 is the channel_configuration the committed corruption plan produced, and
 	// every frame above it here is stereo, so 1 is the other end of the bound —
 	// between them the mutator starts from a frame on each side of a field three
@@ -581,8 +581,8 @@ func TestASequenceParameterSetCannotAskForAHundredTerabytes(t *testing.T) {
 	}
 }
 
-// TestAChangedSPSIsBoundedBeforeTheHDRCheckReadsIt is #652. A changed SPS is
-// read through mp4ff by the HDR withdrawal check (withdrawnHDR, #557) as well as
+// TestAChangedSPSIsBoundedBeforeTheHDRCheckReadsIt is dev-652. A changed SPS is
+// read through mp4ff by the HDR withdrawal check (withdrawnHDR, dev-557) as well as
 // by the parse that opens the epoch, and sps.go's bound exists so that no SPS
 // reaches mp4ff unbounded whichever mp4ff go.mod names. So the access unit that
 // changes the SDR epoch to an SPS whose poc-cycle count is out of range is
@@ -716,7 +716,7 @@ func assertTransfer(t *testing.T, sets api.ParamSets, want uint16) {
 	}
 }
 
-// TestANewAVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords is #557's AVC half: an
+// TestANewAVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords is dev-557's AVC half: an
 // HDR10 epoch, then a new SPS and no SEI. The carried mdcv and clli are dropped
 // when the new SPS names neither PQ nor HLG, and kept when it names either.
 // Before the fix every row carried them, so an HDR10-to-SDR switch wrote the
@@ -824,7 +824,7 @@ func adtsFrameObjectType(payload []byte, objectType int) []byte {
 }
 
 // TestAnADTSObjectTypeThatIsNotAACLCIsRefusedByNameBeforeOpeningAnEpoch is
-// TIME-4's refusal at the demux, which no test asserted (#2175): disabling
+// TIME-4's refusal at the demux, which no test asserted (dev-2175): disabling
 // validateADTS's object-type guard failed nothing, because Parse still
 // refused the frame one step later, when mp4ff's AudioSpecificConfig encoder
 // declined the type as "audioObjectType N not supported". That is a refusal,

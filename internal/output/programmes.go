@@ -52,7 +52,7 @@ type programmeView struct {
 
 // programmes is channel's programme.entry rows started by now, ordered by From,
 // and the window's floor, which the list and the documents judge them against.
-// A programme with several rows is its last appended row alone (#1563), judged
+// A programme with several rows is its last appended row alone (dev-1563), judged
 // against now as any other; rows after now are a pinned ?nowMS's future and are
 // left out, so the answer is a function of the timeline and the view instant.
 func (o *Origin) programmes(channel api.ChannelID, now time.Time) ([]api.ProgrammeEntry, time.Time, error) {
@@ -117,7 +117,7 @@ func programmeStart(from string) (time.Time, error) {
 // the window's floor only when playable is set. A segment or sheet request
 // naming a programme passes false: its path alone decides where its media is
 // cut, so one URL answers the same bytes whatever the clock, once the row
-// exists and has started (#1626).
+// exists and has started (dev-1626).
 func programmeSpan(held []api.ProgrammeEntry, start, floor time.Time, playable bool) (api.Window, error) {
 	for _, entry := range held {
 		if entry.From.Equal(start) && (!playable || entry.To.After(floor) && !entry.From.Before(floor)) {
@@ -127,7 +127,7 @@ func programmeSpan(held []api.ProgrammeEntry, start, floor time.Time, playable b
 	return api.Window{}, errNoSuchProgramme
 }
 
-// programmeInits is the ladder a programme's documents name (#1503): the
+// programmeInits is the ladder a programme's documents name (dev-1503): the
 // tracks every Configuration overlapping in.Window's [From, To) carries,
 // narrowed to track when one is asked for. Each is described by the newest of
 // those Configurations, whose init the programme's last positions were
@@ -138,7 +138,7 @@ func programmeSpan(held []api.ProgrammeEntry, start, floor time.Time, playable b
 //
 // The measured peak and average are the describing Configuration's only while
 // it is the one in force: the node keeps no measurement of a retired one, so a
-// programme described by one states no measurement (decision, #1503).
+// programme described by one states no measurement (decision, dev-1503).
 func programmeInits(in *api.ManifestInput, lock api.TimingLock, track api.TrackID) error {
 	var spans []timing.ListedSpan
 	for _, span := range timing.Listed(*in, lock, time.UnixMilli(in.NowMS).UTC()) {
@@ -232,11 +232,11 @@ func viewOf(entry api.ProgrammeEntry, state string, playable bool) programmeView
 	}
 }
 
-// programmeEnd is where a programme's media stops on one track (#1532): no track's
+// programmeEnd is where a programme's media stops on one track (dev-1532): no track's
 // media runs past the programme's stated end, the instant static's
 // @mediaPresentationDuration counts to. end is the first position of the path's
 // own grid starting at or past To (timing.PositionPast), so the position holding
-// an off-grid To is the programme's last (#1577). ticks is To in the track's
+// an off-grid To is the programme's last (dev-1577). ticks is To in the track's
 // timescale, where the last position is trimmed: audio, whose last frame runs over
 // by its phase (TIME-4), and video when To is off the grid. It is 0 for video on
 // the grid, whose last position presents up to To (TIME-3), and for a thumbnail
@@ -247,12 +247,12 @@ func viewOf(entry api.ProgrammeEntry, state string, playable bool) programmeView
 // segments keep the live answer: its documents are refused already. holdUntil is
 // endRefusedFrom's.
 //
-// The row and the path's grid come from one read of the log (#1627): events
+// The row and the path's grid come from one read of the log (dev-1627): events
 // when the caller has read it already (gridOf's), or this function's own read
 // when it is nil, so a programme path's request reads the log once.
 //
 // It holds media alone. dash.js 5.2.1 can end a stream one segment early
-// (#1532): the last append reopens the MediaSource, and media past the stated
+// (dev-1532): the last append reopens the MediaSource, and media past the stated
 // duration then has it seek back half a second and pause.
 func (o *Origin) programmeEnd(
 	r *http.Request, ref api.TrackRef, events []api.TimelineEvent,
@@ -310,7 +310,7 @@ func (o *Origin) programmeEnd(
 // was. On audio the samples that go are exactly the ones presented past end.
 // On video with B-frames they also take the B-frames decoded after that
 // sample, an anchor, that present before end: at most the B-frames between two
-// anchors, so video can end that many frames short of end (#1577). What is
+// anchors, so video can end that many frames short of end (dev-1577). What is
 // left decodes, since no kept frame references a later-decoded one, and
 // nothing past end is served, whether or not a fragment boundary falls inside
 // a reorder group. That rests on one fact of the stored segment: its fragments
@@ -319,7 +319,7 @@ func (o *Origin) programmeEnd(
 // With shorten, a sample that starts presenting before end and runs past it is
 // kept with its duration cut at end instead of going: an I-frame track's one
 // sample stands for its whole position, and dropping it would leave the
-// position empty where its playlist lists To less its start (#1577).
+// position empty where its playlist lists To less its start (dev-1577).
 func endAt(segment []byte, end uint64, shorten bool) ([]byte, error) {
 	file, err := mp4.DecodeFile(bytes.NewReader(segment))
 	if err != nil {

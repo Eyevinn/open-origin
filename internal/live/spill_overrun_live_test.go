@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// This file is #52's overrun path, and it is the lane the restart/drain
+// This file is dev-52's overrun path, and it is the lane the restart/drain
 // verification (A10, A11) found nothing in the suite producing: a drain whose
 // *channels* phase runs out of time. TestADrainThatOverrunsItsDeadlineSaysSo
 // AndStillExitsZero holds the control listener open and overruns with
@@ -22,7 +22,7 @@ import (
 // two things supervise.drain does on that branch were observed by hand and
 // measured by nothing — it skips sealOpenPacks, because a channels phase that
 // overran has not established that nobody is writing, and the next start then
-// reads this run's open packs as a crash's and recovers them (#2261).
+// reads this run's open packs as a crash's and recovers them (dev-2261).
 //
 // What is pinned is what that costs and how it is listed, the paragraph the
 // runbook's "Watching a drain" states under "size drainTimeout against that":
@@ -36,11 +36,11 @@ import (
 //     segments and says so, and the resumed run lists that partition's
 //     positions as media inside its window over the positions the previous run
 //     committed; what the overrun cost is at most the one position it had
-//     listed and not yet written, the highest, listed as EXT-X-GAP (#2261);
+//     listed and not yet written, the highest, listed as EXT-X-GAP (dev-2261);
 //   - (d) the position the overrun could not finish, the one every track was
 //     writing at the signal, is a gap on every track, never served half-built;
 //     every other gap lies between it and the restarted node's first anchored
-//     position, which is stored and served (#2293, #2315, #2318).
+//     position, which is stored and served (dev-2293, dev-2315, dev-2318).
 //
 // The deadline is 1 s against d = 2 s, and the value is arithmetic rather than
 // taste: half a segment is long enough that the delivery phase, with nothing in
@@ -50,7 +50,7 @@ import (
 // (everyTrackJustOpenedOnePosition) rather than off the playlist edge: a
 // playlist lists a position only once its nominal end has passed, so its edge
 // turning says nothing of whether each track has closed it yet, and the tracks
-// close one boundary at different instants (#2574) — and then the channel's
+// close one boundary at different instants (dev-2574) — and then the channel's
 // input is cut in the same breath, because the landing alone is not the whole
 // of a segment of margin: publication and arrival are both lumpy, and one run
 // measured the next boundary 339 ms after the turn, a drain finished inside
@@ -93,15 +93,15 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 		"the retiring run skipped its seal by design, so the restarted node finding footerless packs is the outcome this lane asserts")
 	// The overrun abandons the position it was building and leaves the newest
 	// Interval open, so the restarted node holds that position and lists it as
-	// a gap (#2293, and #2315, which extends it to this SIGTERM overrun; #2318;
+	// a gap (dev-2293, and dev-2315, which extends it to this SIGTERM overrun; dev-2318;
 	// asserted as (d) below). When the restart lands inside a held position, the
 	// returning feed's units for it are dropped and counted on sink, once per
-	// restart (#2271): media for a position already lost, not more of it. The
+	// restart (dev-2271): media for a position already lost, not more of it. The
 	// count stays unbounded here because (d) bounds the positions it is the media
-	// of. The retiring node's own sink count for the units it abandoned (#2318) is
+	// of. The retiring node's own sink count for the units it abandoned (dev-2318) is
 	// not swept: the sweep scrapes the node running at teardown.
 	h.expectsDiscards("sink", "the restarted run rejoins the feed inside a position the overrun "+
-		"could not finish, which is held and listed as a gap, so the feed's units there are dropped (#2271, #2293)")
+		"could not finish, which is held and listed as a gap, so the feed's units there are dropped (dev-2271, dev-2293)")
 	waitForLive(t, h, "v1080", "a-main")
 	if configured := effectiveDrainTimeout(t, h); configured != overrunDrainDeadline {
 		t.Fatalf("the node is running drainTimeout %s but this scenario asserts against %s; "+
@@ -133,7 +133,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	// position, and the playlist and the volume are read there. If any track
 	// moves on while they are read, the aim is taken again: a signal that lands
 	// after a track closed the position the others are writing leaves a
-	// different position unfinished on each, and (d) could not name one (#2574).
+	// different position unfinished on each, and (d) could not name one (dev-2574).
 	// The partition is the open v1080 pack's own: the store appends a segment
 	// when it completes and rolls on the first completion past a partition, so
 	// the newest open pack holds the position before the one being written. A
@@ -141,7 +141,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	// listed while it is written, with no pack to recover it from, and (c) would
 	// count it as committed; that is another try two seconds on. So is a track
 	// holding two open packs: the roll's commit of the older one is still in
-	// flight (#2307), and it would land after the aim and read as a seal in (b).
+	// flight (dev-2307), and it would land after the aim and read as a seal in (b).
 	// The packs read here are the aim's snapshot, which (b) holds the volume to.
 	var (
 		partition                int64
@@ -214,13 +214,13 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	}
 	if err := retired.exitStatus(); err != nil {
 		t.Errorf("a drain whose channels phase overran exited %v, %s after the signal; the process did "+
-			"what it was asked and a busy shutdown must not look like a crash to a supervisor (NFR-13, #52)\n%s",
+			"what it was asked and a busy shutdown must not look like a crash to a supervisor (NFR-13, dev-52)\n%s",
 			err, elapsed, log)
 	}
 	if !strings.Contains(log, channelsOverrunLine) {
 		t.Errorf("the retiring process never logged %s; an overrun that does not name the channels "+
 			"phase and the channel's own error sends an operator to lengthen a deadline that was not "+
-			"the problem (#50, #52)\n%s", channelsOverrunLine, log)
+			"the problem (dev-50, dev-52)\n%s", channelsOverrunLine, log)
 	}
 	if strings.Contains(log, "msg=drained") {
 		t.Errorf("an overrunning drain also logged the finished outcome\n%s", log)
@@ -236,7 +236,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 		t.Errorf("the retiring process ran its seal after the channels phase overran (%q); sealOpenPacks "+
 			"runs only when the channels stopped, because a channel the deadline cancelled has not "+
 			"established that nobody is writing, and a seal under a writer destroys the pack it means to "+
-			"keep (#52, #57)\n%s", sealRanOnDrain, log)
+			"keep (dev-52, dev-57)\n%s", sealRanOnDrain, log)
 	}
 	afterExit, err := inspectPacks(h.tmp)
 	if err != nil {
@@ -247,7 +247,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	// completes, and the abandon an overrun ends in writes nothing to a pack, so
 	// a pack that grew, or one that appeared, after the aim is a position the
 	// retiring node concluded after it — the position the overrun could not
-	// finish, served half-built (#2318) — in every run and on every track.
+	// finish, served half-built (dev-2318) — in every run and on every track.
 	sizeAtAim := make(map[string]int64, len(atSignal))
 	for _, fact := range atSignal {
 		sizeAtAim[fact.Path] = fact.Size
@@ -285,7 +285,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 			"%d grew after the aim (%v) and %d packs appeared after it (%v); an overrunning drain leaves its "+
 			"open packs exactly as the cancellation found them, footerless, for the next start to reclaim, "+
 			"and completes nothing after the aim, so the position it could not finish is never served "+
-			"half-built (#52, #2318); evidence in %s",
+			"half-built (dev-52, dev-2318); evidence in %s",
 			len(sealed), len(open), sealed, len(gone), gone, len(grown), grown, len(appeared), appeared, dir)
 	}
 
@@ -297,12 +297,12 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	startup := processText(h.node)
 	if !strings.Contains(startup, "segments_recovered=") || strings.Contains(startup, "segments_recovered=0 ") {
 		t.Errorf("the restarted node never said it recovered segments from the footerless packs above "+
-			"(#2261)\n%s", startup)
+			"(dev-2261)\n%s", startup)
 	}
 	if !strings.Contains(startup, unfinishedOnStart) {
 		t.Errorf("the restarted node never warned that its predecessor did not finish draining; that "+
 			"line is what tells an operator a footerless pack was left by a drain that ran out of time "+
-			"rather than by routine (#57)\n%s", startup)
+			"rather than by routine (dev-57)\n%s", startup)
 	}
 
 	// The open pack held every position the previous run had completed in the
@@ -327,7 +327,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	lost, bounded := lostToTheKill(listedBefore, partition, recovered.Segments)
 	if !recovered.FooterValid || len(recovered.Segments) == 0 || !bounded {
 		t.Fatalf("the start left partition %d's open v1080 pack committed=%t with %v; of the positions the "+
-			"previous run listed there it lost %v, and an overrun loses at most the highest (#2261)\n%+v",
+			"previous run listed there it lost %v, and an overrun loses at most the highest (dev-2261)\n%+v",
 			partition, recovered.FooterValid, recovered.Segments, lost, afterStart)
 	}
 	var reclaimed, committed []int64
@@ -361,7 +361,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	}
 
 	// (d) The position the overrun could not finish is a gap, never served
-	// half-built (#2293, #2315, #2318). That position is the one every track was
+	// half-built (dev-2293, dev-2315, dev-2318). That position is the one every track was
 	// writing at the signal, which the deadline cut mid-write. The aim above put
 	// every track inside one position at the cut, and the retiring node's own
 	// bytes name it: the position after the last one in the v1080 pack the start
@@ -376,7 +376,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 	// between it and the restarted node's first anchored position as well, as a
 	// clean restart's does, and how many there are depends on when the new node
 	// joins against the next IDR. So (i) it is a gap on every track — a track
-	// that lost the one before it, or kept it, fails here (#2574) — (ii) every
+	// that lost the one before it, or kept it, fails here (dev-2574) — (ii) every
 	// other gap lies strictly between it and that first anchored position, and
 	// (iii) that position is stored and served, held with the rest of the
 	// window by requireCompleteAvailability above.
@@ -430,7 +430,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 			"listed=%t gap=%t; missing outside (%d, %d): %v; gaps outside it: %v; position %d listed=%t gap=%t. "+
 			"The position the overrun could not finish is a gap on every track, never served half-built, "+
 			"every other gap is the restart's downtime between it and the first anchored position, and that "+
-			"position is served (#2293, #2315, #2318, #2574)\n%s",
+			"position is served (dev-2293, dev-2315, dev-2318, dev-2574)\n%s",
 			stopped-1, cutAt.Format(time.RFC3339Nano), stopped, firstAnchored, anchoredAt.Format(time.RFC3339Nano),
 			offTracks, stoppedListed, stoppedAt.Gap, stopped, firstAnchored, strayMissing, strayGaps,
 			firstAnchored, resumedListed, resumed.Gap, playlistAfter)
@@ -466,7 +466,7 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 			"window and %v listed as media, and below them the previous run's committed and recovered "+
 			"positions %v with %v missing and %v listed as gaps; a lost position is listed as EXT-X-GAP at "+
 			"the edge of the window the resumed run advertises — counted in the depth, never served — over "+
-			"a floor the committed and recovered packs hold (#52, #119, #2261); evidence in %s\n%s",
+			"a floor the committed and recovered packs hold (dev-52, dev-119, dev-2261); evidence in %s\n%s",
 			partition, reclaimed, unlisted, asMedia, committed, floorLost, floorGapped, dir, playlistAfter)
 	}
 
@@ -495,13 +495,13 @@ func TestAChannelsPhaseOverrunSkipsTheSealAndTheNextRunKeepsThatPartition(t *tes
 // everyTrackJustOpenedOnePosition waits until every named track's packager has
 // closed one grid boundary, and returns each track's produced count
 // (producedKey, the packager's own count, which moves at the instant it closes
-// one position and opens the next: #192) at the moment the last of those
+// one position and opens the next: dev-192) at the moment the last of those
 // closes is seen. Every track is then writing the same position, and none has
 // closed it.
 //
 // It is requireThePackagerJustClosedAPosition over several tracks at once, and
 // what it adds is the pairing. The tracks close one boundary at different
-// instants — #2574's run had v1080 past it and a-main not — so one track's move
+// instants — dev-2574's run had v1080 past it and a-main not — so one track's move
 // says nothing of another's. Each track's latest move is kept, and the moves
 // are one boundary's when they lie within d/2 of each other: one track's closes
 // are d apart, so a close nearer than half that to another track's is the same

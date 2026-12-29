@@ -95,7 +95,7 @@ func scrapeSlew(t *testing.T, metrics *Metrics) (float64, bool) {
 }
 
 // TestTheHostSlewIsAFittedRateWithTheSignAndScaleOfTheWallClock is the whole
-// point of #193 as an assertion: a host whose wall clock gains on monotonic time
+// point of dev-193 as an assertion: a host whose wall clock gains on monotonic time
 // reads positive, one that loses reads negative, and both read in parts per
 // million rather than in seconds per second.
 //
@@ -163,7 +163,7 @@ func TestTheHostSlewIsAbsentUntilItHasASpanWorthFitting(t *testing.T) {
 }
 
 // TestTheHostSlewFollowsItsWindowAndNotTheWholeUptime is the reason the fit is
-// bounded. #182 measured a lane averaging −21.45 ppm over its run while the
+// bounded. dev-182 measured a lane averaging −21.45 ppm over its run while the
 // window beside it read +31.76: a lifetime average hides exactly the correction
 // an operator is trying to see. A node that slewed hard an hour ago and is quiet
 // now must read quiet now.
@@ -189,13 +189,13 @@ func TestTheHostSlewFollowsItsWindowAndNotTheWholeUptime(t *testing.T) {
 	if ppm < -1 || ppm > 1 {
 		t.Errorf("a host quiet for the whole of the last %v reads %+.2f ppm; "+
 			"the fit is still carrying the +200 ppm hour before it, which is the "+
-			"lifetime average #182 measured hiding a change of sign",
+			"lifetime average dev-182 measured hiding a change of sign",
 			nodeSlewWindow, ppm)
 	}
 }
 
 // TestAStepInsideTheWindowWeighsTheWayAFitWeighsIt pins the computation to the
-// one #182 validated against an external sampler, rather than to an endpoint
+// one dev-182 validated against an external sampler, rather than to an endpoint
 // difference that would be simpler and would disagree with it.
 //
 // A step of S seconds at the middle of a window of T moves a least-squares slope
@@ -234,13 +234,13 @@ func TestAStepInsideTheWindowWeighsTheWayAFitWeighsIt(t *testing.T) {
 	if diff := ppm - fitted; diff < -0.1*fitted || diff > 0.1*fitted {
 		t.Errorf("a %v step in the middle of the window reads %+.2f ppm; a fit reads %+.2f "+
 			"and a difference of the two endpoints reads %+.2f. The fit is the computation "+
-			"#182 validated against an external sampler to two decimal places (+17.63 both).",
+			"dev-182 validated against an external sampler to two decimal places (+17.63 both).",
 			step, ppm, fitted, endpoints)
 	}
 }
 
 // TestTheHostSlewIsFittedOverItsWholeWindowAtAFastScrapeCadence pins the bound on
-// the history as a spacing and not a count (#2677): however often the node is
+// the history as a spacing and not a count (dev-2677): however often the node is
 // scraped, the samples kept are at least nodeSlewSampleSpacing apart and still
 // span the whole window, and the gauge is published.
 //

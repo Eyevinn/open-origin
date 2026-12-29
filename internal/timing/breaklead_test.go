@@ -9,10 +9,10 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: audio arriving ahead of its video across a break (#1099's lane at
+// Concern: audio arriving ahead of its video across a break (dev-1099's lane at
 // d = 1 s): the leading audio run is kept, not lost to the break.
 
-// leadCutShape is #1099's gap lane at d = 1 s: one encoder, video at 25 fps
+// leadCutShape is dev-1099's gap lane at d = 1 s: one encoder, video at 25 fps
 // with a 2 s GOP and AAC audio arriving lead ahead of the video of the same
 // PTS, both lagging the wall clock by 1 s at the anchor and closing to 200 ms
 // ahead of it by media 20 s, a cut from media 4 s to 100 ms before the IDR at
@@ -56,7 +56,7 @@ func leadCutShape(lead, phase time.Duration) []api.MediaUnit {
 	return units
 }
 
-// TestAnAudioRunLeadingItsVideoIsKeptAcrossABreak is #1959. Audio that led its
+// TestAnAudioRunLeadingItsVideoIsKeptAcrossABreak is dev-1959. Audio that led its
 // video by more than DriftTolerance on the closed Interval reads that lead from
 // zero on the new map, so the re-anchor holds it, and the re-map puts it where
 // its video's offset plus the lead the closed Interval measured puts it

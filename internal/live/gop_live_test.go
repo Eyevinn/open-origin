@@ -14,7 +14,7 @@ import (
 )
 
 // Concern: a keyframe interval that does not divide the segment duration is
-// refused while its neighbour channel runs on (#1258).
+// refused while its neighbour channel runs on (dev-1258).
 
 // gopDocument is two single-encoder channels on one 2 s grid: "gop" is fed a 3 s
 // keyframe interval and "steady" the suite's usual 2 s one, from one ffmpeg.
@@ -55,7 +55,7 @@ channels: {
 }
 `
 
-// TestANonDividingGOPIsRefused is #1258: a real encoder at -g 75 (3 s at 25
+// TestANonDividingGOPIsRefused is dev-1258: a real encoder at -g 75 (3 s at 25
 // fps) into a 2 s grid fails its channel by name, and A14's series
 // (open_origin_channel_lifecycle{lifecycle="failed"} == 1, deploy/alerts.yaml,
 // runbook A14) reads 1 for it, while a channel beside it on the same node, fed a
@@ -75,13 +75,13 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 	h.expectsLifecycleFailure("gop", "a 3 s GOP does not divide its 2 s grid, which is this lane's refusal")
 	h.expectsPipelineEndDiscards("the gop channel's pipeline ends when it fails on its cadence")
 	h.expectsCounterToMove("open_origin_units_unanchorable_total", "the gop channel's refusal counts once on v1080 "+
-		"under reason=\"gop-off-grid\", read below beside A14's series (#1640)")
+		"under reason=\"gop-off-grid\", read below beside A14's series (dev-1640)")
 	// The same pipeline end cancels the stage, which counts what it still holds
-	// on its own edge: 3 v1080 units in one run in seventeen (#1443). The
+	// on its own edge: 3 v1080 units in one run in seventeen (dev-1443). The
 	// declaration is per edge, so steady's timing edge is no longer held at zero
 	// after its first segment either.
 	h.expectsDiscards("timing", "the gop channel's failure cancels its pipeline's stage with media "+
-		"still held, which it counts (#658)")
+		"still held, which it counts (dev-658)")
 	// Until the cadence is known, the positions a 3 s GOP gives no keyframe to
 	// open on are lost: the packager drops their video, 100 units in each of six
 	// runs (two of the three positions before the refusal at about 6 s). That is
@@ -114,7 +114,7 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 	// unbroken feed the stage locks the cadence on the third keyframe, 6 s past
 	// the join; a break between keyframes restarts that count (observeGOP's torn).
 	// This feed is unbroken, so the refusal comes at about 6 s. It came at 18 s
-	// until #1431: two packets whose zero-length adaptation field the demuxer
+	// until dev-1431: two packets whose zero-length adaptation field the demuxer
 	// read as a discontinuity each restarted the count. The minute
 	// is a wait and not a bound on the product: the lane asserts that the refusal
 	// comes and what it says, not when. If breaks kept the cadence unlocked past
@@ -157,7 +157,7 @@ func TestANonDividingGOPIsRefused(t *testing.T) {
 		}
 	}
 
-	// The refusal's own count, beside A14's series (#1640): once on the refused
+	// The refusal's own count, beside A14's series (dev-1640): once on the refused
 	// track, and on no other track or channel. Absent and 0 read the same here,
 	// since each series is exported from a track's first count of its reason.
 	// The declaration above is by family, so the sweep no longer holds off-map at

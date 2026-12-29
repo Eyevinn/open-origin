@@ -54,8 +54,8 @@ import (
 //   - a pack with **no commit footer** is recovered: every whole segment
 //     behind its marker is kept, the torn tail after the last one is cut, and
 //     the pack is committed and kept as the next rule keeps it (recoverPack,
-//     #2261). One that holds no whole segment, a FLXPACK2 one among them, is
-//     unlinked. Since #57 a draining process seals its own open packs
+//     dev-2261). One that holds no whole segment, a FLXPACK2 one among them, is
+//     unlinked. Since dev-57 a draining process seals its own open packs
 //     (Spill.CommitOpenPacks), so a footerless pack here is a run that did not
 //     finish draining rather than the ordinary residue of a clean stop —
 //     counted apart as Reclamation.Unfinished, and said out loud by the
@@ -104,7 +104,7 @@ import (
 const segDirMarker = ".open-origin-segdir"
 
 // stateDir is the dot-directory under segdir that holds the node's state rather
-// than media, and timelineDatabase the timeline's file in it (HA-1, #2259). A
+// than media, and timelineDatabase the timeline's file in it (HA-1, dev-2259). A
 // dotfile for the marker's reason. A channel whose id is ".state" writes to the
 // same directory, and no file clashes: its namespaces are decimal directories and
 // its records are dotfiles, so the sweep walks the directory as the channel's and
@@ -121,7 +121,7 @@ func TimelineDatabase(segdir string) string {
 }
 
 // HandoffSocket is where a running node answers the process taking it over
-// (ADR-0017, #2263), mode 0600, beside the timeline's database.
+// (ADR-0017, dev-2263), mode 0600, beside the timeline's database.
 func HandoffSocket(segdir string) string {
 	return filepath.Join(segdir, stateDir, handoffSocket)
 }
@@ -203,9 +203,9 @@ type Reclamation struct {
 	// node still has configured, and UnfinishedBytes their size as found — as
 	// against the packs of a channel that has left the configuration, which say
 	// nothing about how the previous run ended. Each was recovered, and is then
-	// in Kept, or held no whole segment and is in Packs (#2261).
+	// in Kept, or held no whole segment and is in Packs (dev-2261).
 	//
-	// It is counted apart because since #57 the two mean different things. A
+	// It is counted apart because since dev-57 the two mean different things. A
 	// draining process seals its open packs (Spill.CommitOpenPacks), so a
 	// footerless pack is no longer the ordinary residue of a clean stop: it is
 	// evidence that the previous run did not reach the end of its drain — a
@@ -300,7 +300,7 @@ func (s *Spill) ReclaimPreviousRuns(configured []api.ChannelID) (Reclamation, er
 // window reads. That changes nothing for a config that loads: the loader
 // refuses a window that is not positive, and the gate below reads the window
 // alone, so such a channel is kept without being named. Kept from upstream so
-// later syncs do not conflict (#2201).
+// later syncs do not conflict (dev-2201).
 func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) (Reclamation, error) {
 	taker := s.holds()
 	s.mu.Lock()
@@ -337,12 +337,12 @@ func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) 
 	// operator who removed the channel outright gets, for the same reason —
 	// nothing will run to claim them.
 	//
-	// Not evictable(), which also asks for a d (#1660). An hls-pull channel on
+	// Not evictable(), which also asks for a d (dev-1660). An hls-pull channel on
 	// hls-program-date-time may leave d to its source, and at startup its first
 	// playlist read has not stated it yet (ADR-0015). Once the read does, the
 	// channel spills, reads back and evicts like any other, at positions its
 	// source's PDT puts exactly where the kept packs are. A read that never
-	// comes leaves the packs to dropIdleKept, one window later (#661). A channel
+	// comes leaves the packs to dropIdleKept, one window later (dev-661). A channel
 	// the caller names pending keeps its media whatever its retention reads.
 	live := make(map[string]api.ChannelID, len(configured))
 	for _, id := range configured {
@@ -389,7 +389,7 @@ func (s *Spill) ReclaimPreviousRunsKeeping(configured, pending []api.ChannelID) 
 }
 
 // reclaimBookedLocked makes the removals and recoveries a held sweep booked,
-// in the order it booked them, once the tier releases (#2683). Nothing writes
+// in the order it booked them, once the tier releases (dev-2683). Nothing writes
 // the volume between the sweep and the release (the running node sealed and
 // holds), so each file is as the sweep found it; the lock the sweep took on a
 // pack was let go with the sweep, and nothing else writes it now. What they
@@ -414,7 +414,7 @@ func (s *Spill) reclaimBookedLocked() {
 }
 
 // Reclaimed hands over, once, what Release made of a held sweep's bookings
-// (#2683): the Reclamation a sweep of a tier not held answers, of the removals
+// (dev-2683): the Reclamation a sweep of a tier not held answers, of the removals
 // and recoveries alone, and their failures. It answers nothing while the tier
 // is held or when nothing was booked.
 func (s *Spill) Reclaimed() (Reclamation, error) {
@@ -432,7 +432,7 @@ func (s *Spill) Reclaimed() (Reclamation, error) {
 }
 
 // RecoveryReporter is the one series the sweep feeds,
-// open_origin_spill_segments_recovered_total (#2261), asked of the tier's Reporter
+// open_origin_spill_segments_recovered_total (dev-2261), asked of the tier's Reporter
 // rather than added to it: Reporter is per track and a sweep knows directory
 // names, not TrackRefs, so the count is the node's.
 type RecoveryReporter interface {
@@ -508,13 +508,13 @@ type sweep struct {
 	keepCommitted bool
 	// configID is the namespace directory the walk is inside, set as it
 	// descends into one: a kept pack's partition is a number on its own
-	// Configuration's grid and means nothing without it (#602).
+	// Configuration's grid and means nothing without it (dev-602).
 	configID api.ConfigID
 
 	kept     []keptPack
 	failures []error
 	// booking is that the tier is held: each removal and recovery is booked
-	// in booked rather than made, for Release to make (act, #2683).
+	// in booked rather than made, for Release to make (act, dev-2683).
 	booking bool
 	booked  []func() bool
 	// live is the configured channels by directory name, for the owners of
@@ -542,7 +542,7 @@ type keptPack struct {
 
 	// unfinished is that the pack had no footer when the sweep found it and was
 	// recovered: the one sign of a SIGKILL a restart with no surviving timeline
-	// log has, per track (#2296). Recovery commits the pack, so the volume
+	// log has, per track (dev-2296). Recovery commits the pack, so the volume
 	// cannot say it afterwards.
 	unfinished bool
 }
@@ -597,11 +597,11 @@ func (w *sweep) directory(path string, level int) bool {
 				emptied = false
 			}
 		// The timeline's database is the node's, never a channel's: kept
-		// whatever the channel directory it shares is (#2259).
+		// whatever the channel directory it shares is (dev-2259).
 		case level == configLevel && w.channel == stateDir && isTimelineDatabase(entry):
 			emptied = false
 		// The hand-off socket is the running node's, or a stopped one's the
-		// next start replaces (#2263).
+		// next start replaces (dev-2263).
 		case level == configLevel && w.channel == stateDir && entry.Name() == handoffSocket &&
 			entry.Type()&os.ModeSocket != 0:
 			emptied = false
@@ -657,7 +657,7 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) (gone bool
 		return false
 	}
 	// A pack another process holds is one it is still writing (ADR-0017 rule (a),
-	// #2262): neither recovered nor unlinked. The lock taken here is held
+	// dev-2262): neither recovered nor unlinked. The lock taken here is held
 	// through what follows, so that process cannot start writing it meanwhile.
 	// What follows acts by path, so the locked file must still be the one
 	// there: a writer can unlink the pack between the open and the lock and
@@ -700,7 +700,7 @@ func (w *sweep) pack(path string, entry os.DirEntry, partition int64) (gone bool
 		// unlinks at Release leaves that directory empty, which reads as no packs,
 		// and the next start's sweep removes it. A booked recovery runs once the
 		// walk has moved on, so it keeps the pack under the channel and
-		// Configuration it was found under (#2697).
+		// Configuration it was found under (dev-2697).
 		channel, configID := w.channel, w.configID
 		return w.act(func() bool {
 			w.channel, w.configID = channel, configID
@@ -747,7 +747,7 @@ func (w *sweep) unlink(path string, size int64, unfinished bool) bool {
 }
 
 // act runs one removal or recovery and reports whether its file is gone, or,
-// on a held tier, books it for Release and reports booked (#2683): the
+// on a held tier, books it for Release and reports booked (dev-2683): the
 // process the tier is held for may still serve the file, and a take-back
 // finds it in place. A walk books in the order it would act, so a directory's
 // removal comes after its files'.
@@ -1030,14 +1030,14 @@ func (s *Spill) HighestConfigID(channel api.ChannelID) (api.ConfigID, error) {
 // volume, in ascending order: the union of the indexes of the packs under
 // segdir/{channel}/{configID}/{track}, read off their footers and nothing else.
 //
-// It exists because a restart that resumes a namespace (#116) has the previous
-// run's media under the live ConfigID and no way to say what is in it. #39
+// It exists because a restart that resumes a namespace (dev-116) has the previous
+// run's media under the live ConfigID and no way to say what is in it. dev-39
 // rejected rebuilding the advertised window from disk on the grounds that a
 // *depth* could not say "this much, but only for the positions the sweep
 // found" — and that objection is about a number. A list of positions is exactly
 // the statement the objection says cannot be made, and it is already on the
 // volume: every committed pack carries its own index, so nothing is derived,
-// estimated, or counted (#119).
+// estimated, or counted (dev-119).
 //
 // **Committed, and not merely present.** A pack with no footer is one no reader
 // can address a position out of, which is Get's rule and the sweep's rule and is
@@ -1095,7 +1095,7 @@ func (s *Spill) CommittedPositions(track api.TrackRef) ([]int64, error) {
 // committedSwept is CommittedPositions answered from a taker's sweep where it
 // read every pack of the track it left, and from the volume elsewhere: from the
 // sweep to Release a held tier writes and unlinks nothing, and the running node
-// is sealed until its drainTimeout; an answer later than that is #2516 (#2514).
+// is sealed until its drainTimeout; an answer later than that is dev-2516 (dev-2514).
 func (s *Spill) committedSwept(track api.TrackRef) ([]int64, error) {
 	s.mu.Lock()
 	positions, swept := s.swept[s.trackDir(track)]
@@ -1108,7 +1108,7 @@ func (s *Spill) committedSwept(track api.TrackRef) ([]int64, error) {
 
 // Unfinished reports whether this start's sweep recovered a footerless pack of
 // track: the previous run was killed while that track had a pack open, so it
-// was building the position after the newest one the pack holds (#2296).
+// was building the position after the newest one the pack holds (dev-2296).
 // Reclamation.Unfinished counts these packs for the node; this asks it of one
 // track, from the kept books, which name a pack by the path packPath gave it.
 func (s *Spill) Unfinished(track api.TrackRef) bool {
@@ -1131,7 +1131,7 @@ func (m *Memory) Unfinished(track api.TrackRef) bool {
 }
 
 // indexRead runs at each pack readPackAt opens: nothing in production, a count where a test
-// holds a takeover to one read of each pack after the seal (#2514).
+// holds a takeover to one read of each pack after the seal (dev-2514).
 var indexRead = func(string) {}
 
 // readPackAt opens one pack by path and reads its index, which is what

@@ -15,9 +15,9 @@ import (
 // every reconfiguration is a new fingerprint, so unbounded is a slow leak over a
 // channel that reconfigures for weeks.
 //
-// The bound is twice the channel's fill targets (#667), written out here
+// The bound is twice the channel's fill targets (dev-667), written out here
 // rather than read off the generator, so the number its comment derives is the
-// number asserted. It was eight until #569 and a fixed 64 until #667.
+// number asserted. It was eight until dev-569 and a fixed 64 until dev-667.
 func TestTheFrameCacheIsBounded(t *testing.T) {
 	const targets = 12
 	const bound = 2 * targets
@@ -49,7 +49,7 @@ func TestTheFrameCacheIsBounded(t *testing.T) {
 	}
 }
 
-// TestAChannelPreparesEachOfItsFillTargetsOnce is #569 and #667: a channel's
+// TestAChannelPreparesEachOfItsFillTargetsOnce is dev-569 and dev-667: a channel's
 // fill targets asked for in turn, the way an outage's fill does every segment.
 // The cache once cleared itself whole on overflow, so every call of a cycling
 // nine missed and re-prepared; then it held a fixed 64, so a ladder with more
@@ -108,7 +108,7 @@ func TestAChannelPreparesEachOfItsFillTargetsOnce(t *testing.T) {
 	}
 }
 
-// TestTheIDRCacheKeepsTheTwoTextsLastAsked is #784: on a grid of a second or more
+// TestTheIDRCacheKeepsTheTwoTextsLastAsked is dev-784: on a grid of a second or more
 // the clock makes every segment's IDR a new text, so the live fill never meets its own entry again,
 // and what the cache saves is a read's. Two entries, least recently used out,
 // so a read and the live fill beside it each keep theirs. The count is encodes,

@@ -1,6 +1,6 @@
 // The overview and the header's switcher over /api/streams bodies the Go
 // tests record (internal/monitor/testdata), so a change to the body's shape
-// that the Go goldens take up is a change this test reads (#1550's visual spec
+// that the Go goldens take up is a change this test reads (dev-1550's visual spec
 // §3, §11). Run by `make console-check`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

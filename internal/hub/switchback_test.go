@@ -36,7 +36,7 @@ func (l *ledger) live() string {
 // the restart builds is on the active with both legs delivering. The arbiter
 // half, that a new arbiter starts on the active, is
 // internal/ingest's TestARestartedChannelIsBackOnTheActive; this is the path
-// that has to build that new arbiter, with the stages serve builds (#1171).
+// that has to build that new arbiter, with the stages serve builds (dev-1171).
 func TestAManualChannelRestartedByANonLiveEditComesUpOnTheActive(t *testing.T) {
 	const path, backup = "/live/" + ledgerChannel, "/live/" + ledgerChannel + "-backup"
 	document := func(heartbeat string) string {

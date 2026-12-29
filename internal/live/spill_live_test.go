@@ -38,7 +38,7 @@ import (
 // AndKeepsCommittedPacks kills the node mid-partition and restarts it against the
 // same segdir, then reads pack/footer/segment-range facts back off disk to prove
 // the footer-less pack's whole segments were recovered and committed, its torn
-// tail discarded, and the committed pack left byte for byte (#2261) — this is
+// tail discarded, and the committed pack left byte for byte (dev-2261) — this is
 // the scenario that found a crash-recovery premise error (reclaimSegDir
 // deleting every previous run's packs because resumability was projected from
 // an in-process log that a restart empties).
@@ -206,7 +206,7 @@ func waitForEvictedSpillPosition(t *testing.T, h *Harness) (string, Position) {
 		// for, but they sit at opposite ends of the disk tier's own window: the
 		// oldest advertised position is the one sitting exactly on the
 		// retention floor, one partition roll away from being unlinked, and
-		// walking the playlist forwards returned precisely that. #55 is what
+		// walking the playlist forwards returned precisely that. dev-55 is what
 		// that costs — a scenario holding a claim on a floor position has no
 		// margin at all, so any delay between taking the claim and using it is
 		// a coin flip against the next roll. Newest-first hands back a position
@@ -478,7 +478,7 @@ func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.
 			listed[track] = positionNumbers(positions)
 		}
 		dir := h.persistReport("crash-recovery-mismatch", map[string]any{"before": before, "atDeath": atDeath, "after": after, "openPath": openPath, "listedAtKill": listed, "failures": failures, "committed": committed, "segment": selected, "digestBefore": fmt.Sprintf("%x", digest), "digestAfter": fmt.Sprintf("%x", restoredDigest), "statusAfter": restoredStatus, "errorAfter": fmt.Sprint(restoredErr)})
-		t.Fatalf("crash recovery (#2261): %v; baseline segment status=%d digestEqual=%t err=%v; evidence in %s",
+		t.Fatalf("crash recovery (dev-2261): %v; baseline segment status=%d digestEqual=%t err=%v; evidence in %s",
 			failures, restoredStatus, restoredDigest == digest, restoredErr, dir)
 	}
 	h.Close()
@@ -489,7 +489,7 @@ func TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks(t *testing.
 // back off the volume. A position is readable once complete and is handed to
 // the disk tier a moment later (internal/store/memory.go, CompleteSegment), so a
 // kill loses at most one listed position, the highest; the other one a crash
-// costs, the position being built, was never listed (#2261). bounded says the
+// costs, the position being built, was never listed (dev-2261). bounded says the
 // loss is within that.
 func lostToTheKill(listed []Position, partition int64, recovered []int64) (lost []int64, bounded bool) {
 	var highest int64 = -1
@@ -571,20 +571,20 @@ func pdtPerPosition(t *testing.T, playlist string) map[int64]time.Time {
 // failure a status check would call a pass.
 //
 // What `segdir` guarantees used to be that the bytes survive and not that the
-// advertised seekable window does — #39's decision, because the depth was real
+// advertised seekable window does — dev-39's decision, because the depth was real
 // only for the positions the startup sweep actually adopted and
-// @timeShiftBufferDepth has no way to say "this much, but only here". **#119
+// @timeShiftBufferDepth has no way to say "this much, but only here". **dev-119
 // reversed that half**: the resumed Configuration's numbering begins at the
 // oldest position the volume holds and every hole is a closed missing span, so
 // the timeline says the sentence the attribute could not, and both documents
 // advertise the window the packs are actually in. So the MPD is measured twice
 // here rather than once. Before the restart it must advertise the whole
 // configured minute — the node has been up longer than its window, and a clamp
-// that cost a running node its DVR would be a worse defect than the one #39
+// that cost a running node its DVR would be a worse defect than the one dev-39
 // reported. After it, the depth must still reach the position digested below,
 // which must serve its identical bytes by URL; the playlist beside it must begin
 // at a position the previous run listed, not a gap, and must list the digested
-// position too while it is inside hlsWindow (#1018); every position it lists
+// position too while it is inside hlsWindow (dev-1018); every position it lists
 // that was listed before the restart must serve the identical bytes, and the
 // two documents must describe one window.
 //
@@ -608,11 +608,11 @@ func pdtPerPosition(t *testing.T, playlist string) map[int64]time.Time {
 // the claimed one in eight of them and seven in the remaining one, decided by
 // nothing but where the run happened to start against the wall-clock grid — and
 // that one run reported ordinary time-based eviction, in the still-running first
-// node, as a restart losing the window (#55). Taken here the position is two
+// node, as a restart losing the window (dev-55). Taken here the position is two
 // partitions behind the live edge at the stop, four inside the floor, and the
 // restart is the only thing standing between the two fetches.
 //
-// The takeover arm (ADR-0017, #2264) replaces the stop and the start with serve
+// The takeover arm (ADR-0017, dev-2264) replaces the stop and the start with serve
 // --takeover beside the running node, and claims more: the running node seals
 // at a boundary and the taker carries on from the next position with what was
 // forwarded to it, so no position after the takeover is a gap and the MPD
@@ -708,21 +708,21 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 	// The feed is steady across the takeover, so no position is concealed: not
 	// the one in flight at the seal, which the taker cuts whole and the
 	// exiting node no longer writes or logs once it has handed the log over
-	// (#2389), nor any the taker packages. Every row either process appends is
+	// (dev-2389), nor any the taker packages. Every row either process appends is
 	// logged, so the two logs hold every row segments_concealed is counted from.
 	const concealedRow = "type=segment.concealed"
 	if exiting, taker := processText(running)[runningLogged:], processText(h.node); takeover &&
 		(strings.Contains(exiting, concealedRow) || strings.Contains(taker, concealedRow)) {
 		t.Errorf("a position was concealed across a takeover of a steady feed: the exiting node logged %d "+
 			"segment.concealed rows from the takeover on, the taker %d; the taker cuts the position in "+
-			"flight at the seal whole, so segments_concealed does not move (#2389)\nexiting node:\n%s\ntaker:\n%s",
+			"flight at the seal whole, so segments_concealed does not move (dev-2389)\nexiting node:\n%s\ntaker:\n%s",
 			strings.Count(exiting, concealedRow), strings.Count(taker, concealedRow), exiting, taker)
 	}
 
 	afterAttribute, afterMPD := publishedGrid(t, h, "post-restart")
 	if before, after := strings.Count(string(beforeMPD), "<Period"), strings.Count(string(afterMPD), "<Period"); takeover && after > before {
 		t.Errorf("the MPD lists %d Periods after the takeover and %d before it; the taker carries on the "+
-			"running node's Interval, so it opens none (#2264)\n%s", after, before, afterMPD)
+			"running node's Interval, so it opens none (dev-2264)\n%s", after, before, afterMPD)
 	}
 	if afterAttribute != beforeAttribute || afterAttribute != epochGridAvailabilityStartTime {
 		t.Fatalf("availabilityStartTime is %s after the restart, was %s before it, want the epoch "+
@@ -744,7 +744,7 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 	}
 	// The namespace, which is what decides whether the bytes above are reachable
 	// by anyone who was not already holding a URL. A restart that changed nothing
-	// resumes its ConfigID (#116), so the init the playlist points a *new* client
+	// resumes its ConfigID (dev-116), so the init the playlist points a *new* client
 	// at is the one the surviving packs were written under — `../1/…`. Before the
 	// resumption record this said `../2/…` and the whole of the previous window,
 	// still on the volume and still serving, was addressed by nothing any client
@@ -758,16 +758,16 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 		t.Errorf("the post-restart playlist does not carry %s; the declaration did not change "+
 			"across this restart, so the run continues in the namespace the surviving packs are "+
 			"under — a new namespace here is the previous window stranded behind an init nothing "+
-			"advertises (#116)\n%s", resumedMap, playlistAfter)
+			"advertises (dev-116)\n%s", resumedMap, playlistAfter)
 	}
 
-	// #119, and the reading this test used to make in the opposite direction.
+	// dev-119, and the reading this test used to make in the opposite direction.
 	// The position fetched above is one the ring had already evicted before the
 	// stop, so a playlist that lists it is listing media only the volume can
 	// serve — which is the whole of the claim: the window is advertised, not
 	// merely reachable by a URL somebody kept.
 	//
-	// Since #1018 the playlist lists hlsWindow of the window, and the position
+	// Since dev-1018 the playlist lists hlsWindow of the window, and the position
 	// above is 6 to 10 behind the edge at the stop, so whether it is still
 	// inside the cap afterwards depends on how long the restart took. The claim
 	// is therefore carried by the playlist's oldest position: every position the
@@ -781,12 +781,12 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 	// than the cap but inside window is still served by URL".
 	if oldest := listedAfter[0]; oldest.Gap {
 		t.Errorf("the post-restart playlist begins with a gap at position %d; the oldest position "+
-			"it lists is one the previous run listed, and the volume holds it (#119)\n%s",
+			"it lists is one the previous run listed, and the volume holds it (dev-119)\n%s",
 			oldest.Number, playlistAfter)
 	} else if _, held := digestsBefore[oldest.Number]; !held {
 		t.Errorf("the post-restart playlist begins at position %d, which the previous run never "+
 			"listed (it listed %v); a resumed run that begins past the previous window leaves "+
-			"it listed by nobody (#119)\n%s", oldest.Number, slices.Sorted(maps.Keys(digestsBefore)),
+			"it listed by nobody (dev-119)\n%s", oldest.Number, slices.Sorted(maps.Keys(digestsBefore)),
 			playlistAfter)
 	}
 	capAfter := min(advertisedDepth(t, afterMPD), scenarioHLSWindow(t, h))
@@ -805,15 +805,15 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 	case adopted.URI == "":
 		t.Errorf("the post-restart playlist lists %v and not position %d, which the volume holds "+
 			"in a committed pack and which served byte-identical a moment ago; a resumed run that "+
-			"begins at the live edge leaves the whole previous window listed by nobody (#119)\n%s",
+			"begins at the live edge leaves the whole previous window listed by nobody (dev-119)\n%s",
 			positionNumbers(listedAfter), selected.Number, playlistAfter)
 	case adopted.Gap:
 		t.Errorf("the post-restart playlist marks position %d a gap, and it is media the volume "+
 			"holds and the origin serves; a gap over bytes that are there tells a client to skip "+
-			"a rendition it could have played (#119)\n%s", selected.Number, playlistAfter)
+			"a rendition it could have played (dev-119)\n%s", selected.Number, playlistAfter)
 	}
 	// The outage, which on a graceful restart this fast is often nothing at all:
-	// the drain seals the partition it was filling (#57), so the previous run's
+	// the drain seals the partition it was filling (dev-57), so the previous run's
 	// last position is committed and this run's first is the next one. How many
 	// positions it costs is a measurement rather than a claim — what is asserted
 	// is that whatever it costs is *listed honestly*. The run has to be
@@ -829,7 +829,7 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 		if want := listedAfter[0].Number + int64(i); position.Number != want {
 			t.Fatalf("the post-restart playlist lists position %d where %d belongs; the window the "+
 				"volume kept, the outage and this run's own positions are one run, or the media "+
-				"sequence stops meaning the grid position (#119)\n%s",
+				"sequence stops meaning the grid position (dev-119)\n%s",
 				position.Number, want, playlistAfter)
 		}
 	}
@@ -865,7 +865,7 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 			"almost none of it", compared, len(digestsBefore))
 	}
 
-	// A plain restart keeps the anchor (#2260). The feeder runs on through
+	// A plain restart keeps the anchor (dev-2260). The feeder runs on through
 	// the restart, so its timestamps continue, and the restarted node adopts the
 	// map its log left rather than snapping a new one. Every position listed on
 	// both sides carries the PDT it did, its grid instant. On this epoch grid a
@@ -891,17 +891,17 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 	if marks := strings.Count(playlistAfter, "#EXT-X-DISCONTINUITY\n"); marks != 0 {
 		t.Errorf("the post-restart playlist lists %d EXT-X-DISCONTINUITY; the feed ran on through the "+
 			"restart, so the resumed Interval keeps the map its log left and draws no boundary "+
-			"(#2260)\n%s", marks, playlistAfter)
+			"(dev-2260)\n%s", marks, playlistAfter)
 	}
 	// Neither reading above tells a kept anchor from one derived again: a
 	// derivation snaps onto the same map unless the first IDR's arrival crossed
 	// into another cell, which a steady feed rarely does (3 of 84 cold starts,
-	// #2260's draft). So the node's own sentence names the mechanism, as the
-	// kept-packs line below does for the window (#2260's probe went green
+	// dev-2260's draft). So the node's own sentence names the mechanism, as the
+	// kept-packs line below does for the window (dev-2260's probe went green
 	// without it).
 	if kept := "kept the anchor the channel's log left"; !strings.Contains(processText(h.node), kept) {
 		t.Errorf("the restarted node never logged %q, so its anchor was derived again rather than "+
-			"kept from the log the previous run left (#2260):\n%s", kept, processText(h.node))
+			"kept from the log the previous run left (dev-2260):\n%s", kept, processText(h.node))
 	}
 
 	depth := advertisedDepth(t, afterMPD)
@@ -911,7 +911,7 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 		t.Errorf("the post-restart MPD advertises %v of depth, which reaches back to position %d, "+
 			"and the playlist beside it lists position %d off the volume; the two documents "+
 			"describe one segment set, so the depth has to cover what the playlist lists "+
-			"(#39, #119)\n%s", depth, reach, selected.Number, afterMPD)
+			"(dev-39, dev-119)\n%s", depth, reach, selected.Number, afterMPD)
 	}
 	if kept := "kept a previous run's committed packs"; !strings.Contains(processText(h.node), kept) {
 		t.Errorf("the restarted node never logged %q, so the window above survived by some route "+
@@ -939,13 +939,13 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 		for _, listed := range [][]Position{listedAfter, positions} {
 			if gapped := gapNumbers(listed); len(gapped) != 0 {
 				t.Errorf("positions %v are gaps after the takeover; the running node sealed at a boundary "+
-					"and the taker read on from it with what was forwarded, so none is lost (#2264)\n%v",
+					"and the taker read on from it with what was forwarded, so none is lost (dev-2264)\n%v",
 					gapped, positionNumbers(listed))
 			}
 		}
 	}
 
-	// The measurement #119 asks for, written where a controller can read it back
+	// The measurement dev-119 asks for, written where a controller can read it back
 	// off the run rather than off a screenshot of one: how deep the window was
 	// before the restart, how deep it is after, and how much of it the outage
 	// took — in positions and in seconds, because an operator reads one and the
@@ -968,7 +968,7 @@ func spilledWindowSurvives(t *testing.T, takeover bool) {
 	h.Close()
 }
 
-// TestARemovedChannelsPacksLeaveTheVolumeOneWindowLater is #568 on a real node:
+// TestARemovedChannelsPacksLeaveTheVolumeOneWindowLater is dev-568 on a real node:
 // a channel a reapply removes writes nothing more, and before the fix nothing
 // swept its namespaces again, so its packs stayed on the volume — and against
 // the quota — until the process exited. Now the node clock sweeps them with the

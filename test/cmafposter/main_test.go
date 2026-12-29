@@ -17,7 +17,7 @@ import (
 // jumpClock is a scripted clock on which every wait ends the instant it is asked
 // for: NewTicker(d) moves the clock d and hands back a tick already due. A feed on
 // it posts at exactly the instants its schedule chose, so a test asserts the
-// schedule itself and not how fast the machine running it was (#1433).
+// schedule itself and not how fast the machine running it was (dev-1433).
 type jumpClock struct{ *timing.ScriptedClock }
 
 func (c jumpClock) NewTicker(d time.Duration) timing.Ticker {
@@ -303,7 +303,7 @@ func TestARefusedFragmentDoesNotStopTheTrack(t *testing.T) {
 // A scripted restart ends one track's session where it has got to, so run
 // reconnects it from the fragment after — which is what a receiver closing a
 // single POST does to a real encoder (§6.2 item 5), and the only way a lane can
-// produce #233's seam on purpose rather than waiting for a door's attempt table
+// produce dev-233's seam on purpose rather than waiting for a door's attempt table
 // to produce it by accident.
 func TestAScriptedRestartEndsTheSessionWhereItHasGotTo(t *testing.T) {
 	tracks, err := readFixture("testdata")
@@ -314,7 +314,7 @@ func TestAScriptedRestartEndsTheSessionWhereItHasGotTo(t *testing.T) {
 	// The instant has already passed, so the session ends before its first
 	// fragment — the header having gone out first, as §6.2 item 6 requires of
 	// every reconnect. The instants are on the feeder's clock, a scripted one
-	// whose epoch is long past on the wall clock (#1826).
+	// whose epoch is long past on the wall clock (dev-1826).
 	epoch := time.Unix(0, 0)
 	clock := jumpClock{timing.NewScriptedClock(epoch)}
 	posted := 0
@@ -348,7 +348,7 @@ func TestAScriptedRestartEndsTheSessionWhereItHasGotTo(t *testing.T) {
 // for -stallfor, then skips the fragments the silence covered, so it comes back
 // on its own timeline where the clock now is. Here the silence is the fixture's
 // two fragments from the third on, so the fifth is the next one posted, at the
-// instant it would have been anyway (#1826).
+// instant it would have been anyway (dev-1826).
 func TestAStallGoesQuietAtItsInstantAndSkipsTheFragmentsItCovered(t *testing.T) {
 	tracks, err := readFixture("testdata")
 	if err != nil {
@@ -407,7 +407,7 @@ func TestAStallGoesQuietAtItsInstantAndSkipsTheFragmentsItCovered(t *testing.T) 
 // its eight-second bucket it started. It used to post fragment 0 at once and
 // sleep a fragment's duration after each post, which put the timeline up to
 // eight seconds behind the grid, past the packager's deadline backstop, and let
-// the overshoot of every sleep accumulate on top (#328).
+// the overshoot of every sleep accumulate on top (dev-328).
 func TestAWallclockFeedPostsEachFragmentWhenItsLastSampleEnds(t *testing.T) {
 	tracks, err := readFixture("testdata")
 	if err != nil {
@@ -462,7 +462,7 @@ func TestAWallclockFeedPostsEachFragmentWhenItsLastSampleEnds(t *testing.T) {
 // behind its own decode times each second, and two tracks with different costs
 // drifted apart: open_origin_av_drift_seconds ramped past A17's 0.1 s on a healthy
 // channel, and stayed flat at about 0.02 s with -wallclock's absolute schedule
-// (#1035).
+// (dev-1035).
 func TestTheDefaultPaceDoesNotAccumulateEachPostsCost(t *testing.T) {
 	tracks, err := readFixture("testdata")
 	if err != nil {
@@ -506,7 +506,7 @@ func TestTheDefaultPaceDoesNotAccumulateEachPostsCost(t *testing.T) {
 	}
 }
 
-// A retimed video track is the same stream counted in other ticks (#551's lane):
+// A retimed video track is the same stream counted in other ticks (dev-551's lane):
 // the header's mdhd, every tfdt and every duration scale exactly, and a track
 // whose values do not convert exactly is refused rather than rounded.
 func TestRetimingTheVideoTrackScalesEveryTimestampExactly(t *testing.T) {
@@ -579,7 +579,7 @@ func mustDecodeTime(t *testing.T, body []byte) uint64 {
 }
 
 // Two posters started either side of an eight-second boundary derive bases one
-// bucket apart, which is #1304; -base makes the second count from the first's.
+// bucket apart, which is dev-1304; -base makes the second count from the first's.
 func TestAPosterGivenABaseCountsFromItWhereTwoStartsAcrossABucketDisagree(t *testing.T) {
 	first := time.Unix(1792688095, 900_000_000)
 	second := first.Add(200 * time.Millisecond)

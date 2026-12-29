@@ -124,7 +124,7 @@ channels: ladder: inputs: {
 //
 // **The example has to be a name the schema does not have, and that is new.**
 // The rule was written while SRT, Enhanced RTMP and CMAF-Ingest were declared
-// and unbuilt, so any of the three made the point. As of #156, #157 and #158 all
+// and unbuilt, so any of the three made the point. As of dev-156, dev-157 and dev-158 all
 // five of the schema's transports have readers, so there is no declarable
 // transport left for this test to be refused about — which is the whole of what
 // "declared, not built" was measuring, and its emptiness is what was built

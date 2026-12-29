@@ -55,7 +55,7 @@ import (
 //   - The inbound conversions this adds are exact on both feeders the lane runs.
 //     Video arrives in 90000 and the conversion is the identity, so the video
 //     tfdt reaches the stage **verbatim** — which is the half that matters,
-//     because the anchor is taken from a video track and #159's tfdt/d is
+//     because the anchor is taken from a video track and dev-159's tfdt/d is
 //     computed there. Audio arrives in 48000 with 1024-sample AAC frames, and
 //     1024 × 90000/48000 = 1920 exactly; every AAC frame boundary in 48 kHz is a
 //     multiple of 8 and 90000/48000 = 15/8, so the whole track converts without
@@ -81,10 +81,10 @@ import (
 // counted, because the samples already delivered were converted under the old
 // one and re-deriving them is re-timing this packager does not do (PKG-6).
 //
-// **What #159 must do with this.** The unit it reads carries DTS and PTS in
+// **What dev-159 must do with this.** The unit it reads carries DTS and PTS in
 // 90 kHz and nothing else; its tfdt/d must therefore be computed in 90 kHz,
 // against the channel's d expressed in 90 kHz, and it needs no per-track
-// timescale to do it. If #159 decides it must have the encoder's own number
+// timescale to do it. If dev-159 decides it must have the encoder's own number
 // instead — for a track whose timescale is not a divisor of 90000 — the lever is
 // this file's rescaleTicks and the stage's one-value-per-channel constraint, in
 // that order, and it is a change in internal/timing.
@@ -126,7 +126,7 @@ const (
 	// RefusedFragmentTooLarge is a fragment over the per-fragment byte budget,
 	// however it got there: an mdat bigger than the whole budget, boxes that
 	// together outgrow what the budget has left, or bytes read past it. A
-	// request's declared Content-Length is not one of them (#553). It is one
+	// request's declared Content-Length is not one of them (dev-553). It is one
 	// reason across all three shapes because it is the one an operator can act on
 	// — the fragment this encoder is sending is bigger than this door accepts.
 	RefusedFragmentTooLarge = "fragment-too-large"
@@ -233,7 +233,7 @@ type errIngestRefused struct {
 	counted bool
 
 	// transport is the input that refused when it is not this door: an
-	// hls-pull input's refusals name hls-pull (refusePull, #1248).
+	// hls-pull input's refusals name hls-pull (refusePull, dev-1248).
 	transport string
 }
 
@@ -265,7 +265,7 @@ var errIngestTruncated = errors.New("ingest: a cmaf-ingest POST ended inside a b
 // It is the second error on this path that is not the peer sending something
 // wrong, and it was the last one that read as if it were. Every deadline a
 // net.Conn enforces surfaces as os.ErrDeadlineExceeded, which arrives here out
-// of mp4ff's box reader as an ordinary decode failure — so before #237 both of
+// of mp4ff's box reader as an ordinary decode failure — so before dev-237 both of
 // them, this door's own idle bound and the whole-request listeners.readTimeout,
 // were logged and counted as RefusedFragmentMalformed with the detail "reading
 // a box header: ... i/o timeout". An operator was being told their encoder sent
@@ -450,7 +450,7 @@ func scanIngestBoxes(body []byte, depth int) error {
 
 // fragmentSamples bounds what a fragment may cost in *units*, which is the cost
 // the byte budget cannot see, on a reader that waits at most ceiling for a
-// fragment (#2677).
+// fragment (dev-2677).
 //
 // It is that ceiling times the fastest unit rate a reader takes: E-AC-3 at 48
 // kHz with one block per syncframe, 256 samples a unit (the shortest audio
@@ -459,7 +459,7 @@ func scanIngestBoxes(body []byte, depth int) error {
 // is listeners.cmafIngest.sourceIdleTimeout, the bound past which the door
 // takes a track to be gone, so a fragment it waits for is one it can take:
 // 1500 at the default 8 s, and more for an operator who raised it for longer
-// fragments, up to uncappedSamplesPerFragment from about 21.8 s (#2731), so no
+// fragments, up to uncappedSamplesPerFragment from about 21.8 s (dev-2731), so no
 // sourceIdleTimeout reopens the amplification below.
 //
 // A reader nothing caps keeps uncappedSamplesPerFragment, the bound every
@@ -479,7 +479,7 @@ func fragmentSamples(ceiling time.Duration) int {
 }
 
 // uncappedSamplesPerFragment is fragmentSamples on a reader nothing caps: 4096,
-// a chosen value that nothing derives (#2677).
+// a chosen value that nothing derives (dev-2677).
 const uncappedSamplesPerFragment = 4096
 
 // eac3SampleRate and eac3UnitSamples are fragmentSamples' fastest unit rate.
@@ -578,7 +578,7 @@ func (r *budgetReader) Read(p []byte) (int, error) {
 			// Zero bytes and not n: io.ReadFull, which mp4ff reads a header
 			// with, drops an error that comes back with a full buffer, so a
 			// refused read that filled it handed its bytes to the parser and
-			// was counted again at every read after it (#492).
+			// was counted again at every read after it (dev-492).
 			return 0, &errIngestRefused{reason: RefusedBytes, detail: refused.Error(), counted: true}
 		}
 	}
@@ -701,7 +701,7 @@ const (
 )
 
 // refuseNALLengthSize refuses a CMAF header whose avcC or hvcC declares a NAL
-// unit length other than 4 bytes (#408).
+// unit length other than 4 bytes (dev-408).
 //
 // Every sample this door accepts is passed through as it arrives, and the
 // packager declares lengthSizeMinusOne 3 on every init it writes
@@ -853,7 +853,7 @@ func readIngestBoxes(
 // readFramedIngestBoxes is readIngestBoxes for a body whose plain io.EOF means
 // the framing was met (budgetReader.framed): the CMAF-Ingest door's. A body
 // that is complete by its framing and still ends inside a box, a box header, or
-// a moof is the peer's malformed fragment and not a dropped connection (#1787).
+// a moof is the peer's malformed fragment and not a dropped connection (dev-1787).
 func readFramedIngestBoxes(
 	body io.Reader, budget int64, deliver func(int) error, onItem func(ingestItem) error,
 ) error {
@@ -870,7 +870,7 @@ func readBoxes(
 		prft *mp4.PrftBox
 		at   uint64 // the next box's position in item-local coordinates
 		// begun is a styp having opened a fragment that only prft and emsg
-		// boxes have followed since: they reset at and leave it begun (#1951).
+		// boxes have followed since: they reset at and leave it begun (dev-1951).
 		begun bool
 	)
 	for {
@@ -894,7 +894,7 @@ func readBoxes(
 		case reader.complete && errors.Is(err, io.EOF) && (at != 0 || begun):
 			// The framing was met right after a styp, or after a styp and then prft or
 			// emsg boxes: a fragment begun that never started its media, the peer's as
-			// the cases above are (#1790 O-b; the styp-led prft and emsg #1951). Other
+			// the cases above are (dev-1790 O-b; the styp-led prft and emsg dev-1951). Other
 			// boxes after a styp end the item as before.
 			return refuse(RefusedFragmentMalformed, "the body ended after a styp, with no moof or mdat")
 		case errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF):
@@ -986,7 +986,7 @@ func readBoxes(
 			// it stamps, which is the next one (ISO/IEC 14496-12 §8.16.5),
 			// and only with flags 24, its time taken as the box was written:
 			// any other flags time the encoder or another clock, not the
-			// send, and a latency from them would be wrong, not absent (#1663).
+			// send, and a latency from them would be wrong, not absent (dev-1663).
 			if p, ok := box.(*mp4.PrftBox); ok && p.Flags == 24 {
 				prft = p
 			}
@@ -1030,7 +1030,7 @@ const deliveredTimescale = timing.MPEG2TSTimescale
 // as exact: the remainder is below `from` by construction, so the residue test
 // is the same test, and remainder × to stays below 2^32 × to.
 //
-// **What splitting does not bound is quotient × to** (#555), which grows with
+// **What splitting does not bound is quotient × to** (dev-555), which grows with
 // to/from: a value at maxIngestTicks from a 25 Hz track is 2^52 × 3600 ticks of
 // 90 kHz, past an int64. A result that cannot be held is therefore returned as
 // math.MaxInt64 and inexact rather than wrapped negative, and the caller's
@@ -1051,7 +1051,7 @@ func rescaleTicks(value, from, to int64) (int64, bool) {
 // (branch.judged) the first fragment of an inherited timeline may sit, counted
 // in grid positions, on a channel whose packager's deadline backstop is
 // backstop positions (CompositeOptions.DeadlineBackstop): the backstop itself,
-// the window's positions as the channel was started (#2677), 30 at the
+// the window's positions as the channel was started (dev-2677), 30 at the
 // defaults, 60 s. It was 10000 from the wall clock, 5.6 hours at d = 2 s, an
 // order of magnitude inside a backstop of 100000. Zero, a session no channel
 // built, bounds nothing.
@@ -1059,7 +1059,7 @@ func rescaleTicks(value, from, to int64) (int64, bool) {
 // It is measured on the channel's clock and not the wall's because that is the
 // clock the restart loop below runs on, and because a resumed
 // hls-program-date-time channel's catch-up starts the window behind the
-// origin's listed edge (#2520), which is itself behind the wall: on the wall
+// origin's listed edge (dev-2520), which is itself behind the wall: on the wall
 // clock that first segment is past the window by the origin's latency, and on
 // the held clock it is not.
 //
@@ -1078,9 +1078,9 @@ func rescaleTicks(value, from, to int64) (int64, bool) {
 //   - Large enough: a feed late by less than the window is one the inherited
 //     anchor takes and counts late, and a resumed hls-pull channel's catch-up
 //     fetches media up to the window behind the held clock from an origin that
-//     still lists it (#2520); media further behind is past anything the
+//     still lists it (dev-2520); media further behind is past anything the
 //     channel lists. A tenth of the backstop, the recommendation posted on
-//     #2677, refused both.
+//     dev-2677, refused both.
 //     A resumed encoder that was paused is checked against the *door's* clock
 //     and not against its own last fragment, so a pause of any length is not
 //     what this measures.
@@ -1106,7 +1106,7 @@ func (t *cmafTrack) judgedAt(arrival time.Time) time.Time {
 // the one the packager's deadline backstop runs on, read through this input's
 // views of the channel's clocks: t less the arrival clock's catch-up hold (an
 // arrival-time catch-up; a view reads no socket queue's) and the frontier's
-// lag (an hls-program-date-time channel's listings, and its catch-up, #2520).
+// lag (an hls-program-date-time channel's listings, and its catch-up, dev-2520).
 // The sink reads frontier.At(Arrivals.At(wall)) through a FrontierView, which
 // also holds back for its pushed tracks, so this clock can run ahead of the
 // sink's by that hold: the check is stricter than the sink's clock, never
@@ -1163,11 +1163,11 @@ func (t *cmafTrack) wallclock(base int64, arrival time.Time) error {
 // can hold.
 //
 // It is a count of *delivered* ticks, 90 kHz, and it is applied to the tfdt
-// after conversion (#555). Applied to the encoder's own number it held only for
+// after conversion (dev-555). Applied to the encoder's own number it held only for
 // a timescale near 90000: from a 25 Hz track a tfdt inside 2^52 converts to
 // 3600 times that, and the conversion wrapped an int64 negative.
 //
-// The bound is on the converted tfdt, not on every unit after it (#795). A
+// The bound is on the converted tfdt, not on every unit after it (dev-795). A
 // fragment's later units can pass it by at most one fragment's span, at most
 // fragmentSamples × (2^32 − 1) encoder ticks, and the metadata bound keeps the
 // samples under a quarter million: under 4.1e18 delivered at an mdhd timescale
@@ -1264,21 +1264,21 @@ type cmafTrack struct {
 
 	// displacement is that edit list's media_time in delivered ticks, or zero:
 	// how much earlier than its composition times the encoder says this
-	// track's media presents. units applies it to audio on both anchors (#828)
-	// and to video on the arrival anchor (#739).
+	// track's media presents. units applies it to audio on both anchors (dev-828)
+	// and to video on the arrival anchor (dev-739).
 	displacement int64
 
 	// waiting is the end, in delivered ticks, of the position this track's
 	// last fragment left open, and leftOpen says it left one: its last sample
 	// ended short of that position's end, so the packager completes the
-	// position only on this track's next unit (behind, #1266).
+	// position only on this track's next unit (behind, dev-1266).
 	waiting  int64
 	leftOpen bool
 }
 
 // undisplacedOffset is the IDR composition offset the packager normalises away
 // on this channel with nothing in the encoder's own header to say it should
-// (#317), or zero.
+// (dev-317), or zero.
 //
 // On the inherited anchor the packager writes every video position's offsets
 // less its IDR's, so the IDR presents at d·N (internal/packager's normOf). A
@@ -1302,22 +1302,22 @@ func (t *cmafTrack) undisplacedOffset(units []api.MediaUnit) time.Duration {
 }
 
 // behind is how far a fragment arrived after the end of the earliest position
-// it completes, and the bound it is past, or zeros when it is within it (#346).
+// it completes, and the bound it is past, or zeros when it is within it (dev-346).
 //
 // On the inherited anchor a position is tfdt / d with no arrival residual, and
 // the packager's deadline backstop closes position N at d·(N+1) plus
 // timing.DeadlineGraceSegments·d on the wall clock. The packager completes a
-// position on the sample whose stated end reaches the next one (#1266), so a
+// position on the sample whose stated end reaches the next one (dev-1266), so a
 // fragment is in time when it arrives no more than that grace after the end of
 // the position its first sample falls in — for a whole-segment fragment, its
 // own end. One exception: when this track's last fragment left a position
 // open, this fragment's first unit is what completes it, and that position's
 // end is the earlier one to be in time for — unless the fragment starts past
 // that end: the track was quiet, the backstop closed the open position in the
-// gap, and the fragment is measured against its own (#1275). The arrival
+// gap, and the fragment is measured against its own (dev-1275). The arrival
 // anchors absorb an encoder's delivery delay in the anchor; this one cannot,
 // so an encoder running further behind than the grace loses the channel for as
-// long as it runs. Behaviour is not changed for it; the door names it (#346).
+// long as it runs. Behaviour is not changed for it; the door names it (dev-346).
 func (t *cmafTrack) behind(units []api.MediaUnit, arrival time.Time) (lag, bound time.Duration) {
 	if t.grid == 0 || len(units) == 0 {
 		return 0, 0
@@ -1423,7 +1423,7 @@ func readInitSegment(init *mp4.InitSegment) (timescale int64, trex *mp4.TrexBox,
 }
 
 // describable asks the packager's own reader whether it can describe this epoch,
-// and refuses the header at the door if it cannot (#178).
+// and refuses the header at the door if it cannot (dev-178).
 //
 // **Why the door and not two packages later.** internal/paramsets is what turns
 // an epoch into the things a manifest and an init segment need — a codec
@@ -1481,7 +1481,7 @@ func describable(sets api.ParamSets) error {
 // §5.3 item 5b's own code for it. A codec it *does* package whose decoder
 // configuration carries no parameter set earns RefusedInitUnpackageable and the
 // same 415: the four shapes below are a sequence header this build cannot turn
-// into an init segment, which is that reason's fact and not this one's (#180).
+// into an init segment, which is that reason's fact and not this one's (dev-180).
 func paramSetsFromStsd(stsd *mp4.StsdBox) (*api.ParamSets, error) {
 	switch {
 	case stsd.AvcX != nil && stsd.AvcX.AvcC != nil:
@@ -1611,8 +1611,8 @@ func (t *cmafTrack) header(init *mp4.InitSegment) (opened bool, label string, er
 	}
 	// The edit list moves every unit's times, so its media_time meets the bound
 	// a tfdt meets (maxIngestTicks), on the delivered value for the same reason
-	// (#555); a conversion that saturates is past it. Unbounded, a version 1
-	// elst of 2^62 put every unit that far before the epoch (#955).
+	// (dev-555); a conversion that saturates is past it. Unbounded, a version 1
+	// elst of 2^62 put every unit that far before the epoch (dev-955).
 	mediaTime := displacesMedia(init.Moov.Traks[0])
 	displacement, exact := rescaleTicks(mediaTime, timescale, deliveredTimescale)
 	if displacement > maxIngestTicks {
@@ -1631,7 +1631,7 @@ func (t *cmafTrack) header(init *mp4.InitSegment) (opened bool, label string, er
 	if t.sets != nil && sameParamSets(t.sets, sets) {
 		return false, labl, nil
 	}
-	// The HDR SEI in force ends here when the new SPS is not HDR (#557); the
+	// The HDR SEI in force ends here when the new SPS is not HDR (dev-557); the
 	// first sample after this header is observed after it, so its own SEI
 	// still joins the epoch.
 	t.hdr.renew(sets, t.sets)
@@ -1695,7 +1695,7 @@ func (t *cmafTrack) units(
 		// a nil dereference one call down.
 		return 0, refuse(RefusedFragmentMalformed, "a fragment carries no tfdt or no tfhd")
 	}
-	// The bound is on the delivered value and not on the encoder's (#555): a
+	// The bound is on the delivered value and not on the encoder's (dev-555): a
 	// raw tfdt inside 2^52 of a 25 Hz track is 3600 times that in 90 kHz.
 	base := int64(fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime())
 	if delivered, _ := rescaleTicks(base, t.timescale, deliveredTimescale); base < 0 ||
@@ -1727,7 +1727,7 @@ func (t *cmafTrack) units(
 	//
 	// First fragment only. A bound applied to every fragment would refuse a
 	// stream whose encoder clock has drifted hours over a long run, which is
-	// drift and is #160's business; what this catches is a timeline that was
+	// drift and is dev-160's business; what this catches is a timeline that was
 	// never wall-clock to begin with, and that is decided by the first fragment
 	// the session sees.
 	if t.grid > 0 && !t.placed {
@@ -1753,7 +1753,7 @@ func (t *cmafTrack) units(
 	// should have had.
 	//
 	// The boundary is judged once converted into delivered ticks, which
-	// rescaleTicks floors (#795). So from a track counting above 90 kHz, a
+	// rescaleTicks floors (dev-795). So from a track counting above 90 kHz, a
 	// boundary less than one delivered tick (11 µs) past N·d is on the grid and
 	// is delivered exactly on N·d; one any amount before N·d is refused.
 	if t.grid > 0 && t.video {
@@ -1807,10 +1807,10 @@ func (t *cmafTrack) units(
 			inexact++
 		}
 		// Rescaled as the next sample's decode time will be, so the two agree
-		// to the tick (api.MediaUnit.Duration, #1266).
+		// to the tick (api.MediaUnit.Duration, dev-1266).
 		end, _ := rescaleTicks(int64(samples[i].DecodeTime)+int64(samples[i].Dur), t.timescale, deliveredTimescale)
 		duration := end - decode
-		// **A video edit list, on the arrival anchor (#739).** An encoder that
+		// **A video edit list, on the arrival anchor (dev-739).** An encoder that
 		// reorders gives its IDR a composition offset and its video an elst
 		// of the same: present the IDR at its decode time, which is where its
 		// audio's composition times put it. The anchor snaps the IDR's PTS to
@@ -1820,7 +1820,7 @@ func (t *cmafTrack) units(
 		// encoder's. Not on the inherited anchor: there the tfdt is the
 		// timeline, and the packager's normOf lands the IDR at d·N instead.
 		//
-		// **An audio edit list, on both anchors (#828).** An AAC encoder
+		// **An audio edit list, on both anchors (dev-828).** An AAC encoder
 		// starts with a priming frame and an elst that skips it: every sample
 		// presents the elst's media_time earlier than its composition time,
 		// one AAC frame (21.3 ms at 48 kHz). Nothing downstream normalises audio
@@ -1874,7 +1874,7 @@ type itemCaller struct {
 
 	// judgesLateness says the caller itself says when a fragment is late, so
 	// decodeItem does not. hls-pull's positions are judged on the origin's own
-	// edge (Frontier, #1342), and its follower says a segment is late against the
+	// edge (Frontier, dev-1342), and its follower says a segment is late against the
 	// deadline that clock gives it.
 	judgesLateness bool
 }
@@ -1907,13 +1907,13 @@ func decodeItem(b *branch, tracks map[api.TrackID]*cmafTrack, caller itemCaller,
 		if err != nil {
 			return nil, err
 		}
-		// **The channel's grid reaches the track here, and until #173 nothing
+		// **The channel's grid reaches the track here, and until dev-173 nothing
 		// took it off CompositeOptions at all** — so every inherited-timeline
 		// rule in this file read a zero and did nothing in production, while
 		// their unit tests set the field by hand and passed.
 		//
 		// **d is in the delivered timescale and never in the track's own**
-		// (#551). Every rule that reads it — the off-grid boundary, the
+		// (dev-551). Every rule that reads it — the off-grid boundary, the
 		// wall-clock bound, the deadline grace — reads it against a tfdt or a
 		// DTS already converted into deliveredTimescale, so a grid in the
 		// encoder's mdhd timescale agreed with them only when that timescale

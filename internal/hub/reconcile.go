@@ -85,7 +85,7 @@ type ReconcileStep struct {
 
 	// Unfinished is set on a step whose stop the reapply's deadline cut: the
 	// channel's old pipeline was cancelled and had not ended when Reconcile
-	// returned, so the hub keeps it as a leftover and waits for it (#771). A
+	// returned, so the hub keeps it as a leftover and waits for it (dev-771). A
 	// restart's replacement and a start's channel run beside it all the same.
 	// It is false in the trace, which is written before anything runs.
 	Unfinished bool
@@ -131,7 +131,7 @@ func (s ReconcileStep) Detail() string {
 // On a hub Stop has closed it does nothing and returns no plan. Every channel is
 // stopped by then, and stopped is terminal, so a plan would restart the whole
 // set for an unchanged document — channels the drain has passed, that nothing
-// would stop before the process exits (#573).
+// would stop before the process exits (dev-573).
 func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileStep {
 	h.mu.Lock()
 	if h.closed {
@@ -172,7 +172,7 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 	// channels' pipelines, so the node's actual occupancy stays within what the
 	// document asked for while the reapply runs. And a rebuilt channel's old
 	// pipeline — the same id, the same routes, the same door registrations — is
-	// gone before its replacement is installed (#452).
+	// gone before its replacement is installed (dev-452).
 	//
 	// Whatever was there goes for a start, a restart and a reject alike: a
 	// rejected record, a failed one, or a channel whose ChannelConfig changed.
@@ -190,9 +190,9 @@ func (h *Hub) Reconcile(ctx context.Context, next *config.Config) []ReconcileSte
 	for _, step := range plan {
 		// A restart and a start build a pipeline that opens its own
 		// Configuration (monitor.Health.Open); a stop and a reject build none,
-		// so what is held under the id goes with the pipeline (#572). An
+		// so what is held under the id goes with the pipeline (dev-572). An
 		// unfinished stop's pipeline has not gone yet, so its leftover forgets
-		// it when it ends (awaitLeftover, #771).
+		// it when it ends (awaitLeftover, dev-771).
 		if h.forget != nil && !step.Unfinished && (step.Action == ReconcileStop || step.Action == ReconcileReject) {
 			h.forget(step.Channel)
 		}
@@ -280,7 +280,7 @@ func (h *Hub) plan(next *config.Config) ([]ReconcileStep, map[api.ChannelID]*Rej
 		chCfg := next.Channels[id]
 		state, known := states[id]
 		// Before the digest and the weight: an unresolved channel has neither
-		// yet, and one taken here would panic the whole reconcile (#1248).
+		// yet, and one taken here would panic the whole reconcile (dev-1248).
 		if rejection := awaitingFirstRead(chCfg); rejection != nil {
 			steps = append(steps, ReconcileStep{
 				Channel: id, Action: ReconcileReject, From: state.ConfigHash, Reason: rejection.Reason,
@@ -407,7 +407,7 @@ func (h *Hub) updateChannel(id api.ChannelID, cfg config.ChannelConfig) {
 // same, so its replacement can be installed and settle can run, but not the
 // hub's books: it goes on the leftover list in the same critical section, so
 // Stop sees it in one place or the other, and awaitLeftover takes it off when
-// its pipeline ends (#771). forget is whether the step is one that forgets the
+// its pipeline ends (dev-771). forget is whether the step is one that forgets the
 // channel, which then waits for that end too.
 func (h *Hub) stopChannel(ctx context.Context, id api.ChannelID, forget bool) (unfinished bool) {
 	h.mu.Lock()
@@ -440,12 +440,12 @@ func (h *Hub) stopChannel(ctx context.Context, id api.ChannelID, forget bool) (u
 // own Configuration, and forgetting the id would drop the new channel's series.
 // So is another leftover under the same id, which forgets it when it ends.
 // It releases the id when the set's channel under it failed or stopped while
-// this one was still running (releaseLocked, #785).
+// this one was still running (releaseLocked, dev-785).
 //
 // The look and the Forget are one critical section. This runs outside the
 // control plane's lock, so a reapply that re-installs the id could otherwise
 // put and start its channel between the two, and Forget would erase the new
-// channel's health, preview cell and store namespaces (#771). Calling Forget
+// channel's health, preview cell and store namespaces (dev-771). Calling Forget
 // under h.mu is safe: each of its targets takes only its own lock and calls
 // nothing in this package (cmd/open-origin's hub.Options.Forget).
 func (h *Hub) awaitLeftover(channel *Channel, forget bool) {
@@ -464,12 +464,12 @@ func (h *Hub) awaitLeftover(channel *Channel, forget bool) {
 }
 
 // leftoverEndOrBound returns what a restart's replacement waits on when the
-// reapply's deadline cut the stop before it (#971): the end of the leftover
+// reapply's deadline cut the stop before it (dev-971): the end of the leftover
 // under id (each, if a reapply cut more than one), or bound on the hub's clock, whichever comes first. A replacement
 // that opened beside a still-running predecessor read the timeline before the
 // predecessor's IntervalClosed row landed — every standalone writer holds term
 // 0, so nothing fences that row — and started its Period before positions the
-// predecessor had listed (#611, #724). bound is one more drain deadline, so a
+// predecessor had listed (dev-611, dev-724). bound is one more drain deadline, so a
 // leftover stuck in a write cannot keep the channel off air: at the bound the
 // replacement starts as it did before. The ticker is made here, before the
 // reapply returns, so a scripted clock's advance after it is not missed.
@@ -515,14 +515,14 @@ func (h *Hub) heldLocked(id api.ChannelID) bool {
 // channelEnded is each channel's onEnd: its pipeline has ended in a failed or
 // stopped lifecycle. A channel no reapply stopped is one that stays configured
 // with nothing running, and the store releases what it holds one window later
-// (Options.Release, #785).
+// (Options.Release, dev-785).
 //
 // The look and the mark are one critical section under h.mu, as awaitLeftover's
 // are. A channel a reapply stopped is left alone: every channel that leaves the
 // set leaves through stopChannel, which sets reapplied first, so this also
 // covers a leftover, whose end can land after its replacement opened its write
 // session; a mark then would have SweepRemoved seal a live writer's open pack
-// (#586).
+// (dev-586).
 func (h *Hub) channelEnded(c *Channel) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -543,7 +543,7 @@ func (h *Hub) channelEnded(c *Channel) {
 // buys nothing; it would cost the drain its own seal, because the removed-
 // channel sweeper seals a marked channel's open packs on its next tick, ahead
 // of the drain's CommitOpenPacks and inside a channels-phase overrun that is
-// meant to leave them footerless (#785).
+// meant to leave them footerless (dev-785).
 func (h *Hub) releaseLocked(id api.ChannelID) {
 	if h.release == nil || h.closed {
 		return
@@ -564,7 +564,7 @@ func (h *Hub) releaseLocked(id api.ChannelID) {
 // marking the steps whose stop ran out. They stop in parallel for the reason
 // Hub.Stop does: the drain deadline is the reapply's and not each channel's, so
 // channels drained one after another would give the first the whole deadline
-// and each later one only what the others left (#493).
+// and each later one only what the others left (dev-493).
 func (h *Hub) stopChannels(ctx context.Context, plan []ReconcileStep, indices []int) {
 	var wg sync.WaitGroup
 	for _, i := range indices {

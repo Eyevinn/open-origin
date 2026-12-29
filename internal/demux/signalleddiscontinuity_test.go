@@ -15,18 +15,18 @@ import (
 const captureAudioPID = 257
 
 // TestThePCRPIDsIndicatorMarksTheNextUnitOfEveryDeclaredTrack is DEMUX-10's
-// signalled detector (#980, #1124): the discontinuity_indicator on the PCR PID,
+// signalled detector (dev-980, dev-1124): the discontinuity_indicator on the PCR PID,
 // where ISO/IEC 13818-1 §2.4.3.5 gives it its time-base meaning, is latched
 // from whichever of that PID's packets carries it and raises
 // MediaUnit.Discontinuity and SignalledDiscontinuity on the next unit every
 // declared track opens. A time base is the program's, not one PID's, so the
 // audio's next unit is on the new timeline as surely as the video's.
 //
-// Before #1124 the indicator reached a unit only on a PES-start packet of a
+// Before dev-1124 the indicator reached a unit only on a PES-start packet of a
 // declared track: the assembler read it there alone and observePCR only logged
 // it. In this capture 296 of the 304 PCR-bearing packets open no PES, 112 of
 // them adaptation-only, so an encoder flagging its PCR packet re-anchored
-// nothing (#1062) and fell back to the handling before it.
+// nothing (dev-1062) and fell back to the handling before it.
 //
 // One packet of the committed capture is changed and nothing else, so the
 // counter and the arrivals stay unbroken: the flag is the only evidence there is.
@@ -68,21 +68,21 @@ func TestThePCRPIDsIndicatorMarksTheNextUnitOfEveryDeclaredTrack(t *testing.T) {
 	}
 }
 
-// TestAnIndicatorOffThePCRPIDIsNotASignal is #1124's other half. On any PID
+// TestAnIndicatorOffThePCRPIDIsNotASignal is dev-1124's other half. On any PID
 // but the PCR's, ISO/IEC 13818-1 gives the discontinuity_indicator one meaning:
 // this packet's continuity counter may jump. So it marks no unit: it is neither
 // the encoder's word that the time base broke (SignalledDiscontinuity) nor a
 // break the demuxer detected (Discontinuity), and the counter jump it vouches
 // for is not one either.
 //
-// Before #1124 a flag on the audio PES start raised both flags on the audio
+// Before dev-1124 a flag on the audio PES start raised both flags on the audio
 // unit it opened. That cost nothing at the stage, since a signalled step
 // re-anchors only through a video track (canBreakAnchor), but it put the
 // encoder's time-base word on a PID the standard does not give it to. The
 // issue's settle-first case is the second row: audio lost and the counter jump
 // flagged on the next packet. It loses the three audio packets before the
 // flagged start, not whole PES packets: each of this capture's is sixteen
-// packets long, so losing whole ones never moves the counter (#252).
+// packets long, so losing whole ones never moves the counter (dev-252).
 func TestAnIndicatorOffThePCRPIDIsNotASignal(t *testing.T) {
 	packets := readCaptureAt(t, capturePath)
 	at := flagCapturePacket(t, packets, captureAudioPID, func(pkt *packet.Packet) bool {
@@ -206,7 +206,7 @@ func feedPastAFlag(t *testing.T, packets [][]byte, from int, skip func(int) bool
 	return units, opened
 }
 
-// TestADetectedBreakIsNotASignalledOne is #1062's other half: a continuity
+// TestADetectedBreakIsNotASignalledOne is dev-1062's other half: a continuity
 // break and a silence on the wire both raise MediaUnit.Discontinuity, and
 // neither raises SignalledDiscontinuity, which is the encoder's word alone and
 // what the timing stage re-anchors a small step on. Read off loss, every lost

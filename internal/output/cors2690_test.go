@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestEveryDeliveryAnswerLetsAnyOriginReadDate is #2690: a page on another
+// TestEveryDeliveryAnswerLetsAnyOriginReadDate is dev-2690: a page on another
 // origin reads a manifest, a segment, the UTCTiming HEAD of the manifest and a
 // refusal, and reads Date off them. Without the two headers dash.js cannot read
 // the HEAD's Date and falls back to the instant written in the manifest, up to

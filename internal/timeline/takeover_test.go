@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The takeover's rows (ADR-0017, #2264): what a taker holds follows what the
+// The takeover's rows (ADR-0017, dev-2264): what a taker holds follows what the
 // running node wrote.
 
 // openRows appends a Configuration and its Interval for channel to log.
@@ -33,7 +33,7 @@ func openRows(t *testing.T, log *InProcess, channel api.ChannelID, at time.Time)
 	_ = appender.Close()
 }
 
-// TestATakersHeldRowsFollowTheRowsTheRunningNodeWrote is #2264's hold on the
+// TestATakersHeldRowsFollowTheRowsTheRunningNodeWrote is dev-2264's hold on the
 // log: the taker's rows wait while the running node writes, and its release
 // writes them after the newest row in the file, which it never loaded; the
 // running node's rows after it dropped reach no file. Every row is read back
@@ -59,7 +59,7 @@ func TestATakersHeldRowsFollowTheRowsTheRunningNodeWrote(t *testing.T) {
 	}
 }
 
-// TestADroppedLogTakesNoRowEvenInMemory is #2389: once the running node has
+// TestADroppedLogTakesNoRowEvenInMemory is dev-2389: once the running node has
 // handed the file over, the segment.concealed row it writes as it stops, for
 // the position the taker cut, reaches neither its records nor its watchers, so
 // no log line prints it.
@@ -123,14 +123,14 @@ func queriedConcealed(t *testing.T, log *InProcess) []api.SegmentConcealed {
 }
 
 // TestATakersReleaseDropsOnlyItsOwnConcealedRowsForTheYieldedPositions is
-// #2489's log side. The running node concealed position 3 and wrote its row
+// dev-2489's log side. The running node concealed position 3 and wrote its row
 // before the taker opened the file. The taker cut 3 otherwise and its ring gave
 // 3 up to the volume's bytes, so its own row for 3 describes bytes nobody
 // serves: its release neither writes nor keeps it. The running node's row for
 // 3, which describes the bytes now served, stays. Its row for 5, a position at
 // or below the seal it cut as the running node did, whose pack the running
 // node's seal committed while that node's log was held and whose row that
-// node's drop discards (#2490), and its row for 7, past the seal,
+// node's drop discards (dev-2490), and its row for 7, past the seal,
 // are written and kept.
 func TestATakersReleaseDropsOnlyItsOwnConcealedRowsForTheYieldedPositions(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
@@ -167,7 +167,7 @@ func TestATakersReleaseDropsOnlyItsOwnConcealedRowsForTheYieldedPositions(t *tes
 	}
 }
 
-// TestARunningNodeThatTakesBackKeepsTheConcealedRowsItHeld (#2490): from its
+// TestARunningNodeThatTakesBackKeepsTheConcealedRowsItHeld (dev-2490): from its
 // seal the running node's log is held, and a position it conceals then is in
 // its records at once, which its playlist's EXTINF reads, and stays there,
 // and reaches the file, when it takes the file back. Its playlist never lists
@@ -195,7 +195,7 @@ func TestARunningNodeThatTakesBackKeepsTheConcealedRowsItHeld(t *testing.T) {
 	}
 }
 
-// TestAWithdrawnRowKeepsItsPlaceInTheOffsetsAWatcherCounts (#2491): Release
+// TestAWithdrawnRowKeepsItsPlaceInTheOffsetsAWatcherCounts (dev-2491): Release
 // withdraws a yielded row from what QueryChannel reads, not from the records,
 // whose offsets a consumer that counts what it read re-watches from
 // (logTimeline, cmd/open-origin/serve.go). One that read every record up to the
@@ -236,7 +236,7 @@ func TestAWithdrawnRowKeepsItsPlaceInTheOffsetsAWatcherCounts(t *testing.T) {
 	}
 }
 
-// TestAReleaseWithdrawsTheHeldRowNotAReplayedOneEqualToIt (#2491): the
+// TestAReleaseWithdrawsTheHeldRowNotAReplayedOneEqualToIt (dev-2491): the
 // running node concealed position 3 as the taker did, to the same shortfall,
 // and wrote its row before the taker opened the file. The taker's ring gave 3
 // up, so its own held row goes; the running node's, equal to it field for
@@ -293,11 +293,11 @@ func queriedMissing(t *testing.T, log *InProcess) [][2]int64 {
 	return missingFrom(records)
 }
 
-// TestATakersReleaseWithdrawsTheMissingSpansTheVolumeHolds is #2501: the taker
+// TestATakersReleaseWithdrawsTheMissingSpansTheVolumeHolds is dev-2501: the taker
 // ruled a position missing that the running node then completed, and the
 // volume holds. Its two rows go at the release, from the file and from what
 // QueryChannel reads; a span the volume holds only in part stays whole, and so
-// does one it does not hold at all (#859).
+// does one it does not hold at all (dev-859).
 func TestATakersReleaseWithdrawsTheMissingSpansTheVolumeHolds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
 	openRows(t, openFile(t, path), channelA, epoch)
@@ -324,7 +324,7 @@ func TestATakersReleaseWithdrawsTheMissingSpansTheVolumeHolds(t *testing.T) {
 	}
 }
 
-// TestAClosingRowAfterTheReleaseNeverStandsAlone is #2501's guard: a span's
+// TestAClosingRowAfterTheReleaseNeverStandsAlone is dev-2501's guard: a span's
 // closing row can land after the release withdrew its opening row, and alone it
 // would read as a span still open, growing to the live edge. One the volume
 // holds goes too; one whose extent reaches past what the volume holds is the
@@ -376,7 +376,7 @@ func unkeptSpan(t *testing.T, log *InProcess, from, to int64) {
 	mustAppend(t, appender, span, span)
 }
 
-// TestATakerAdoptsTheUnkeptSpansTheRunningNodeWroteAfterItLoaded is #2576: a
+// TestATakerAdoptsTheUnkeptSpansTheRunningNodeWroteAfterItLoaded is dev-2576: a
 // taker reads the file once, at its start, and its release wrote after the
 // newest row without reading the running node's later ones, so a position the
 // running node marked unkept after the taker's start was listed by the taker
@@ -414,7 +414,7 @@ func TestATakerAdoptsTheUnkeptSpansTheRunningNodeWroteAfterItLoaded(t *testing.T
 	}
 }
 
-// TestARunningNodeWritesItsHeldUnkeptSpansThroughBeforeItDrops is #2576: the
+// TestARunningNodeWritesItsHeldUnkeptSpansThroughBeforeItDrops is dev-2576: the
 // running node holds its log from its seal and drops every held row once the
 // taker answered, so a mark it makes then, or one its ring made while held,
 // reached no file. WriteUnkept writes the held unkept spans to the file and
@@ -511,7 +511,7 @@ func TestWriteUnkeptNeverWritesOneRowOfASpan(t *testing.T) {
 }
 
 // TestTheSurvivorOfATakeoverWarnsOnceThatTheOtherProcessMarkedTheFile is
-// #2686: a failed write in either process marks the one file both hold, and
+// dev-2686: a failed write in either process marks the one file both hold, and
 // the next start sets it aside, the survivor's rows with it. The survivor says
 // so once at its release, which the taker's ReleaseServing and the running
 // node's take-back, Release(nil), both are; writes nothing more to the file;
@@ -556,8 +556,8 @@ func TestTheSurvivorOfATakeoverWarnsOnceThatTheOtherProcessMarkedTheFile(t *test
 	}
 }
 
-// TestATakerStillAdoptsTheUnkeptSpansOfAFileTheRunningNodeMarked is #2686 with
-// #2576: the marker says the next start sets the file aside, not that its rows
+// TestATakerStillAdoptsTheUnkeptSpansOfAFileTheRunningNodeMarked is dev-2686 with
+// dev-2576: the marker says the next start sets the file aside, not that its rows
 // no longer read. The running node's unkept span, written before its write
 // failed, is adopted into the taker's view as from an unmarked file, so the
 // taker lists those positions with their gap mark for the rest of its run.

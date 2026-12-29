@@ -10,14 +10,14 @@ import (
 )
 
 // Concern: a unit on its track's last placed decode time on the FLV door
-// (#1786). GStreamer's flvmux clamps a late buffer's DTS up to the last one it
+// (dev-1786). GStreamer's flvmux clamps a late buffer's DTS up to the last one it
 // wrote on any stream, so after a re-publish consecutive AAC frames, and once a
 // video P-frame, go out on one millisecond stamp. On that door the stage places
-// them, as before #1715, and counts them apart from pts_implausible; on every
-// other door #1715's refusal stands. This file proves placement at the stage
+// them, as before dev-1715, and counts them apart from pts_implausible; on every
+// other door dev-1715's refusal stands. This file proves placement at the stage
 // only: the packager still cannot write two samples at one decode time, and
 // drops an audio repeat and ends a video repeat's position early
-// (internal/packager fragment.go), as it did before #1715.
+// (internal/packager fragment.go), as it did before dev-1715.
 
 // flvRepeats is the number of units the clamp sequences below put on their
 // track's previous decode time: run-05's audio one, run-15's thirteen, and
@@ -27,7 +27,7 @@ const flvRepeats = 1 + 13 + 1
 // flvClampedPublish is a 20 s publish on the eRTMP door's millisecond clock,
 // v720 at 25 fps on 20 + 40n ms (GOP 50) and AAC at 48 kHz on ⌊64n/3⌋ ms,
 // with three sequences flvmux wrote after a re-publish, verbatim from the
-// decoded FLV tags of #1786, each shifted to a point where the lattices line
+// decoded FLV tags of dev-1786, each shifted to a point where the lattices line
 // up as they did there:
 //
 //   - head run-05, audio: 170 192 | 220 260 260 277 298 340 | 341, frames
@@ -83,12 +83,12 @@ func flvClampedPublish(scale int64) []api.MediaUnit {
 	return units
 }
 
-// TestAnFLVClampedRepeatIsPlacedAndCountedApart is #1786: on the eRTMP door a
+// TestAnFLVClampedRepeatIsPlacedAndCountedApart is dev-1786: on the eRTMP door a
 // unit on its track's last placed decode time is placed, not refused, counted
 // on a reason of its own and not pts_implausible, and breaks no invariant, B1
 // repeat included. Refused, run-32's P-frame left every picture after it to
 // the next IDR decoding from a reference the packager never wrote. The same
-// shape on a 90 kHz door keeps #1715's refusal. It asserts the stage's output,
+// shape on a 90 kHz door keeps dev-1715's refusal. It asserts the stage's output,
 // not the packager's (see the file's header).
 func TestAnFLVClampedRepeatIsPlacedAndCountedApart(t *testing.T) {
 	t.Parallel()
@@ -117,7 +117,7 @@ func TestAnFLVClampedRepeatIsPlacedAndCountedApart(t *testing.T) {
 					repeats, refused = 0, flvRepeats
 				}
 				// The channel's first anchor leaves the audio ahead of the
-				// first IDR behind, on StageEdge (#658).
+				// first IDR behind, on StageEdge (dev-658).
 				left := report.dropped[StageEdge]
 				if got := len(placed); got != len(units)-left-refused {
 					t.Errorf("%d of the publish's %d units placed, %d left before the first anchor, want %d",
@@ -144,7 +144,7 @@ func TestAnFLVClampedRepeatIsPlacedAndCountedApart(t *testing.T) {
 }
 
 // TestAParameterSetKeyframeOnAHeldIDRsStampIsNoFLVRepeat is the one FLV repeat
-// (#1817): a keyframe that carries parameter sets, clamped onto a held IDR's
+// (dev-1817): a keyframe that carries parameter sets, clamped onto a held IDR's
 // stamp on the eRTMP door, is no repeat to judge, as it is none to placement
 // and B1, so the door judges it as the 90 kHz door does. Every video stamp from
 // IDR 300 moves by a persisting shift under half a frame, and frame 301 is

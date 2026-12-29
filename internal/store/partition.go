@@ -76,7 +76,7 @@ import (
 // the larger figure — its ceiling is "not an hour" — and the smaller one costs
 // three times the pack count for an eviction cadence a third as long. A crash's
 // loss no longer follows it: the start-up sweep keeps an open pack's whole
-// segments (reclaim.go, #2261).
+// segments (reclaim.go, dev-2261).
 const MinPartitionDuration = 10 * time.Second
 
 // partitionDuration is the nominal partition size an operator never sets —
@@ -133,7 +133,7 @@ func residentPartitions(window, d time.Duration, k int64) int64 {
 // hotTailPartitions is how many partitions the RAM ring keeps once a durable
 // tier is attached: the one being written and the one before it, and never a
 // number derived from window. It keeps more only while a commit is in flight
-// (#2307): a partition whose pack is still committing stays, and every one
+// (dev-2307): a partition whose pack is still committing stays, and every one
 // above it, until the commit settles (sweepLocked).
 //
 // Two is the floor residentPartitions already banks, so a channel whose window
@@ -195,7 +195,7 @@ type Retention struct {
 }
 
 // grids is each Configuration's own grid, recorded when it opens, and it is
-// where a namespace's d comes from (#498).
+// where a namespace's d comes from (dev-498).
 //
 // A Retention lookup answers per channel, from the live snapshot, and that is
 // right for window and wrong for d. Window is an operator knob a running
@@ -301,7 +301,7 @@ type Reporter interface {
 
 	// HeldByCommit reports how many partitions this track's namespace keeps in
 	// RAM past its hot tail right after a sweep, because their pack's commit
-	// has not settled (#2307, #2322). It is reported beside Resident whenever a
+	// has not settled (dev-2307, dev-2322). It is reported beside Resident whenever a
 	// durable tier is attached, zero included: zero is the steady state, and a
 	// stalled fsync is what moves it.
 	HeldByCommit(ref api.TrackRef, partitions int)
@@ -356,17 +356,17 @@ type Reporter interface {
 
 	// SpillReadFailed reports one read the spill tier could not answer for a
 	// reason other than a miss: a pack that committed and does not read back
-	// (ErrPackCorrupt), or one the volume would not open (#570). The client is
+	// (ErrPackCorrupt), or one the volume would not open (dev-570). The client is
 	// still answered 404 (ADR-0012), so this series is the only place a failing
 	// disk under the seekable depth shows up.
 	SpillReadFailed(ref api.TrackRef)
 
 	// Released reports that the store has forgotten one namespace: the ring
-	// holds none of its segments and the disk tier none of its packs (#525,
-	// #568). It is the last call made for that ref, so a reporter that keys its
+	// holds none of its segments and the disk tier none of its packs (dev-525,
+	// dev-568). It is the last call made for that ref, so a reporter that keys its
 	// series by channel and track can drop what the namespace left behind
 	// unless another Configuration of the channel still declares the track
-	// (#579).
+	// (dev-579).
 	Released(ref api.TrackRef)
 }
 
@@ -394,7 +394,7 @@ type Reporter interface {
 // holds, and zero otherwise: a previous run's kept packs below it are past the
 // window, and they leave by it on every roll rather than at this run's first
 // eviction, which a run replaced more often than once per window never reaches
-// (#2500). The caller hands it to the durable tier with no lock held.
+// (dev-2500). The caller hands it to the durable tier with no lock held.
 func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention, opened int64,
 	stale bool) (evicted []*segment, unlink []int64, keepFrom int64, released bool) {
 	if !ret.evictable() {
@@ -426,7 +426,7 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 	// what makes the ring's cursor provably never lag the disk's: ringKeepFrom
 	// >= diskKeepFrom for every window, so a partition is dropped from RAM
 	// before it is unlinked and never the other way round, except while a
-	// commit is in flight (#2307): the loop below keeps a partition whose pack
+	// commit is in flight (dev-2307): the loop below keeps a partition whose pack
 	// is still committing, which the disk may unlink.
 	resident := residentPartitions(ret.Window, ret.SegmentDuration, k)
 	diskKeepFrom := current - resident + 1
@@ -437,7 +437,7 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 	}
 
 	// A partition whose pack is still committing stays, and every one above it
-	// with it, since sweptTo is one cursor (#2307): a failed commit raises the
+	// with it, since sweptTo is one cursor (dev-2307): a failed commit raises the
 	// disk floor past it, and until then the floor listed it, so only the ring
 	// can serve what was listed. It goes at the first roll after the commit
 	// settles, which is a refused pack's rule too (spill.go's commitLocked).
@@ -481,7 +481,7 @@ func (m *Memory) sweepLocked(ref api.TrackRef, state *trackState, ret Retention,
 
 // sweepStaleLocked sweeps every namespace of a channel that a newer
 // Configuration has taken over from, and forgets the ones the window has left
-// entirely (#498). It runs on the live namespace's partition roll, under m.mu,
+// entirely (dev-498). It runs on the live namespace's partition roll, under m.mu,
 // and returns its work the way sweepLocked does.
 //
 // A namespace sweeps itself only on its own writes, so one whose Configuration
@@ -532,7 +532,7 @@ func (m *Memory) sweepStaleLocked(live api.TrackRef, opened int64) []sweepResult
 
 // Forget marks a channel the node no longer runs — one a reapply removed or no
 // longer admits (hub.Options.Forget) — so SweepRemoved ages its namespaces out
-// (#568). Nothing is dropped here: a view pinned inside the window still reads
+// (dev-568). Nothing is dropped here: a view pinned inside the window still reads
 // them. A channel that opens a write session again is live again, and its
 // namespaces go back to sweeping on their own writes.
 func (m *Memory) Forget(channel api.ChannelID) {
@@ -553,7 +553,7 @@ func (m *Memory) isRemoved(channel api.ChannelID) bool {
 }
 
 // SweepRemoved sweeps every namespace of a forgotten channel at the node
-// clock's position, and releases each one the window has left entirely (#568).
+// clock's position, and releases each one the window has left entirely (dev-568).
 //
 // It is sweepStaleLocked with a different clock. A removed channel has no newer
 // Configuration whose roll could stand in for the time, so now does, translated
@@ -568,7 +568,7 @@ func (m *Memory) isRemoved(channel api.ChannelID) bool {
 // pack can answer for it (Spill.sealChannel).
 //
 // The same tick ages the previous run's kept packs of every channel that holds
-// no namespace here, removed or never started (Spill.dropIdleKept, #661).
+// no namespace here, removed or never started (Spill.dropIdleKept, dev-661).
 func (m *Memory) SweepRemoved(now time.Time) {
 	if m.durable != nil {
 		m.mu.Lock()
@@ -623,7 +623,7 @@ func (m *Memory) SweepRemoved(now time.Time) {
 }
 
 // retireInitsLocked drops the inits of the released namespaces that no manifest
-// can name any more (#525). Releasing a namespace is not that moment: a
+// can name any more (dev-525). Releasing a namespace is not that moment: a
 // namespace whose writer stopped long before the handover is released as soon
 // as the window has passed its last segment, while its init may still be named.
 // The renderers name a retired Configuration's init at most until the window's
@@ -632,7 +632,7 @@ func (m *Memory) SweepRemoved(now time.Time) {
 // the handover, restated on its own grid (timing.BoundOn, rounding down, so at
 // or before the handover). HLS keeps it for that window only when the retired
 // segmentDuration equals the successor's, and on another d drops it at the
-// handover (internal/hls/configuration.go's listable; #533).
+// handover (internal/hls/configuration.go's listable; dev-533).
 //
 // The live namespace's first position stands in for the handover. It is the
 // handover, or later when the successor was itself superseded. at is the start

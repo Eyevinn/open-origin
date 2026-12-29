@@ -207,7 +207,7 @@ func renderLock(lock TimingLock) string {
 }
 
 // TestABoundaryStampedAtItsConfigurationsInstantIsProjectedInAppendOrder pins
-// the contract the writer's floor relies on (#222): rows that tie on their
+// the contract the writer's floor relies on (dev-222): rows that tie on their
 // instant keep the order they were appended in, so a re-anchor whose boundary
 // snapped to before its Configuration opened — and was therefore stamped *at*
 // the Configuration's own instant — is read as the Interval in force, not as an
@@ -215,7 +215,7 @@ func renderLock(lock TimingLock) string {
 //
 // The control is the same four rows with the boundary left where the grid put
 // it, 112 ms before the Configuration: sorted by instant the boundary rows come
-// first, and the projection is right to refuse them. That is the log #222's
+// first, and the projection is right to refuse them. That is the log dev-222's
 // channel had, and it is what the writer no longer writes.
 func TestABoundaryStampedAtItsConfigurationsInstantIsProjectedInAppendOrder(t *testing.T) {
 	opened := lockEpoch.Add(112 * time.Millisecond)
@@ -246,7 +246,7 @@ func TestABoundaryStampedAtItsConfigurationsInstantIsProjectedInAppendOrder(t *t
 	}
 }
 
-// TestAConfigurationLoggedWithoutJudgeFramesIsAdoptedJudgingOne (#1257): a
+// TestAConfigurationLoggedWithoutJudgeFramesIsAdoptedJudgingOne (dev-1257): a
 // ConfigurationOpened appended before JudgeFrames existed decodes with 0, which
 // the stage refuses. It was opened judging one frame, the derived default, so
 // the projection adopts 1, and an upgrade never refuses a timeline already on
@@ -274,7 +274,7 @@ func TestAConfigurationLoggedWithoutJudgeFramesIsAdoptedJudgingOne(t *testing.T)
 	}
 }
 
-// TestTheLockAdoptsTheDeclaredReferenceVideoFromTheRow (#1664): a follower
+// TestTheLockAdoptsTheDeclaredReferenceVideoFromTheRow (dev-1664): a follower
 // replaying the log takes the reference the row states rather than recomputing
 // it, and a row logged before the field existed decodes with none, which is
 // today's rule, the first video track the channel declares.

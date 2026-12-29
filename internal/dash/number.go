@@ -76,7 +76,7 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 	}
 
 	spans := periods(in, lock, now)
-	// Served exactly when the SegmentTimeline document lists a Period (#338);
+	// Served exactly when the SegmentTimeline document lists a Period (dev-338);
 	// see listedPeriods.
 	if _, err := listedPeriods(in, lock, spans, now); err != nil {
 		return nil, "", err
@@ -122,7 +122,7 @@ func newDocument(in api.ManifestInput, id, self string, now time.Time, spans []p
 		// A client that anchors on its own clock computes a different live edge
 		// from the same MPD, which on a wall-clock grid is the difference between
 		// a 404 and a segment. Both sources are the node's own time, so a player
-		// reaches no other host for it (#2626).
+		// reaches no other host for it (dev-2626).
 		//
 		// First a HEAD of this document, relative so it resolves against the
 		// URL the player fetched it from, which reads net/http's Date header:
@@ -173,20 +173,20 @@ func availabilityStart(in api.ManifestInput, spans []periodSpan) time.Time {
 // @mediaPresentationDuration is the programme's listed run, from the start of
 // From's position to To, or to a retired span's bound where that comes first
 // (programmeEnd). It is To − From on an on-grid From; an off-grid From keeps
-// the position holding it (#1577). The update, buffer-depth, delay and clock
+// the position holding it (dev-1577). The update, buffer-depth, delay and clock
 // fields a client only reads on a dynamic document go. availabilityStartTime
 // stays: it is the start-over document's, which the static one replaces at the
 // same URL.
 //
-// Until To + 2·d the document stays dynamic (#1525). 2·d is the longest
+// Until To + 2·d the document stays dynamic (dev-1525). 2·d is the longest
 // @minimumUpdatePeriod either document states, d (newDocument;
 // refreshTwiceASegment halves timeline.mpd's), for a player to refresh once
 // onto the end, plus d to ask for the last position before the refresh that
-// returns static (#1525). It counts from To, the first instant the last
+// returns static (dev-1525). It counts from To, the first instant the last
 // position can be packaged: a packaging lag past To shortens it by as much.
 //
 // In that span only timeline.mpd (signalEnd) states the end (DASH-IF IOP 4.3 §4.6.4). manifest.mpd
-// states none until it is static (#1587): a closed programme's last positions are listed once
+// states none until it is static (dev-1587): a closed programme's last positions are listed once
 // reached, not complete (timing.PackagedThrough), so a player may still be fetching them when the
 // first document stating the end arrives. dash.js 5.2.1 then counts a $Number$ track complete with
 // its last position not yet appended (BufferController._checkIfBufferingCompleted, maximumIndex −
@@ -320,13 +320,13 @@ func renderPeriods(
 // Period's Configuration took its numbering over at, which is where its content
 // begins — and not by its @start, which for the oldest Configuration in the log
 // is the grid origin decades before anything was written. That clamp is the one
-// #39 closes, and it is the same bound internal/hls's mediaRuns and this
+// dev-39 closes, and it is the same bound internal/hls's mediaRuns and this
 // package's own timelineWindow already put on their segment runs; stating it
 // here too is what makes an MPD's depth and a playlist's enumeration describe
 // one window rather than two.
 //
 // The clamp is deliberately *not* read off the store, and that is what keeps it
-// right through #119's change rather than in spite of it. RetainedFrom is what
+// right through dev-119's change rather than in spite of it. RetainedFrom is what
 // the node can still serve — after a restart with `segdir` that includes a
 // previous process's spilled packs, which is why a direct URL into them works
 // — and it is not a statement about which positions a document may list:
@@ -337,7 +337,7 @@ func renderPeriods(
 // What changed is where the answer comes from, not the answer. A restart that
 // *resumes* its namespace now reaches its Configuration's numbering back to the
 // oldest position the volume holds and records every hole as a closed
-// api.SegmentsMissing span (#119), so the handover clamp below follows it down
+// api.SegmentsMissing span (dev-119), so the handover clamp below follows it down
 // on its own and the depth is the window both documents actually list — the
 // timeline says "this much, and here are the positions that are not there",
 // which is the sentence a depth could not say. A restart that *mints* —
@@ -354,7 +354,7 @@ func renderPeriods(
 // media playlist listed three segments.
 //
 // Which bound binds decides the arithmetic, and each rule is both stable and
-// covering on its own (#722):
+// covering on its own (dev-722):
 //
 //   - **The window binds** — the oldest Period's first listed position is the
 //     one the window's bottom falls in — and the depth is the window itself.
@@ -362,7 +362,7 @@ func renderPeriods(
 //     ends after the window's bottom, so it is inside. A programme's is the
 //     exception: its bottom is a fixed From, its document lists From's position
 //     from its start, and the depth runs from that start, so the first listed
-//     position is inside a client's now − depth too (#2549).
+//     position is inside a client's now − depth too (dev-2549).
 //   - **A grid boundary binds** — the oldest Period's handover, or its
 //     retention floor — and the depth runs from the start of that first listed
 //     position (timelineWindow's First, raised here to the floor, which
@@ -384,7 +384,7 @@ func renderPeriods(
 // describes, and the live d does not enter it.
 //
 // The retention floor is the oldest Period's own, whichever Configuration that is
-// (api.ManifestInput.RetainedFromByConfig, #723), and never the floor of the one
+// (api.ManifestInput.RetainedFromByConfig, dev-723), and never the floor of the one
 // in force applied to an older Period: a floor of ~the reconfiguration instant is
 // exactly what a fresh Configuration reports, so that would collapse the
 // advertised depth to one segment at every reconfiguration, on a document that
@@ -406,7 +406,7 @@ func timeShiftBufferDepth(in api.ManifestInput, spans []periodSpan, now time.Tim
 		return quantum
 	}
 	// The view instant and not To is the top of it: a programme still airing is
-	// seekable back to From (#1502), and a closed one is static and states no
+	// seekable back to From (dev-1502), and a closed one is static and states no
 	// depth at all.
 	first := timelineWindow(in, oldest, now).First
 	if floor, claimed := worstRetainedFrom(in, oldest); claimed && floor > first {
@@ -415,7 +415,7 @@ func timeShiftBufferDepth(in api.ManifestInput, spans []periodSpan, now time.Tim
 	if from := timing.SegmentAt(oldest.Grid, in.Window.From); first <= from {
 		// A programme's document lists From's whole position, from its start (the
 		// first S@t, the PTO), and a client's window begins at now − depth, so the
-		// depth counts from that start, not from From (#2549).
+		// depth counts from that start, not from From (dev-2549).
 		if !in.Window.To.IsZero() {
 			return max(now.Sub(timing.InstantOfSegment(oldest.Grid, from)), quantum)
 		}
@@ -438,7 +438,7 @@ func heldFrom(in api.ManifestInput, spans []periodSpan) int {
 }
 
 // worstRetainedFrom is the highest retention floor among the tracks this
-// document describes in one Period, on that Period's own namespace (#723), and
+// document describes in one Period, on that Period's own namespace (dev-723), and
 // it reads the Period's Inits rather than the whole map: a per-track media
 // playlist narrows Inits to one rendition and a full MPD carries the ladder, so
 // a floor for a track that is not in this document is a floor about somebody
@@ -510,7 +510,7 @@ func worstRetainedFrom(in api.ManifestInput, span periodSpan) (int64, bool) {
 // the packager writes every audio track's mdhd in 48000, a 44.1 kHz track included.
 // Declaring the sample rate here instead once made both documents answer 500 at
 // d = 2.002 s, where a segment is 88288.2 ticks of 44100 and a whole 96096 of
-// 48000 (#660).
+// 48000 (dev-660).
 func segmentTemplate(
 	span periodSpan, trackTimescale int64, ref api.InitRef,
 ) (*mpd.SegmentTemplateType, error) {
@@ -525,7 +525,7 @@ func segmentTemplate(
 		// Configuration reaches it, since the first hands over at zero. 2³² of
 		// them is about 0.42 s of d against the epoch's age in 2026, 0.5 s in
 		// 2038 and 1 s in 2106 — so the loader refuses a segmentDuration below
-		// 1 s (#567) and this is the floor under that refusal. Refusing by name
+		// 1 s (dev-567) and this is the floor under that refusal. Refusing by name
 		// beats emitting a wrapped number, which would address a client at
 		// bytes 4294967296 positions away.
 		return nil, fmt.Errorf(

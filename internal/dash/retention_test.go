@@ -161,7 +161,7 @@ func TestADepthIsNeverWidenedByAFloorBelowTheWindow(t *testing.T) {
 // TestADepthClampedToNothingIsStillOneSegment: a node that holds only its
 // newest segment states the floor the depth has always had rather than PT0S,
 // which is a buffer a client cannot seek within at all. A node that has lost
-// everything lists nothing, and is no document (#338).
+// everything lists nothing, and is no document (dev-338).
 func TestADepthClampedToNothingIsStillOneSegment(t *testing.T) {
 	at := renderEpoch.Add(time.Minute)
 	in := input(at)

@@ -21,7 +21,7 @@ import (
 )
 
 // The CMAF-Ingest door's byte-budget burst, as the composition root sizes it
-// (#455; that door only, #492): bytesPerSecond × the longest
+// (dev-455; that door only, dev-492): bytesPerSecond × the longest
 // segmentDuration any channel in the document declares, never less than one
 // second, and re-sized on every applied generation. internal/ingest proves a sized budget admits a segment at line
 // rate; this file proves the size is the document's and moves with it.
@@ -157,7 +157,7 @@ func TestTheIngestBurstGrowsBeforeTheReconcileAndShrinksAfterIt(t *testing.T) {
 // package's calls, as wiring_test.go reads the root's literals: the wire is a
 // value in source, and nothing short of a running node shows it as behaviour.
 //
-// The streaming doors are the other half (#492): SRT and Enhanced RTMP are
+// The streaming doors are the other half (dev-492): SRT and Enhanced RTMP are
 // handed nil, the limiter's one second, because no read of theirs delivers a
 // segment at once and a segment's burst would only loosen their bound.
 func TestServeHandsItsOwnBurstToCMAFIngestAndToTheResolve(t *testing.T) {
@@ -215,7 +215,7 @@ const (
 //
 // An identifier is compared by what it resolves to and not by its name, so a
 // package-level burst, or a second variable of that name serve never built from
-// ingest.NewBurst, is not the node's (#503). go/types resolves it with no
+// ingest.NewBurst, is not the node's (dev-503). go/types resolves it with no
 // importer: only identifiers this package declares are asked about, and the
 // errors an unresolved import produces are about nothing asked here.
 func burstWires(fset *token.FileSet, files []*ast.File) []string {
@@ -371,7 +371,7 @@ func ingestBurst() int { return 0 }
 `
 
 // TestTheBurstWiringCheckNamesTheCallItFailsOn is the check above seen red
-// (#503): a call that lost its burst parameter is a failure naming that call
+// (dev-503): a call that lost its burst parameter is a failure naming that call
 // rather than a panic, and an identifier named burst that serve did not bind
 // from ingest.NewBurst is not the node's burst. The fixture as written is seen
 // green, so a check that refused everything would fail here too.

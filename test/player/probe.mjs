@@ -1,12 +1,12 @@
 // The harness's probe: what the players' own counters cannot see. One module
-// for test/player's page and viewer's (#2420), which load it as
-// /probe.mjs. Moved from the player pass's injected probe v2 (#275, #348) with
+// for test/player's page and viewer's (dev-2420), which load it as
+// /probe.mjs. Moved from the player pass's injected probe v2 (dev-275, dev-348) with
 // its calibration unchanged. Measurements only: nothing in assertions.mjs
 // judges these fields.
 
 // SMPTE 75 % bars as the browser presents limited-range video (full-range RGB).
 // The band sits above the slate's NO INPUT overlay, which starts at ~22 % of
-// height; ±50 because magenta's G reads 42 against 0 (#331).
+// height; ±50 because magenta's G reads 42 against 0 (dev-331).
 export const SLATE_BARS = [[191, 191, 191], [191, 191, 0], [0, 191, 191], [0, 191, 0], [191, 0, 191], [191, 0, 0], [0, 0, 191]];
 export const SLATE = { band: [0.02, 0.18], tolerance: 50, match: 6 };
 

@@ -13,7 +13,7 @@ import (
 )
 
 // Concern: media the sink holds while a degraded start waits out its grace
-// (#1952). An encoder restart, a rate change, a format change or an epoch no
+// (dev-1952). An encoder restart, a rate change, a format change or an epoch no
 // sample entry can carry, held before the open, replays after it as it would
 // have arrived, and none of it is dropped below the handover.
 
@@ -60,7 +60,7 @@ func drainHeld(t *testing.T, units []api.MediaUnit, grace time.Duration) (trunkR
 	return trunkRun{sink: sink, segments: segments, events: events}, segments, tracker, err
 }
 
-// TestAnEncoderRestartBeforeADegradedOpenDropsNoHeldMedia is #1952. A declared
+// TestAnEncoderRestartBeforeADegradedOpenDropsNoHeldMedia is dev-1952. A declared
 // track that never describes itself holds the Configuration for the start
 // grace, and the encoder restarts inside it: the sink holds the media from
 // before the restart and the media from after it. The Configuration opens on the
@@ -68,7 +68,7 @@ func drainHeld(t *testing.T, units []api.MediaUnit, grace time.Duration) (trunkR
 // re-anchor path, as it does when it lands after the open. Before, Interval 1
 // opened on the newest held unit's anchor and the media before the restart
 // mapped below its handover, where the sink dropped it: four seconds here, ten
-// on the lane #1950 declared.
+// on the lane dev-1950 declared.
 func TestAnEncoderRestartBeforeADegradedOpenDropsNoHeldMedia(t *testing.T) {
 	t.Parallel()
 	// Past the restart at 4 s, so the restart is held when the grace expires.
@@ -91,7 +91,7 @@ func TestAnEncoderRestartBeforeADegradedOpenDropsNoHeldMedia(t *testing.T) {
 	}
 }
 
-// TestARateChangeBeforeADegradedOpenKeepsBothRates is #1952's rate-change
+// TestARateChangeBeforeADegradedOpenKeepsBothRates is dev-1952's rate-change
 // shape: the encoder comes back at 50 fps at 6 s, inside the grace. The first
 // Configuration opens at the oldest held unit's 25 fps and the held change
 // reconfigures to 50 fps, as it does when it lands after the open. Before, the
@@ -126,7 +126,7 @@ func TestARateChangeBeforeADegradedOpenKeepsBothRates(t *testing.T) {
 	}
 }
 
-// TestAFormatChangeBeforeADegradedOpenOpensOnTheFirstSets is #2101: the encoder
+// TestAFormatChangeBeforeADegradedOpenOpensOnTheFirstSets is dev-2101: the encoder
 // restarts at 4 s on a new SPS, inside the grace. Configuration 1 opens on each
 // track's first held parameter sets, beside the oldest held unit's grid, and the
 // held change reconfigures to Configuration 2, as it does when it lands after
@@ -160,11 +160,11 @@ func TestAFormatChangeBeforeADegradedOpenOpensOnTheFirstSets(t *testing.T) {
 	}
 }
 
-// TestAnUnpackageableHeldEpochDoesNotFailTheOpen is #2101's other half: the
+// TestAnUnpackageableHeldEpochDoesNotFailTheOpen is dev-2101's other half: the
 // Configuration opens on each track's first *packageable* held sets. An 88.2 kHz
 // ASC no mp4a sample entry can carry is the hostile epoch, on the first or the
 // second held audio unit. Whichever it is, the channel opens on the clean one and
-// meets the hostile one after the open, where the sink quarantines it (#658).
+// meets the hostile one after the open, where the sink quarantines it (dev-658).
 // Before, the open was built from one end of the hold, so one of the two orders
 // failed the start with "describing track a-main".
 func TestAnUnpackageableHeldEpochDoesNotFailTheOpen(t *testing.T) {
@@ -216,7 +216,7 @@ func TestAnUnpackageableHeldEpochDoesNotFailTheOpen(t *testing.T) {
 				t.Errorf("v720 stored positions %v, want 4", got)
 			}
 
-			// The hostile epoch is quarantined after the open, as #658 does for one
+			// The hostile epoch is quarantined after the open, as dev-658 does for one
 			// that arrives there: every a-main unit from it until the next clean
 			// epoch is dropped at the sink. First, that is the one hostile unit and
 			// a-main keeps all four positions; last, it is every audio unit but the

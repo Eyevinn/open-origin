@@ -46,7 +46,7 @@ func TestAnnouncingRefusalsWithoutAHealthStoreDoesNotPanic(t *testing.T) {
 	report.SegmentRefused(api.TrackID("v"), 1, nil)
 }
 
-// TestTheOverlayKnobReachesTheGenerator is #13 at the seam it was lost on:
+// TestTheOverlayKnobReachesTheGenerator is dev-13 at the seam it was lost on:
 // filler.appearance.overlay validated, decoded into config.Filler, and was
 // translated nowhere, so "overlay: false" left the clock on the slate.
 //
@@ -100,7 +100,7 @@ func TestAChannelKeepsOneGeneratorUntilItsAppearanceChanges(t *testing.T) {
 	}
 }
 
-// TestAChannelsGeneratorIsSizedFromItsDeclaredTracks (#667): the frame cache
+// TestAChannelsGeneratorIsSizedFromItsDeclaredTracks (dev-667): the frame cache
 // holds twice a channel's fill targets, and Slates.For is where the targets are
 // counted: each declared track, and the I-frame track derived from each video
 // one, 2V+A. A ladder that grows or shrinks gets a generator sized for it.
@@ -153,7 +153,7 @@ func TestTheFillerBlocksGOPPolicyIsCarriedIntoTheSink(t *testing.T) {
 }
 
 // TestTheSchemaAndThePackagerSpellGOPPolicyTheSameWay is the other half of
-// #258, on the join above: generation.go converts the document's string to a
+// dev-258, on the join above: generation.go converts the document's string to a
 // packager.Policy with a bare cast, so the schema's `gopPolicy` enum and the
 // packager's three constants are two independently-declared spellings of one
 // vocabulary with nothing between them.
@@ -200,7 +200,7 @@ channels: news: {
 	}
 }
 
-// TestARecurringRefusalIsAnnouncedAgainWithItsCount is #79's second half.
+// TestARecurringRefusalIsAnnouncedAgainWithItsCount is dev-79's second half.
 //
 // One line per track for the life of the process was the right granularity for
 // the fault it was written against — a corrupt input refusing every segment,
@@ -261,7 +261,7 @@ type discardingReporter struct{ monitor.Reporter }
 
 func (discardingReporter) SegmentRefused(api.TrackID, int64, error) {}
 
-// TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack is #1004 at the
+// TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack is dev-1004 at the
 // composition root: the node hands Stages one tile decoder, and only a channel
 // whose document says thumbnails: true is given it. Two declaring channels,
 // identical but for that field, are run through the Stages a node builds, and
@@ -346,7 +346,7 @@ func TestOnlyTheChannelDeclaringThumbnailsDeclaresAnImageTrack(t *testing.T) {
 	}
 }
 
-// TestStagesHandsTheSinkAnInheritedTimelineOnTfdtAndPDT is #2441 at the
+// TestStagesHandsTheSinkAnInheritedTimelineOnTfdtAndPDT is dev-2441 at the
 // composition root: the sink Stages builds for a cmaf-ingest-tfdt or an
 // hls-program-date-time channel carries InheritedTimeline, the boolean its
 // anchoring stage's bypass, and so the track-offset gauge's absence, is
@@ -432,7 +432,7 @@ channels: {
 }
 
 // TestAnHLSPullPlaylistIsBoundToTheWindowOverDPlusThree is ING-15's playlist
-// bound (#1336): window/d plus the three of the live-edge rule, on the loader's
+// bound (dev-1336): window/d plus the three of the live-edge rule, on the loader's
 // 1 s floor while d is unread, and none for an input that pulls nothing.
 func TestAnHLSPullPlaylistIsBoundToTheWindowOverDPlusThree(t *testing.T) {
 	pull := config.Input{Address: config.Address{Transport: "hls-pull"}}
@@ -453,9 +453,9 @@ func TestAnHLSPullPlaylistIsBoundToTheWindowOverDPlusThree(t *testing.T) {
 	}
 }
 
-// TestStagesHandTheHLSPullDoorTheSinksReferenceAndTheChannelsBound is #2444:
+// TestStagesHandTheHLSPullDoorTheSinksReferenceAndTheChannelsBound is dev-2444:
 // the source Stages builds hands the hls-pull door the sink's timing reference
-// (#2356) and the channel's playlist bound and d (ING-15, #2362), each read
+// (dev-2356) and the channel's playlist bound and d (ING-15, dev-2362), each read
 // back where the door acts on it.
 //
 // The reference: the door reports each track's latest move less the

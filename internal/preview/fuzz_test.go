@@ -59,7 +59,7 @@ func FuzzPreviewDecode(f *testing.F) {
 		budget := Budget{Deadline: 5 * time.Second, MaxPixels: defaultMaxPixels}
 		cells := NewCells()
 		// Nothing steps this clock: a hung decode shows as the run's timeout,
-		// not as ReasonBudget (#1433).
+		// not as ReasonBudget (dev-1433).
 		decoder := New(Options{
 			Cells:   cells,
 			Clock:   timing.NewScriptedClock(epoch),
@@ -93,7 +93,7 @@ func FuzzPreviewDecode(f *testing.F) {
 }
 
 // FuzzPreviewImage is FuzzPreviewDecode for the decode-to-image half a
-// thumbnail tile is made from (#479): the same corpus, through Decoder.Image,
+// thumbnail tile is made from (dev-479): the same corpus, through Decoder.Image,
 // then Tile and Sheet, so the scaler and the compositor see every picture size
 // the mutator can get past the budget. The boundary asserted is the same — the
 // call returns, it does not panic, a failure carries a bounded reason, a picture
@@ -196,7 +196,7 @@ func seedPreviewCorpus(f *testing.F) {
 	f.Add(true, poisonedRecordSet[0], poisonedRecordSet[1], poisonedRecordSet[2], hevcPayload)
 	f.Add(true, hevcRecordSet[0], hdr10HEVCSPS, hevcRecordSet[2], hevcPayload)
 
-	// #112's vector and its legal neighbour, seeded as picture parameter sets
+	// dev-112's vector and its legal neighbour, seeded as picture parameter sets
 	// against the conforming VPS and SPS they belong beside. hi265 turns
 	// num_tile_columns_minus1 + 1 into a make([]int, n) before any geometry check,
 	// so the first two are an 8 GB allocation each if admit stops looking at the
@@ -248,7 +248,7 @@ const refusedDecodes = 10_000
 // decoder's, and one that panics exercises the recover's. A run over one
 // malformed input would prove one of the three.
 //
-// It says three because there are now three, which is #66. Until hi265 landed,
+// It says three because there are now three, which is dev-66. Until hi265 landed,
 // the third shape was a sentence in this comment and nothing else: the histogram
 // this test logs never had a `panic` bucket in it, because no entry could produce
 // one — hi264 refuses hostile input rather than panicking on it — and the vacuity
@@ -329,7 +329,7 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 		{Codec: api.CodecHEVC, Records: hevcSets, Payload: []byte{0xff, 0xff, 0xff, 0xff, 0x26}},
 		{Codec: api.CodecHEVC, Payload: hevcPayload},
 		{Codec: api.CodecHEVC, Records: smallHEVCRecords, Payload: truncatedHEVC},
-		// The set #66 was opened for: admitted at 32x32 and refused inside
+		// The set dev-66 was opened for: admitted at 32x32 and refused inside
 		// hi265 at SliceQpY -1, where it used to panic.
 		{Codec: api.CodecHEVC, Records: qpRecords, Payload: smallHEVCPayload},
 		// And the entry that puts a `panic` in the histogram this test logs,
@@ -397,7 +397,7 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 	// the two paths that allocate most: the one that reaches a decoder and the
 	// one that recovers from it.
 	//
-	// ReasonPanic is in this list now, and it is the whole of #66: the guard used
+	// ReasonPanic is in this list now, and it is the whole of dev-66: the guard used
 	// to require the two reasons the corpus could not avoid producing and to stay
 	// silent about the one it could never produce at all. A corpus that stops
 	// panicking — because a decoder was fixed, or because the entry that panics
@@ -411,7 +411,7 @@ func TestTenThousandRefusedDecodesLeaveTheHeapFlat(t *testing.T) {
 	}
 	// No elapsed bound on these ten thousand calls: the deadline is on the decoder's
 	// clock, which is scripted here, so how long real compute took on this machine is not
-	// this test's verdict (#1433). That the deadline fires is
+	// this test's verdict (dev-1433). That the deadline fires is
 	// TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited.
 	if reached == 0 {
 		t.Errorf("no refusal in %d decodes reached a decoder; the corpus never gets past the budget",

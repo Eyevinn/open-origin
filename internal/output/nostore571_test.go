@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// TestEveryOriginErrorIsNoStore is #571: every error the origin gives is
+// TestEveryOriginErrorIsNoStore is dev-571: every error the origin gives is
 // transient, so none may be cached. A CDN that applies its own negative-caching
 // default to an answer with no Cache-Control serves a 404 "nothing is complete
 // yet" to every viewer behind it after the manifest exists. The unmatched path
@@ -57,7 +57,7 @@ func TestEveryOriginErrorIsNoStore(t *testing.T) {
 	}
 }
 
-// TestASuccessfulAnswerKeepsItsCacheControl is the other half of #571's
+// TestASuccessfulAnswerKeepsItsCacheControl is the other half of dev-571's
 // decision: only error answers change. A stored segment stays cacheable for an
 // hour under either address, and an init and every manifest stay no-cache.
 func TestASuccessfulAnswerKeepsItsCacheControl(t *testing.T) {

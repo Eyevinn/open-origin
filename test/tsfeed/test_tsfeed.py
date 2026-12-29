@@ -213,7 +213,7 @@ class TSFeedTest(unittest.TestCase):
             self.assertAlmostEqual(ppm, realised, places=6)
 
     def test_the_realised_rate_is_the_send_rate_and_not_the_last_overshoot(self):
-        # #1420: a 660 s run at +30 ppm on the absolute schedule, each send a
+        # dev-1420: a 660 s run at +30 ppm on the absolute schedule, each send a
         # millisecond late, the last sleep overshooting by 3 ms more. The wall
         # elapsed reads that overshoot as 4.5 ppm of shortfall; the fitted send
         # rate reads the schedule the datagrams kept. A host that falls behind
@@ -483,7 +483,7 @@ def video_steps(rows):
 
 
 class JitterTest(unittest.TestCase):
-    """--jitter (#1255)."""
+    """--jitter (dev-1255)."""
 
     def test_jitter_steps_a_clean_25fps_capture_by_40_ms_give_or_take_2(self):
         data = capture("capture.ts")

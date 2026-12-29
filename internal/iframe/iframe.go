@@ -73,7 +73,7 @@ const (
 const Suffix = "-iframe"
 
 // ThumbnailSuffix is Suffix's counterpart for the thumbnail track, and a
-// declared name ending in it is refused for the same reason (#477, O1).
+// declared name ending in it is refused for the same reason (dev-477, O1).
 const ThumbnailSuffix = "-thumbs"
 
 // Suffix is the one a name of this kind ends in, and empty for KindNone.

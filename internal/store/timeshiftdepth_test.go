@@ -6,7 +6,7 @@ import (
 )
 
 // TestTheReportedTimeShiftDepthIsTheWindowPlusUnderTwoPartitions is A12's gauge
-// read as a value (#984, #1167): open_origin_time_shift_depth_seconds is what
+// read as a value (dev-984, dev-1167): open_origin_time_shift_depth_seconds is what
 // the janitor keeps for the live Configuration, resident partitions times the
 // partition S = K·d, and resident is ceil(W/S)+1 (residentPartitions). So for a
 // window W the depth is W+S ≤ depth < W+2S: at least one partition past the

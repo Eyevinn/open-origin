@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// The lanes of #2446 (#2390): three origin shapes whose fixes were proved only
+// The lanes of dev-2446 (dev-2390): three origin shapes whose fixes were proved only
 // against Go httptest origins, here on the poster's HLS origin
 // (-master-redirect, -pdt-every, -segment-fragments).
 
@@ -54,7 +54,7 @@ func assertDeliveredAcross(t *testing.T, h *Harness, channel string, tracks []st
 	}
 }
 
-// TestARedirectedMasterIsReadFromWhereItLanded is #2357 live: the master
+// TestARedirectedMasterIsReadFromWhereItLanded is dev-2357 live: the master
 // answers 307 to /token/master.m3u8 and every object is served under /token/
 // only, so the relative rendition URIs resolve only against the URL the
 // master's final response came from. The channel goes LIVE and delivers with
@@ -70,7 +70,7 @@ func TestARedirectedMasterIsReadFromWhereItLanded(t *testing.T) {
 	h.Close()
 }
 
-// TestASparselyStampedPlaylistIsPlacedOnItsStamps is #2360 live: the origin
+// TestASparselyStampedPlaylistIsPlacedOnItsStamps is dev-2360 live: the origin
 // stamps EXT-X-PROGRAM-DATE-TIME on every third segment only, as TV5Monde, NPO
 // and S4C do. Each segment listed after a stamp in the same read takes the
 // stamp plus the EXTINFs between, so on the PDT anchor nothing is refused
@@ -89,7 +89,7 @@ func TestASparselyStampedPlaylistIsPlacedOnItsStamps(t *testing.T) {
 	h.Close()
 }
 
-// TestAnArrivalTimePulledChannelTakesTheSourcesSegmentDuration is #2362 live:
+// TestAnArrivalTimePulledChannelTakesTheSourcesSegmentDuration is dev-2362 live:
 // an arrival-time channel with an hls-pull input and no segmentDuration takes
 // the source's EXTINF at its first read. The origin's segments are two of the
 // fixture's 2 s fragments (-segment-fragments 2), so the channel publishes 4 s

@@ -58,7 +58,7 @@ type nodeFacts struct {
 	At string `json:"at"`
 
 	// PID and StartedAt are the serving process's, and Restart the last
-	// press's outcome, absent before the first (#2397).
+	// press's outcome, absent before the first (dev-2397).
 	PID       int           `json:"pid"`
 	StartedAt string        `json:"started_at"`
 	Restart   *restartFacts `json:"restart,omitempty"`
@@ -150,7 +150,7 @@ type channelState struct {
 	// and only one of them is an operator's problem.
 	Service *serviceBlock `json:"service,omitempty"`
 
-	// Programme is now/next from the channel's planned schedule (MON-5, #1294),
+	// Programme is now/next from the channel's planned schedule (MON-5, dev-1294),
 	// whatever its inputs carry. It is absent for an XMLTV schedule not yet read
 	// good, for the same reason.
 	Programme *programmeBlock `json:"programme,omitempty"`
@@ -220,7 +220,7 @@ type inputState struct {
 	// own, and the master's host on hls-pull. It never carries a credential — an
 	// SRT passphrase and an eRTMP stream key are #SecretRefs that never reach the
 	// Address this renders, and an hls-pull master's path and query, where an
-	// origin's token rides, are not rendered (OPS-5, #2538).
+	// origin's token rides, are not rendered (OPS-5, dev-2538).
 	Endpoint string `json:"endpoint,omitempty"`
 
 	// TimelineInherited says this node reads the input's grid position from the
@@ -228,7 +228,7 @@ type inputState struct {
 	// It is the channel's declared anchor and not the input's transport: a
 	// cmaf-ingest input on a channel that declared no anchorSource reads false
 	// here, because its timing stage estimates the grid like every other
-	// channel on the default anchor (#248). It is always stated rather than
+	// channel on the default anchor (dev-248). It is always stated rather than
 	// omitted when false, because false is that default and an absent field
 	// would read as "not known".
 	TimelineInherited bool `json:"timeline_inherited"`
@@ -240,11 +240,11 @@ type inputState struct {
 	// first unit, and moves them only on a switch, so in FILLER it is still the
 	// leg the channel last took media from. The console's Restart confirm names
 	// a channel only for an SRT, eRTMP or CMAF-Ingest input that carries it
-	// (#2471). Always stated, as timeline_inherited is: false is a fact.
+	// (dev-2471). Always stated, as timeline_inherited is: false is a fact.
 	Carrying bool `json:"carrying"`
 
 	// SRTLatencyMS is the TSBPD delay, in milliseconds, that this SRT input's
-	// most recent connection negotiated in either mode (#272). SRT uses the
+	// most recent connection negotiated in either mode (dev-272). SRT uses the
 	// larger of the two ends' values, so it can exceed the configured latency.
 	// It is absent on any other transport and before the first connection:
 	// a zero would read as "no latency", which no SRT connection has.
@@ -312,7 +312,7 @@ type serviceBlock struct {
 // ObservedAt is the schedule's last good read: for an XMLTV file, when a rewrite
 // of it was last read and parsed; for the hourly default, which reads nothing,
 // the snapshot's own instant. Stale says the read is older than twice the file's
-// refresh (#1294); the hourly default is never stale.
+// refresh (dev-1294); the hourly default is never stale.
 type programmeBlock struct {
 	Now  *programmeEntry `json:"now,omitempty"`
 	Next *programmeEntry `json:"next,omitempty"`
@@ -351,7 +351,7 @@ const serviceStaleAfter = 30 * time.Second
 // arrival at least one window after it opened (internal/ingest/rate.go), so a
 // healthy reading ages to one window plus one inter-arrival gap before the next
 // replaces it; a floor of one window flags a live low-rate feed stale between
-// readings (#2677). At the default lossTimeout of 2·d = 4 s this is 2 s.
+// readings (dev-2677). At the default lossTimeout of 2·d = 4 s this is 2 s.
 func rateStaleAfter(lossTimeout time.Duration) time.Duration {
 	return max(lossTimeout/4, 2*ingest.RateWindow)
 }
@@ -417,10 +417,10 @@ func (h *controlHandler) snapshot() streamsResponse {
 
 // reason is the channel's reason token, and for a channel held out for its first
 // read while a failure of that read is held, the token and the failure's
-// sentence after it, through sanitise like the other free text here (#1639). The
+// sentence after it, through sanitise like the other free text here (dev-1639). The
 // hub's State.Reason stays the token: only this body carries the sentence.
 // Either shows the channel's hls-pull masters as their hosts alone, as the
-// endpoint does (#2538); the logs keep the path.
+// endpoint does (dev-2538); the logs keep the path.
 func (h *controlHandler) reason(state hub.State, channel config.ChannelConfig) string {
 	var masters []string
 	for _, input := range channel.Inputs {
@@ -606,14 +606,14 @@ func renderProgramme(
 		Now:        renderEntry(now),
 		Next:       renderEntry(next),
 		ObservedAt: observed.UTC().Format(time.RFC3339),
-		// Stale past twice the file's refresh; the hourly default is never stale (#1294).
+		// Stale past twice the file's refresh; the hourly default is never stale (dev-1294).
 		Stale: source != nil && at.Sub(observed) > 2*source.XMLTV.Refresh.Duration(),
 	}
 }
 
 // NowNext is a channel's now/next and nothing else: the public listener's
 // channel list serves it (OUT-13), where the schedule's age is not shown
-// (#2393), so it is programmeBlock without ObservedAt and Stale.
+// (dev-2393), so it is programmeBlock without ObservedAt and Stale.
 type NowNext struct {
 	Now  *programmeEntry `json:"now,omitempty"`
 	Next *programmeEntry `json:"next,omitempty"`

@@ -118,7 +118,7 @@ func (p *panickingReporter) QueueDepth(edge string, depth int) {
 // would panic there first.
 func (p *panickingReporter) MuxDelay(string, time.Duration) {}
 
-// UDPReceiveBuffer is called at every bind (#2266), before the source reports
+// UDPReceiveBuffer is called at every bind (dev-2266), before the source reports
 // SourceConnected, for the same reason.
 func (p *panickingReporter) UDPReceiveBuffer(string, int) {}
 

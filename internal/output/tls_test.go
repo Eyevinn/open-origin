@@ -36,7 +36,7 @@ import (
 // happened rather than that the right one did.
 
 // TestAStaticListenerTerminatesTLSAndStillNegotiatesHTTP2 is the second trap
-// #139 was written around, and the reason this test looks at ALPN at all.
+// dev-139 was written around, and the reason this test looks at ALPN at all.
 //
 // http.Server.Serve configures HTTP/2 for a nil TLSConfig and, for a non-nil
 // one, only when it lists "h2" in NextProtos. bind hands the server the
@@ -242,7 +242,7 @@ func TestAStaticListenerTakesItsKeyFromEitherBranchOfASecretRef(t *testing.T) {
 
 // TestAStaticListenerBindsAKeyFileThatEndsInBlankLines pins what the key read
 // does to a file's trailing whitespace. The key is read by config.ResolveSecret,
-// which trims it (#458); a PEM decode never needed it, and a secret mount that
+// which trims it (dev-458); a PEM decode never needed it, and a secret mount that
 // appends newlines must still bind.
 func TestAStaticListenerBindsAKeyFileThatEndsInBlankLines(t *testing.T) {
 	termination, roots := staticTermination(t)

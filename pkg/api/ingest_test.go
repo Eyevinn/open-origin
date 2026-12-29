@@ -11,7 +11,7 @@ import (
 // event. Pinning the whole set here is also what makes "a new runtime fact is a
 // new kind" checkable — the rule stated at the const block is only a rule if
 // adding one is a visible change, so the set is read from the source and not
-// from this test's own literal (#508).
+// from this test's own literal (dev-508).
 func TestEveryIngestEventKindHasItsOwnStableWireValue(t *testing.T) {
 	want := map[string]struct {
 		kind SourceEventKind

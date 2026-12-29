@@ -10,11 +10,11 @@ import (
 	"time"
 )
 
-// Concern: a leg outside the band is alarmed, not arbitrated (#1262), on a real
+// Concern: a leg outside the band is alarmed, not arbitrated (dev-1262), on a real
 // two-rendition feed.
 
 // outOfBandWarning is the WARN line the timing stage writes once when a leg
-// other than the reference leaves the band (#1262).
+// other than the reference leaves the band (dev-1262).
 const outOfBandWarning = "a rendition's keyframes do not open the positions the channel's map gives them"
 
 // outOfBandLine is that line for one track, and when the node wrote it.
@@ -22,15 +22,15 @@ func outOfBandLine(track string) *regexp.Regexp {
 	return regexp.MustCompile(`(?m)^time=(\S+) level=WARN .*` + regexp.QuoteMeta(outOfBandWarning) + `.* track=` + regexp.QuoteMeta(track) + `\b.*$`)
 }
 
-// TestALegOutsideTheBandIsAlarmedNotArbitrated is #1262 on the two-encoder
-// ladder (#1255): hi, the channel's reference video (v1080, the first
+// TestALegOutsideTheBandIsAlarmedNotArbitrated is dev-1262 on the two-encoder
+// ladder (dev-1255): hi, the channel's reference video (v1080, the first
 // declared), and lo, another encoder stamping its own timeline, each jittering
 // ±1 ms on its own seed. A reference stamped ±1 ms on a millisecond clock moves
-// the map now and then by itself (the cut rule's judgement on one frame, #1101;
+// the map now and then by itself (the cut rule's judgement on one frame, dev-1101;
 // on seed 1262 at its keyframes 10, 14, 22, 24 and 44 s in).
 //
-// This lane reaches #1450's mechanism, a leg released from the hold past the
-// band after the reference moves the map, only now and then (#1449's run
+// This lane reaches dev-1450's mechanism, a leg released from the hold past the
+// band after the reference moves the map, only now and then (dev-1449's run
 // did), so it does not prove that fix; the timing stage's unit rows
 // do. lo arrives a lag after the instant its units map to that no re-anchor
 // changes: its start after hi's, plus how far into its position hi's
@@ -40,18 +40,18 @@ func outOfBandLine(track string) *regexp.Regexp {
 // parameter sets read as a run only the reference may act on, against the
 // strict start's ten seconds: lo started 4.2 s behind hi failed the channel in
 // every outside arm. With nothing placed it now goes on hi's map at once
-// while it is less than the packager's grace behind or ahead of it (#1459,
-// #1794), which the arms started apart, below, hold.
+// while it is less than the packager's grace behind or ahead of it (dev-1459,
+// dev-1794), which the arms started apart, below, hold.
 //
 // Outside the band: lo starts 10 ms late, inside the band, so its keyframes
-// open their positions and it is placed there (PR #1449: a rendition off the
+// open their positions and it is placed there (PR dev-1449: a rendition off the
 // grid from its first segment is the sink's PKG-6 stop, not this), and steps at
 // its 150th frame, one of its keyframes. Not on time to start with: lo shares
-// hi's timestamp origin, so on time sits on ±1 ms. #1451's early first
+// hi's timestamp origin, so on time sits on ±1 ms. dev-1451's early first
 // keyframe, which lost its GOP below the channel's first Interval, is placed at
-// the anchor since #1938; what stays of that class is a lone mid-stream early
+// the anchor since dev-1938; what stays of that class is a lone mid-stream early
 // step with no anchor. The band is a frame late and half a frame early (PR
-// #1449, revised on #1262: the packager moves a position's presentation by at
+// dev-1449, revised on dev-1262: the packager moves a position's presentation by at
 // most half a frame), so each arm sits clear of its edge and of ±1 ms:
 //
 //   - late, 40 ms more, to 50 ms on 40 ms frames (not 60 ms: there lo's
@@ -86,8 +86,8 @@ func outOfBandLine(track string) *regexp.Regexp {
 // nothing refused, nothing filled on either leg, no Interval on lo. The
 // teardown sweep holds every arm to every other counter and WARN line.
 //
-// The rig's start is #1448's: lo reaches the node once the channel places hi's
-// video, its sender started beside hi's and held till then (#2126).
+// The rig's start is dev-1448's: lo reaches the node once the channel places hi's
+// video, its sender started beside hi's and held till then (dev-2126).
 func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 	t.Parallel()
 	const (
@@ -111,14 +111,14 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 	// every Interval the channel opened is anchored on a keyframe of hi, which
 	// keys every gop'th frame from its first, and none on lo's, which sit at least
 	// 8 ms off them. It returns the channel's re-anchors, and wants one at least:
-	// with none it holds only the first Interval (#1462). hi's jitter at seed 1262
+	// with none it holds only the first Interval (dev-1462). hi's jitter at seed 1262
 	// first moves the map at its keyframe 10 s after its first frame (firstMove,
 	// the first of the list above), judged on the frame after it, so it waits for
 	// that re-anchor until hi's tap has sent its next keyframe, a GOP on: a
 	// judgement not made by then is a whole GOP late, and the next move, at 14 s,
 	// is a GOP further still. Inside the band reads once lo has sent 10 s, about
 	// hi's own 10 s, and a single read there raced the re-anchor and lost it under
-	// a full make live (#2226). The started-apart arms read with hi already past
+	// a full make live (dev-2226). The started-apart arms read with hi already past
 	// its 10 s keyframe, usually after the re-anchor; where it is not yet counted
 	// they wait the same way.
 	reanchoredOnHi := func(t *testing.T, h *Harness) float64 {
@@ -168,7 +168,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 	start := func(t *testing.T, offset, step time.Duration) *Harness {
 		h := newHarnessFromBody(t, "twoencoders", []byte(twoLegLadderDocument), feedChoice{coldStart: true})
 		h.expectsReanchors("twoencoders", 0, "judged jump on hi", anyAmount, jitterReanchors+": hi is sent with "+
-			"jitter 1, and the arms re-anchored 1 to 2 times in the survey of #1674, each held to hi's keyframes below")
+			"jitter 1, and the arms re-anchored 1 to 2 times in the survey of dev-1674, each held to hi's keyframes below")
 		h.startLadderHiThenLo(ladderLeg{input: "hi", size: "640x360", audio: true, jitter: 1, seed: 1262},
 			ladderLeg{input: "lo", size: "320x180", offset: offset, jitter: 1, seed: 1106, step: step, stepAt: stepAt})
 		hi, _ := h.taps["hi"].returnedAt()
@@ -186,20 +186,20 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 		bound  float64       // the most of that the packager drops
 	}{
 		{"outside the band, late", 40 * time.Millisecond,
-			"lo steps to 50 ms late, a frame of its own or more, so its keyframes open no position (#1262)",
+			"lo steps to 50 ms late, a frame of its own or more, so its keyframes open no position (dev-1262)",
 			"the frames lo stamps past the boundary", float64(50 * time.Millisecond / frame)},
 		{"outside the band, early", -35 * time.Millisecond,
-			"lo steps to 25 ms early, more than half a frame, so its keyframes open no position (#1262)",
+			"lo steps to 25 ms early, more than half a frame, so its keyframes open no position (dev-1262)",
 			"the GOP after lo's first keyframe in the position before its boundary, taken for a scene cut,", float64(d / frame)},
 	} {
 		t.Run(arm.name, func(t *testing.T) {
 			h := start(t, onset, arm.step)
 			h.expectsWarning(outOfBandWarning, arm.why)
 			h.expectsCounterToMove("open_origin_units_unanchorable_total",
-				"lo's media is refused outside the band and counted on A26 (#1262)")
+				"lo's media is refused outside the band and counted on A26 (dev-1262)")
 			h.expectsDiscards("packager", arm.placed+" before the keyframe that shows lo left the band open a "+
 				"position off a sync sample, and the packager drops them (loseHead) before the stage can know; "+
-				"asserted below (#1262, PR #1449)")
+				"asserted below (dev-1262, PR dev-1449)")
 			var warned time.Time
 			h.WaitFor(stepAt*frame+5*d, "one WARN naming v540", func() (bool, string, error) {
 				log := processText(h.node)
@@ -273,7 +273,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 		}
 	})
 
-	// Started apart (#1459): lo, in phase 10 ms late, starts with its units
+	// Started apart (dev-1459): lo, in phase 10 ms late, starts with its units
 	// arriving 3.5 s behind the instant they map to, past anomalous's margin (d
 	// + DriftTolerance, 3 s) and inside the packager's grace (two segments, 4 s,
 	// past which a position closes after its deadline). With nothing placed when
@@ -281,12 +281,12 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 	// opens the channel, nothing of lo is refused, no WARN names it, and the
 	// teardown sweep holds the packager's edge at nothing dropped.
 	//
-	// Ahead the same (#1794): lo started 2.5 s ahead, past DriftTolerance and
+	// Ahead the same (dev-1794): lo started 2.5 s ahead, past DriftTolerance and
 	// inside the grace, is placed the same way. It waits in the pacer for its
 	// instants, and what waits there when hi re-anchors is re-placed on the new
 	// anchor, so the teardown sweep holds B4 at zero.
 	//
-	// Past the grace ahead (#1809), lo started more than an eighth of a segment
+	// Past the grace ahead (dev-1809), lo started more than an eighth of a segment
 	// past it is refused: held from its first unit and judged on the anchor in
 	// force, and, when hi re-anchors while lo holds a run, judged again on the
 	// new one (releaseFrom), as hold judges it. One WARN names lo and its media
@@ -299,15 +299,15 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 	// stamped a whole number of GOPs on, which keeps its phase, it maps that far
 	// past the snap. Each arm aims lo's arrival at the middle of its window, the
 	// bounds asserted below, through a relay that holds each of lo's datagrams
-	// the same time, so that no sender's start-up moves where lo lands (#1983).
+	// the same time, so that no sender's start-up moves where lo lands (dev-1983).
 	// lo's sender starts beside hi's, so their start-ups overlap: one after the
 	// other, under a full make live, hi's start-up and placement, lo's and a
-	// retry's added up past the start grace (#2227). Started before hi's phase on
+	// retry's added up past the start grace (dev-2227). Started before hi's phase on
 	// the grid is known, lo is stamped the fewest GOPs that keep its aim from
 	// falling before hi's first datagram at any phase, and the relay takes the
 	// aim once hi is placed. Not stamped on hi's start-up: a cold hi took
 	// seconds, and lo, stamped and held that much more, reached the node past its
-	// start grace, which decided lo absent (#2002). Where lo's aim fell before
+	// start grace, which decided lo absent (dev-2002). Where lo's aim fell before
 	// its sender reached the relay, or before hi was placed, the sender is
 	// stopped before anything of it is passed on and started again on its own
 	// start-up. Where lo landed is read back off the channel's first Interval
@@ -331,9 +331,9 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 				"jitter 1, each re-anchor held to hi's keyframes below")
 			if arm.refused {
 				h.expectsWarning(outOfBandWarning, "lo starts ahead of its map past the packager's grace "+
-					"and is refused, across hi's re-anchors too (#1809)")
+					"and is refused, across hi's re-anchors too (dev-1809)")
 				h.expectsCounterToMove("open_origin_units_unanchorable_total",
-					"lo's media is refused on A26 ahead of its map past the packager's grace (#1809)")
+					"lo's media is refused on A26 ahead of its map past the packager's grace (dev-1809)")
 			}
 			// The channel's start, to within 50 ms: the harness returns once its
 			// 50 ms poll of the node's output sees "open-origin serving", so began
@@ -419,7 +419,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 			})
 			if arm.refused {
 				// What the arm holds is lo's run judged at hi's re-anchor
-				// (#1809): without one after lo started, every check below
+				// (dev-1809): without one after lo started, every check below
 				// holds on the base too. lo holds a run from its first unit
 				// to the end, each refused at the evidence buffer's bound.
 				first, _ := h.taps["lo"].returnedAt()
@@ -451,7 +451,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 					t.Errorf("v1080 had %v positions filled, want none", got)
 				}
 				// Which side of the degraded open hi's first re-anchor fell, so a
-				// green run says whether it held the jump (#1952): a jump whose
+				// green run says whether it held the jump (dev-1952): a jump whose
 				// cell ended before the open was held and replayed, one anchored
 				// after the open came after it, one in the open's cell is either.
 				side := "none after Interval 1"
@@ -459,7 +459,7 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 					open, at := intervals[0].Logged, intervals[1].Anchor.At
 					switch {
 					case !at.Add(d).After(open):
-						side = "held before the open and replayed (#1952)"
+						side = "held before the open and replayed (dev-1952)"
 					case at.After(open):
 						side = "after the open"
 					default:
@@ -486,9 +486,9 @@ func TestALegOutsideTheBandIsAlarmedNotArbitrated(t *testing.T) {
 // startAimedLeg starts leg's sender through a relay that holds each datagram
 // the sender writes the same time, so that the first reaches the leg's tap at
 // the instant aim gives whatever the sender took to start, and the rest at the
-// sender's own pacing (#1983). The relay takes that instant once it has read
+// sender's own pacing (dev-1983). The relay takes that instant once it has read
 // the first datagram, so the sender can start before the instant is known
-// (#2227). arrived waits for that read and returns when it was and whether the
+// (dev-2227). arrived waits for that read and returns when it was and whether the
 // instant was still to come: if not, the relay passes nothing on.
 func (h *Harness) startAimedLeg(leg ladderLeg, aim <-chan time.Time) (sender *Process, arrived func() (time.Time, bool)) {
 	h.t.Helper()

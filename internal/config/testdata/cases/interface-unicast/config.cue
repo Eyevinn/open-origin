@@ -1,7 +1,7 @@
 // The interface is where the IGMP join happens (ING-3), and a unicast input
 // joins nothing: its socket binds host, which already names the address it
 // receives on. Carried, the field would change nothing, so it is refused by name
-// on both datagram transports (#285).
+// on both datagram transports (dev-285).
 channels: news: inputs: {
 	hi: {
 		address: {transport: "udp", host: "10.0.0.9", port: 5000, interface: "en0"}

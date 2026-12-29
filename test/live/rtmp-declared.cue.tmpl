@@ -1,14 +1,14 @@
 // Runtime media scratch: @SEGDIR@
 //
-// #373's eRTMP arm: declared-restart.cue.tmpl's channel behind the Enhanced RTMP
+// dev-373's eRTMP arm: declared-restart.cue.tmpl's channel behind the Enhanced RTMP
 // door rather than UDP. It pairs with
 // TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit/ertmp.
 //
-// The declaration is #371's, so libx264 -preset ultrafast at 640x360 describes
+// The declaration is dev-371's, so libx264 -preset ultrafast at 640x360 describes
 // the same init as the declared generator. What differs is the carriage of the
 // encoder's sets: over UDP they ride in every IDR, and over FLV only in the
 // sequence header. A decoder of an absorbed epoch therefore has the init's SPS,
-// pic_order_cnt_type 0 where libx264 codes type 2, and before #373 no position
+// pic_order_cnt_type 0 where libx264 codes type 2, and before dev-373 no position
 // of the encoder's decoded.
 //
 // The door is rtmp.cue.tmpl's: the app is the routing key, and the stream key is

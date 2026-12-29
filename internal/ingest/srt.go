@@ -156,7 +156,7 @@ const maxStreamID = srt.MAX_STREAMID_SIZE
 // srtReceiveBuffer is the SO_RCVBUF a door asks for on its UDP socket: libsrt's
 // SRTO_UDP_RCVBUF default, 8192 packets of 1500 bytes, and not gosrt's
 // ReceiverBufferSize, which is SRTO_RCVBUF, the protocol's own buffer. The OS
-// clamps it to its cap and the door logs both at bind (#1359).
+// clamps it to its cap and the door logs both at bind (dev-1359).
 const srtReceiveBuffer = 8192 * 1500
 
 // srtStreamIDPrefix is SRT's own Access Control convention: a streamid beginning
@@ -204,7 +204,7 @@ var (
 // errNoSRTDoor is a listener-mode input on a node that bound no srt door. The
 // loader refuses a document that declares such an input and no listeners.srt,
 // and a running node refuses a generation that adds one behind a door it did
-// not bind (internal/config's checkRouting and InputsBehindAnUnboundDoor, #776),
+// not bind (internal/config's checkRouting and InputsBehindAnUnboundDoor, dev-776),
 // so no document reaches here. It is the floor under them, for a channel built
 // some other way: a refusal at dial, named.
 var errNoSRTDoor = errors.New(
@@ -243,7 +243,7 @@ func (r SRTRoute) String() string { return r.Channel + "/" + r.Input }
 // sanitising would mean two ids that differ only in an escape becoming one
 // route. Refusing keeps the routing key and the rendered key the same string.
 //
-// A refusal never quotes the streamid, and neither does the door (#734,
+// A refusal never quotes the streamid, and neither does the door (dev-734,
 // OPS-5). The string came from an unauthenticated peer and an encoder carries
 // credentials in it — MediaMTX's documented SRT syntax is
 // publish:<path>:<user>:<pass> — so a refused one is named by its declared
@@ -305,7 +305,7 @@ func parseStreamID(raw string) (SRTRoute, error) {
 }
 
 // ParseStreamID is parseStreamID for internal/config, which refuses at load a
-// listener-mode input whose streamid does not route to that input (#505). The
+// listener-mode input whose streamid does not route to that input (dev-505). The
 // loader and acceptSRTListener must read a streamid the same way, so the loader
 // calls this parser rather than restating it.
 func ParseStreamID(raw string) (SRTRoute, error) { return parseStreamID(raw) }
@@ -369,22 +369,22 @@ type srtReader struct {
 	// one after it; that is a gap at the demux edge and never a stall, so the
 	// skip in sequence numbers is reported as it is read. The library counts
 	// the same skipped holes in PktRecvLost, which stats exports as Dropped
-	// (#2239); not in PktRecvDrop, which since gosrt v0.15.0 is libsrt's count:
+	// (dev-2239); not in PktRecvDrop, which since gosrt v0.15.0 is libsrt's count:
 	// those holes and, with them, packets that arrived and were not delivered,
 	// because they could not be decrypted or did not fit the receive buffer
-	// (#1352, congestion/live/receive.go).
+	// (dev-1352, congestion/live/receive.go).
 	//
 	// One hole is outside this count: one ahead of a connection's first
 	// delivered packet, since the reader seeds next from that packet, while
 	// PktRecvLost counts it from the handshake's initial sequence number. The
 	// initial sequence number the handshake agreed would close it, and gosrt
 	// v0.15.0 still keeps it private: counting it is owed until a gosrt tag
-	// exposes it (#1359).
+	// exposes it (dev-1359).
 	next circular.Number
 	seen bool
 
 	// header and read are the door's payload deadlines: how long the first
-	// message may take to arrive, and each one after it (#285). They are this
+	// message may take to arrive, and each one after it (dev-285). They are this
 	// reader's to enforce because gosrt's own SetReadDeadline was a no-op until
 	// v0.14.0, and they are not the peer-idle timeout's job: that one is reset
 	// by any packet, and a live peer acknowledges and keepalives whether or
@@ -547,7 +547,7 @@ func (r *srtReader) Close() error {
 // lost (found missing, whether or not a retransmission recovered them), each
 // since the connection opened. Dropped is gosrt's PktRecvLost, the holes TSBPD
 // skipped, and not its PktRecvDrop, which adds packets that did arrive and
-// were not delivered (#2239). Lost is gosrt's PktRecvLoss, libsrt's
+// were not delivered (dev-2239). Lost is gosrt's PktRecvLoss, libsrt's
 // pktRcvLossTotal.
 type SRTStats struct {
 	RTT           time.Duration
@@ -589,7 +589,7 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 	}
 
 	// The connection and its door hold are released on every way out but the
-	// one that hands them to the session, a panic included (#610 on SRT): the
+	// one that hands them to the session, a panic included (dev-610 on SRT): the
 	// branch's guard recovers a panic further up, so nothing on the error path
 	// would run for one, and the open connection would make the door refuse the
 	// reconnecting encoder as a republish of a dead one.
@@ -608,7 +608,7 @@ func dialSRT(ctx context.Context, b *branch) (session, error) {
 	}()
 
 	// The latency the handshake settled on, which is the larger of the two
-	// ends' and so not necessarily the one this node configured (#272). Read
+	// ends' and so not necessarily the one this node configured (dev-272). Read
 	// once per connection because it is fixed for a connection's life.
 	var stats srt.Statistics
 	taken.conn.Stats(&stats)
@@ -707,7 +707,7 @@ func configuredSRTLatency(b *branch) time.Duration {
 }
 
 // The reasons a peer rejects this node's dial, which are
-// open_origin_ingest_dial_rejections_total's reason label (#272). A closed set
+// open_origin_ingest_dial_rejections_total's reason label (dev-272). A closed set
 // this file maps the protocol's reject codes onto, so the peer's own number
 // never becomes a label (MON-12); the exact code goes in the log line.
 //
@@ -993,7 +993,7 @@ type SRTDoorOptions struct {
 	Latency time.Duration
 
 	// ReadHeaderTimeout, ReadTimeout and IdleTimeout are the door's connection
-	// deadlines (listeners.srt, #285). ReadHeaderTimeout bounds the wait for an
+	// deadlines (listeners.srt, dev-285). ReadHeaderTimeout bounds the wait for an
 	// admitted connection's first payload and ReadTimeout each one after it —
 	// zero on the first takes the second, and zero on the second is no bound,
 	// which is net/http's reading of the same pair. IdleTimeout is gosrt's
@@ -1003,7 +1003,7 @@ type SRTDoorOptions struct {
 	// ReadTimeout is the door-wide override, and nil leaves each connection
 	// the read bound its route registered: the lossTimeout of the channel it is
 	// admitted to, so a live stack with no payload is ended when its channel
-	// declares the input lost and not some unrelated time later (#2677).
+	// declares the input lost and not some unrelated time later (dev-2677).
 	ReadHeaderTimeout time.Duration
 	ReadTimeout       *time.Duration
 	IdleTimeout       time.Duration
@@ -1043,7 +1043,7 @@ type SRTDoorOptions struct {
 
 	// BindLater builds the door without binding its socket, which Bind does:
 	// serve --takeover's door, whose port the running node's door holds until
-	// it stops reading (#2264). gosrt owns its socket, so the door cannot be
+	// it stops reading (dev-2264). gosrt owns its socket, so the door cannot be
 	// passed as the datagram sockets are. Until Bind, Addr is the configured
 	// address and Serve waits.
 	BindLater bool
@@ -1101,14 +1101,14 @@ type SRTDoor struct {
 	parse func(string) (SRTRoute, error)
 
 	// handover, if set, runs in admit between Accept and the locked handover,
-	// so a test can install a rotated key inside that gap (#1149). It is never
+	// so a test can install a rotated key inside that gap (dev-1149). It is never
 	// set in this build.
 	handover func()
 
 	mu     sync.Mutex
 	routes map[SRTRoute]*srtRegistration
 
-	// said is the door's refusal lines under refusalLog's rule (#1153).
+	// said is the door's refusal lines under refusalLog's rule (dev-1153).
 	said *refusalLog
 
 	// draining refuses every new connection. See SRTDoor.Drain.
@@ -1137,7 +1137,7 @@ type srtRegistration struct {
 	// sees it — ertmpRoute.held's job on the RTMP door. The slot cannot answer
 	// that: a running branch empties it the moment it binds, so a full slot
 	// was the *third* caller and the second was queued behind a live encoder
-	// to take the channel over when it dropped (#347). The hold is released
+	// to take the channel over when it dropped (dev-347). The hold is released
 	// when the session ends (srtReader.Close), so a live one is an incumbent,
 	// queued or bound. Guarded by the door's mutex.
 	live *Connection
@@ -1145,7 +1145,7 @@ type srtRegistration struct {
 	// session is the connection live holds, and admittedWith the
 	// CredentialDigest of the key it was admitted with: the input's own or the
 	// door's, or none. A generation that installs another key for the route
-	// ends it (CloseRotated, #781). The digest never leaves the process and is
+	// ends it (CloseRotated, dev-781). The digest never leaves the process and is
 	// never logged. Guarded by the door's mutex, as live is.
 	session      srt.Conn
 	admittedWith [sha256.Size]byte
@@ -1154,7 +1154,7 @@ type srtRegistration struct {
 	// any peer.
 	//
 	// On UDP and RTP the same field filters at the read, on unicast and
-	// multicast alike (udp.go, #826), and on a multicast group it is also the
+	// multicast alike (udp.go, dev-826), and on a multicast group it is also the
 	// source-specific join. Here it is a comparison this process makes on the
 	// connection's peer address.
 	allow []string
@@ -1193,7 +1193,7 @@ func NewSRTDoor(options SRTDoorOptions) (*SRTDoor, error) {
 
 	// Every connection the door admits shares this one UDP socket. gosrt asks
 	// for the same size itself since v0.15.0 and never shrinks what it finds,
-	// but only this ask says what the OS granted (#1359).
+	// but only this ask says what the OS granted (dev-1359).
 	var granted int
 	config.ListenerControl = func(_, _ string, conn syscall.RawConn) (err error) {
 		granted, err = sockbuf.SizeReceive(conn, srtReceiveBuffer)
@@ -1265,7 +1265,7 @@ func (d *SRTDoor) Addr() string {
 // with, zero for a door left on the protocol's own default.
 //
 // It exists for the reason Addr does: the composition root builds this from a
-// document and nothing else could say afterwards what it built. #201 was
+// document and nothing else could say afterwards what it built. dev-201 was
 // precisely that — a field NewSRTDoor read, that no document could set and no
 // test could see.
 func (d *SRTDoor) Latency() time.Duration { return d.options.Latency }
@@ -1367,7 +1367,7 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	}
 
 	// Released on every way out but the hand-over to a route, a panic included
-	// (#453 on SRT): serveOne's guard answers an unanswered request, but the
+	// (dev-453 on SRT): serveOne's guard answers an unanswered request, but the
 	// slot and, once Accept has run, the connection are only this function's to
 	// release. A door of N connections would else be closed by N panics.
 	var conn srt.Conn
@@ -1433,7 +1433,7 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	// released for Accept, and a channel stopping in between deletes its route
 	// and drains a slot that is still empty (register's AfterFunc). A send after
 	// that lands in a slot nobody will ever read, and leaks the connection and
-	// its hold for good (#454). So the "still current" check and the send are
+	// its hold for good (dev-454). So the "still current" check and the send are
 	// made under the lock that deregistration takes before it drains: either the
 	// send is first and the drain closes it, or the route is gone and this does.
 	// The send never blocks, so holding the lock across it costs nothing.
@@ -1441,7 +1441,7 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 	// The key is read again under the same lock, because CloseRotated sweeps
 	// under it and cuts only sessions already registered: a key installed
 	// between the read above and here would else leave this one on the old key
-	// until the encoder next disconnects (#1149, #750). Under the lock,
+	// until the encoder next disconnects (dev-1149, dev-750). Under the lock,
 	// either this read sees the new key or the sweep comes after and cuts it.
 	if d.handover != nil {
 		d.handover()
@@ -1466,7 +1466,7 @@ func (d *SRTDoor) admit(request srt.ConnRequest, answered *bool) {
 		default:
 		}
 	} else if !current {
-		// The straddle, which is accepted (#730): an Accept that spans a takeover
+		// The straddle, which is accepted (dev-730): an Accept that spans a takeover
 		// lands here, closed under `stopped` although a successor already waits. The
 		// window is about 2 ms, the length of Accept, and the cost is one
 		// redialDelay: the encoder redials onto the successor. What lookup would have
@@ -1565,7 +1565,7 @@ func (d *SRTDoor) lookup(route SRTRoute, peer string, encrypted bool) (*srtRegis
 // message, which is the rule the loader's own checks are under.
 func (d *SRTDoor) undeclared(route SRTRoute) (string, error) {
 	// A route the document does not declare is the peer's string and not the
-	// operator's, so its error names the rule and not the route (#734, OPS-5).
+	// operator's, so its error names the rule and not the route (dev-734, OPS-5).
 	if d.options.Declares == nil {
 		// A door that cannot read the document says the one thing it knows for
 		// certain: nothing is listening for this route now.
@@ -1588,11 +1588,11 @@ func (d *SRTDoor) undeclared(route SRTRoute) (string, error) {
 }
 
 // undeclaredInput is the placeholder a log line names an undeclared input by
-// (#734, OPS-5).
+// (dev-734, OPS-5).
 const undeclaredInput = "(not a declared input)"
 
 // declaredRoute is a refused route as a log line may name it: by the parts the
-// document declares and by nothing else the peer chose (#734, OPS-5). The
+// document declares and by nothing else the peer chose (dev-734, OPS-5). The
 // route itself when it is declared, "<channel>/(not a declared input)" under a
 // declared channel, and "(not a declared route)" otherwise. reason is the one
 // lookup refused it under, which already says which of the three it is; a
@@ -1614,7 +1614,7 @@ func (d *SRTDoor) declaredRoute(route SRTRoute, reason string) string {
 
 // Rotated is each route keys declares whose live session was admitted with a
 // key other than the one keys holds for it, sorted: the sessions CloseRotated
-// ends once keys is installed (#781). keys is a generation's per-input keys, as
+// ends once keys is installed (dev-781). keys is a generation's per-input keys, as
 // the composition root resolved them; a route with none in it is admitted with
 // the door's key, which only a restart changes, and is not named.
 func (d *SRTDoor) Rotated(keys map[SRTRoute][]byte) []SRTRoute {
@@ -1632,11 +1632,11 @@ func (d *SRTDoor) Rotated(keys map[SRTRoute][]byte) []SRTRoute {
 
 // CloseRotated ends every live session admitted with a key other than the one
 // its route is admitted with now (keyFor): a key rotated live ends the sessions
-// using the old one (#750). The encoder reconnects with the new key at
+// using the old one (dev-750). The encoder reconnects with the new key at
 // its next dial. A session whose key did not change is untouched.
 //
 // It does not block, because it runs inside a generation's install, before the
-// reconcile and outside its bound (#751): the routes are released under the
+// reconcile and outside its bound (dev-751): the routes are released under the
 // door's lock, so the next dial is not refused as a republish, and each
 // connection is closed on a goroutine of its own. Each session's reader then
 // fails its read and the branch redials, as for any lost connection.
@@ -1718,7 +1718,7 @@ func (d *SRTDoor) register(
 			// and a second channel of the same name is not a document. It is
 			// never a restarted channel's predecessor: the hub never starts a
 			// source beside its predecessor's live run, which internal/hub's
-			// TestASourceNeverStartsBesideItsPredecessorsLiveRun holds (#791).
+			// TestASourceNeverStartsBesideItsPredecessorsLiveRun holds (dev-791).
 			return nil, fmt.Errorf("ingest: the srt route %s is already registered", route)
 		}
 		// An owner that has ended is a restarted channel's predecessor on its
@@ -1729,7 +1729,7 @@ func (d *SRTDoor) register(
 		// the encoder's connection drained in between. The predecessor can
 		// never use the entry again, so the new branch takes it; its late
 		// deregistration then finds itself no longer current and drains only
-		// its own queue (#495, the eRTMP door's #452).
+		// its own queue (dev-495, the eRTMP door's dev-452).
 	}
 	registration := &srtRegistration{owner: ctx, arriving: make(chan srtConnection, 1), allow: allow, read: read}
 	d.routes[route] = registration
@@ -1821,7 +1821,7 @@ func rejectionFor(reason string) srt.RejectionReason {
 // who wrote "10.0.0.4:9000" is matched on the address half of it rather than
 // silently never matched.
 //
-// It compares parsed addresses and not strings (#513): "2001:DB8::1" and the
+// It compares parsed addresses and not strings (dev-513): "2001:DB8::1" and the
 // "[2001:db8::1]:5000" a peer arrives as are one address, and so are
 // "::ffff:10.0.0.1" and "10.0.0.1". An entry that does not parse matches
 // nothing, and the loader refuses one before it could get here.

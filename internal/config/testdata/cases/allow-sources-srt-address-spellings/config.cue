@@ -1,4 +1,4 @@
-// The spellings of an exact address the SRT allowlist accepts (#513): IPv4 with
+// The spellings of an exact address the SRT allowlist accepts (dev-513): IPv4 with
 // and without a port, IPv6 in either case, bracketed or not, with a port, and
 // IPv4-in-IPv6. internal/ingest's allowsPeer compares them parsed, so
 // "2001:DB8::1" admits a peer at [2001:db8::1]:5000.

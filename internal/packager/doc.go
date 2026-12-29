@@ -6,7 +6,7 @@
 // is built, by internal/store, after the fact. Each media
 // segment opens with one prft, after its styp and before its first moof, pairing
 // media_time = tfdt with NTP = availabilityStartTime + tfdt: a function of the
-// grid and of no clock, so two nodes write it identically (#1064). The per-chunk
+// grid and of no clock, so two nodes write it identically (dev-1064). The per-chunk
 // prft PKG-9's low-latency DASH would add is not written.
 //
 // This is where mp4ff's mux half lives. It is pinned and wrapped: a parsed mp4ff
@@ -41,7 +41,7 @@
 // position — and the only place that fact is complete is the instant the segment
 // closes, which is here. So gop.go truncates the media at the damage and applies
 // the configured policy to the remainder — or, when the damage took the head, to
-// the whole position (#70). What it does *not* own is the frames
+// the whole position (dev-70). What it does *not* own is the frames
 // that cover it: short publishes none, and pad and splice ask the Concealer seam,
 // whose one implementation is internal/channel's over the same slate generator
 // the live↔filler switchover uses. This package therefore never learns that slate

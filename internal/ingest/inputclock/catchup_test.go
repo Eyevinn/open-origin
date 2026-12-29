@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A resumed channel catches up before it goes live (#2520): where the catch-up
+// A resumed channel catches up before it goes live (dev-2520): where the catch-up
 // starts, the clock held back while it runs, and its end. The arithmetic rows
 // use frontier_test.go's grid: d = 2 s, T = 2 s, window 60 s, so the cap is 6 s
 // and a listing stops counting 12 s after its edge.
@@ -30,8 +30,8 @@ func TestACatchUpStartsAtTheLatestOfItsThreeBounds(t *testing.T) {
 		start  int64         // where the catch-up starts
 	}{
 		{"the volume's newest + 1 binds: no span", 90, edgeWindow, 100},
-		{"2·d after the origin's oldest binds (#2520): span [100, 101)", 99, edgeWindow, 101},
-		{"the window before the origin's edge binds (#2520): span [100, 110)", 50, 20 * time.Second, 110},
+		{"2·d after the origin's oldest binds (dev-2520): span [100, 101)", 99, edgeWindow, 101},
+		{"the window before the origin's edge binds (dev-2520): span [100, 110)", 50, 20 * time.Second, 110},
 		{"no window: the margin alone, no span", 50, 0, 100},
 	} {
 		got := catchUpStart(edgeOrigin+100, edgeD, row.window, edgeAt(row.oldest), edgeAt(120))
@@ -43,7 +43,7 @@ func TestACatchUpStartsAtTheLatestOfItsThreeBounds(t *testing.T) {
 }
 
 // TestAResumedChannelsClockFollowsWhatItFetchedUntilEveryTrackCaughtUp is the
-// PDT hold (#2520). Two tracks resume 20 positions (40 s) behind an origin that
+// PDT hold (dev-2520). Two tracks resume 20 positions (40 s) behind an origin that
 // lists them: the clock is the lowest track's fetched end, not the listings, so
 // it stands the whole 40 s behind with no cap at 6 s, and a listing 13 s old
 // still counts. One track catching up holds it. Once both have fetched their
@@ -95,13 +95,13 @@ func TestAResumedChannelsClockFollowsWhatItFetchedUntilEveryTrackCaughtUp(t *tes
 }
 
 // TestACatchUpAnOriginOutrunsEndsOnceItsFetchIsTheWindowBehindItsListing is
-// #2520: the origin lists one d per d and the fetch reaches half a d per d, so
+// dev-2520: the origin lists one d per d and the fetch reaches half a d per d, so
 // the fetched end falls behind the listed edge by 40 s and 2 s more per 2·d. At
 // exactly the window behind (60 s) the clock is still held; past it the
 // catch-up is over, never starts again, and the cap applies, so the positions
 // below it are ruled on the normal clock and what left the playlist is the
 // follower's "left" skip. The window is measured against the listing, not the
-// wall clock: a start the window bound (#2520) behind an origin a second late
+// wall clock: a start the window bound (dev-2520) behind an origin a second late
 // is the window behind its listing and 61 s behind the wall, and goes on.
 func TestACatchUpAnOriginOutrunsEndsOnceItsFetchIsTheWindowBehindItsListing(t *testing.T) {
 	f := NewFrontier(edgeWindow, edgeD)
@@ -121,7 +121,7 @@ func TestACatchUpAnOriginOutrunsEndsOnceItsFetchIsTheWindowBehindItsListing(t *t
 			t.Fatalf("fetch %d s behind its listing: the lag is %v, want the %d s held", held, lag, held)
 		case held > 60 && lag > 6*time.Second:
 			t.Fatalf("fetch %d s behind its listing, past the 60 s window: the lag is %v, want the cap's "+
-				"6 s at most (#2520)", held, lag)
+				"6 s at most (dev-2520)", held, lag)
 		}
 	}
 	if _, ok := f.CatchUp("v", edgeAt(10), edgeAt(62), edgeAt(62)); ok {
@@ -153,7 +153,7 @@ func TestAFrontierThatWasNotResumedHasNoCatchUp(t *testing.T) {
 	}
 }
 
-// The arrival-time catch-up (#2520): the rows below are Arrivals' own, on the
+// The arrival-time catch-up (dev-2520): the rows below are Arrivals' own, on the
 // same grid. Its listings carry no PDT, so a segment's instant is read back
 // from the load: the newest ends where it was loaded, each one d before the
 // next.
@@ -185,8 +185,8 @@ func TestAnArrivalTimeCatchUpStartsAtTheLatestOfItsThreeBounds(t *testing.T) {
 		start  int64
 	}{
 		{"the volume's newest binds: no span", 90, edgeWindow, 99},
-		{"2·d after the origin's oldest binds (#2520): span [100, 101)", 99, edgeWindow, 101},
-		{"the window before the origin's edge binds (#2520): span [100, 110)", 50, 20 * time.Second, 110},
+		{"2·d after the origin's oldest binds (dev-2520): span [100, 101)", 99, edgeWindow, 101},
+		{"the window before the origin's edge binds (dev-2520): span [100, 110)", 50, 20 * time.Second, 110},
 		{"no window: the margin alone, no span", 50, 0, 99},
 	} {
 		extinfs, loaded := arrivalListing(row.oldest, 119)
@@ -199,7 +199,7 @@ func TestAnArrivalTimeCatchUpStartsAtTheLatestOfItsThreeBounds(t *testing.T) {
 }
 
 // TestAResumedArrivalTimeChannelsClockIsHeldUntilEveryTrackFetchedItsListedEdge is the arrival-time
-// hold (#2520 (3)) and its end against the listing (#2520). Two tracks resume 30 positions (60 s)
+// hold (dev-2520 (3)) and its end against the listing (dev-2520). Two tracks resume 30 positions (60 s)
 // behind the origin's listed edge: the clock is held by those 60 s, past the 56 s limit a push
 // channel's queue is capped at. A fetch a second after its load stands 61 s behind the wall and 60
 // s behind the listing: still held. One track catching up holds it; once both fetched their listed
@@ -260,7 +260,7 @@ func TestAResumedArrivalTimeChannelsClockIsHeldUntilEveryTrackFetchedItsListedEd
 }
 
 // TestAnArrivalTimeCatchUpTheOriginOutrunsEndsPastTheWindowBehindItsListing is
-// #2520 on the arrival-time anchor: a track whose fetch stands more than the
+// dev-2520 on the arrival-time anchor: a track whose fetch stands more than the
 // window behind its listing ends the catch-up for every track, and the clock is
 // the wall's again.
 func TestAnArrivalTimeCatchUpTheOriginOutrunsEndsPastTheWindowBehindItsListing(t *testing.T) {
@@ -315,7 +315,7 @@ func TestOnlyAResumedArrivalsOnACarryingInputCatchesUp(t *testing.T) {
 // catchUpLoss is the rows' lossTimeout, the schema's default 2·d.
 const catchUpLoss = 2 * edgeD
 
-// TestAResumedPDTChannelWaitsForAConfiguredTrackUpToItsLossTimeout is #2520 on
+// TestAResumedPDTChannelWaitsForAConfiguredTrackUpToItsLossTimeout is dev-2520 on
 // the PDT anchor. v and a are configured and resume 20 positions (40 s)
 // behind; v is read and fetches its listed edge before a's first read. A
 // configured track that has not joined holds the clock where v started, so a
@@ -362,8 +362,8 @@ func TestAResumedPDTChannelWaitsForAConfiguredTrackUpToItsLossTimeout(t *testing
 }
 
 // TestAResumedArrivalTimeChannelWaitsForAConfiguredTrackUpToItsLossTimeout is
-// #2520 on the arrival-time anchor: the row above on Arrivals, with a's first
-// read a segment after v's, inside lossTimeout. The window bound (#2520) is
+// dev-2520 on the arrival-time anchor: the row above on Arrivals, with a's first
+// read a segment after v's, inside lossTimeout. The window bound (dev-2520) is
 // taken at each track's own read, so a's starts a position later than v's:
 // [90, 91) stays a span on a.
 func TestAResumedArrivalTimeChannelWaitsForAConfiguredTrackUpToItsLossTimeout(t *testing.T) {
@@ -408,7 +408,7 @@ func TestAResumedArrivalTimeChannelWaitsForAConfiguredTrackUpToItsLossTimeout(t 
 }
 
 // TestACatchUpNoTrackJoinedBeforeTheChannelOpenedNeverStarts is the disarm
-// (#2520): once the channel has opened on anything else (another input, or
+// (dev-2520): once the channel has opened on anything else (another input, or
 // slate after its lossTimeout), a session that joins later does not catch up
 // from the resume's seed, on either clock; a catch-up already running goes on.
 func TestACatchUpNoTrackJoinedBeforeTheChannelOpenedNeverStarts(t *testing.T) {
@@ -434,7 +434,7 @@ func TestACatchUpNoTrackJoinedBeforeTheChannelOpenedNeverStarts(t *testing.T) {
 	}
 }
 
-// TestACatchUpsEndIsLoggedWithItsReason is #2665 (3): each of a catch-up's
+// TestACatchUpsEndIsLoggedWithItsReason is dev-2665 (3): each of a catch-up's
 // four ends is one INFO naming it, on either clock, and a Disarm with no
 // catch-up armed, or with one running, tells nothing.
 func TestACatchUpsEndIsLoggedWithItsReason(t *testing.T) {

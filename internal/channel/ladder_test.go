@@ -382,7 +382,7 @@ func TestOneRenditionWithItsOwnCadenceFailsTheChannel(t *testing.T) {
 
 // TestAMidRunCadenceThatNoLongerDividesDFailsTheChannel is the -g 48 leg again,
 // arriving on a channel that is already running: v540's encoder restarts at -g 48
-// one pass into the feed (#1168). It is refused exactly as at startup — the same
+// one pass into the feed (dev-1168). It is refused exactly as at startup — the same
 // permanent defect naming the same three things — because the decision was that a
 // cadence the grid cannot use is the same defect whenever it is measured.
 //
@@ -824,7 +824,7 @@ type recordingStates struct {
 	droppedTracks map[monitor.Edge]map[api.TrackID]int
 
 	// violations is every output identity a position broke, "track/identity"
-	// (#1259), under droppedMu for the same reason.
+	// (dev-1259), under droppedMu for the same reason.
 	violations []string
 }
 
@@ -851,7 +851,7 @@ func (r *recordingStates) Dropped(edge monitor.Edge, n int) {
 }
 
 // DroppedOn records the track as well, so a test can say which track a stage
-// drop landed on (#768).
+// drop landed on (dev-768).
 func (r *recordingStates) DroppedOn(edge monitor.Edge, track api.TrackID, n int) {
 	r.Dropped(edge, n)
 	r.droppedMu.Lock()
@@ -971,7 +971,7 @@ func (r *recordingStates) State(s api.ChannelState) {
 
 // enteredAt is the instant the channel first entered a state, which is what the
 // starvation tests measure "within one segment duration of the last media the
-// channel accepted" (#1081) against.
+// channel accepted" (dev-1081) against.
 func (r *recordingStates) enteredAt(want api.ChannelState) (time.Time, bool) {
 	return r.enteredAtAfter(want, time.Time{})
 }

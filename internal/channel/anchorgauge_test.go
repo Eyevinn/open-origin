@@ -11,7 +11,7 @@ import (
 )
 
 // TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero pins why A25
-// cannot fire in this build (docs/runbook.md section 8, #365).
+// cannot fire in this build (docs/runbook.md section 8, dev-365).
 //
 // open_origin_channel_anchor_nondeterministic's value is the boolean the
 // anchoring stage's bypass is switched by, and its label is the word that
@@ -41,7 +41,7 @@ func TestADeclaredTfdtAnchorIsNeverAnArrivalSoItsGaugeReadsZero(t *testing.T) {
 		inherited bool
 	}{
 		{config.AnchorCMAFIngestTfdt, true},
-		// #1249: a pulled segment's position is its PDT over d, the same
+		// dev-1249: a pulled segment's position is its PDT over d, the same
 		// inherited path (ADR-0015, "Determinism").
 		{config.AnchorHLSProgramDateTime, true},
 		// The control: the same feed on the fallback anchor, which is what shows

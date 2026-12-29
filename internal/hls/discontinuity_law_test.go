@@ -12,7 +12,7 @@ import (
 
 // FuzzTheDiscontinuityNumbersHoldAsTheWindowSlides searches the law
 // TestTheSequenceNumbersHoldAsTheWindowSlidesPastTheBoundary states for one
-// boundary (#1090, law 3): as the window slides by one position at a time,
+// boundary (dev-1090, law 3): as the window slides by one position at a time,
 // EXT-X-DISCONTINUITY-SEQUENCE never falls, and the number a client computes for
 // a listed segment, the header plus the EXT-X-DISCONTINUITY tags before its URI
 // (RFC 8216 §6.2.1), is one number for as long as the segment is listed.

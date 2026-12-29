@@ -11,13 +11,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: when a late video head is recorded (#1937): past half a frame, and
+// Concern: when a late video head is recorded (dev-1937): past half a frame, and
 // only where the previous position's media ends before it.
 
-// TestAVideoHeadPastHalfAFrameIsRecordedOnlyOverAGap is #1937: a late step
+// TestAVideoHeadPastHalfAFrameIsRecordedOnlyOverAGap is dev-1937: a late step
 // lands the next IDR 2,970 ticks past d·N on a 3,003-tick frame and the stage
 // re-anchors there. The head was judged against the whole mean step, as
-// audio's is (#1737), so no row stated it and law 7 read an unrecorded tfdt
+// audio's is (dev-1737), so no row stated it and law 7 read an unrecorded tfdt
 // gap. A video head counts once it is beyond half the mean step, but only
 // where the previous position's media ends before it: keyframes 2,000 ticks
 // late on a 3,600-tick frame, which the previous position's last frame runs
@@ -27,7 +27,7 @@ func TestAVideoHeadPastHalfAFrameIsRecordedOnlyOverAGap(t *testing.T) {
 		shape string
 		gap   bool
 	}{
-		{shape: "#1937 ", gap: true},
+		{shape: "dev-1937 ", gap: true},
 		{shape: "keyframes 2000 ticks late on their own", gap: false},
 	} {
 		named := timingshapes.Named()
@@ -73,7 +73,7 @@ func TestAVideoHeadPastHalfAFrameIsRecordedOnlyOverAGap(t *testing.T) {
 				}
 			}
 			if heads == 0 {
-				t.Fatalf("%s, %s: no v720 position opens beyond half a frame past d·N (gap %v); the shape no longer reaches #1937's case",
+				t.Fatalf("%s, %s: no v720 position opens beyond half a frame past d·N (gap %v); the shape no longer reaches dev-1937's case",
 					f.Name, policy, tc.gap)
 			}
 		}

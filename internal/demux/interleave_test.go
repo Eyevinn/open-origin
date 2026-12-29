@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #737: two transport streams on one input.
+// dev-737: two transport streams on one input.
 //
 // The first sender is the committed capture as ffmpeg wrote it (program 1, PMT on
 // 0x1000, video 256, audio 257). The second is the same capture re-muxed the way
@@ -137,7 +137,7 @@ func TestASecondSenderInterleavedOnTheInputDoesNotTakeTheTracks(t *testing.T) {
 
 // The overlap with the same PIDs on both senders never reaches the rule above, since
 // both PATs name one PMT PID: the remaining sender is followed once the other stops,
-// as it was before #737.
+// as it was before dev-737.
 func TestASameProgramOverlapIsStillFollowedOnceTheSecondSenderStops(t *testing.T) {
 	first := readCaptureAt(t, capturePath)
 	run := overlap(t, first, first)
@@ -160,7 +160,7 @@ func TestACleanSwapToAnotherMuxerIsFollowedWithinTheSilenceBound(t *testing.T) {
 }
 
 // The same on one PMT PID and one version, the way two ffmpeg instances with
-// other elementary PIDs announce themselves (#846). Before #846 the repeat check
+// other elementary PIDs announce themselves (dev-846). Before dev-846 the repeat check
 // read the version alone, so the second muxer's PMT was taken for a repeat of
 // the first's and its tracks were never followed.
 func TestACleanSwapOnTheSamePMTPIDAndVersionIsFollowedWithinTheSilenceBound(t *testing.T) {
@@ -240,7 +240,7 @@ func slowPSI(packets [][]byte, n int, interval time.Duration) [][]byte {
 
 // A first sender whose PMT repeats every 2 s goes quiet for longer than
 // MaxArrivalSilence between repeats, so a second sender's PAT is followed in
-// that silence and the session moves to its PMT PID. Before #846 that moved the
+// that silence and the session moves to its PMT PID. Before dev-846 that moved the
 // tracks once. Now the second sender's PMT withdraws PIDs the tracks are bound
 // to while the first sender's media is still arriving on them, so it is not
 // adopted until they go quiet: the tracks never leave the first sender, however
@@ -266,12 +266,12 @@ func TestASlowPSISenderOverlappedByAFastOneKeepsTheTracks(t *testing.T) {
 	}
 }
 
-// #846: two senders on one PMT PID.
+// dev-846: two senders on one PMT PID.
 //
-// #737's rule is keyed on the PMT PID a PAT names, so it never sees a second
-// sender that announces the same one with other elementary PIDs. Before #846
+// dev-737's rule is keyed on the PMT PID a PAT names, so it never sees a second
+// sender that announces the same one with other elementary PIDs. Before dev-846
 // each such PMT with a version other than the one in force was adopted, so the
-// tracks moved between the two senders on every PMT: #737's splice again.
+// tracks moved between the two senders on every PMT: dev-737's splice again.
 
 const (
 	samePMTVideoPID = 0x200
@@ -360,7 +360,7 @@ func TestAnEncoderRestartedOntoOtherPIDsIsFollowedAtItsFirstPMT(t *testing.T) {
 // track is bound to) is the sender's own reconfiguration and is adopted at
 // the PMT that announces it, with the capture's media still arriving. The
 // first version change is said once, naming both versions: DEMUX-10's PMT
-// version change, detected (#1479).
+// version change, detected (dev-1479).
 func TestAPMTChangingTheStreamsInPlaceIsAdoptedAtOnce(t *testing.T) {
 	first := readCaptureAt(t, capturePath)
 	half := len(first) / 2 / packetsPerDatagram * packetsPerDatagram

@@ -19,7 +19,7 @@ import (
 // whether a loss is visible in it is how many payload packets on the PID went
 // missing. A fixture of a dozen hand-built packets can state that arithmetic but
 // cannot be a cut, and it was the absence of a test that lost a *real* number of
-// them that let a four-bit counter look sufficient (#252).
+// them that let a four-bit counter look sufficient (dev-252).
 
 // The capture's own pacing, as the arrival stamps here model it: seven 188-byte
 // packets to a datagram — the 1316-byte payload every MPEG-TS-over-UDP sender in
@@ -35,7 +35,7 @@ const (
 	captureVideoPID = 256
 )
 
-// TestACutLosingAWholeMultipleOfSixteenPayloadPacketsIsStillTorn is #252 as a
+// TestACutLosingAWholeMultipleOfSixteenPayloadPacketsIsStillTorn is dev-252 as a
 // unit-level statement.
 //
 // The continuity counter advances modulo sixteen, so a cut that takes an exact

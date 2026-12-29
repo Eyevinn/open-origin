@@ -49,7 +49,7 @@
 //   - -fault-playlist-bytes B: each media playlist is padded with comment lines
 //     past B bytes;
 //   - -fault-listing-delay D: each segment is listed D after its last sample
-//     ends, as SVT lists one up to 6.6 s after (#1342), and served from its end.
+//     ends, as SVT lists one up to 6.6 s after (dev-1342), and served from its end.
 //
 // The segment duration a step or an off-grid PDT counts in is the video
 // track's own first fragment, which is the grid a channel fed from this origin
@@ -63,16 +63,16 @@
 // span's start and end as the clock reaches it, and none that fell before it started:
 //
 //   - -fault-outage-at/-for: every request answers 503, as the live suite's
-//     outageOrigin does (#1249);
+//     outageOrigin does (dev-1249);
 //   - -fault-slow-at/-for: each segment request is held 3·d before it is
-//     answered, as slowOrigin does (#1325): the fewest whole segments past a pulled position's 2·d grace after its listing
+//     answered, as slowOrigin does (dev-1325): the fewest whole segments past a pulled position's 2·d grace after its listing
 //     (internal/ingest/hlspull.go's deadline rule), so even a request sent the
 //     instant its segment is listed is answered after its deadline;
 //   - -fault-listing-hold-at/-for: a late listing; every playlist stands still
 //     as it was at the span's start and lists what it held at the span's end;
 //   - -fault-pdt-step-from/-for: -fault-pdt-step on the clock, from the first
 //     segment ending at or after the span's start until the first at or after its end;
-//   - -fault-audio-ahead-at/-for: #2528's join; the audio playlists stand still
+//   - -fault-audio-ahead-at/-for: dev-2528's join; the audio playlists stand still
 //     for -fault-audio-ahead segment durations and then list that many
 //     segments behind the video's, so a puller joining at each playlist's
 //     newest segment starts audio that many segments before the first video
@@ -81,24 +81,24 @@
 // # Shapes
 //
 // Four flags serve a lawful shape a real origin has and the default does not
-// (#2446, #2510):
+// (dev-2446, dev-2510):
 //
 //   - -master-redirect P: the master answers 307 to /P/master.m3u8, and every
 //     object is served under /P/ only, so a puller that resolves the master's
 //     relative rendition URIs against the URL it asked for is answered 404;
 //   - -pdt-every N: only a segment whose media sequence is a multiple of N
-//     carries EXT-X-PROGRAM-DATE-TIME, as TV5Monde, NPO and S4C stamp (#2360);
+//     carries EXT-X-PROGRAM-DATE-TIME, as TV5Monde, NPO and S4C stamp (dev-2360);
 //   - -segment-fragments K: each segment is K of the fixture's fragments in a
 //     row, its EXTINF their sum; K divides the fixture's fragment count;
 //   - -lead-rendition R: video rendition R lists each segment one segment
 //     duration before its video siblings, which list it that much later, as a
 //     live origin lists one rendition's next segment before the others'
-//     (#2501). One segment is the skew at which a puller joining at the newest
+//     (dev-2501). One segment is the skew at which a puller joining at the newest
 //     listed joins R one segment ahead at any instant, not only near a
 //     boundary. The audio renditions are listed as without it: with audio
 //     skewed too, a PDT-anchored node dropped an a0 and an a1 segment as
 //     completed after their position's deadline (lateMs=9) and the channel
-//     never went LIVE (#2510; observed once, cause not read).
+//     never went LIVE (dev-2510; observed once, cause not read).
 package main
 
 import (
@@ -351,7 +351,7 @@ type faultEdge struct {
 // faultEdges is every scheduled fault's start and end at or after began, the
 // origin's own start, in order. An edge before it is left out: no answer of
 // this origin showed it, so a span the origin started inside logs an end with
-// no start, and one already over logs nothing (#2580).
+// no start, and one already over logs nothing (dev-2580).
 func (o *origin) faultEdges(began time.Time) []faultEdge {
 	var edges []faultEdge
 	for _, kind := range []struct {

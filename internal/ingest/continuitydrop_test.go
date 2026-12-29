@@ -15,10 +15,10 @@ import (
 // continuity break and an arrival gap.
 
 // continuityWarning is the line a branch logs beside each datagram whose
-// continuity break dropped a frame (#2279).
+// continuity break dropped a frame (dev-2279).
 const continuityWarning = "a continuity-counter break on this input dropped the frame in progress"
 
-// TestAContinuityBreakIsCountedOnTheEdgeWithAWarning is #2279 through the
+// TestAContinuityBreakIsCountedOnTheEdgeWithAWarning is dev-2279 through the
 // branch: one video packet lost from the committed capture, with the arrival
 // stamps of an uninterrupted feed, is one frame dropped on ingest-demux and one
 // WARN, where a plain UDP input had nothing to count it by. The control feeds
@@ -111,10 +111,10 @@ func loseOneContinuationPacket(t *testing.T, datagrams [][]byte, pid int) [][]by
 }
 
 // tearWarning is the line a branch logs beside each datagram whose arrival gap
-// dropped a frame (#2286).
+// dropped a frame (dev-2286).
 const tearWarning = "an arrival gap on this input dropped the frame in progress"
 
-// TestAnArrivalGapIsCountedOnTheEdgeWithAWarning is #2286 through the branch: a
+// TestAnArrivalGapIsCountedOnTheEdgeWithAWarning is dev-2286 through the branch: a
 // feed cut for twice the demux's silence bound, with the datagrams of the cut
 // itself lost, drops the frame each declared track held, counts it on
 // ingest-demux and says so in one WARN, and none of it at the continuity break

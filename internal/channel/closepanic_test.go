@@ -14,7 +14,7 @@ import (
 // A generation whose packager panics while it closes still closes its Interval.
 // The writer's close appends IntervalClosed; a panic in the packager's close used
 // to skip it, and a successor then had no row to read the predecessor's last
-// complete position off, which loses #611's floor (#724's case). Covered on both
+// complete position off, which loses dev-611's floor (dev-724's case). Covered on both
 // teardowns: the input ending, and a parameter-set change closing the
 // Configuration as reconfigured.
 
@@ -36,7 +36,7 @@ func (p panicsOnProduce) SegmentProduced(track api.TrackID, seg int64, at time.T
 // generation closes the packager and then the writer, and the writer's close is
 // what appends IntervalClosed. A panic in the packager's close used to skip
 // it, and a successor then found no row to read the predecessor's last
-// complete position off, which is #611's floor lost (#724's case, reachable in
+// complete position off, which is dev-611's floor lost (dev-724's case, reachable in
 // standalone). The writer closes whatever the packager does.
 func TestAGenerationWhosePackagerPanicsOnCloseStillClosesItsInterval(t *testing.T) {
 	t.Parallel()

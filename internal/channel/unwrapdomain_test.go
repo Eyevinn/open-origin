@@ -14,7 +14,7 @@ import (
 )
 
 // TestAChannelWithNoTSInputReanchorsOnAnEpochTfdtRestart is DS2's domain carried
-// from the channel's inputs to its stage (#1954): a CMAF-Ingest or hls-pull
+// from the channel's inputs to its stage (dev-1954): a CMAF-Ingest or hls-pull
 // encoder whose epoch-based tfdt restarts at 0 mid-run, about 18,500 wraps of
 // 2^33 back, re-anchors on the restart's own timestamps. Unwrapped as a TS
 // clock, the restart moves the wrap counter and the new Interval is anchored a

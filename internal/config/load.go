@@ -80,7 +80,7 @@ type Source struct {
 	writable bool
 
 	// spills is set only by RunningTier: a layer of no fields that says whether
-	// the node runs with a disk tier, which defaultWindows reads (#1523).
+	// the node runs with a disk tier, which defaultWindows reads (dev-1523).
 	spills *bool
 }
 
@@ -101,7 +101,7 @@ func (s Source) Writable() Source {
 // one's bytes or error. A chain held across a load is the chain that load read
 // whatever its files hold since, which is how the first read of an hls-pull
 // channel re-applies the running generation without reading the disk again
-// (#1248).
+// (dev-1248).
 func (s Source) Held() Source {
 	read := s.read
 	var once sync.Once
@@ -116,7 +116,7 @@ func (s Source) Held() Source {
 
 // RunningTier is the disk tier the node runs with, as a layer that sets no
 // field: true when it opened a spill tier at start. defaultWindows defaults an
-// unwritten window from it (#1523), and a chain without one takes the
+// unwritten window from it (dev-1523), and a chain without one takes the
 // document's own node.segdir, which is the tier a node starting on that
 // document opens. A running node adds it to every chain it loads after the
 // start, because node.segdir takes effect only on restart: a reload that adds a
@@ -505,7 +505,7 @@ func validationError(err error) *Error {
 			redactedAt[path] = true
 		}
 		// An unquoted secret cut by a comma leaves the rest of it beside the
-		// field, as an identifier CUE cannot resolve and quotes (#670). The
+		// field, as an identifier CUE cannot resolve and quotes (dev-670). The
 		// error is at the struct the field is in, which is where it stays, and
 		// it carries its line and column, since the name it no longer shows was
 		// how an operator would have found it.
@@ -520,7 +520,7 @@ func validationError(err error) *Error {
 			// The parser names the token it did not expect and, for a literal,
 			// quotes it: the operator's own text, which for an unquoted secret
 			// broken by a character CUE ends a value at is the secret's next
-			// piece, and no path to redact it by (#670). The token's kind and
+			// piece, and no path to redact it by (dev-670). The token's kind and
 			// the position stay.
 			if format, args := ce.Msg(); format == unexpectedLiteral && len(args) == 3 {
 				msg = fmt.Sprintf(strings.TrimSuffix(unexpectedLiteral, " %s"), args[0], args[1])
@@ -575,7 +575,7 @@ var discriminators = []string{"transport", "mode"}
 
 // selectBranches reports a failed #Address or #TLS block against the one branch
 // its discriminator selects, rather than against the disjunction it is written
-// as (#300).
+// as (dev-300).
 //
 // CUE reports why every branch of a failed disjunction failed. The branch the
 // operator meant fails on the field that is wrong and every other branch fails
@@ -842,7 +842,7 @@ func holdsSecretRef(path []string) bool {
 const literalSecret = "a secret must be given by reference, not as a literal (OPS-5): " +
 	`use {env: "VARIABLE"} or {file: "/path/to/secret"}`
 
-// redactSecretRef is the refusal to echo a credential (#507, #613), decided by
+// redactSecretRef is the refusal to echo a credential (dev-507, dev-613), decided by
 // where an error is and never by what CUE says about it. A value at or under a
 // #SecretRef position is, as often as not, the credential the operator pasted,
 // and CUE's report quotes it in more forms than a pattern can follow: out of a
@@ -896,7 +896,7 @@ func trimRoot(p []string) []string {
 // listeners' readTimeout, writeTimeout and idleTimeout are bounded nowhere: zero
 // is meaningful on each, and net/http reads a negative one as no timeout. The
 // SRT and RTMP doors' timeouts are the exception: they are those doors' own
-// connection deadlines, not net/http's (#285). The SRT door's idleTimeout is
+// connection deadlines, not net/http's (dev-285). The SRT door's idleTimeout is
 // here, because gosrt arms it as a timer with no check and a zero drops every
 // connection at once; the rest are bounded in checkIngestDoors.
 func checkDurations(cfg *Config, document cue.Value) error {
@@ -943,7 +943,7 @@ func checkDurations(cfg *Config, document cue.Value) error {
 		bounds = append(bounds, bound{prefix + "heartbeatInterval", channel.HeartbeatInterval})
 		// An hls-program-date-time channel, or an arrival-time one with an
 		// hls-pull input, may leave segmentDuration to its source (ADR-0015,
-		// #2362): absent, it is resolved at the first playlist read,
+		// dev-2362): absent, it is resolved at the first playlist read,
 		// and the layer that writes it is bounded here then.
 		unresolved := channel.SegmentDurationUnresolved() && !written("segmentDuration")
 		if !unresolved {
@@ -953,7 +953,7 @@ func checkDurations(cfg *Config, document cue.Value) error {
 			bound{prefix + "chunkDuration", channel.ChunkDuration},
 			bound{prefix + "window", channel.Window},
 		)
-		// hlsWindow is optional (#1018): absent, it is derived, and a value
+		// hlsWindow is optional (dev-1018): absent, it is derived, and a value
 		// written is bounded like window. The decoded field cannot tell a
 		// written "0s" from an absent one, so presence is read off the unified
 		// document, as checkListenerLatencies reads it.
@@ -1087,7 +1087,7 @@ type socket struct {
 const acmeDefaultChallengePort = 80
 
 // checkListenerPorts is what makes SEC-1's "no two listeners share a port" a
-// fact rather than a claim (#506): every socket the document asks this node to
+// fact rather than a claim (dev-506): every socket the document asks this node to
 // bind — the pair, each declared door, and the HTTP-01 solver of each ACME
 // listener — is pairwise distinct, so a collision is refused at load instead of
 // failing at bind, or, for the solver, not failing at all: certmagic reads a
@@ -1104,11 +1104,11 @@ const acmeDefaultChallengePort = 80
 // share one solver, so only the first of them is a socket.
 //
 // inputs are the udp and rtp inputs' binds, a multicast one on every interface
-// (#529), and each is checked against the SRT door alone (#524): both are UDP, and the door sets SO_REUSEADDR but
+// (dev-529), and each is checked against the SRT door alone (dev-524): both are UDP, and the door sets SO_REUSEADDR but
 // not SO_REUSEPORT, so on one address the second bind fails at start. A door on
 // the empty host binds a dual-stack socket, which the kernel does let in after
 // an input on 0.0.0.0 — and then the input takes every IPv4 datagram and the
-// door answers no IPv4 caller (measured on macOS, #524). Inputs are never
+// door answers no IPv4 caller (measured on macOS, dev-524). Inputs are never
 // checked against each other or against a TCP listener — they share a port on
 // purpose (ING-3), and a TCP socket is keyed apart.
 func checkListenerPorts(l ListenersConfig, inputs []socket) []FieldError {
@@ -1179,7 +1179,7 @@ func checkListenerPorts(l ListenersConfig, inputs []socket) []FieldError {
 // udpInputs is every udp and rtp input's socket as the kernel sees it: a
 // unicast input binds host:port, and a multicast input binds the group's port
 // on every interface before it joins the group (internal/ingest's listen), so
-// against the door it is an every-interface bind (#529).
+// against the door it is an every-interface bind (dev-529).
 func udpInputs(cfg *Config) []socket {
 	var out []socket
 	for _, id := range cfg.ChannelIDs() {
@@ -1246,8 +1246,8 @@ func checkIngestDoors(l ListenersConfig, unkeyedSRT []string) []FieldError {
 
 	if door := l.SRT; door != nil {
 		// CMAF-Ingest's "none" rule, on the same Loopback, so the two doors
-		// cannot disagree about which binds make an open door defensible (#509,
-		// #364, MON-10). A door with no key admits unencrypted connections, so
+		// cannot disagree about which binds make an open door defensible (dev-509,
+		// dev-364, MON-10). A door with no key admits unencrypted connections, so
 		// off loopback it is defensible only where no route through it takes
 		// one: every listener-mode input carries a key of its own.
 		if door.PassphraseRef == nil && !door.Loopback() && len(unkeyedSRT) > 0 {
@@ -1293,7 +1293,7 @@ func checkIngestDoors(l ListenersConfig, unkeyedSRT []string) []FieldError {
 		out = append(out, checkTLS("listeners.rtmp.tls", door.TLS)...)
 
 		// A TCP connection has one read deadline and idleTimeout is it, re-armed
-		// on every read (#236), so a second value on it would either never fire
+		// on every read (dev-236), so a second value on it would either never fire
 		// or silently replace the one the operator tunes.
 		if door.ReadTimeout != 0 {
 			out = append(out, FieldError{
@@ -1339,7 +1339,7 @@ func checkIngestDoors(l ListenersConfig, unkeyedSRT []string) []FieldError {
 		}
 
 		// A request has one read deadline and sourceIdleTimeout re-arms it on
-		// every read (#1152), so a second value on it would be replaced on the
+		// every read (dev-1152), so a second value on it would be replaced on the
 		// first byte, and the request would not end where readTimeout says.
 		if door.ReadTimeout != 0 && door.SourceIdleTimeout > 0 {
 			out = append(out, FieldError{
@@ -1352,7 +1352,7 @@ func checkIngestDoors(l ListenersConfig, unkeyedSRT []string) []FieldError {
 
 		// A source's tracks are one request each, and those whose first
 		// requests arrive together are each charged an attempt, so a bound of 1
-		// admits the first track of every source and refuses the rest (#514).
+		// admits the first track of every source and refuses the rest (dev-514).
 		if door.Limits.AttemptsPerMinute == 1 {
 			out = append(out, FieldError{
 				Path: "listeners.cmafIngest.limits.attemptsPerMinute",
@@ -1383,7 +1383,7 @@ func checkIngestDoors(l ListenersConfig, unkeyedSRT []string) []FieldError {
 
 		// And the control listener's third rule, on the same Loopback, so the
 		// two doors cannot disagree about which binds make "none" defensible
-		// (#364, MON-10). The control listener states it at startup because a
+		// (dev-364, MON-10). The control listener states it at startup because a
 		// flag can move that address after the document was written; nothing
 		// moves this one, so the address validated here is the one bound.
 		case auth.Mode == IngestAuthNone && !door.Loopback():
@@ -1401,7 +1401,7 @@ func checkIngestDoors(l ListenersConfig, unkeyedSRT []string) []FieldError {
 
 // unkeyedSRTListenerInputs is every listener-mode SRT input with no
 // passphraseRef of its own, by path: the routes an unkeyed srt door would admit
-// unencrypted connections on (#509).
+// unencrypted connections on (dev-509).
 func unkeyedSRTListenerInputs(cfg *Config) []string {
 	var out []string
 	for _, id := range cfg.ChannelIDs() {
@@ -1550,7 +1550,7 @@ func checkNode(cfg *Config) error {
 // and a transaction's is answered, and a credential in either would leave the
 // node. The console's trends build each call from the URL's path (a prefix is
 // kept), so a query or fragment would be dropped silently and the document would
-// say something the node does not do (#1510).
+// say something the node does not do (dev-1510).
 func checkPrometheus(cfg *Config) error {
 	if cfg.Prometheus == nil {
 		return nil
@@ -1627,7 +1627,7 @@ func checkReadiness(cfg *Config, skipped skips) error {
 //
 // Its rules that read d skip an unresolved one through skipped (readsD).
 func checkChannels(cfg *Config, skipped skips) error {
-	// minSegmentDuration is the floor under segmentDuration (#567), whose
+	// minSegmentDuration is the floor under segmentDuration (dev-567), whose
 	// reason timing.MinSegmentDuration states.
 	const minSegmentDuration = timing.MinSegmentDuration
 	out := &Error{}
@@ -1639,7 +1639,7 @@ func checkChannels(cfg *Config, skipped skips) error {
 	// reference: the door is node-level too (checkRouting).
 	pairs := map[ertmpPair]ertmpHolder{}
 	// elements is the first channel id for each path element the store folds an
-	// id to (#2192): the fold is not injective, so two ids with one element would
+	// id to (dev-2192): the fold is not injective, so two ids with one element would
 	// share a configuration record and a pack directory. checkChannels is the
 	// check of load and of reload alike, since a reload is a Load.
 	elements := map[string]api.ChannelID{}
@@ -1687,7 +1687,7 @@ func checkChannels(cfg *Config, skipped skips) error {
 					channel.AnchorSource, ingest.TransportHLSPull, ingest.TransportHLSPull, AnchorArrivalTime),
 			})
 		case channel.AnchorSource == AnchorCMAFIngestTfdt && pulledInputs(channel) > 0:
-			// #1247: this anchor is a CMAF-Ingest door's own tfdt, and a pulled
+			// dev-1247: this anchor is a CMAF-Ingest door's own tfdt, and a pulled
 			// source's raw tfdt is not wall-clock.
 			out.Fields = append(out.Fields, FieldError{
 				Path: prefix + "anchorSource",
@@ -1733,12 +1733,12 @@ func checkChannels(cfg *Config, skipped skips) error {
 		}
 		// RFC 8216 §6.2.2: a server MUST NOT remove a segment from a live
 		// playlist if that leaves it shorter than three target durations, and
-		// the window is what an HLS playlist with no shorter hlsWindow drops segments at (#514).
-		// See timing.MinimumWindow for the bound (#523, #607, #662). A d below the floor
+		// the window is what an HLS playlist with no shorter hlsWindow drops segments at (dev-514).
+		// See timing.MinimumWindow for the bound (dev-523, dev-607, dev-662). A d below the floor
 		// above is refused already, and one mistake earns one message.
 		//
 		// hlsWindow is what the HLS media playlist lists when it is written
-		// (#1018), so it takes the same bound, and it lists no more than the
+		// (dev-1018), so it takes the same bound, and it lists no more than the
 		// node keeps, so it is refused above window too. Unset, it is derived
 		// (ChannelConfig.EffectiveHLSWindow) and clears the bound by itself.
 		if d := time.Duration(channel.SegmentDuration); readsD("window", "hlsWindow", "presentationDelay") &&
@@ -1758,8 +1758,8 @@ func checkChannels(cfg *Config, skipped skips) error {
 				})
 			}
 			// A thumbnails channel's image playlist lists whole sheets of the
-			// window (#1018), so its window takes the same bound on the sheet
-			// grid (#1162); unset, defaultWindows wrote that minimum already.
+			// window (dev-1018), so its window takes the same bound on the sheet
+			// grid (dev-1162); unset, defaultWindows wrote that minimum already.
 			sheets := timing.MinimumThumbnailWindow(d)
 			if time.Duration(channel.Window) < least {
 				short("window", "the window", channel.Window)
@@ -1790,7 +1790,7 @@ func checkChannels(cfg *Config, skipped skips) error {
 		}
 		// A $Number$ document's timeShiftBufferDepth is the window cut down to
 		// whole segments, and it is never raised to the delay as the timeline
-		// document's is (#39), so the delay stops one segment short of window.
+		// document's is (dev-39), so the delay stops one segment short of window.
 		// On an unresolved d the bound is window until the first read writes d.
 		if most := channel.Window - channel.SegmentDuration; channel.PresentationDelay > most {
 			out.Fields = append(out.Fields, FieldError{
@@ -1876,12 +1876,12 @@ func (c *Config) FirstReadChecks() map[api.ChannelID][]string {
 }
 
 // checkFrameRate refuses a declared frame rate below minFrameRate, and one whose
-// numbers overflow int64 (#1738: the schema's pattern admits any digits, and Rate
+// numbers overflow int64 (dev-1738: the schema's pattern admits any digits, and Rate
 // reads such a rate as undeclared). Only the declared rate: an undeclared
 // channel's rate is the stream's, which the loader never sees. CUE cannot hold
 // it, since the field is a ratio string.
 func checkFrameRate(channel ChannelConfig, prefix string) []FieldError {
-	// minFrameRate is a chosen floor (#1623), not a derived one: below about 3.12
+	// minFrameRate is a chosen floor (dev-1623), not a derived one: below about 3.12
 	// fps the residual arithmetic overflows int64 (timing.Grid.residual), and the
 	// node supports no rate under 20 fps.
 	const minFrameRate = 20
@@ -1922,7 +1922,7 @@ func checkFrameRate(channel ChannelConfig, prefix string) []FieldError {
 //
 // A channel that declares no rate reaches none of this: its Configuration is what
 // the stream said it was, and there is nothing to judge until the rate is locked.
-// What happens then changed with #189 — timing.NewGrid now refuses such a grid, so
+// What happens then changed with dev-189 — timing.NewGrid now refuses such a grid, so
 // a discovered rate that does not fit d builds no grid and the channel never opens
 // a Configuration on it, where before it opened one and warned.
 //
@@ -1933,7 +1933,7 @@ func checkFrameRate(channel ChannelConfig, prefix string) []FieldError {
 // runtime. The constructor's refusal is the floor under every other entry point,
 // not a replacement for reading the document. The two cannot drift apart, because
 // both are timing.SegmentHoldsWholeFrames — and, for a channel with audio,
-// timing.SegmentHoldsWholeTicks at timing.AudioTimescale (#744) — and each
+// timing.SegmentHoldsWholeTicks at timing.AudioTimescale (dev-744) — and each
 // sentence is one string.
 func checkGrid(channel ChannelConfig, prefix string) []FieldError {
 	rate, declared := channel.Rate()
@@ -1950,19 +1950,19 @@ func checkGrid(channel ChannelConfig, prefix string) []FieldError {
 	var others []int64
 	if declaresAudio(channel) {
 		// A channel with audio also has a track at 48000, so the d the whole-frames
-		// refusal offers has to be whole there too (#881).
+		// refusal offers has to be whole there too (dev-881).
 		others = []int64{timing.AudioTimescale}
 	}
 	err := timing.SegmentHoldsWholeFrames(grid, others...)
 	if err == nil && len(others) > 0 {
-		// #744: a d of whole frames can still be no whole number of 48000 ticks —
+		// dev-744: a d of whole frames can still be no whole number of 48000 ticks —
 		// at 30000/1001 only every fifth frame count is — and the node's
 		// restatement of the grid for its audio tracks refuses it with this same
 		// sentence, so the channel would fail rather than go on air.
 		err = timing.SegmentHoldsWholeTicks(grid, timing.AudioTimescale)
 	}
 	if err == nil {
-		// #1239: TicksIn floors, so a d typed inexactly — 2.083334 s at 24 fps —
+		// dev-1239: TicksIn floors, so a d typed inexactly — 2.083334 s at 24 fps —
 		// can land on whole frames and whole 48000 ticks yet no whole nanosecond,
 		// and NewGrid refuses it with this same sentence.
 		err = timing.SegmentHoldsWholeNanoseconds(grid, others...)
@@ -2047,7 +2047,7 @@ func checkFiller(filler Filler, prefix string) []FieldError {
 
 // checkArrivalSilence refuses a lossTimeout at or under the transport-stream
 // demux's arrival-silence bound, demux.MaxArrivalSilence, on a channel with a
-// UDP, RTP or SRT input (#2677). The demux stamps a tear on the media
+// UDP, RTP or SRT input (dev-2677). The demux stamps a tear on the media
 // that resumes after that silence; a loss timeout no longer than it declares
 // the input lost first, and the session the tear belonged to is rebuilt before
 // it can be stamped. No default reaches it: lossTimeout defaults to 2·d, and d
@@ -2171,7 +2171,7 @@ func checkColdStart(channel ChannelConfig, prefix string) []FieldError {
 	return out
 }
 
-// checkReference refuses a `reference: true` the stage could not honour (#1664):
+// checkReference refuses a `reference: true` the stage could not honour (dev-1664):
 // one on an audio track, since only a video IDR opens an Interval (TIME-8), and
 // one on a second track name, since a channel has one timing map. A standby
 // input redeclares the actives' tracks, so the same name marked twice is one
@@ -2328,7 +2328,7 @@ func checkTracks(channel ChannelConfig, prefix string) []FieldError {
 			}
 			// A transport that binds its tracks by name never reads a pid:
 			// CMAF-Ingest by the POST's path, hls-pull by the rendition's URI
-			// (#1247, #1245).
+			// (dev-1247, dev-1245).
 			bindsByName := input.Address.Transport == ingest.TransportCMAFIngest || pulled
 			if kinds[track.Kind] > 1 && track.PID == nil && !bindsByName {
 				out = append(out, FieldError{
@@ -2385,8 +2385,8 @@ func article(kind string) string {
 // track set already states.
 //
 // Five pairings are refused by name, and the fourth is the interesting one. The
-// fifth is a shared name declared with another kind (#2736), or with another
-// bandwidth, language, codec, resolution or channel count (#2740): it is one
+// fifth is a shared name declared with another kind (dev-2736), or with another
+// bandwidth, language, codec, resolution or channel count (dev-2740): it is one
 // track, and internal/channel's declaredTracks keeps the first declaration it
 // sees, so a standby sorting first would make the active's reference video an
 // audio track on the timing stage, state its own bandwidth and language in the
@@ -2413,7 +2413,7 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 	var out []FieldError
 
 	// folded is the first track name declared for each path element, across every
-	// input of the channel (#2192). A standby repeats an active's name on purpose
+	// input of the channel (dev-2192). A standby repeats an active's name on purpose
 	// and is the same name; two different names with one element are two tracks
 	// in one directory.
 	folded := map[string]string{}
@@ -2485,7 +2485,7 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 				continue
 			}
 			if active, paired := activeOn[track.Name]; paired {
-				// One name is one track (#2736): a standby sorting first would
+				// One name is one track (dev-2736): a standby sorting first would
 				// otherwise hand the timing stage its kind for the active's track.
 				declared := declaredOn[track.Name]
 				if kind := declared.Kind; track.Kind != kind {
@@ -2498,7 +2498,7 @@ func checkTrackNames(channel ChannelConfig, prefix string) []FieldError {
 							track.Name, kind, active, track.Kind, name),
 					})
 				}
-				// The rest of the declaration is the same one track (#2740): the first
+				// The rest of the declaration is the same one track (dev-2740): the first
 				// declaration states its bandwidth and language in the manifests and its
 				// format in a cold start's slate. A resolution or channels declared on one
 				// side only, on the kind it applies to, is checkColdStart's to refuse
@@ -2692,7 +2692,7 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 		// own: it is reached through a node-level door, so one whose door the
 		// document does not declare is an input nothing can ever deliver to.
 		// Its channel would wait out its input timeout and fail, naming no
-		// door (#776). A running node's doors are judged against the ones it
+		// door (dev-776). A running node's doors are judged against the ones it
 		// bound by InputsBehindAnUnboundDoor; the dial refusal is the floor.
 		if door := doorOf(address); door != "" && !doors.declares(door) {
 			out = append(out, FieldError{
@@ -2759,7 +2759,7 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 					// or channel whose name holds one is a route no streamid
 					// reaches, the one the streamid rule below would ask for
 					// included: it would tell the operator to write what they
-					// wrote. The name is what is refused (#616).
+					// wrote. The name is what is refused (dev-616).
 					slashedName, unreachable := "name", fmt.Sprintf("%q", name)
 					if !strings.Contains(name, "/") {
 						slashedName, unreachable = "channel's name", fmt.Sprintf("an input on channel %q", id)
@@ -2781,7 +2781,7 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 					// the input registers its own <channel>/<input>, so one
 					// that parses to anything else is an input no connection
 					// can reach — refused here, with the document, rather than
-					// by every redial of a channel that loaded (#505). The
+					// by every redial of a channel that loaded (dev-505). The
 					// parse is the door's own (ingest.ParseStreamID).
 					out = append(out, FieldError{
 						Path: at + "streamid",
@@ -2793,7 +2793,7 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 				// The accept path compares parsed addresses (ingest.PeerAddr),
 				// so an entry that does not parse as one is an entry that
 				// matches no peer and refuses the encoder it was written for
-				// (#513). Exact addresses only: no prefixes, no host names.
+				// (dev-513). Exact addresses only: no prefixes, no host names.
 				for i, entry := range address.AllowSources {
 					if _, err := ingest.PeerAddr(entry); err != nil {
 						out = append(out, FieldError{
@@ -2825,7 +2825,7 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 			}
 			// The door routes a publish by its app and key to the first input
 			// that holds them (internal/ingest's routeForKey), so a second input
-			// holding the same pair is one no publish reaches (#733). Here the
+			// holding the same pair is one no publish reaches (dev-733). Here the
 			// pair is compared by reference; two references to one value are
 			// refused when the node resolves them (cmd/open-origin's
 			// ertmpCollisions).
@@ -2840,7 +2840,7 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 			if !earlier.door || !door {
 				// Named by the fields that declare it and never by the
 				// reference: nothing has resolved it yet, and an env name may
-				// be a credential pasted where the field wants one (#799).
+				// be a credential pasted where the field wants one (dev-799).
 				from = "the one reference " + earlier.keyField() + " and " + holder.keyField() + " declare"
 			}
 			out = append(out, FieldError{
@@ -2880,7 +2880,7 @@ func checkRouting(channel ChannelConfig, id, prefix string, paths map[string]str
 }
 
 // checkTransportsDeclared refuses an input address that does not write its
-// transport (#311). #Address is a disjunction discriminated on transport, and
+// transport (dev-311). #Address is a disjunction discriminated on transport, and
 // CUE fills the discriminator in when the address's other fields fit one branch
 // alone, so without this the schema's "declared and never sniffed" would be the
 // loader sniffing it from the rest of the address.
@@ -2914,7 +2914,7 @@ func checkTransportsDeclared(document cue.Value) error {
 }
 
 // diskTierWindow is window on a channel or template that leaves it unwritten on a
-// node running with a disk tier (#1523): an hourly programme stays playable from
+// node running with a disk tier (dev-1523): an hourly programme stays playable from
 // its start for four hours. RAM holds the same two-partition hot tail whatever
 // window is (store/partition.go), so only the spill tier and what manifests
 // advertise grow with it. A RAM-only node keeps the schema's "60s", since its
@@ -2935,10 +2935,10 @@ func spilling(sources []Source, document cue.Value) bool {
 
 // defaultWindows writes window on every channel and template that leaves it
 // unwritten and whose default the schema's "60s" is not: diskTierWindow on a
-// node that spills (#1523), and with thumbnails on at least
+// node that spills (dev-1523), and with thumbnails on at least
 // timing.MinimumThumbnailWindow of its segmentDuration, the least window whose
 // image playlist lists three target durations, which checkChannels would refuse
-// "60s" below (#1162). A written window is kept, and refused there when it is
+// "60s" below (dev-1162). A written window is kept, and refused there when it is
 // below the minimum.
 //
 // It reads the document before the schema is unified with it, for the reason
@@ -2974,7 +2974,7 @@ func defaultWindows(schema, document cue.Value, spills bool) cue.Value {
 }
 
 // checkListenerLatencies refuses a latency written on a listener-mode SRT input
-// (#285). Every connection arriving at listeners.srt negotiates the door's
+// (dev-285). Every connection arriving at listeners.srt negotiates the door's
 // latency: gosrt's ConnRequest has no per-connection setting, and Accept takes
 // the delay off the listener's own config (conn_request.go). So the input's
 // value would be carried into the effective document and applied to nothing.
@@ -3099,7 +3099,7 @@ func checkTimescales(channel ChannelConfig, prefix string, timescale func(transp
 
 // checkRateNaming refuses a channel on a millisecond clock whose stage would
 // hold DefaultMaxHeld units before it could name its frame rate, and so would
-// stop at every start with nothing placed (#1873; DefaultMaxHeld is 512). A 1
+// stop at every start with nothing placed (dev-1873; DefaultMaxHeld is 512). A 1
 // kHz clock names only 25 and 50 fps in two steps and waits maxRateSteps
 // frames for the rest, holding every unit; the declaration does not say which
 // rate a feed carries, so the channel is judged at the slowest it waits for,
@@ -3184,10 +3184,10 @@ func pulledInputs(channel ChannelConfig) int {
 //
 // An allowHosts entry with one leading dot, ".example.com", is a domain: the
 // puller admits its subdomains and not the domain itself, as NO_PROXY reads it
-// (#2357). A lone "." or a second leading dot names no domain and is refused;
+// (dev-2357). A lone "." or a second leading dot names no domain and is refused;
 // a wildcard stays refused.
 //
-// A URL carrying userinfo is refused too (#1247): the URL is folded into the
+// A URL carrying userinfo is refused too (dev-1247): the URL is folded into the
 // config hash and may reach a log line as written, so a credential in it would
 // leave the process. No refusal of the URL repeats one, malformed or not: it
 // shows the URL with its user part removed, or, when the URL did not parse or
@@ -3195,11 +3195,11 @@ func pulledInputs(channel ChannelConfig) int {
 // shows none of it.
 //
 // An allowHosts entry may also be an IPv6 literal in brackets, "[::1]"
-// (#1247), matched against the URL's host without them.
+// (dev-1247), matched against the URL's host without them.
 func checkPull(channel ChannelConfig, prefix string) []FieldError {
 	var out []FieldError
 	// ADR-0015 puts failover across two hls-pull inputs out of scope (ING-13;
-	// #1379): a channel takes at most one.
+	// dev-1379): a channel takes at most one.
 	if pulledInputs(channel) > 1 {
 		out = append(out, FieldError{
 			Path: prefix + "inputs",
@@ -3219,7 +3219,7 @@ func checkPull(channel ChannelConfig, prefix string) []FieldError {
 			shown := ""
 			if err == nil && u.Opaque == "" {
 				// No user part, query or fragment, where a credential or an
-				// origin's token would ride (#2538).
+				// origin's token would ride (dev-2538).
 				u.User, u.RawQuery, u.Fragment = nil, "", ""
 				shown = fmt.Sprintf(", got %q", u.String())
 			}
@@ -3262,14 +3262,14 @@ func checkPull(channel ChannelConfig, prefix string) []FieldError {
 // and an interface on a unicast input.
 //
 // On these two transports the allowlist is a comparison internal/ingest makes
-// at the read (#826): a datagram from an address the list does not name is
+// at the read (dev-826): a datagram from an address the list does not name is
 // dropped and counted, and the entry is parsed by ingest.PeerAddr, SRT's parser.
 // On a multicast group it is also a source-specific join (ING-3), which takes an
 // exact address with no port; on a unicast input an entry may carry a port the
 // comparison ignores. Either way an entry that does not parse would match no sender and
-// refuse the encoder it was written for, so it is refused here by entry (#513).
+// refuse the encoder it was written for, so it is refused here by entry (dev-513).
 //
-// The interface is the join's other argument and is refused on a unicast input (#285).
+// The interface is the join's other argument and is refused on a unicast input (dev-285).
 // A unicast socket binds host, which already names the address it receives on;
 // binding to a device instead is SO_BINDTODEVICE on Linux, privileged there, and
 // IP_BOUND_IF on Darwin — not one mechanism this build could promise.
@@ -3302,7 +3302,7 @@ func checkAddresses(channel ChannelConfig, prefix string) []FieldError {
 			// Each source becomes a source-specific join, which takes an
 			// address and no port, and the join refuses at start an entry
 			// that is not one (internal/ingest's join). Said here instead,
-			// with the rest of the document (#513).
+			// with the rest of the document (dev-513).
 			for i, source := range address.AllowSources {
 				if net.ParseIP(source) == nil {
 					out = append(out, FieldError{

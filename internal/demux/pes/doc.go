@@ -22,7 +22,7 @@
 // which PID feeds which track is internal/demux's. It does not own transport
 // either: it never sees a 188-byte packet, only the payload bytes one carried, the
 // payload-unit start bit, and the discontinuity its caller marks: the PCR PID's
-// discontinuity_indicator, latched, or a break the caller detected (#1124;
+// discontinuity_indicator, latched, or a break the caller detected (dev-1124;
 // random_access_indicator is not read).
 //
 // Governed by: DEMUX-1, DEMUX-4, DEMUX-10, ING-12, NFR-4.

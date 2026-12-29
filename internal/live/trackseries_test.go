@@ -10,7 +10,7 @@ import (
 // family, summed over every other label the family carries. An exact-key read
 // of name{channel,track} reads 0 once the family grows a label, which turns a
 // "!= 0" check vacuous and a "> 0" wait into a timeout:
-// open_origin_units_unanchorable_total grew reason in #1640. A scrape sorts the
+// open_origin_units_unanchorable_total grew reason in dev-1640. A scrape sorts the
 // labels, so channel comes first and track last for every family read here.
 func trackSeries(values map[string]float64, name, channel, track string) float64 {
 	prefix, suffix := fmt.Sprintf("%s{channel=%q,", name, channel), fmt.Sprintf("track=%q}", track)

@@ -31,14 +31,14 @@ func fieldErrors(t *testing.T, document string) map[string]string {
 
 // A live window shorter than three target durations is a playlist RFC 8216
 // §6.2.2 forbids the server to produce, so the loader refuses it per channel,
-// after the template layer (#514). The target is EXT-X-TARGETDURATION as
+// after the template layer (dev-514). The target is EXT-X-TARGETDURATION as
 // internal/hls renders it — d rounded to the nearest second, never below one —
-// so a fractional d is bounded by its rounded target, not by 3·d (#523). The
+// so a fractional d is bounded by its rounded target, not by 3·d (dev-523). The
 // playlist lists whole segments, so the bound is not 3T but ceil(3T/d)·d
-// (#607), and its newest segment is the packaged-through watermark, which can
+// (dev-607), and its newest segment is the packaged-through watermark, which can
 // trail the clock by timing.DeadlineGraceSegments, so the window carries those
-// two on top (#662): (ceil(3T/d) + 2)·d. A window between the #607 bound and
-// this one loaded before #662 and is refused now, and the refusal names the
+// two on top (dev-662): (ceil(3T/d) + 2)·d. A window between the dev-607 bound and
+// this one loaded before dev-662 and is refused now, and the refusal names the
 // figure it wants. SIGHUP and the control API's validate and PUT all load
 // through Load, so each refuses it the same way.
 func TestAWindowThatCannotHoldThreeTargetDurationsOfWholeSegmentsIsRefused(t *testing.T) {
@@ -49,19 +49,19 @@ func TestAWindowThatCannotHoldThreeTargetDurationsOfWholeSegmentsIsRefused(t *te
 	}{
 		{"d 2s: three segments and the grace exactly", `channels: c: {segmentDuration: "2s", window: "10s"}`, ""},
 		{"d 2s: just below", `channels: c: {segmentDuration: "2s", window: "9.9s"}`, "10s"},
-		{"d 2s: three target durations, the #607 bound", `channels: c: {segmentDuration: "2s", window: "6s"}`, "10s"},
+		{"d 2s: three target durations, the dev-607 bound", `channels: c: {segmentDuration: "2s", window: "6s"}`, "10s"},
 		{"d 1.6s: four segments and the grace", `channels: c: {segmentDuration: "1.6s", window: "9.6s"}`, ""},
-		{"d 1.6s: four segments, the #607 bound", `channels: c: {segmentDuration: "1.6s", window: "6.4s"}`, "9.6s"},
+		{"d 1.6s: four segments, the dev-607 bound", `channels: c: {segmentDuration: "1.6s", window: "6.4s"}`, "9.6s"},
 		{"d 1.6s: above 3·d, below 3 × target", `channels: c: {segmentDuration: "1.6s", window: "5s"}`, "9.6s"},
 		{"d 1.5s: four segments and the grace", `channels: c: {segmentDuration: "1.5s", window: "9s"}`, ""},
-		{"d 1.5s: four whole segments, the #607 bound", `channels: c: {segmentDuration: "1.5s", window: "6s"}`, "9s"},
+		{"d 1.5s: four whole segments, the dev-607 bound", `channels: c: {segmentDuration: "1.5s", window: "6s"}`, "9s"},
 		{"d 1.4s: three segments and the grace", `channels: c: {segmentDuration: "1.4s", window: "7s"}`, ""},
-		{"d 1.4s: three segments, the #607 bound", `channels: c: {segmentDuration: "1.4s", window: "4.2s"}`, "7s"},
+		{"d 1.4s: three segments, the dev-607 bound", `channels: c: {segmentDuration: "1.4s", window: "4.2s"}`, "7s"},
 		{"d 2.002s: three segments and the grace", `channels: c: {segmentDuration: "2.002s", window: "10.01s"}`, ""},
 		{"d 2.002s: just below", `channels: c: {segmentDuration: "2.002s", window: "10.009s"}`, "10.01s"},
-		{"d 2.002s: three segments, the #607 bound", `channels: c: {segmentDuration: "2.002s", window: "6.006s"}`, "10.01s"},
+		{"d 2.002s: three segments, the dev-607 bound", `channels: c: {segmentDuration: "2.002s", window: "6.006s"}`, "10.01s"},
 		{"d 6.006s: three segments and the grace", `channels: c: {segmentDuration: "6.006s", window: "30.03s"}`, ""},
-		{"d 6.006s: three segments, the #607 bound", `channels: c: {segmentDuration: "6.006s", window: "18.018s"}`, "30.03s"},
+		{"d 6.006s: three segments, the dev-607 bound", `channels: c: {segmentDuration: "6.006s", window: "18.018s"}`, "30.03s"},
 		{"a window a template supplies", `templates: t: {segmentDuration: "4s", window: "12s"}
 channels: c: template: "t"`, "20s"},
 		{"a channel that overrides its template's window", `templates: t: {segmentDuration: "4s", window: "12s"}
@@ -90,13 +90,13 @@ channels: c: {template: "t", window: "20s"}`, ""},
 }
 
 // A channel with thumbnails on lists whole sheets of its window in the image
-// playlist (#1018), so its window takes the same RFC 8216 §6.2.2 bound on the
-// sheet grid (#1162): timing.MinimumThumbnailWindow, ceil(3T/S)·S plus the
+// playlist (dev-1018), so its window takes the same RFC 8216 §6.2.2 bound on the
+// sheet grid (dev-1162): timing.MinimumThumbnailWindow, ceil(3T/S)·S plus the
 // grace's two segments, 94s at d = 2s and 121.6s at 3.2s. A written window below
 // it is refused and the refusal names it; an unset one is that minimum, on a
 // channel, through a template, and on the template itself, and /api/config
 // shows it. A channel without thumbnails keeps the "60s" default. hlsWindow is
-// not bounded by it: the image playlist is never capped (#1018).
+// not bounded by it: the image playlist is never capped (dev-1018).
 func TestAThumbnailsWindowThatCannotHoldThreeTargetDurationsOfWholeSheetsIsRefused(t *testing.T) {
 	for _, each := range []struct {
 		name     string
@@ -133,7 +133,7 @@ channels: c: template: "t"`, "1m34s"},
 }
 
 // With thumbnails on and window unset, the window is the derived minimum
-// (#1162), whatever turns thumbnails on and whatever sets segmentDuration;
+// (dev-1162), whatever turns thumbnails on and whatever sets segmentDuration;
 // with thumbnails off it is the schema's "60s".
 func TestAThumbnailsChannelsUnsetWindowIsTheMinimum(t *testing.T) {
 	for _, each := range []struct {
@@ -173,7 +173,7 @@ channels: c: {template: "t", thumbnails: false}`, time.Minute, "60s"},
 	}
 }
 
-// On a node running with a disk tier, an unset window is 4h (#1523):
+// On a node running with a disk tier, an unset window is 4h (dev-1523):
 // on a channel, through a template, and on the template itself, above the
 // thumbnail minimum, and /api/config shows it. The tier that decides is the
 // running one when the chain carries it, else the document's node.segdir, so a
@@ -226,7 +226,7 @@ channels: c: template: "t"`, nil, 4 * time.Hour, "4h0m0s"},
 	}
 }
 
-// hlsWindow is what the HLS media playlist lists when it is written (#1018),
+// hlsWindow is what the HLS media playlist lists when it is written (dev-1018),
 // so it takes window's RFC 8216 §6.2.2 bound, and it lists no more than the
 // node keeps, so it is refused above window. Either bound itself loads, and an
 // unset hlsWindow is never refused: its default is derived (EffectiveHLSWindow).
@@ -314,7 +314,7 @@ channels: c: {template: "t", presentationDelay: "6s"}`, "must be at least 6.4s"}
 }
 
 // An unset hlsWindow lists DefaultHLSWindowSegments segments, clamped to
-// window, and a written one is what it says (#1018). /api/config is the CUE
+// window, and a written one is what it says (dev-1018). /api/config is the CUE
 // rendering, and the default is computed in Go, so it shows hlsWindow only when
 // it is written.
 func TestTheHLSWindowDefaultsToFifteenSegmentsClampedToTheWindow(t *testing.T) {
@@ -345,7 +345,7 @@ func TestTheHLSWindowDefaultsToFifteenSegmentsClampedToTheWindow(t *testing.T) {
 }
 
 // A segmentDuration below 1s is refused per channel, after the template layer
-// (#567): $Number$ is the grid position since 1970 and DASH's @startNumber is
+// (dev-567): $Number$ is the grid position since 1970 and DASH's @startNumber is
 // 32 bits, so a Configuration minted on a 0.4s grid today has a manifest.mpd
 // that cannot be rendered. The refusal names the field, the floor and why.
 func TestASegmentDurationBelowOneSecondIsRefused(t *testing.T) {
@@ -385,7 +385,7 @@ channels: {a: template: "t", b: template: "t", c: {}}`,
 }
 
 // A segmentDuration of whole frames that is no whole number of 48000 ticks is
-// refused when the channel declares its rate and an audio track (#744). 2.1021 s
+// refused when the channel declares its rate and an audio track (dev-744). 2.1021 s
 // is 63 frames at 30000/1001, so the whole-frames check passes it, and the node's
 // audio restatement of the grid then fails the channel at runtime. 2.002 s (60
 // frames) is whole at both. A channel with no audio track has no track at 48000,
@@ -440,7 +440,7 @@ inputs: main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, track
 }
 
 // The d a segmentDuration refusal offers is one the loader accepts when typed
-// back, for a channel with audio too (#881). At 30000/1001 the next whole-frame d
+// back, for a channel with audio too (dev-881). At 30000/1001 the next whole-frame d
 // past 2.1 s is 2.1021 s, which is no whole number of 48000 ticks; the offer is
 // the nearest d whole at both, 2.002 s.
 func TestTheSegmentDurationARefusalOffersIsAccepted(t *testing.T) {
@@ -477,7 +477,7 @@ inputs: main: {address: {transport: "udp", host: "127.0.0.1", port: 5000}, track
 }
 
 // A segmentDuration whose ticks are no multiple of three is refused, with or
-// without audio, and the d it offers is accepted when typed back (#1239). A tick
+// without audio, and the d it offers is accepted when typed back (dev-1239). A tick
 // is 12500/3 ns, so 2.083334 s at 24 fps floors to 500000 ticks, 50 whole frames
 // and whole at 48000, whose positions mostly begin between two nanoseconds; the
 // node then reads its arrival anchor one tick early and fails the channel in two
@@ -537,7 +537,7 @@ func btoi(b bool) int {
 	return 0
 }
 
-// A declared frameRate below 20 fps is refused at load (#1623), and alone: 19 fps
+// A declared frameRate below 20 fps is refused at load (dev-1623), and alone: 19 fps
 // at 2s is no whole number of frames either, but the rate is the one thing worth
 // saying. The floor reads no d, so an hls-pull channel whose d the first playlist
 // read has not written yet meets it at load too.
@@ -554,7 +554,7 @@ func TestADeclaredFrameRateBelowTwentyIsRefused(t *testing.T) {
 }
 
 // A declared frameRate whose numbers overflow int64 is refused as unparseable
-// (#1738), not read as undeclared; an hls-pull channel with d unresolved meets it
+// (dev-1738), not read as undeclared; an hls-pull channel with d unresolved meets it
 // too. An absent frameRate still loads.
 func TestADeclaredFrameRateThatOverflowsIsRefused(t *testing.T) {
 	const refusal = "must be a ratio of whole numbers that each fit in a signed 64-bit integer, got "
@@ -609,7 +609,7 @@ func refusedOrLoaded(t *testing.T, cases []frameRateCase) {
 
 // A CMAF-Ingest door that admits one attempt per source per minute refuses the
 // second track of every source, because tracks whose first requests arrive
-// together are each charged (#514). Zero is no bound and two is the smallest
+// together are each charged (dev-514). Zero is no bound and two is the smallest
 // bound that admits a pair; the other doors take a connection per source and
 // may take 1.
 func TestACMAFIngestAttemptBoundOfOneIsRefused(t *testing.T) {
@@ -641,7 +641,7 @@ func TestACMAFIngestAttemptBoundOfOneIsRefused(t *testing.T) {
 	}
 }
 
-// No two sockets a node binds share a port on one interface (SEC-1, #506).
+// No two sockets a node binds share a port on one interface (SEC-1, dev-506).
 // Every interface collides with every host on its port; two distinct addresses
 // do not; the SRT door is UDP and does not collide with a TCP listener; and the
 // ACME HTTP-01 solver binds every interface on challengePort, 80 when unset.
@@ -712,7 +712,7 @@ func TestNoTwoListenersShareAPortOnOneInterface(t *testing.T) {
 }
 
 // A udp or rtp input's unicast bind is checked against the SRT door, which is
-// the one other UDP socket a node binds (#524); inputs are never checked
+// the one other UDP socket a node binds (dev-524); inputs are never checked
 // against each other, because they share a port on purpose (ING-3).
 func TestAUDPInputOnTheSRTDoorsPortIsRefused(t *testing.T) {
 	const door = `listeners: srt: {host: "0.0.0.0", port: 6000}
@@ -738,7 +738,7 @@ func TestAUDPInputOnTheSRTDoorsPortIsRefused(t *testing.T) {
 		{"an input on the door's port with no door", input("main", "udp", "0.0.0.0", 6000), ""},
 		{"two multicast udp inputs on one port",
 			door + input("a", "udp", "239.1.1.1", 5000) + input("b", "udp", "239.1.1.2", 5000), ""},
-		// A multicast input binds :port, every interface, before it joins (#529).
+		// A multicast input binds :port, every interface, before it joins (dev-529).
 		{"a multicast udp input on the door's port", door + input("main", "udp", "239.1.2.3", 6000),
 			"channels.c.inputs.main.address.port"},
 		{"a multicast rtp input on a specific door's port",
@@ -764,7 +764,7 @@ func TestAUDPInputOnTheSRTDoorsPortIsRefused(t *testing.T) {
 	}
 }
 
-// A channel marks at most one video track `reference: true` (#1664, TIME-8's
+// A channel marks at most one video track `reference: true` (dev-1664, TIME-8's
 // note): an audio track cannot be it, since only a video IDR opens an Interval,
 // and a second track name cannot, since a channel has one timing map. A standby
 // input redeclaring the reference marks the same track, which loads. An unknown
@@ -813,7 +813,7 @@ inputs: {
 }
 
 // A track name a standby shares with an active is one track (ING-13), so it has
-// one kind (#2736): a standby that redeclares the reference video as audio, and
+// one kind (dev-2736): a standby that redeclares the reference video as audio, and
 // sorts first, would hand the timing stage a reference whose Video is false.
 // The refusal names both inputs and both kinds.
 func TestAStandbyRedeclaresATrackWithItsKind(t *testing.T) {
@@ -859,7 +859,7 @@ inputs: {
 	}
 }
 
-// The rest of a shared track's declaration is one track's too (#2740). The
+// The rest of a shared track's declaration is one track's too (dev-2740). The
 // standby here sorts before the active, so on base its bandwidth and language
 // were what the manifests stated and its codec, resolution and channels what a
 // cold start's slate was coded as. Each attribute is refused by name, naming

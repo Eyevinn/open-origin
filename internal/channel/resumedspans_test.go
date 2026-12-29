@@ -16,7 +16,7 @@ import (
 )
 
 // What a process that resumes the same ConfigID over a log that outlived the run
-// before it owes that run's unfinished business (#123, #124).
+// before it owes that run's unfinished business (dev-123, dev-124).
 //
 // internal/packager's closeMissingSpan settles every position a Configuration is
 // leaving unruled, and it settles them in two shapes. A span it *amends* is
@@ -28,11 +28,11 @@ import (
 // positions being listed bare — and both leave something for a resumer:
 //
 //   - the open row, which nothing amended, so every position the resumed run
-//     produced rendered EXT-X-GAP while the store held the media (#123);
+//     produced rendered EXT-X-GAP while the store held the media (dev-123);
 //   - the cell the predecessor *ended* in, which endingAt deliberately gives to
 //     whatever takes over — right for a reconfiguration's successor, wrong for a
 //     resumer of the same ConfigID, which opens later and leaves that cell owned
-//     by nobody: not written, not ruled, listed bare (#124).
+//     by nobody: not written, not ruled, listed bare (dev-124).
 //
 // Both runs here share one store and one in-process timeline, which is the shape
 // an internal/hub supervise rebuild and a SIGHUP ReconcileRestart both have, and
@@ -180,7 +180,7 @@ func viewInstants(r resumedRuns) []time.Time {
 	return at
 }
 
-// assertResumedPositionsRenderAsMedia is #123's claim: every position the
+// assertResumedPositionsRenderAsMedia is dev-123's claim: every position the
 // restarted run wrote is listed, and none of them carries EXT-X-GAP.
 func assertResumedPositionsRenderAsMedia(t *testing.T, r resumedRuns, cause string) {
 	t.Helper()
@@ -207,7 +207,7 @@ func assertResumedPositionsRenderAsMedia(t *testing.T, r resumedRuns, cause stri
 	}
 }
 
-// assertNothingBetweenTheRunsIsListedBare is #124's claim, and it is about the
+// assertNothingBetweenTheRunsIsListedBare is dev-124's claim, and it is about the
 // positions neither run wrote: the outage between them. A player may be told a
 // position is missing (EXT-X-GAP) or not be told about it at all, and both are
 // survivable. What is not is a position listed as ordinary media that nothing
@@ -234,7 +234,7 @@ func assertNothingBetweenTheRunsIsListedBare(t *testing.T, r resumedRuns, cause 
 	}
 }
 
-// TestAResumeClosesTheSpanItsPredecessorLeftOpen is #123.
+// TestAResumeClosesTheSpanItsPredecessorLeftOpen is dev-123.
 //
 // The first run's teardown lands d after its last position ended: the backstop
 // (deadline d·(N+1) + 2d) has not reached that position, so nothing is open,
@@ -296,7 +296,7 @@ func TestAResumeClosesTheSpanItsPredecessorLeftOpen(t *testing.T) {
 		"the cell the first run ended in")
 }
 
-// TestAResumeMarksTheCellItsPredecessorEndedIn is #124, over a span the first
+// TestAResumeMarksTheCellItsPredecessorEndedIn is dev-124, over a span the first
 // run CLOSED — so there is nothing open to amend and the only thing left is the
 // cell endingAt excluded.
 //

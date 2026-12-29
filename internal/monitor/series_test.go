@@ -24,13 +24,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The series route (MON-16, #1510) against a fake Prometheus behind a path
+// The series route (MON-16, dev-1510) against a fake Prometheus behind a path
 // prefix: the template each name sends, the step and rate range it derives
 // from the span and the scrape interval the samples show, the points it
 // answers and the gaps it leaves, and the sentence each refusal answers. The
 // all-series golden is also the body trends.test.mjs draws.
 
-// everySeries names every series the route answers, in #1550's order.
+// everySeries names every series the route answers, in dev-1550's order.
 const everySeries = "name=freshness&name=produced&name=missed&name=filled&name=refused&name=missing" +
 	"&name=bitrate&name=datagrams&name=jitter&name=muxdelayp95&name=reordered&name=srtlatency&name=srtrtt&name=oneway&name=pullfailures&name=pullhedges&name=active" +
 	"&name=reanchors&name=avdrift&name=trackoffset&name=unanchorable&name=implausible&name=clockskew" +
@@ -215,7 +215,7 @@ func noControl5xx(t *testing.T, handler http.Handler) {
 }
 
 func TestTheSeriesRouteSendsEachNameItsTemplate(t *testing.T) {
-	// Fleet-wide and never added across nodes (#1510): the gauges and every rate
+	// Fleet-wide and never added across nodes (dev-1510): the gauges and every rate
 	// are the highest node's; dropped sums a node's tracks per edge first, and a
 	// pull input's counters its objects and inputs. At 1 h the step is the
 	// scrape, so a gauge is read as it is.
@@ -316,7 +316,7 @@ func TestTheSeriesRouteSendsEachNameItsTemplate(t *testing.T) {
 
 // TestEverySeriesTemplateNamesAMetricTheRegistryExports: a template whose
 // metric was renamed answers no point, and the console hides a sparkline or a
-// chart with none (#1550), so the trend would vanish with nothing red.
+// chart with none (dev-1550), so the trend would vanish with nothing red.
 // As alerts_test.go holds the alert rules, every metric a channel or node
 // template names, as its metric or inside its shape, is one the registry
 // exports.
@@ -398,7 +398,7 @@ func TestEverySeriesQueryIsInThePromQLChecksGolden(t *testing.T) {
 
 // TestEveryChannelSeriesIsTheHighestNodes is MON-16's "each line is the highest
 // node's, never a sum across nodes": the node cannot tell which scrape target
-// is itself (#1510), so every channel template's outermost aggregation is a max
+// is itself (dev-1510), so every channel template's outermost aggregation is a max
 // that drops the instance, and whatever it sums inside keeps it. A pooled
 // quantile, a sum by labels without the instance, draws a line no node saw.
 func TestEveryChannelSeriesIsTheHighestNodes(t *testing.T) {
@@ -417,7 +417,7 @@ func TestEveryChannelSeriesIsTheHighestNodes(t *testing.T) {
 // TestTheSeriesStepAndRangeFollowTheSpanAndTheScrape: the step is the span over
 // 240 points, at least the scrape interval the samples show; a rate's range is
 // the larger of the step and four scrapes; and a gauge at a step longer than
-// the scrape is the highest sample in the step (#1510). With no from and to the
+// the scrape is the highest sample in the step (dev-1510). With no from and to the
 // span is the hour before the node's now.
 func TestTheSeriesStepAndRangeFollowTheSpanAndTheScrape(t *testing.T) {
 	for _, c := range []struct {
@@ -479,7 +479,7 @@ func TestTheSeriesRouteSendsNothingForAnUnlistedName(t *testing.T) {
 	for query, sentence := range map[string]string{
 		"": "name a series",
 		// One query per series a request names, so a repeat cannot fan one request
-		// out into any number of them (#1540).
+		// out into any number of them (dev-1540).
 		"name=freshness&name=bitrate&name=freshness": `"freshness" is named more than once`,
 		"name=freshness&from=yesterday":              "from is not an RFC 3339 instant: yesterday",
 		"name=freshness&" + span(nodeNow, nodeNow):   "from must be before to",
@@ -543,7 +543,7 @@ func TestTheSeriesRouteReadsPrometheusURLPerRequest(t *testing.T) {
 
 // TestTheSeriesAnswerOutlivesAShortWriteTimeout: the control listener's
 // writeTimeout runs from when the request was read, so one shorter than
-// Prometheus's answer would cut the route's (#1540).
+// Prometheus's answer would cut the route's (dev-1540).
 func TestTheSeriesAnswerOutlivesAShortWriteTimeout(t *testing.T) {
 	const write = 200 * time.Millisecond
 	fake := newFakePrometheus(t)
@@ -571,7 +571,7 @@ func TestTheSeriesAnswerOutlivesAShortWriteTimeout(t *testing.T) {
 // answer is a sentence the console prints where the charts would be, and every
 // call is bounded at 5 s whatever the client. An unreachable, slow or young
 // Prometheus is a 200 carrying the sentence, so the control listener counts no
-// 5xx for it and an open console does not raise A21 (#1602).
+// 5xx for it and an open console does not raise A21 (dev-1602).
 func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 	get := func(t *testing.T, handler http.Handler, ctx context.Context) *httptest.ResponseRecorder {
 		t.Helper()
@@ -650,7 +650,7 @@ func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 		}
 	})
 	// A series of one sample has no spacing, so it says nothing of the scrape
-	// (#1644): the interval is the other series' 15 s, not the sentinel no
+	// (dev-1644): the interval is the other series' 15 s, not the sentinel no
 	// spacing is, which would overflow the step.
 	t.Run("a series of one sample is no spacing", func(t *testing.T) {
 		fake := newFakePrometheus(t)
@@ -669,7 +669,7 @@ func TestTheSeriesRouteAnswersWhyThereIsNoTrend(t *testing.T) {
 	t.Run("every call is bounded", func(t *testing.T) {
 		fake := newFakePrometheus(t)
 		decodeSeries(t, get(t, serving(t, fake.server.URL+"/prom", fake.client()), context.Background()))
-		// The bound is #1510's 5 s, written out here and not taken from
+		// The bound is dev-1510's 5 s, written out here and not taken from
 		// prometheusTimeout: a constant moved to 6 s or 3 s agrees with itself. The
 		// deadline is set when the request starts, so a call's is ahead by a little
 		// under the whole 5 s, never by 4 s or less.

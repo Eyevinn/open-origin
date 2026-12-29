@@ -45,7 +45,7 @@ LIVE_CORRUPTION_SECONDS ?= 52
 # at its deadline: it panics the test binary, and a panicked binary runs no
 # t.Cleanup. The harness sweeps every ffmpeg, tsfeed, legrelay and cmafposter
 # the scenarios started just before that panic (armSweeps in
-# internal/live/harness_live_test.go, #1940), but every lane still running is
+# internal/live/harness_live_test.go, dev-1940), but every lane still running is
 # lost. The deadline is therefore not a convenience; a `make live` that hits it
 # loses the evidence.
 #
@@ -60,7 +60,7 @@ LIVE_CORRUPTION_SECONDS ?= 52
 # **The suite outgrew 2700 too, 2026-11-19, same machine and
 # LIVE_PARALLEL=4:** the default run hit the deadline at 581 pass, 0 fail with
 # four lanes still running, and the same commit with 3600 passed 607 with
-# go test's own time at 2748 s (#2236). 3600 is
+# go test's own time at 2748 s (dev-2236). 3600 is
 # about 1.3 times that measurement, a smaller margin than 2700's was.
 # Raise it rather than lowering LIVE_PARALLEL if a slow box overruns.
 # docs/developer-guide.md section 4 is the gate table and says which end of a
@@ -131,7 +131,7 @@ SCALE_LOAD_TIMEOUT_SECONDS  ?= 3480
 # one being hit. Lower it, never raise it, on a box falling back to libx264.
 LIVE_PARALLEL ?= 4
 
-# The sender axis (#273): which senders `make live-senders` runs, how many times
+# The sender axis (dev-273): which senders `make live-senders` runs, how many times
 # its occasional-finding scenarios repeat each cell, where tsduck's generated
 # feeds live, and the seven matrix scenarios it runs.
 LIVE_SENDERS ?= ffmpeg,gstreamer,tsduck,ffmpeg-bframes
@@ -210,7 +210,7 @@ build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' ./cmd/open-origin
 
 ## test: the whole test suite. ORACLE_SHAPES is the timing oracle's switch
-## (#1254, #1256): unset, each law draws 1,000 shapes;
+## (dev-1254, dev-1256): unset, each law draws 1,000 shapes;
 ## `make test ORACLE_SHAPES=100000` draws 100,000 per law and enumerates the cut
 ## rule's bound, 122,353 shapes, with no test timeout. ORACLE_SEED replays a
 ## draw (the seed is fixed and logged). Both reach go test as the environment.
@@ -273,8 +273,8 @@ cover:
 ## — the control plane's in internal/monitor/auth.go and the contribution
 ## stream key's in internal/ingest/ertmp.go — stay constant-time (MON-10, SEC-1),
 ## and docs/architecture.md's build-unit table has a row for every package under
-## internal/ and no row for one that is gone (#399: the doc restated a list and
-## the list moved; PR #402 made it point at the source, and this holds the one
+## internal/ and no row for one that is gone (dev-399: the doc restated a list and
+## the list moved; PR dev-402 made it point at the source, and this holds the one
 ## list it still has to keep). Each is a grep; the property is the contract.
 ##
 ## The go-mp4 rule is here and not in api-deps because api-deps cannot see it.
@@ -287,7 +287,7 @@ cover:
 ## A second one reached transitively is a
 ## graph fact we accept; a second one *imported* is two box vocabularies, two
 ## sets of allocation bounds and two answers to "what does this init say", which
-## is the question #100's four allocation fixes were about. So the rule refuses
+## is the question dev-100's four allocation fixes were about. So the rule refuses
 ## the import and not the module: the require stays and the `import` never
 ## appears. It greps *.go under NOT_REPOSITORY_CONTENT and excludes go.mod and
 ## go.sum by reading only Go files, which is what lets the require it names in
@@ -304,7 +304,7 @@ cover:
 ## client and the slate's tests decode what it wrote with hi265's own decoder, so
 ## the rule reads non-test Go files only. A file it lists is either a call that
 ## belongs behind the wrapping package's API, or a boundary that has moved on
-## purpose, in which case the list below moves with it (#368).
+## purpose, in which case the list below moves with it (dev-368).
 ##
 ## The colour-box rule is that rule one file narrower, because mp4ff is not in
 ## it: the colr, mdcv and clli boxes are written only in
@@ -312,13 +312,13 @@ cover:
 ## mp4.ColrBox, mp4.MdcvBox, mp4.ClliBox, CreateMdcvBox or CreateClliBox, read
 ## with comments stripped so a comment citing the rule is not a use. Tests are
 ## exempt for the reason above: they read the boxes back to assert them, and the
-## clause is about where the product writes them (#428).
+## clause is about where the product writes them (dev-428).
 ##
 ## The credential rules are here because their property is the one kind a test
 ## cannot see. Swapping subtle.ConstantTimeCompare for bytes.Equal over the same
 ## two digests leaves every test in this repository green — constant time is a
 ## timing property, and Go's testing cannot observe a nanosecond on a loaded
-## machine (#65). So
+## machine (dev-65). So
 ## the guard is a gate instead of a test. It reads named files rather than the
 ## tree, so NOT_REPOSITORY_CONTENT does not apply to it; the cost is that the
 ## guard travels with each file's name, which is why the last check per file is
@@ -336,9 +336,9 @@ cover:
 ## internal/ingest/credential.go, of the presented key's digest with the one the
 ## keyring computed at install (ERTMPKey.Digest), so the rule requires that call
 ## in routeForKey, a read of .Digest and none of .Key there, no continue or break
-## in it (a skip by app is the declared-app oracle, #777), and
-## subtle.ConstantTimeCompare and no hashing inside credentialMatches (#612,
-## #777). TestTheStreamKeyIsComparedOverItsDigest and
+## in it (a skip by app is the declared-app oracle, dev-777), and
+## subtle.ConstantTimeCompare and no hashing inside credentialMatches (dev-612,
+## dev-777). TestTheStreamKeyIsComparedOverItsDigest and
 ## TestTheCMAFIngestCredentialIsComparedOverDigests read the same shape exactly,
 ## from the syntax tree, so each of those mutants is red in make test as well as
 ## here.
@@ -358,14 +358,14 @@ cover:
 ## refuse it. And the eRTMP door's total key count: every key on it is compared
 ## per publish, so a refusal's time grows with the number of inputs the node
 ## declares, which a peer cannot vary and which says nothing about any app.
-## Before #612 routeForKey compared the raw keys and subtle.ConstantTimeCompare's
+## Before dev-612 routeForKey compared the raw keys and subtle.ConstantTimeCompare's
 ## own length check told a peer the key's length to the byte; comparing digests
 ## narrowed it to 64-byte SHA-256 blocks, since every configured key was hashed
-## per call; and since #777 each configured digest is computed once (at install
+## per call; and since dev-777 each configured digest is computed once (at install
 ## for a stream key, when the door is built for the CMAF-Ingest credential), so
 ## the one hashing a refusal does is of what the peer presented.
 ##
-## The requirement-ID rule is #260's, and it runs from the document outward
+## The requirement-ID rule is dev-260's, and it runs from the document outward
 ## rather than from the code back. 43 of the 171 IDs REQUIREMENTS.md declares
 ## appear in no .go or .cue file, and nearly all of them are legitimate: SUB,
 ## DRM, MOQ and most of HA are planned and not started. A gate
@@ -418,7 +418,7 @@ conventions:
 		echo "the schema never defines a #Configuration/#Profile/#Settings"; fail=1; \
 	fi; \
 	if grep -q '^//go:build' internal/live/macos_gate_test.go; then \
-		echo "internal/live/macos_gate_test.go must stay untagged: make check compiles and tests the macOS gate's graders only because it is (OUT-10, #95, #1174)"; fail=1; \
+		echo "internal/live/macos_gate_test.go must stay untagged: make check compiles and tests the macOS gate's graders only because it is (OUT-10, dev-95, dev-1174)"; fail=1; \
 	fi; \
 	for f in internal/config/*.go; do \
 		hits=$$(sed 's|//.*||' "$$f" | grep -nwE '(Configuration|Profile|Settings)' || true); \
@@ -468,48 +468,48 @@ conventions:
 	keycode=$$(sed 's|//.*||' $$keyguard); \
 	keyfn=$$(printf '%s\n' "$$keycode" | awk '/^func \(d \*ertmpDoor\) routeForKey\(/,/^}/'); \
 	printf '%s\n' "$$keyfn" | grep -q 'credentialMatches(' || { \
-		echo "$$keyguard: ertmpDoor.routeForKey does not compare the key's digest through credentialMatches (#65, #612)"; fail=1; }; \
+		echo "$$keyguard: ertmpDoor.routeForKey does not compare the key's digest through credentialMatches (dev-65, dev-612)"; fail=1; }; \
 	! printf '%s\n' "$$keyfn" | grep -q 'subtle\.ConstantTimeCompare' || { \
-		echo "$$keyguard: ertmpDoor.routeForKey compares the raw key with subtle.ConstantTimeCompare, whose length check leaks the key's length; use credentialMatches (#612)"; fail=1; }; \
+		echo "$$keyguard: ertmpDoor.routeForKey compares the raw key with subtle.ConstantTimeCompare, whose length check leaks the key's length; use credentialMatches (dev-612)"; fail=1; }; \
 	{ printf '%s\n' "$$keyfn" | grep -q '\.Digest' && ! printf '%s\n' "$$keyfn" | grep -qE '\.Key([^[:alnum:]_]|$$)'; } || { \
-		echo "$$keyguard: ertmpDoor.routeForKey does not compare each key's installed Digest, or reads the raw Key; a configured key is hashed once, at install (#777)"; fail=1; }; \
+		echo "$$keyguard: ertmpDoor.routeForKey does not compare each key's installed Digest, or reads the raw Key; a configured key is hashed once, at install (dev-777)"; fail=1; }; \
 	! printf '%s\n' "$$keyfn" | grep -qwE 'continue|break' || { \
-		echo "$$keyguard: ertmpDoor.routeForKey leaves an iteration early; every key on the door is compared, whatever its app, or a refusal's timing says which apps are declared (#777)"; fail=1; }; \
+		echo "$$keyguard: ertmpDoor.routeForKey leaves an iteration early; every key on the door is compared, whatever its app, or a refusal's timing says which apps are declared (dev-777)"; fail=1; }; \
 	credfn=$$(sed 's|//.*||' internal/ingest/credential.go | awk '/^func credentialMatches\(/,/^}/'); \
 	printf '%s\n' "$$credfn" | grep -q 'subtle\.ConstantTimeCompare' || { \
-		echo "internal/ingest/credential.go: credentialMatches does not call subtle.ConstantTimeCompare (#65, #612)"; fail=1; }; \
+		echo "internal/ingest/credential.go: credentialMatches does not call subtle.ConstantTimeCompare (dev-65, dev-612)"; fail=1; }; \
 	! printf '%s\n' "$$credfn" | grep -qE 'sha256\.Sum256|CredentialDigest\(' || { \
-		echo "internal/ingest/credential.go: credentialMatches hashes; the configured digest is computed once, before any comparison (#777)"; fail=1; }; \
+		echo "internal/ingest/credential.go: credentialMatches hashes; the configured digest is computed once, before any comparison (dev-777)"; fail=1; }; \
 	keyloose=$$(printf '%s\n' "$$keyfn" | grep -nE 'bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' || true); \
 	[ -z "$$keyloose" ] || { \
-		echo "$$keyguard: routeForKey compares with a variable-time helper; a stream key is a bearer credential (#65, OPS-5):"; \
+		echo "$$keyguard: routeForKey compares with a variable-time helper; a stream key is a bearer credential (dev-65, OPS-5):"; \
 		echo "$$keyloose"; fail=1; }; \
 	keyeq=$$(printf '%s\n' "$$keycode" | grep -inE '(streamkey|presented|candidate\.key)' \
 		| grep -E '[!=]=|bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' \
 		| grep -vE '[!=]=[[:space:]]*(""|nil|0|1)' || true); \
 	[ -z "$$keyeq" ] || { \
-		echo "$$keyguard compares a stream key with == or a variable-time helper; use credentialMatches (#65, #612):"; \
+		echo "$$keyguard compares a stream key with == or a variable-time helper; use credentialMatches (dev-65, dev-612):"; \
 		echo "$$keyeq"; fail=1; }; \
 	authguard=internal/monitor/auth.go; \
 	authcode=$$(sed 's|//.*||' $$authguard); \
 	looseeq=$$(printf '%s\n' "$$authcode" | grep -nE 'bytes\.(Equal|Compare)|reflect\.DeepEqual|slices\.Equal|strings\.Compare' || true); \
 	[ -z "$$looseeq" ] || { \
-		echo "$$authguard compares with a variable-time helper; the control-plane guard is subtle.ConstantTimeCompare (#65):"; \
+		echo "$$authguard compares with a variable-time helper; the control-plane guard is subtle.ConstantTimeCompare (dev-65):"; \
 		echo "$$looseeq"; fail=1; }; \
 	digesteq=$$(printf '%s\n' "$$authcode" | grep -inE '(digest|expected|presented|credential)' \
 		| grep -E '[!=]=' | grep -v 'subtle\.ConstantTimeCompare' | grep -vE '[!=]=[[:space:]]*(""|nil)' || true); \
 	[ -z "$$digesteq" ] || { \
-		echo "$$authguard compares a credential or its digest with ==; use subtle.ConstantTimeCompare (#65):"; \
+		echo "$$authguard compares a credential or its digest with ==; use subtle.ConstantTimeCompare (dev-65):"; \
 		echo "$$digesteq"; fail=1; }; \
 	printf '%s\n' "$$authcode" | awk '/^func \(a \*Auth\) Verify\(/,/^}/' | grep -q 'subtle\.ConstantTimeCompare' || { \
-		echo "$$authguard: Auth.Verify does not call subtle.ConstantTimeCompare (#65)"; fail=1; }; \
+		echo "$$authguard: Auth.Verify does not call subtle.ConstantTimeCompare (dev-65)"; fail=1; }; \
 	clockcode=$$(sed 's|//.*||' internal/timing/clock.go); \
 	for want in 'func (SystemClock) Now() time.Time { return time.Now() }' \
 		'func (SystemClock) Since(t time.Time) time.Duration { return time.Since(t) }'; do \
 		printf '%s\n' "$$clockcode" | grep -qxF "$$want" || { \
 			echo "internal/timing/clock.go no longer reads '$$want'."; \
 			echo "TIME-10: durations and timeouts are measured on the monotonic reading time.Now carries and time.Since uses;"; \
-			echo "a test cannot step the wall clock under a reading, so this rule is what holds it (#980)"; fail=1; }; \
+			echo "a test cannot step the wall clock under a reading, so this rule is what holds it (dev-980)"; fail=1; }; \
 	done; \
 	wallcmp=$$(grep -rInE --include='*_test.go' $(NOT_REPOSITORY_CONTENT) \
 		-e 'time\.After\([0-9]|context\.WithTimeout\([^)]*, *[0-9]+ *\* *time\.|time\.NewTimer\([0-9]' \
@@ -522,12 +522,12 @@ conventions:
 			END { for (l in keep) for (i = 0; i < keep[l]; i++) print "GONE " l }' test/wallclock-allowlist.txt - | LC_ALL=C sort); \
 	wallnew=$$(printf '%s\n' "$$wallcmp" | sed -n 's/^NEW //p'); \
 	[ -z "$$wallnew" ] || { \
-		echo "a unit test waits on a literal wall-clock duration (#1902, #1433); these lines are in no entry of test/wallclock-allowlist.txt."; \
+		echo "a unit test waits on a literal wall-clock duration (dev-1902, dev-1433); these lines are in no entry of test/wallclock-allowlist.txt."; \
 		echo "A wait for something that should come takes testsupport.WaitCap(t); a deadline the test needs to run out is added to the list, and graded in the PR that adds it:"; \
 		echo "$$wallnew"; fail=1; }; \
 	wallgone=$$(printf '%s\n' "$$wallcmp" | sed -n 's/^GONE //p'); \
 	[ -z "$$wallgone" ] || { \
-		echo "test/wallclock-allowlist.txt pins lines no *_test.go holds any more (#1902): a line was edited or removed. Update or strike the entry:"; \
+		echo "test/wallclock-allowlist.txt pins lines no *_test.go holds any more (dev-1902): a line was edited or removed. Update or strike the entry:"; \
 		echo "$$wallgone"; fail=1; }; \
 	declared=$$(grep -ohE '^(\| *[A-Z][A-Z0-9]{1,7}-[0-9]{1,4} *\| *P[0-9]|- \*\*[A-Z][A-Z0-9]{1,7}-[0-9]{1,4})' REQUIREMENTS.md \
 		| grep -oE '[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}' | sort -u); \
@@ -538,12 +538,12 @@ conventions:
 		| grep -oE '[A-Z][A-Z0-9]{1,7}-[0-9]{1,4}' | sort -u); \
 	anchoredNow=$$(printf '%s\n' "$$listed" | grep -vxF "$$unbuilt" | grep -v '^$$' || true); \
 	[ -z "$$anchoredNow" ] || { \
-		echo "REQUIREMENTS.md says these IDs appear in no .go or .cue file, and the tree now names them (#260)."; \
+		echo "REQUIREMENTS.md says these IDs appear in no .go or .cue file, and the tree now names them (dev-260)."; \
 		echo "Strike them from its 'Requirement IDs with no code anchor' block:"; \
 		echo "$$anchoredNow"; fail=1; }; \
 	unlisted=$$(printf '%s\n' "$$unbuilt" | grep -vxF "$$listed" | grep -v '^$$' || true); \
 	[ -z "$$unlisted" ] || { \
-		echo "these IDs are declared in REQUIREMENTS.md and appear in no .go or .cue file (#260)."; \
+		echo "these IDs are declared in REQUIREMENTS.md and appear in no .go or .cue file (dev-260)."; \
 		echo "Add them to its 'Requirement IDs with no code anchor' block, one line per family:"; \
 		echo "$$unlisted"; fail=1; }; \
 	pkgs=$$(for d in internal/*/; do ls "$$d"*.go >/dev/null 2>&1 && basename "$$d"; done | sort); \
@@ -562,7 +562,7 @@ conventions:
 
 ## conformance-verdict-check: the fail-closed Apple and DASH-IF report parsers'
 ## stdlib tests, plus the gate that every committed MPD golden has a recorded
-## DASH-IF verdict for its current bytes (#181; `make dashif-check` itself needs
+## DASH-IF verdict for its current bytes (dev-181; `make dashif-check` itself needs
 ## Docker and stays out of `check`).
 conformance-verdict-check:
 	python3 -m unittest discover -s test/conformance -p 'test_*.py'
@@ -571,12 +571,12 @@ conformance-verdict-check:
 tsfeed-check:
 	python3 -m unittest discover -s test/tsfeed -p 'test_*.py'
 
-## viewer-check: viewer's proxy (#1504), stdlib only, and its page logic,
-## viewer.test.mjs, under Node with no npm (#1813); player-driver-check runs it too.
+## viewer-check: viewer's proxy (dev-1504), stdlib only, and its page logic,
+## viewer.test.mjs, under Node with no npm (dev-1813); player-driver-check runs it too.
 ## No lane plays the viewer page in a browser: viewer.test.mjs, against stubs, is
-## its logic's only coverage (#1630). test/player's four Node tests, the verdicts
+## its logic's only coverage (dev-1630). test/player's four Node tests, the verdicts
 ## drive.mjs judges a player by, its --page viewer helpers and the probe both pages
-## load (#2420), need no npm either and run here too (#1630).
+## load (dev-2420), need no npm either and run here too (dev-1630).
 viewer-check:
 	@command -v node >/dev/null || { echo "make viewer-check needs Node 18 or later (node --test)"; exit 1; }
 	@test -n "$(VIEWER_TESTS)" || { echo "make viewer-check found no viewer/*.test.mjs; a bare node --test would test the whole tree"; exit 1; }
@@ -587,7 +587,7 @@ VIEWER_TESTS = $(wildcard viewer/*.test.mjs)
 
 ## promql-check: every query the console's trend routes send, parsed by
 ## Prometheus's own parser, and its labels against the ones the registry exports
-## (#1645). It is a module of its own, tools, which `go test ./...` does not
+## (dev-1645). It is a module of its own, tools, which `go test ./...` does not
 ## enter; what it reads is a golden internal/monitor's tests keep in step. That
 ## file is outside its module, where Go's test cache does not look for a change,
 ## so -count=1: without it a stale pass answers for a query that no longer parses.
@@ -595,7 +595,7 @@ promql-check:
 	cd tools && go vet ./... && go test -count=1 ./...
 
 ## alerts-test: evaluate deploy/alerts.yaml against the cases in
-## deploy/alerts_test.yaml with promtool (#394). internal/monitor/alerts_test.go
+## deploy/alerts_test.yaml with promtool (dev-394). internal/monitor/alerts_test.go
 ## checks that every rule names a real series and a real runbook section, and
 ## evaluates nothing, so a rule whose arithmetic is wrong — `> 1` where
 ## increase() extrapolates one step to 1.03, a dropped `offset`, a missing
@@ -637,7 +637,7 @@ alerts-test:
 	$(PROMTOOL) test rules deploy/alerts_test.yaml
 
 # LIVE_WITH_SKIP_SUMMARY runs the go test command line $(1) for `live` and
-# `live-player` (#1621): it echoes and streams the run as before, then lists
+# `live-player` (dev-1621): it echoes and streams the run as before, then lists
 # every `--- SKIP` with the last line its test logged (t.Skip's reason; the
 # teardown sweep's lines, logged by a cleanup after a lane that ran then
 # skipped, are passed over), and exits with go test's own status. No pipefail
@@ -675,9 +675,9 @@ live: build
 		go test -tags live -count=1 -v -timeout $(LIVE_TIMEOUT_SECONDS)s -parallel $(LIVE_PARALLEL) ./internal/live $(GO_TEST_RUN))
 
 ## live-senders: the transport matrix over every sender that can carry each
-## transport (#273) — ffmpeg, GStreamer, tsduck, and ffmpeg with the B-frame
-## encode tsduck's feed is generated with (#297) — with the loss and the
-## encoder-restart scenarios repeated LIVE_SENDER_REPEATS times, because #271's
+## transport (dev-273) — ffmpeg, GStreamer, tsduck, and ffmpeg with the B-frame
+## encode tsduck's feed is generated with (dev-297) — with the loss and the
+## encoder-restart scenarios repeated LIVE_SENDER_REPEATS times, because dev-271's
 ## seam overlap showed about one run in ten. Plain `live` runs the same matrix
 ## with ffmpeg and ffmpeg-bframes, once. A sender whose tool or a plugin it
 ## needs is absent is skipped by name; a cell no sender can carry is skipped with the reason
@@ -811,7 +811,7 @@ scale-soak: build
 ## refused `over_budget` with its {weight, used, budget}, with the fifty already
 ## running untouched in the reapply's plan. Per-channel CPU and RSS are recorded
 ## into LIVE_REPORT_DIR beside node.log, feed.log and the sampler's series;
-## internal/hub/cost.go's weights are calibrated from them (#147), so run it on
+## internal/hub/cost.go's weights are calibrated from them (dev-147), so run it on
 ## the machine whose numbers you mean to keep.
 ##
 ## NEEDS FFMPEG and Python 3. Outside `make check` and outside default
@@ -837,8 +837,8 @@ scale-load: build
 ## it while they run.
 ##
 ## CALIBRATE_THUMBNAILS=1 declares `thumbnails: true` on every channel, and
-## writes the image playlist's least window, 94s (#1162). CALIBRATE_WINDOW sets
-## every channel's window instead. The image track's term (#485) is
+## writes the image playlist's least window, 94s (dev-1162). CALIBRATE_WINDOW sets
+## every channel's window instead. The image track's term (dev-485) is
 ## (thumbnails slope − udp slope, both arms at CALIBRATE_WINDOW=94s) ÷ the slope
 ## of the udp arm with no CALIBRATE_WINDOW (20s), the unit every term is a
 ## ratio of (internal/hub/cost.go, weightThumbnails).
@@ -1037,7 +1037,7 @@ vulncheck:
 ## all skip them, so an edit to a live lane that does not compile passes every
 ## gate a contributor runs and surfaces only in `make live` or
 ## `make macos-check` — lanes that take minutes, need a node and ffmpeg, and
-## serialise on one machine. That is a slow way to learn about a typo (#126).
+## serialise on one machine. That is a slow way to learn about a typo (dev-126).
 ##
 ## vet does the whole job here: it type-checks without running anything, needs
 ## no node and binds no port. The second line is the darwin-only file, which a
@@ -1220,10 +1220,10 @@ dashif: dashif-image
 ## so dashif.py parses every explicit JSON verdict/state and fails closed.
 ##
 ## Because this lane is outside `make check`, a DASH golden could be committed
-## having never crossed it -- four were, by #161. What closes that is in `check`:
+## having never crossed it -- four were, by dev-161. What closes that is in `check`:
 ## CommittedGoldenCoverageTest (conformance-verdict-check) fails when a golden in
 ## the tree has no verdict in the committed evidence for the bytes it holds now,
-## and `make dashif` will not write that evidence unless this lane passed (#181).
+## and `make dashif` will not write that evidence unless this lane passed (dev-181).
 dashif-check: dashif-image
 	@command -v python3 >/dev/null || { echo "make dashif-check needs python3"; exit 1; }
 	python3 test/conformance/dashif.py --image $(DASHIF_IMAGE) --out-dir $(DASHIF_OUT)

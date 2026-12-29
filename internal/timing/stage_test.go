@@ -43,7 +43,7 @@ func TestTheAnchorSnapsAGOPStartIDRsArrivalDownToTheGridBoundary(t *testing.T) {
 		t.Errorf("the anchor landed at %s, want the grid boundary %s", anchor.At, want)
 	}
 	if anchor.PTS != 126000 {
-		t.Errorf("the anchor's PTS is %d, want the unit's own 126000 — PTS is never rewritten (the build's choice, #1254)",
+		t.Errorf("the anchor's PTS is %d, want the unit's own 126000 — PTS is never rewritten (the build's choice, dev-1254)",
 			anchor.PTS)
 	}
 
@@ -589,7 +589,7 @@ func TestOrdinaryJitterNeverTripsThePlausibilityClamp(t *testing.T) {
 }
 
 // TestATrackNeverPlacesOneDecodeTimeTwiceInARow is B1's clause "B1 repeat"
-// (#1702): a unit on the decode time its track placed last, on the same
+// (dev-1702): a unit on the decode time its track placed last, on the same
 // anchor, steps zero from it, which continues no timeline (continues). Placed,
 // it handed the packager a sample of no decode duration. It is refused as an
 // implausible timestamp, as a held outlier is, and every other unit is placed:
@@ -642,12 +642,12 @@ func TestATrackNeverPlacesOneDecodeTimeTwiceInARow(t *testing.T) {
 }
 
 // TestAConfigurationOpeningIDROnTheLastDecodeTimeIsPlaced is the one repeated
-// decode time that is input, not a defect (#1715): a redundancy trunk's
+// decode time that is input, not a defect (dev-1715): a redundancy trunk's
 // takeover whose parameter sets differ forwards the returning leg's IDR
-// whatever its DTS (#719, #825), so on a switch-back of a pair in step it
+// whatever its DTS (dev-719, dev-825), so on a switch-back of a pair in step it
 // lands on the decode time the other leg's unit of that instant just took.
 // The two go out under two Configurations, and the new one has to open on
-// that IDR: refused, its sets rode on the next P frame (#719 one layer down)
+// that IDR: refused, its sets rode on the next P frame (dev-719 one layer down)
 // and pts_implausible moved on a healthy switch.
 func TestAConfigurationOpeningIDROnTheLastDecodeTimeIsPlaced(t *testing.T) {
 	t.Parallel()
@@ -699,7 +699,7 @@ func TestAConfigurationOpeningIDROnTheLastDecodeTimeIsPlaced(t *testing.T) {
 }
 
 // TestARepeatInFlightWritesNoOpeningOnTheNewAnchor is the refused repeat's
-// noteOpening kept off for a unit in flight, as on the normal path (#1715):
+// noteOpening kept off for a unit in flight, as on the normal path (dev-1715):
 // after a judged jump on the reference, a sibling video rendition's
 // closed-Interval units are still arriving, placed by the anchor the jump
 // replaced. One of them repeated is refused, and writes no opening against
@@ -853,7 +853,7 @@ type recordingReporter struct {
 		seg   int64
 	}
 
-	// unanchorable is refuse's own series (#233), kept apart from implausible
+	// unanchorable is refuse's own series (dev-233), kept apart from implausible
 	// for the reason the two counters are apart: one is a fact about the feed
 	// and the other a fact about this stage.
 	unanchorable []struct {
@@ -862,25 +862,25 @@ type recordingReporter struct {
 	}
 	clockSkew map[api.TrackID]time.Duration
 	avDrift   time.Duration
-	// offsets is each track's latest TrackOffset (#2356).
+	// offsets is each track's latest TrackOffset (dev-2356).
 	offsets map[api.TrackID]time.Duration
 
-	// dropped is every count Dropped was handed, per edge (#645), and
-	// droppedTracks the same per track (#768).
+	// dropped is every count Dropped was handed, per edge (dev-645), and
+	// droppedTracks the same per track (dev-768).
 	dropped       map[string]int
 	droppedTracks map[string]map[api.TrackID]int
 
-	// residuals, noise and withinNoise are the input's shape (#1259,
+	// residuals, noise and withinNoise are the input's shape (dev-1259,
 	// residual_test.go).
 	residuals   map[api.TrackID][]time.Duration
 	noise       map[api.TrackID]time.Duration
 	withinNoise map[api.TrackID]int
 
 	// invariants is every count TimingInvariantViolated was handed, per
-	// invariant (#1678, invariantcheck_test.go).
+	// invariant (dev-1678, invariantcheck_test.go).
 	invariants map[string]int
 
-	// repeated is every unit DTSRepeated named, per track (#1786,
+	// repeated is every unit DTSRepeated named, per track (dev-1786,
 	// flvclamp_test.go).
 	repeated map[api.TrackID]int
 }
@@ -1100,7 +1100,7 @@ func sortInt64s(values []int64) {
 // the close alone cannot distinguish a channel whose feed ended from a channel
 // that gave up on a stream it cannot package. That is not hypothetical: it is
 // how a cold-started channel receiving audio and no video reached
-// hub.LifecycleStopped with an empty reason, no log line and no restart (#75).
+// hub.LifecycleStopped with an empty reason, no log line and no restart (dev-75).
 func TestTheStageSaysWhyItGaveUpOnItsBuffer(t *testing.T) {
 	t.Parallel()
 	// Every unit is an IDR at the same timestamp, so no step is ever positive
@@ -1128,7 +1128,7 @@ func TestTheStageSaysWhyItGaveUpOnItsBuffer(t *testing.T) {
 	}
 }
 
-// TestAUnitStatingItsOwnEpochRetiresTheOneCarried is #605's second half. A
+// TestAUnitStatingItsOwnEpochRetiresTheOneCarried is dev-605's second half. A
 // declined unit's epoch waits in carried for the next emitted unit of its
 // track; a unit that states its own epoch is the encoder's newer word, so the
 // older one must not ride on the bare unit after it. The shape is a refused

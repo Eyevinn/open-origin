@@ -39,7 +39,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	// report-only pass moved only dropped units — keeps the declaration a
 	// statement about the plan rather than about one run of it. The plan damages
 	// the stream, so its drops are the demux's (never the merge's below it), and
-	// the disk tier's refusals are not among them (#1034).
+	// the disk tier's refusals are not among them (dev-1034).
 	const damage = "the committed corruption plan replays a deliberately malformed stream, and this lane asserts the accounting moved"
 	for _, counter := range []string{"open_origin_segments_refused_total", "open_origin_pts_implausible_total", "open_origin_units_unanchorable_total"} {
 		h.expectsCounterToMove(counter, damage)
@@ -47,18 +47,18 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	h.expectsDiscards("ingest-demux", damage)
 	h.expectsReanchors("ladder", 2, "feed swap or return from the plan's outage", requiredAtEvents, "the plan's "+
 		"feeder takes over on a timeline of its own, and returns from the fill its loss phases open: one re-anchor "+
-		"at each in each of the four archived runs (#1674)")
+		"at each in each of the four archived runs (dev-1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "a corrupted timestamp the plan corroborates is re-anchored on, and the units no Interval "+
-		"can place are discarded: 3 units in the run that first counted it (#645)")
+		"can place are discarded: 3 units in the run that first counted it (dev-645)")
 	h.expectsWarning("a datagram on this input is not a transport stream",
 		"the plan's sync-loss phases send bytes that are not transport packets")
 	h.expectsWarning("a transport packet on this input could not be demuxed",
 		"the plan's PSI and PES corruption phases send packets the demux cannot read")
-	// The pts phase is the one whose damage passes the demuxer. Since #727 the
+	// The pts phase is the one whose damage passes the demuxer. Since dev-727 the
 	// timing stage counts a flip of any bit the phase draws, either way, on
 	// pts_implausible_total and drops the unit: the capture carries one
 	// timestamp per PES, so the flipped unit's step leaves the timeline its
-	// neighbours agree on. Before #727 a timestamp stepped back a few seconds
+	// neighbours agree on. Before dev-727 a timestamp stepped back a few seconds
 	// was placed on a position the channel had already closed, refused by the
 	// packager where it arrived and by the store where it would have rewritten
 	// completed bytes (A7), and these two lines were where it landed. They stay
@@ -171,12 +171,12 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	// "any of the three". Every wire-shaped phase lands on the ingest-demux
 	// edge. The pts phase — a timestamp damaged inside an intact PES header, the
 	// one damage that passes the demuxer — is refused by the timing stage and
-	// counted on pts_implausible_total whichever way it steps (#727). Before
-	// #727 only the plausibility clamp counted it, when it stepped far (14 units
+	// counted on pts_implausible_total whichever way it steps (dev-727). Before
+	// dev-727 only the plausibility clamp counted it, when it stepped far (14 units
 	// per run on 2026-09-21, the same 14 in seven runs), and a step back of a few
 	// seconds reached the packager's settled-position guard instead. That guard
 	// is a WARN line, declared above, and no counter — by design: the same guard
-	// refuses a retired encoder's trailing audio at a resolution change (#186),
+	// refuses a retired encoder's trailing audio at a resolution change (dev-186),
 	// and a counter there would ticket A7 on healthy operation.
 	// segments_refused_total, the *store* refusing a span, was reached by this
 	// plan only when the deadline backstop's re-arm admitted a stepped-back unit
@@ -184,7 +184,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	// stays declared, so the sweep permits it, and it is not required, so the
 	// lane does not flake on a race. Under the eight wire-shaped phases
 	// alone, drops moved by 1759 and neither downstream counter ever appeared,
-	// and this check — then reading "any" — was green (#223).
+	// and this check — then reading "any" — was green (dev-223).
 	required := []string{"open_origin_dropped_units_total", "open_origin_pts_implausible_total"}
 	var unmoved []string
 	for _, family := range required {
@@ -208,7 +208,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 	h.Close()
 }
 
-// TestAPTSFlippedUnderTheClampIsCountedOnceAndFillsNothing is #727, live. A
+// TestAPTSFlippedUnderTheClampIsCountedOnceAndFillsNothing is dev-727, live. A
 // relay between the cell's sender and the node flips one bit of one video
 // PES's PTS, inside an otherwise intact header: on a feed with B-frames a PES
 // carrying a DTS as well, which stays intact; on one without, a PES carrying
@@ -216,7 +216,7 @@ func TestACommittedCorruptionPlanNeverRestartsTheChannel(t *testing.T) {
 //
 // **The claim:** the flipped unit is counted on open_origin_pts_implausible_total
 // once, on the video, and dropped, and no position of either track is filled.
-// Before #727 a bit-20 flip (11.7 s) was placed positions off, uncounted:
+// Before dev-727 a bit-20 flip (11.7 s) was placed positions off, uncounted:
 // forward it held the video in the pacer behind it and about 6 s of slate went
 // out on the picture with the programme's sound under it; backward it landed
 // on a position already settled and the open one was completed short.
@@ -233,7 +233,7 @@ func ptsFlipLane(t *testing.T, sender string, bit, dir int) {
 	r.expectsCounterToMove("open_origin_pts_implausible_total",
 		"the lane flips one PTS bit on purpose, and asserts this counter moved by exactly one")
 	r.expectsTruncationDiscards(anyAmount, "the dropped unit is a hole in its position, which the packager cuts short "+
-		"there, dropping the rest of that position's media: the held picture #727 accepts for not "+
+		"there, dropping the rest of that position's media: the held picture dev-727 accepts for not "+
 		"re-stamping the unit (TIME-8), 19 to 46 units in the run that first counted it")
 	relay := newFlipRelay(t, r, sender == bframeSender || sender == "tsduck")
 	waitForLive(t, r.Harness, r.tracks()...)

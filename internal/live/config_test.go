@@ -138,7 +138,7 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		// their signals with: livePartitionPositions, the offset inside a
 		// partition that says how much of it is left, and the margin
 		// TestASIGKILLMidPartitionLeavesNoGapInsideTheResumedWindow needs between
-		// the last check and the kill (#120). Lengthen d here and K stops being
+		// the last check and the kill (dev-120). Lengthen d here and K stops being
 		// 5, the offset guard starts admitting signals with no margin, and a
 		// lane that can no longer land mid-partition reports a flake rather than
 		// a changed template.
@@ -173,7 +173,7 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 			t.Fatalf("quota must be deliberately below the 60-second video window: quota=%d window=%s", cfg.Node.SegDirQuota, ladder.Window)
 		}
 		// The quota lane reads the depth the node keeps off the HLS playlist,
-		// so the playlist has to list the whole window (#1018).
+		// so the playlist has to list the whole window (dev-1018).
 		if ladder.EffectiveHLSWindow() != ladder.Window.Duration() {
 			t.Fatalf("quota hlsWindow lists %s of the %s window; the lane measures the kept depth "+
 				"through the playlist, so it has to list all of it", ladder.EffectiveHLSWindow(), ladder.Window)
@@ -181,7 +181,7 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 	case "thumbnails.cue.tmpl", "thumbnails-damaged.cue.tmpl":
 		// The lanes rebuild a sheet from the tile positions the tile track's
 		// playlist lists, and a sheet spans as long as the default hlsWindow,
-		// so the playlist has to list the whole window (#1018).
+		// so the playlist has to list the whole window (dev-1018).
 		if ladder.EffectiveHLSWindow() != ladder.Window.Duration() {
 			t.Fatalf("%s hlsWindow lists %s of the %s window; the lanes read a whole sheet's "+
 				"tiles off the playlist", name, ladder.EffectiveHLSWindow(), ladder.Window)
@@ -216,7 +216,7 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 		}
 		// The window is what the retirement reading is a count of, and it is
 		// pinned short on purpose. It was 60 s between the first out-of-band run
-		// and #172, because a Configuration that inherited its anchor handed over
+		// and dev-172, because a Configuration that inherited its anchor handed over
 		// one position after the *channel* started and the retired one had left
 		// `Window.From` before its successor's Period appeared — the MPD went
 		// from one Period to one Period and the boundary the lane exists to read
@@ -420,7 +420,7 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 			t.Fatalf("srt-caller segmentDuration = %s, want the listener template's 2s", ladder.SegmentDuration)
 		}
 	case "srt.cue.tmpl":
-		// The template loading at all is the assertion #156 owes: config.Load
+		// The template loading at all is the assertion dev-156 owes: config.Load
 		// refused a document naming transport "srt" until the reader
 		// registered a constructor for it (checkTransports), so this case
 		// existing and this test being green *is* "a document naming srt now
@@ -465,8 +465,8 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 			t.Fatalf("srt segmentDuration = %s, want 2s", ladder.SegmentDuration)
 		}
 	case "rtmp.cue.tmpl":
-		// The template loading at all is the assertion #157 owes, the same way
-		// #156's srt case is: config.Load refused a document naming transport
+		// The template loading at all is the assertion dev-157 owes, the same way
+		// dev-156's srt case is: config.Load refused a document naming transport
 		// "ertmp" until the reader registered a constructor for it
 		// (checkTransports), so this case existing and this test being green
 		// *is* "a document naming ertmp now loads".
@@ -509,12 +509,12 @@ func assertScenarioTemplate(t *testing.T, name string, cfg *config.Config, segdi
 				"from it", ladder.SegmentDuration)
 		}
 	case "rtmp-ratelock.cue.tmpl":
-		// The 29.97 lane's own document (#207), and the one field it may differ
+		// The 29.97 lane's own document (dev-207), and the one field it may differ
 		// from rtmp.cue.tmpl in is asserted as the arithmetic rather than as a
 		// string. At the video timescale a 30000/1001 frame is 240000·1001/30000
 		// = 8008 ticks; 2.002 s is 480480 ticks, which is exactly 60 of them,
 		// and 2 s is 480000, which is 59.94 and is what timing.NewGrid refuses
-		// (#189). Drifted back to 2 s the lane would lock its rate, build no
+		// (dev-189). Drifted back to 2 s the lane would lock its rate, build no
 		// grid, open no Configuration and time out waiting for a manifest that
 		// never carries a frameRate — which is the failure this template was
 		// split off to end. The arithmetic is spelled out rather than taken from

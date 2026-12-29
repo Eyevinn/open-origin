@@ -1,5 +1,5 @@
 // overview.js is the console's first view: a fleet line and one card per
-// channel of an /api/streams body (operator console FR-1, SC-1; #1550's visual
+// channel of an /api/streams body (operator console FR-1, SC-1; dev-1550's visual
 // spec §11), and the header's channel switcher, which lists the channels in the
 // cards' order (§3). It is pure, a body in and HTML out, so overview.test.mjs
 // runs it under Node with no DOM. It also holds the helpers every module
@@ -18,7 +18,7 @@ export const REFRESH_MS = 5000;
 export const STATES = ['LIVE', 'DEGRADED', 'FILLER', 'STOPPED'];
 
 // cards is what each card shows, in the order they are drawn: a channel that
-// is not LIVE first, then by id (lead decision, #1507). The switcher lists the
+// is not LIVE first, then by id (lead decision, dev-1507). The switcher lists the
 // channels in the same order.
 export function cards(body) {
   return (body.channels ?? [])
@@ -81,7 +81,7 @@ export function menu(body, current) {
 }
 
 // short renders seconds in the shortest useful form, as the server-rendered
-// page did before #1512.
+// page did before dev-1512.
 export function short(seconds) {
   const s = Math.floor(seconds);
   const pad = (n) => String(n).padStart(2, '0');

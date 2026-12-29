@@ -66,7 +66,7 @@ const (
 	// KindMedia is a media segment.
 	KindMedia requestKind = "media"
 
-	// KindImage is a thumbnail track's JPEG sheet (#482). It is neither a
+	// KindImage is a thumbnail track's JPEG sheet (dev-482). It is neither a
 	// media segment nor an init, so it is not counted as either: the media
 	// series stay CMAF only.
 	KindImage requestKind = "image"
@@ -160,7 +160,7 @@ func (m *Metrics) RegisterHealth(health *Health) {
 }
 
 // RegisterNodeClock installs the host's wall-against-monotonic slew gauge
-// (#193). It takes the node's one clock rather than constructing a SystemClock,
+// (dev-193). It takes the node's one clock rather than constructing a SystemClock,
 // which is the rule this package is under and internal/timing's charter states:
 // nothing below cmd/ constructs one.
 //
@@ -220,7 +220,7 @@ func (m *Metrics) Delivery(clk timing.Clock, kind requestKind, protocol api.Prot
 }
 
 // ManifestHeld counts one manifest request the delivery origin held because
-// its document had nothing to list yet (#338), by how the hold ended: "listed"
+// its document had nothing to list yet (dev-338), by how the hold ended: "listed"
 // answered 200 once a segment completed, "expired" answered 404 at the bound,
 // "cancelled" ended when the client went away, and "refused" was answered 404
 // at once because the origin was already holding as many as it holds. A hold's

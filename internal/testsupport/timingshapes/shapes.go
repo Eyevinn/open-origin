@@ -47,7 +47,7 @@ type Leg struct {
 // Tail AAC frames of the retired encode on its own timeline, then the new
 // encode's audio. Arrival carries on, as the wall clock does. Legs names the
 // video legs that restart, nil for every leg; a leg not named keeps counting
-// (#2113's reference restarting alone). The audio always restarts.
+// (dev-2113's reference restarting alone). The audio always restarts.
 type Restart struct {
 	At, Delay, Tail int
 	Offset          int64
@@ -119,14 +119,14 @@ type Feed struct {
 	// segment on both doors, and hls-pull stamps every unit of an item with
 	// its fetch instant. On PDT, a unit at or before a decode time its track
 	// already offered is never delivered: the door drops a backward PDT
-	// step's overlap (internal/ingest/hlspull.go, #1342).
+	// step's overlap (internal/ingest/hlspull.go, dev-1342).
 	Inherited string
 	// Stall is the segments [Stall[0], Stall[0]+Stall[1]) an inherited
 	// feed's origin delivers together.
 	Stall [2]int
 
 	// Reorder is the B-frames between each pair of a closed GOP's anchor
-	// frames (#1625): every video leg is sent in decode order, I P B B P B B
+	// frames (dev-1625): every video leg is sent in decode order, I P B B P B B
 	// at two, a GOP's tail shorter than a group in presentation order. Each
 	// decode slot carries the DTS, the arrival and the jitter, step, hole and
 	// restart its frame carried unreordered, and presents its frame n Reorder
@@ -145,11 +145,11 @@ const (
 )
 
 // FuzzInherited draws one shape of the family from r as a door that inherits
-// its timeline delivers it (#1681): Fuzz's shape on TFDT or PDT, less what
+// its timeline delivers it (dev-1681): Fuzz's shape on TFDT or PDT, less what
 // those doors refuse and with what they add.
 //
 //   - no millisecond clock and no drift: a door's tfdt counts in its own
-//     timescale, and drift is outside the PDT anchor's contract (#1314).
+//     timescale, and drift is outside the PDT anchor's contract (dev-1314).
 //   - every video keyframe on its slot and no sibling skewed: both doors
 //     refuse a video fragment off d·N (RefusedOffGrid, RefusedPDTOffGrid).
 //     The frames between keep their jitter.
@@ -158,12 +158,12 @@ const (
 //   - a step is the timeline's, a whole d from -2 to +3, from a segment's first
 //     frame, on the legs Fuzz stepped, the audio and the reorder each on a draw
 //     of its own: a video segment a part of d off is refused. The reorder
-//     replaces Fuzz's, so no inherited shape moved with #2019's. A leg stepping
+//     replaces Fuzz's, so no inherited shape moved with dev-2019's. A leg stepping
 //     apart from the reference is a ladder from several encoders, which neither
 //     door refuses and TIME-8 aligns on the reference rendition only. Audio
 //     stepping apart from the video is outside the contract (Outside) of laws
 //     1a, 1b, 4, 5 and 8, and in the domain of laws 2, 6, monotonic and
-//     C4, which is every input (#1771).
+//     C4, which is every input (dev-1771).
 //   - delivery: each segment at most 2·d after its end, the grace of
 //     hls-pull's deadline d·(N+1) + 2·d past which nothing is offered, the
 //     video's and the audio's delays drawn apart; a third of shapes with two
@@ -268,7 +268,7 @@ func (f Feed) GOPDuration() time.Duration {
 }
 
 // DividesD is whether d is a whole number of cadence GOPs, so that every
-// position opens on an IDR (TIME-9's decided case; #1258).
+// position opens on an IDR (TIME-9's decided case; dev-1258).
 func (f Feed) DividesD() bool {
 	gop := f.GOPDuration()
 	return gop > 0 && f.Segment%gop == 0

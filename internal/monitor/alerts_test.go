@@ -53,7 +53,7 @@ const (
 // is deliberately not the whole schema: `interval`, `keep_firing_for` and the
 // templating in `summary` are Prometheus's business, and a decoder that insisted
 // on knowing about them would fail on the next field Prometheus adds. `for` and
-// `labels` are read because the runbook quotes them (#800).
+// `labels` are read because the runbook quotes them (dev-800).
 type rulesFile struct {
 	Groups []struct {
 		Name  string     `json:"name"`
@@ -222,10 +222,10 @@ func resolveFamily(name string, exported map[string]bool) string {
 // call half the rules broken.
 //
 // The surface is driven by reflection over the method sets, not from a list
-// written out here. The list was the bug (#255). The hand-kept one this replaces
+// written out here. The list was the bug (dev-255). The hand-kept one this replaces
 // named nineteen of the Reporter's methods and was missing FormatAdopted,
 // IngestRate, IngestClockSkewPPM, SkewWindowRestarted, Health.DoorRefused and
-// DriftCorrected (which #560 has since removed, as the drift-correction
+// DriftCorrected (which dev-560 has since removed, as the drift-correction
 // removal did the two clock-skew estimator methods) — so their families never
 // reached the registry below, and the reverse check at the end of this file
 // was structurally blind to four of them: it named no rule, no runbook row
@@ -262,14 +262,14 @@ func exportedFamilies(t *testing.T) []*dto.MetricFamily {
 	// both directions of this file's checks: a rule naming one of them resolves,
 	// and shipping one without a rule or a runbook row fails
 	// TestEveryExportedFamilyIsNamedByARuleOrByTheRunbook. A collector left out
-	// here would be a series this whole file is blind to, which is #67.
+	// here would be a series this whole file is blind to, which is dev-67.
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatalf("loading the built-in configuration: %v", err)
 	}
 	metrics.RegisterNode(states, config.NewStore(cfg))
 
-	// The schedule age (#1294) has a series only for a channel the
+	// The schedule age (dev-1294) has a series only for a channel the
 	// configuration declares, so it is registered over one that declares ch-a.
 	declared, err := declaring(map[api.ChannelID]string{channel: ""})()
 	if err != nil {
@@ -277,7 +277,7 @@ func exportedFamilies(t *testing.T) []*dto.MetricFamily {
 	}
 	metrics.RegisterSchedules(states, config.NewStore(declared), schedule.NewSchedules(nil), clock)
 
-	// #193's host-slew gauge, registered here for the reason the node gauges
+	// dev-193's host-slew gauge, registered here for the reason the node gauges
 	// are: a collector this helper does not build is a collector both directions
 	// of this file are blind to. It needs a clock of its own and two scrapes,
 	// because it samples on scrape and is absent until its samples span
@@ -294,16 +294,16 @@ func exportedFamilies(t *testing.T) []*dto.MetricFamily {
 	// collector is this package's, and that split is what makes this line
 	// possible: internal/output imports this package, so a collector declared
 	// there could not be constructed here at all, and both directions of this
-	// file's checks would be structurally blind to it — which is #67, the
+	// file's checks would be structurally blind to it — which is dev-67, the
 	// failure they were written after. Both are vectors, so both need a child
 	// before a gathered registry reports the family.
 	series := metrics.RegisterTLS()
 	driveEveryMethod(t, reflect.ValueOf(series))
 
-	// The six lines above are still a list, and a list is what #255 was — so it
+	// The six lines above are still a list, and a list is what dev-255 was — so it
 	// is asserted rather than trusted. A Register* method added next month and
 	// not called here would be a collector both directions of this file are
-	// blind to, which is #67, and this is what makes that cost a red gate at the
+	// blind to, which is dev-67, and this is what makes that cost a red gate at the
 	// commit that adds it.
 	assertEveryCollectorIsRegistered(t, metrics,
 		"RegisterHealth", "RegisterPreview", "RegisterChannels",
@@ -319,7 +319,7 @@ func exportedFamilies(t *testing.T) []*dto.MetricFamily {
 	} {
 		middleware(served).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
 	}
-	// The origin's manifest-hold counter (#338) is a vector with no child until
+	// The origin's manifest-hold counter (dev-338) is a vector with no child until
 	// a request is held, for the same reason.
 	metrics.ManifestHeld(api.ProtocolHLS, "listed")
 
@@ -357,7 +357,7 @@ func assertEveryCollectorIsRegistered(t *testing.T, metrics *Metrics, called ...
 		// exported name on this type that the prefix catches by accident.
 		if name := typ.Method(i).Name; strings.HasPrefix(name, "Register") && name != "Registry" && !set[name] {
 			t.Errorf("%s registers a collector and exportedFamilies does not call it, so every "+
-				"family it exports is invisible to both directions of this file (#67, #255).\n"+
+				"family it exports is invisible to both directions of this file (dev-67, dev-255).\n"+
 				"Call it there and name it here.", name)
 		}
 	}
@@ -381,7 +381,7 @@ func driveEveryMethod(t *testing.T, target reflect.Value) {
 			method := target.Method(i)
 			if method.Type().IsVariadic() {
 				t.Fatalf("%s is variadic, and this helper passes a fixed argument list; teach it, "+
-					"because an undriven method is a family both directions of this file are blind to (#255)", name)
+					"because an undriven method is a family both directions of this file are blind to (dev-255)", name)
 			}
 
 			args := make([]reflect.Value, method.Type().NumIn())
@@ -455,7 +455,7 @@ func probeArgument(t *testing.T, method string, typ reflect.Type, flag bool) ref
 	default:
 		t.Fatalf("%s takes a %s and this helper does not know what to pass for one. Teach it rather "+
 			"than leaving the method undriven: an undriven method is a family both directions of "+
-			"this file are blind to (#255).", method, typ)
+			"this file are blind to (dev-255).", method, typ)
 	}
 	return value
 }
@@ -553,9 +553,9 @@ func sortedSet(set map[string]bool) []string {
 // The three tests above all start from the rules file: they can prove that every
 // expression names a real series, and they are structurally blind to a series
 // that no expression names. That is not a hypothetical gap. MON-4's three preview
-// families shipped in #32 and reached a running node with no rule, no
+// families shipped in dev-32 and reached a running node with no rule, no
 // "deliberately not alarmed" row and no runbook section, and nothing here noticed
-// (#67). An absent rule and a rule that cannot fire look identical from a
+// (dev-67). An absent rule and a rule that cannot fire look identical from a
 // dashboard, which is the confusion sections 7 and 8 of the runbook exist to
 // prevent — so the check is that every family has been *decided about*, in one of
 // the three places a decision is recorded.
@@ -654,7 +654,7 @@ func TestEveryRunbookAlertSectionHasARuleThatPointsAtIt(t *testing.T) {
 }
 
 // TestEveryRunbookAlertSectionQuotesItsRuleAsWritten holds the runbook's copy of
-// each rule to the rule (#800). The on-call reads the A-section of the alert that
+// each rule to the rule (dev-800). The on-call reads the A-section of the alert that
 // paged, not alerts.yaml, and the section's argument ("Why 12 s") is about the
 // numbers it quotes; a threshold changed in the YAML alone passed every other
 // check here and left the page explaining a rule that no longer existed.

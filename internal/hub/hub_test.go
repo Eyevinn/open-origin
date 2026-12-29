@@ -61,7 +61,7 @@ func TestAHubWithNoTopologyRefusesToBeBuilt(t *testing.T) {
 	})
 }
 
-// TestEveryInstalledChannelPublishesItsInputDescriptions is the plumbing #166
+// TestEveryInstalledChannelPublishesItsInputDescriptions is the plumbing dev-166
 // needed: a description of each declared input, from the package that builds the
 // stages, onto the state /api/streams renders.
 //

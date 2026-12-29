@@ -1,5 +1,5 @@
 // An SRT listener's allowSources is compared with the address a connection
-// arrives from, parsed (#513), so every entry must be an exact IP address, with
+// arrives from, parsed (dev-513), so every entry must be an exact IP address, with
 // or without a port. A CIDR prefix and a host name match no peer at all, and
 // would refuse the encoder they were written for as "peer" with nothing at load
 // to say why; refused here by entry instead. The third entry is one that loads.

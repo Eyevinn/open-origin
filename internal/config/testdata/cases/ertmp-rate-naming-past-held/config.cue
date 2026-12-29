@@ -1,6 +1,6 @@
 // A ladder of three eRTMP renditions and four AAC tracks, one publish per
 // video and audio pair as the door takes them, that declares no
-// format is refused at load (#1873): on a millisecond clock a 23.976 fps
+// format is refused at load (dev-1873): on a millisecond clock a 23.976 fps
 // source is named only after maxRateSteps frames, and the stage holds every
 // unit until then, more than DefaultMaxHeld, so the channel would never start.
 listeners: rtmp: {port: 1935, streamKeyRef: file: "/run/secrets/rtmp-key"}

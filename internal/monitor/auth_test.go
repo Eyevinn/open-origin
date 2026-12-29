@@ -29,7 +29,7 @@ const theToken = "a-control-plane-bearer-token"
 //
 // Two routes are exempt, each with its own rule: /healthz answers anyone, and
 // /readyz answers its status to anyone and keeps its reason behind the token
-// (#798; readyz_auth_test.go holds the rest of that rule).
+// (dev-798; readyz_auth_test.go holds the rest of that rule).
 func TestEveryControlRouteButTheProbesIsGuarded(t *testing.T) {
 	handler, _ := guardedControl(t, io.Discard)
 
@@ -42,7 +42,7 @@ func TestEveryControlRouteButTheProbesIsGuarded(t *testing.T) {
 	// router that answered with an empty tree would pass every assertion below
 	// it by checking nothing — so it moves up when routes are added and is
 	// never lowered to make a change fit. It moved down once, from 22, when
-	// #1512 removed four routes: the classic page, its stylesheet and its two
+	// dev-1512 removed four routes: the classic page, its stylesheet and its two
 	// form POSTs, and added the two GETs the console's editor reads.
 	if len(routes) < 20 {
 		t.Fatalf("the control router walked to only %d routes (%v); the walk is not seeing the tree",
@@ -107,7 +107,7 @@ func TestEveryControlRouteAnswersWithTheToken(t *testing.T) {
 // console added, because the failure being guarded against is a route
 // appearing anywhere on the control listener. It is the walk the guard test
 // above asserts the guard over, for the same reason (internal/testroutes).
-// It moved here from page_test.go when #1512 removed the page and its two
+// It moved here from page_test.go when dev-1512 removed the page and its two
 // form POSTs, which were on this list until then.
 func TestEveryNonGetControlRouteIsOneOfTheDeclaredMutations(t *testing.T) {
 	handler, _ := control(t, config.Load, nil)
@@ -121,7 +121,7 @@ func TestEveryNonGetControlRouteIsOneOfTheDeclaredMutations(t *testing.T) {
 	// naming them here is deliberate friction: adding a mutating control route
 	// means editing a test that says what the rule is, rather than widening a
 	// rule by accident. The console edits through these five and no route of
-	// its own (#1512).
+	// its own (dev-1512).
 	declared := map[testroutes.Route]string{
 		{Method: http.MethodPost, Pattern: "/api/config/validate"}:         "the dry run: validates, changes nothing",
 		{Method: http.MethodPut, Pattern: "/api/config"}:                   "MON-9: replace the whole document",
@@ -130,12 +130,12 @@ func TestEveryNonGetControlRouteIsOneOfTheDeclaredMutations(t *testing.T) {
 		{Method: http.MethodPut, Pattern: "/api/config/templates/{id}"}:    "MON-9: stage one template",
 		{Method: http.MethodDelete, Pattern: "/api/config/templates/{id}"}: "MON-9: remove one template",
 
-		// The console's Restart (#2397): the node starts serve --takeover, which
+		// The console's Restart (dev-2397): the node starts serve --takeover, which
 		// takes it over.
 		{Method: http.MethodPost, Pattern: "/api/node/restart"}: "the operator's restart: start the process that takes this node over",
 
 		// The delivery origin through the control port, for the console's
-		// player (#1511). HEAD is what the public listener answers on every
+		// player (dev-1511). HEAD is what the public listener answers on every
 		// delivery URL, and it changes nothing.
 		{Method: http.MethodHead, Pattern: "/origin/*"}: "the origin's HEAD, for the console's player",
 	}
@@ -191,7 +191,7 @@ func TestAnUnguardedNodeStillServesEveryRoute(t *testing.T) {
 // TestEvery401IsTheSameBytes is the property the 401 body has to keep, and it is
 // not "empty".
 //
-// It was empty until #68, on the reasoning that an unauthenticated caller has
+// It was empty until dev-68, on the reasoning that an unauthenticated caller has
 // earned no detail. The reasoning is right and the conclusion was too strong:
 // what an unauthenticated caller must not learn is anything that *varies* with
 // what it presented, because a body that differs between a bad header and a bad
@@ -240,11 +240,11 @@ func TestEvery401IsTheSameBytes(t *testing.T) {
 	}
 
 	// Emptiness is what this test used to assert, and the blank browser page it
-	// produced is #68. Pin the direction so a future "the body should carry
+	// produced is dev-68. Pin the direction so a future "the body should carry
 	// nothing" reading has to argue with this line rather than with a comment.
 	if first == "" {
 		t.Fatal("every 401 carried an empty body; a human who types this node's address into a " +
-			"browser sees a blank page and is told neither what happened nor what to do (#68)")
+			"browser sees a blank page and is told neither what happened nor what to do (dev-68)")
 	}
 	if !strings.Contains(first, "bearer token") || !strings.Contains(first, "docs/runbook.md") {
 		t.Errorf("the 401 body names neither the credential nor where the access model is written:\n%s", first)
@@ -252,7 +252,7 @@ func TestEvery401IsTheSameBytes(t *testing.T) {
 	// The way in without a token is a node bound to loopback with none, as the
 	// user guide says: NewAuth refuses any other bind with none, so a node
 	// "bound to a management interface with no token" cannot exist, and this
-	// node, which has a token, answers 401 on loopback too (#673).
+	// node, which has a token, answers 401 on loopback too (dev-673).
 	if !strings.Contains(first, "bind the control listener to loopback with no token\n"+
 		"and reach it directly or over a port-forward") {
 		t.Errorf("the 401 body does not name loopback as the way in without a token:\n%s", first)
@@ -348,7 +348,7 @@ func TestARejectionLogsTheRouteAndPeerAndNeitherCredential(t *testing.T) {
 // looking for is an open control plane; found by the node refusing to start, it
 // is a five-minute fix.
 //
-// Every host below is one an operator wrote down, and since #44 moved the
+// Every host below is one an operator wrote down, and since dev-44 moved the
 // built-in bind to loopback that is the whole of the rule: the refusal is aimed
 // at the deliberate act of binding wide, not at a document that said nothing.
 // The empty host is in the list for the same reason as the other four and no
@@ -416,13 +416,13 @@ func TestNewAuthAllowsLoopbackWithNoTokenAndSaysSo(t *testing.T) {
 	}
 }
 
-// TestTheBuiltInDefaultsStartUnguarded is #44's decision, asserted against the
+// TestTheBuiltInDefaultsStartUnguarded is dev-44's decision, asserted against the
 // same constructor that would refuse it.
 //
 // `open-origin serve` with no configuration file is the smallest smoke test the
 // binary has, and for a while it exited non-zero: the built-in control bind was
 // every interface, the built-in auth mode was "none", and NewAuth turned the
-// combination away (#43, #44). The fix was the bind, not the rule — so this
+// combination away (dev-43, dev-44). The fix was the bind, not the rule — so this
 // requires both halves at once. The default has to be loopback, which is the
 // value; NewAuth has to accept it and say out loud that nothing is guarding it,
 // which is the behaviour. Loading the real defaults rather than writing
@@ -483,7 +483,7 @@ func TestNewAuthResolvesTheReferenceOnce(t *testing.T) {
 // TestNewAuthRefusesAReferenceItCannotResolve. No message carries a value: the
 // value is the one thing that must not reach a log. Every message names the
 // reference, which is what an operator has to fix, except an unset variable's,
-// whose name may be the value (#799).
+// whose name may be the value (dev-799).
 func TestNewAuthRefusesAReferenceItCannotResolve(t *testing.T) {
 	empty := filepath.Join(t.TempDir(), "empty")
 	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
@@ -504,7 +504,7 @@ func TestNewAuthRefusesAReferenceItCannotResolve(t *testing.T) {
 				t.Fatalf("NewAuth with %s succeeded; an unresolvable reference must refuse", name)
 			}
 			// An unset variable's name may be a token pasted where the field
-			// wants a name, so that one failure names no reference (#799).
+			// wants a name, so that one failure names no reference (dev-799).
 			if unset := name == "an unset variable"; strings.Contains(err.Error(), ref.String()) == unset {
 				t.Errorf("the failure names the reference %s: %t, want %t: %v", ref, unset, !unset, err)
 			}

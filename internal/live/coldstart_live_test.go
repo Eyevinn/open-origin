@@ -13,10 +13,10 @@ import (
 // This file is the cold-start lane, and until it existed `internal/live` had no
 // cold-start scenario for any codec — not for AVC either. GEN-5's bound, the
 // join a real encoder makes, and what happens to the channel's filler across
-// that join had all been measured by a person driving a node by hand (#77 for
-// AVC, #107 for HEVC) and by nothing that re-runs.
+// that join had all been measured by a person driving a node by hand (dev-77 for
+// AVC, dev-107 for HEVC) and by nothing that re-runs.
 //
-// What a hand run cannot do is fail tomorrow. #107's own record says so and
+// What a hand run cannot do is fail tomorrow. dev-107's own record says so and
 // hands the work here; the recipe below is that record's ffmpeg command and the
 // assertions are its three tables.
 //
@@ -30,7 +30,7 @@ import (
 // which is expected and correct. It becomes visible at the *next input loss*,
 // which may be months later: the synthesised parameter sets are fillable, and
 // until hi265 v0.6.0 x265's were not unless the encoder was configured
-// `weightp=0` (#111), so a channel that went on air showing slate could be
+// `weightp=0` (dev-111), so a channel that went on air showing slate could be
 // permanently unable to show it again. An operator will not think to test that
 // transition. This lane does, and it does it in the direction that must hold —
 // the feed carries weighted prediction (`weightp=1`, encoder_test.go), so the
@@ -41,7 +41,7 @@ import (
 // seconds of the node starting.
 //
 // It is measured from the node's own first log line rather than from a
-// time.Now() this process takes, for the reason #62 settled for the max-filler
+// time.Now() this process takes, for the reason dev-62 settled for the max-filler
 // alarm: every instant this process can write down is a wall-clock reading, the
 // node's are too, and the two clocks are the only pair here that were read on
 // the same machine by the same runtime. Taking the harness's own start would
@@ -98,7 +98,7 @@ func initAtTheLiveEdge(t *testing.T, h *Harness, track string) string {
 	return matches[len(matches)-1][1]
 }
 
-// TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt is #107's
+// TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt is dev-107's
 // hand run, made something that re-runs.
 func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *testing.T) {
 	t.Parallel()
@@ -108,8 +108,8 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 		videoEncoder: encoderX265,
 		coldStart:    true,
 	})
-	// Bounded and not required (#2321), as the matrix's cold-start lane is
-	// (#921, #933): whether the join binds in a position the fill wrote turns on
+	// Bounded and not required (dev-2321), as the matrix's cold-start lane is
+	// (dev-921, dev-933): whether the join binds in a position the fill wrote turns on
 	// the join's phase against the fill's tick. Five archived runs joined 34 to
 	// 595 ms after a boundary, before the fill wrote the next position, and
 	// nothing was dropped on sink. This lane's rows do tell the shapes apart
@@ -164,7 +164,7 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 	// A real encoder arrives. Two Configurations and not three: the audio half of
 	// this declaration matches what ffmpeg produces byte for byte, so only the
 	// video track opens a boundary and the discontinuity the audio playlist shows
-	// is the video half's — #77's lesson, applied in the declaration rather than
+	// is the video half's — dev-77's lesson, applied in the declaration rather than
 	// discovered afterwards.
 	h.startColdStartFeed("1280x720", feedVideoFrameRate)
 	waitForLive(t, h, tracks...)
@@ -189,7 +189,7 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 	// sets, weighted prediction on. It fills exactly as it did before the join;
 	// before hi265 v0.6.0 this is where a cold-started HEVC channel went DEGRADED
 	// with every video position marked EXT-X-GAP and never showed slate again
-	// (#111, #107).
+	// (dev-111, dev-107).
 	//
 	// The assertion is deliberately the *positive* one. A lane that asserted the
 	// broken behaviour would pin a defect; this pins the property an operator
@@ -208,7 +208,7 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 	if observation.gaps != 0 {
 		t.Fatalf("after adopting the encoder's Configuration, %d of %d polls read an EXT-X-GAP on a filled track: %s. "+
 			"That is the shape a channel takes when hi265 can code no P-skip against its parameter sets — "+
-			"weighted prediction until hi265 v0.6.0 (#111)",
+			"weighted prediction until hi265 v0.6.0 (dev-111)",
 			observation.gaps, observation.polls, observation.gappedTracks())
 	}
 	spansAfter := len(recordsOfType(withoutFillerJoins(timelineRecords(t, h)), "filler.opened"))
@@ -243,12 +243,12 @@ func TestAColdStartedHEVCChannelServesSlateAndAdoptsTheEncoderThatJoinsIt(t *tes
 // `startPolicy: "strict"` is the default, and a strict channel whose publisher
 // misses the ten-second start deadline fails, closes its branch and **withdraws
 // its route from the door**: every later publish on that key is refused for as
-// long as the node runs (#168, `docs/runbook.md`). §6.5 of the user guide
+// long as the node runs (dev-168, `docs/runbook.md`). §6.5 of the user guide
 // offers cold start as the answer to that. So the lane holds the channel through the deadline with
 // nothing connected, proves the route is still there, and only then dials.
 
 // coldStartAVCSize is the coded size the matrix's declared channel states,
-// restated here because the feed has to match it (#77). One value for every
+// restated here because the feed has to match it (dev-77). One value for every
 // transport deliberately — a size that differed between them would be a second
 // variable in a comparison that has one.
 const coldStartAVCSize = "1280x720"
@@ -317,7 +317,7 @@ var (
 // or its own slate's idea of a size, would be serving a manifest an ABR player
 // picks its first rendition from.
 //
-// After the join it is #77's lesson as an assertion, and it is the one thing in
+// After the join it is dev-77's lesson as an assertion, and it is the one thing in
 // this lane that a *contradicting* feed fails. The declaration and the feed
 // have to agree — that is the whole reason startColdStartFeed takes the size
 // and the rate as arguments — and when they do, the join changes the sample
@@ -347,7 +347,7 @@ func assertTheManifestStatesTheDeclaration(t *testing.T, h *Harness, label, reso
 		for _, match := range matches {
 			if match[1] != found.want {
 				t.Fatalf("%s: the multivariant playlist advertises %s=%s, want %s — the channel declared it and "+
-					"the feed has to agree with the declaration (#77):\n%s",
+					"the feed has to agree with the declaration (dev-77):\n%s",
 					label, found.what, match[1], found.want, body)
 			}
 		}
@@ -372,7 +372,7 @@ func assertDASHIsAddressable(t *testing.T, h *Harness, label string) {
 }
 
 // requireTheSlateAdvanced is what the hold's observation must read besides its
-// gaps (#968). "No poll read an EXT-X-GAP" is a reading of 0, and an observer
+// gaps (dev-968). "No poll read an EXT-X-GAP" is a reading of 0, and an observer
 // that polled nothing, or polled a playlist that stopped moving, reads 0 too:
 // the lane passed on it and asserted nothing. So the same observation must also
 // have polled, seen the slate's numbering unbroken, watched the live edge move

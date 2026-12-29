@@ -11,7 +11,7 @@ import (
 
 // Concern: the discard and re-anchor declarations a lane makes to the teardown
 // sweep, untagged so a replay that needs no node builds them through the lane's
-// own calls and runs in `make check` (#2185). The sweep that reads them is
+// own calls and runs in `make check` (dev-2185). The sweep that reads them is
 // quiet_live_test.go's; Harness's declaration methods write through
 // sweepDeclarations onto its own list.
 
@@ -39,7 +39,7 @@ const (
 	// requiredAtEvents is boundedByEvents, and the edge must also have moved
 	// once its event is on the timeline: a lane whose event discards media
 	// every time it happens, measured so in every archived run of the lane. A run
-	// with the event nowhere on its timeline fails it (#955).
+	// with the event nowhere on its timeline fails it (dev-955).
 	requiredAtEvents
 )
 
@@ -64,7 +64,7 @@ func (d sweepDeclarations) declareDiscards(edge string, per discardEvent, bound 
 }
 
 // expectsReanchorDiscards declares that this scenario re-anchors and that the
-// re-anchor may discard media (#645): at most a position of each track's media
+// re-anchor may discard media (dev-645): at most a position of each track's media
 // a re-anchor, unless bound is anyAmount.
 func (d sweepDeclarations) expectsReanchorDiscards(bound discardBound, reason string) {
 	d.t.Helper()
@@ -73,7 +73,7 @@ func (d sweepDeclarations) expectsReanchorDiscards(bound discardBound, reason st
 
 // expectsFillerReturnDiscards declares that this scenario's feed returns into
 // positions the fill already wrote, whose media for them is dropped on the sink
-// edge (live-wins, #79, #658): at most two positions of each track's media a
+// edge (live-wins, dev-79, dev-658): at most two positions of each track's media a
 // return, unless bound is anyAmount. reason says what returns.
 func (d sweepDeclarations) expectsFillerReturnDiscards(bound discardBound, reason string) {
 	d.t.Helper()
@@ -82,7 +82,7 @@ func (d sweepDeclarations) expectsFillerReturnDiscards(bound discardBound, reaso
 }
 
 // expectsReanchors declares that this scenario re-anchors channel at an event
-// it makes times (an encoder restart, a splice, a switch; #1674): bounded, at
+// it makes times (an encoder restart, a splice, a switch; dev-1674): bounded, at
 // most one re-anchor an event; required, exactly one; anyAmount, any number,
 // and the reason then says why the count is not the event's. An undeclared
 // channel is held at zero. Each bound is read off the lane's archived runs
@@ -110,37 +110,37 @@ func (d sweepDeclarations) expectsTheGapLanesDiscards() {
 	// session on the timeline the anchor was taken on. A feed that
 	// started behind the clock and closed that lag during the cut comes
 	// back mapped more than the drift tolerance ahead of where its
-	// Interval placed it, and the return is re-anchored on (#471, #198):
+	// Interval placed it, and the return is re-anchored on (dev-471, dev-198):
 	// its units ahead of the first IDR, and what the pacer held for the
 	// old anchor, have no Interval. Whether it re-anchors turns on how
-	// late the feed started, which is load (#1088). The audio after the
+	// late the feed started, which is load (dev-1088). The audio after the
 	// video's IDR is the same encoder's and is placed beside it, not read
-	// as the closed Interval's tail (#1102).
+	// as the closed Interval's tail (dev-1102).
 	d.expectsReanchorDiscards(boundedByEvents, "a return the feed's closing lag moved off its anchor is "+
 		"re-anchored on, and its units ahead of the first IDR and those the pacer held for the old anchor "+
-		"are discarded: 7 units of a-main in the run that first counted it (#1088)")
+		"are discarded: 7 units of a-main in the run that first counted it (dev-1088)")
 	// A late return held as a break whose IDR still lands in the position the
 	// anchor in force maps it to stays on that map and opens no Interval
-	// (#1421), so neither the timeline nor open_origin_reanchors_total counts
+	// (dev-1421), so neither the timeline nor open_origin_reanchors_total counts
 	// it; its video ahead of that IDR is still discarded on timing-reanchor
 	// (breakAnchor's same-map branch into releaseFrom). The return is the one
-	// event on the timeline it comes with, sized at one position (#2057).
+	// event on the timeline it comes with, sized at one position (dev-2057).
 	d.declareDiscards("timing-reanchor", eachPartialGOP, boundedByEvents, "a late return whose IDR stays on the "+
-		"anchor's map opens no Interval (#1421) and still discards the video ahead of the first IDR it delivers "+
+		"anchor's map opens no Interval (dev-1421) and still discards the video ahead of the first IDR it delivers "+
 		"and no audio: under a GOP when that IDR is the return's first (v720 28, a-main 0, with no re-anchor, in "+
-		"the 5·d arm of a run in the night of 2026-11-14, #2057), so one position at -g 50 on the 2 s grid at 25 fps, and "+
+		"the 5·d arm of a run in the night of 2026-11-14, dev-2057), so one position at -g 50 on the 2 s grid at 25 fps, and "+
 		"more when it was lost")
 	d.expectsReanchors("ladder", 1, "encoder return", boundedByEvents, "the return a closing lag moved off its "+
 		"anchor is re-anchored on, once, and a feed that closed no lag is not: one in a run in the night of 2026-11-14 "+
 		"and in one repeat of a gate, and one or none in each of the 18 arm-runs of the "+
-		"2026-11-10 nights, never two (#2024, #1674)")
+		"2026-11-10 nights, never two (dev-2024, dev-1674)")
 }
 
 // TestTheGapLaneAdmitsAReturnThatStaysOnItsAnchorsMap replays, with no node,
 // the teardown sweep of the 5·d arm of a run in the night of 2026-11-14 against
 // the lane's declarations: one fill and one return on a 2 s grid at 25 fps, no
 // re-anchor on the timeline or the counter, and 28 v720 units on
-// timing-reanchor, which a same-map return discards (#1421, #2057). One
+// timing-reanchor, which a same-map return discards (dev-1421, dev-2057). One
 // position of v720 is 50 units, and a unit past it is refused.
 func TestTheGapLaneAdmitsAReturnThatStaysOnItsAnchorsMap(t *testing.T) {
 	t.Parallel()

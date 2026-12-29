@@ -1,5 +1,5 @@
-// timeline.js is the channel page's timeline (operator console FR-4, #1509,
-// drawn as #1550's visual spec §6 has it) and the recent-events list its
+// timeline.js is the channel page's timeline (operator console FR-4, dev-1509,
+// drawn as dev-1550's visual spec §6 has it) and the recent-events list its
 // Recent events section shows. The bar runs zoom hours either side of the
 // node's instant: the past from GET /api/channels/{id}/events, the planned
 // future from GET /api/channels/{id}/schedule. channel.js reads both once a
@@ -15,11 +15,11 @@ import { clock, escape, keep, recall, stamp } from './overview.js';
 // timeline.test.mjs holds it to): the Recent events section reads the 12 h
 // before the node's instant, and the events route refuses a longer span.
 export const HISTORY_MS = 12 * 3600 * 1000;
-// The Recent events section lists the newest forty of them (#1509), which it
-// asks the events route for (?limit=, #1636).
+// The Recent events section lists the newest forty of them (dev-1509), which it
+// asks the events route for (?limit=, dev-1636).
 export const HISTORY_LIMIT = 40;
 // The kinds the timeline's read of the events route leaves out (?exclude=,
-// #1636): concealed is one row per position per track, 21,600 in 12 h for one
+// dev-1636): concealed is one row per position per track, 21,600 in 12 h for one
 // track concealing every 2 s position, which the bar would merge into count
 // glyphs. missing stays: it is one row per stall, and its glyph marks the stall.
 export const LANE_EXCLUDES = ['concealed'];
@@ -35,7 +35,7 @@ const CLUSTER_PX = 8;
 
 // GLYPHS is each event type's glyph class; glyphClass adds the colour where
 // the type alone does not decide it. segment.concealed has none: the
-// channel page's read leaves it out (LANE_EXCLUDES, #1636).
+// channel page's read leaves it out (LANE_EXCLUDES, dev-1636).
 export const GLYPHS = {
   'configuration.opened': 'config',
   'interval.opened': 'iopen',
@@ -87,7 +87,7 @@ export function mount(element) {
 // force at at − zoom is what the longer read held there: its own in-force
 // rows, then its rows before at − zoom, the newest state change, the
 // programme airing then, and each Configuration's filler span still open
-// (a filler.closed naming tracks leaves it open, #664; closesSpan,
+// (a filler.closed naming tracks leaves it open, dev-664; closesSpan,
 // internal/monitor/events.go). A filler.opened inside the zoom reads as a
 // join when its span opened before it, which a read over the zoom alone
 // cannot see.
@@ -168,8 +168,8 @@ export function bar({ at, zoom, past, future, pastError, futureError, width = 11
 
   const ordered = programmeList(past, future);
   // One starting before an earlier one ends overlaps it, nested or not, the
-  // schedule route answering both (#1559): drawn after it, so on top, and marked
-  // nested. One that aired or airs plays in the player when clicked (#1551).
+  // schedule route answering both (dev-1559): drawn after it, so on top, and marked
+  // nested. One that aired or airs plays in the player when clicked (dev-1551).
   let reach = -Infinity;
   const programmeRow = ordered.map((p) => {
     const nested = Date.parse(p.from) < reach;
@@ -189,9 +189,9 @@ export function bar({ at, zoom, past, future, pastError, futureError, width = 11
   const ticks = ordered.filter((p) => Date.parse(p.from) > start && Date.parse(p.from) < at)
     .map((p) => `<i class="tick" style="left:${x(p.from).toFixed(2)}%"></i>`);
 
-  // The filler spans, as the filler lane drew them (#1509): one in force runs
+  // The filler spans, as the filler lane drew them (dev-1509): one in force runs
   // from the start, as does one that closes with no opening the route saw. A
-  // filler.closed naming tracks leaves the span open (#664), closesSpan's rule
+  // filler.closed naming tracks leaves the span open (dev-664), closesSpan's rule
   // in internal/monitor/events.go.
   const fillers = [];
   const open = new Map((held.filler ?? []).map((e) => [e.event.configID, { ...e, at: start }]));

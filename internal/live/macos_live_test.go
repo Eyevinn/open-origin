@@ -547,7 +547,7 @@ func runVideoRangeInTheLiveLadder(t *testing.T, h *Harness, jsonPath, htmlPath s
 
 // --- step 4c: the HDR ladder ---------------------------------------------
 
-// hdrCapture is the 10-bit Main 10 PQ transport stream #103 produced with
+// hdrCapture is the 10-bit Main 10 PQ transport stream dev-103 produced with
 // libx265, and hdrParamSets is that capture's own VPS, SPS and PPS. They are a
 // pair on purpose: the multivariant playlist this step validates is rendered
 // from the parameter sets, and the media the validator downloads is remuxed from
@@ -600,7 +600,7 @@ var hdrParamSets = api.ParamSets{
 // raises nothing about VIDEO-RANGE=PQ" means anything. Declaring PQ over SDR
 // media would be a finding the tool is right to raise, and declaring it over
 // media we also produced would be checking our encoder against our decoder --
-// #103's own argument for why the capture exists.
+// dev-103's own argument for why the capture exists.
 //
 // It needs no node and no harness. That is deliberate: the composed lane holds
 // one long-lived node, and a second one brought up beside it would contend for
@@ -611,7 +611,7 @@ var hdrParamSets = api.ParamSets{
 // the fixture rather than about this build, so every message either tool
 // produces is recorded as evidence and only a message naming VIDEO-RANGE is a
 // finding. The EXT-X-INDEPENDENT-SEGMENTS advisory used to be listed here too;
-// it is gone since #87, and this playlist is rendered by internal/hls rather
+// it is gone since dev-87, and this playlist is rendered by internal/hls rather
 // than written by ffmpeg, so the tag is now on it.
 func runHDRConformance(t *testing.T, reportDir string, timeoutSeconds int) macosStep {
 	t.Helper()
@@ -1229,7 +1229,7 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 	if chromeSoak != nil {
 		steps = append(steps, finishChromeSoak(chromeSoak))
 		// The driver restarts the encoder as often as the window allows, so no
-		// count is a constant (#1705). The re-anchors are bounded by the restarts
+		// count is a constant (dev-1705). The re-anchors are bounded by the restarts
 		// the control served, since each restarted encoder is a session the
 		// channel re-anchors on. The two discard bounds come from the node's own
 		// timeline: its filler.closed rows (the ladder template fills the
@@ -1237,9 +1237,9 @@ func runComposedMacOSVerification(t *testing.T, kind string, msvTimeoutSeconds i
 		// channel-stopped.
 		restarts := control.encoderRestarts()
 		h.expectsReanchors("ladder", restarts, "encoder restart", boundedByEvents, "each restarted encoder begins a "+
-			"timeline of its own: 23 re-anchors, 23 anchor-broken closes and 23 restarts in the 600 s run of #1705")
+			"timeline of its own: 23 re-anchors, 23 anchor-broken closes and 23 restarts in the 600 s run of dev-1705")
 		h.expectsFillerReturnDiscards(boundedByEvents, "each restart returns into positions the fill wrote: 2632 units "+
-			"of a-main and 1250 of each video track over 23 returns in the 600 s run of #1705")
+			"of a-main and 1250 of each video track over 23 returns in the 600 s run of dev-1705")
 		h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
 			"session no Interval can place are discarded: 23 units of a-main over 23 re-anchors in the same run")
 		h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)

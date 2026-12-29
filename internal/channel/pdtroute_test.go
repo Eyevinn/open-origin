@@ -13,7 +13,7 @@ import (
 )
 
 // TestAPulledInputsPDTFactsReachTheTimelineUnderTheOpenConfiguration is the
-// route #1249 adds: an hls-pull input tells a PDT step or a missing PDT with
+// route dev-1249 adds: an hls-pull input tells a PDT step or a missing PDT with
 // the track and the position but no ConfigID, which it does not know, and the
 // sink appends each once, as api.PDTOffsetChanged or api.PDTMissing, under the
 // Configuration it has open.
@@ -48,7 +48,7 @@ func TestAPulledInputsPDTFactsReachTheTimelineUnderTheOpenConfiguration(t *testi
 	}
 }
 
-// TestAForwardPDTStepFillsTheSkippedPositionsAndOpensNoInterval is #1249 below
+// TestAForwardPDTStepFillsTheSkippedPositionsAndOpensNoInterval is dev-1249 below
 // its live lane: a forward PDT step of k positions leaves the k positions its
 // media skipped to the filler. The video track's media resumes k positions on,
 // by its own tfdt and with no Interval; the step told for it before its first
@@ -81,7 +81,7 @@ func TestAForwardPDTStepFillsTheSkippedPositionsAndOpensNoInterval(t *testing.T)
 	if intervals != 1 {
 		t.Errorf("the run opened %d Intervals, want only the one it opened with", intervals)
 	}
-	// #1307: the span's close clears the hold its step fill put on it, so no
+	// dev-1307: the span's close clears the hold its step fill put on it, so no
 	// later span is held by a position of an old d.
 	if held := stepped.sink.slate.held; held != 0 {
 		t.Errorf("the closed span left its step's hold at position %d", held)
@@ -95,7 +95,7 @@ func TestAForwardPDTStepFillsTheSkippedPositionsAndOpensNoInterval(t *testing.T)
 	}
 }
 
-// TestOnlyAForwardStepOfWholeSegmentsAtItsMediaFills is #1307's three guards
+// TestOnlyAForwardStepOfWholeSegmentsAtItsMediaFills is dev-1307's three guards
 // that keep a step from filling what no forward step skipped. A step that is
 // not a whole number of d (a rejoin's) fills nothing; a backward step told
 // after a forward one, before the forward one's media, leaves the forward one's
@@ -170,7 +170,7 @@ func stepInstant(position int64) time.Time { return time.Unix(position*2, 0).UTC
 // a tick at the stepped position. The span stays open until the clock passes
 // the last skipped position's deadline, so the sibling's fill joins it and a
 // read names the same [P−k, P) of both tracks. Closed on that tick, the
-// sibling's row would open a span no lower than the closed one's end (#1082),
+// sibling's row would open a span no lower than the closed one's end (dev-1082),
 // naming none of the position it filled.
 func TestASiblingsStepALoadLaterJoinsTheSpanTheFirstStepOpened(t *testing.T) {
 	t.Parallel()

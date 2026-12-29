@@ -340,7 +340,7 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 	// And it is counted, on that track alone, so the degradation is visible rather
 	// than silent.
 	//
-	// On refuse's own series and not on the plausibility clamp's (#233). This
+	// On refuse's own series and not on the plausibility clamp's (dev-233). This
 	// leg's timestamps are not implausible — they corroborate each other, which
 	// is what made the verdict a re-anchor — and what is being reported is that
 	// this *node* would not act on them, because ADR-0012 will not let one leg
@@ -360,8 +360,8 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 		}
 	}
 
-	// One WARN names the leg (#1262), with no offset: the run is on another timeline
-	// altogether, and its distance to a boundary of this map says nothing (#1449).
+	// One WARN names the leg (dev-1262), with no offset: the run is on another timeline
+	// altogether, and its distance to a boundary of this map says nothing (dev-1449).
 	if warned := linesNaming(logged.String(), leftBand, legLo); len(warned) != 1 || strings.Contains(warned[0], "offset=") {
 		t.Errorf("the restarted leg's refusal wrote %q, want one WARN naming v540 with no offset", warned)
 	}
@@ -372,13 +372,13 @@ func TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers(t *testing.T) {
 // jumped and the stream carried on exactly where it was, so there is nothing to
 // corroborate and no boundary to open.
 //
-// The unit itself is a lone timestamp outlier (#727): its one timestamp left
+// The unit itself is a lone timestamp outlier (dev-727): its one timestamp left
 // the timeline its neighbours agree on by more than DriftTolerance, which is a
 // corrupt timestamp, so it is counted implausible and dropped rather than
 // placed a position off. It used to be placed, and below the clamp that held
 // its track in the pacer behind it; repairing it from its neighbours instead
 // would be re-stamping it, which this build never does (the build's choice,
-// #1254).
+// dev-1254).
 func TestALoneAnomalyIsConcealedAndNeverBoundaryed(t *testing.T) {
 	t.Parallel()
 	report := &recordingReporter{}
@@ -458,15 +458,15 @@ func splice(frames, at int, jump int64, signalled bool, offsets ...int64) []api.
 	return units
 }
 
-// TestASignalledStepInsideTheToleranceReanchors is #1062's signalled step: an
+// TestASignalledStepInsideTheToleranceReanchors is dev-1062's signalled step: an
 // encoder that signals its discontinuity and steps its timestamps 100 ms, well
-// inside d/2, opens a new Interval. Before #1062 the step arm and the anchor's
+// inside d/2, opens a new Interval. Before dev-1062 the step arm and the anchor's
 // margin both absorbed it, so the splice was placed 100 ms off the grid and
 // never boundaried. On a mid-GOP splice the boundary waits for the next IDR,
 // and the frames before it are the old Interval's partial GOP; every frame from
 // the IDR on is placed, none of them taken for the closed Interval's tail.
 // A step of 1.6 frames re-anchors too: one frame is a step within half of the
-// track's previous one (#1062), and TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs
+// track's previous one (dev-1062), and TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs
 // holds the 1.4-frame step on the other side of that half.
 func TestASignalledStepInsideTheToleranceReanchors(t *testing.T) {
 	t.Parallel()
@@ -511,16 +511,16 @@ func TestASignalledStepInsideTheToleranceReanchors(t *testing.T) {
 }
 
 // TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs is
-// the other side of #1062: a signalled unit that is its track's next frame is
+// the other side of dev-1062: a signalled unit that is its track's next frame is
 // concealed, at a frame rate whose steps are a whole frame and at one whose
 // steps alternate by a tick. A step of 1.4 frames, within half of the previous
-// step of one frame (#1062's "one frame"), is concealed where it lands, but it
+// step of one frame (dev-1062's "one frame"), is concealed where it lands, but it
 // leaves the next IDR 0.4 frames late and the frame after it as late, a shift
-// that persists: that IDR opens the Interval (#1254, the jump wins). And the
+// that persists: that IDR opens the Interval (dev-1254, the jump wins). And the
 // 100 ms step that re-anchors on its flag when signalled does not re-anchor on
 // its flag when only the demuxer's loss detection raised it (the case
 // TestATransportFlagWithIntactTimingIsConcealed pins at no step). Since
-// #1077 it re-anchors on its IDRs instead: the step leaves them 100 ms off
+// dev-1077 it re-anchors on its IDRs instead: the step leaves them 100 ms off
 // their boundaries, so the Interval opens at the first IDR of the position
 // after it, not at the step.
 func TestASignalledNextFrameIsConcealedAndADetectedStepIsJudgedByItsIDRs(t *testing.T) {
@@ -609,7 +609,7 @@ func spliceLadder(frames, at int, jump int64, flagged map[api.TrackID]int) []api
 	return units
 }
 
-// TestASignalledSpliceOnALadderOpensOneInterval is #1062 on one transport
+// TestASignalledSpliceOnALadderOpensOneInterval is dev-1062 on one transport
 // stream carrying a ladder, where every leg steps 100 ms at one splice. Flagged
 // on every video leg, it opens one Interval: also when one leg's flag lands
 // later than Debounce frames after the others' but before their IDR, since a
@@ -617,11 +617,11 @@ func spliceLadder(frames, at int, jump int64, flagged map[api.TrackID]int) []api
 // alone, the PCR PID's, as ISO/IEC 13818-1 gives the indicator its time-base
 // meaning, or on two legs and not the third, it opens one Interval too: the
 // unflagged legs' step moves their IDRs off their boundaries, which re-anchors
-// since #1073, and a flagged leg that cannot break the anchor waits for the leg
-// that can rather than being concealed under it. Before #1073 those two were
+// since dev-1073, and a flagged leg that cannot break the anchor waits for the leg
+// that can rather than being concealed under it. Before dev-1073 those two were
 // concealed, and the splice cost every later video position at the output.
 // Refused instead, the flagged leg lost its whole evidence buffer, 256 units of
-// one rendition (#1072).
+// one rendition (dev-1072).
 func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
 	t.Parallel()
 	const (
@@ -637,7 +637,7 @@ func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
 		// partial GOP from its flag to the first IDR, as one track's signalled
 		// step does (TestASignalledStepInsideTheToleranceReanchors). A leg
 		// concealed before its run held that IDR places those frames instead,
-		// 100 ms off, and only its misplaced IDR re-anchors (#1073).
+		// 100 ms off, and only its misplaced IDR re-anchors (dev-1073).
 		signalled bool
 	}{
 		{"every video leg", every, true},
@@ -671,12 +671,12 @@ func TestASignalledSpliceOnALadderOpensOneInterval(t *testing.T) {
 	}
 }
 
-// TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored is #1062's concealment of a
+// TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored is dev-1062's concealment of a
 // splice one ladder leg cannot break the anchor for: that leg alone steps 100 ms and
 // signals it, while the other legs and the audio stay on the anchor's timeline. The
-// flagged leg is not the reference, so it may not move the map (ADR-0012; #1262), and
-// once its run holds an IDR it is concealed as before #1062: no Interval opens, and
-// its run is not refused as a whole evidence buffer, 256 units (#1113). 100 ms is
+// flagged leg is not the reference, so it may not move the map (ADR-0012; dev-1262), and
+// once its run holds an IDR it is concealed as before dev-1062: no Interval opens, and
+// its run is not refused as a whole evidence buffer, 256 units (dev-1113). 100 ms is
 // more than a frame late, so its keyframes open no position on the map: from the
 // first that persists a segment, the leg is outside the band, and its media is
 // refused and counted on its own series, where it was placed into positions the
@@ -723,7 +723,7 @@ func TestASignalledSpliceOnOneLegAloneIsRefusedNotReanchored(t *testing.T) {
 	}
 }
 
-// TestASignalledRestartKeepsTheRetiredTailOut is #186's retired audio tail
+// TestASignalledRestartKeepsTheRetiredTailOut is dev-186's retired audio tail
 // with the restart signalled on every video leg. The restart's timeline goes
 // back, not a step inside the tolerance, so breakAnchor still sets the
 // abandoned timeline aside and the tail is dropped, not placed through the new
@@ -826,7 +826,7 @@ func jumpStream(frames, at int, jump int64, offsets ...int64) []api.MediaUnit {
 }
 
 // TestAThirtyThreeBitWrapContinuesTheInterval is TIME-8's wrap made a
-// continuation (#1061): a track whose PTS and DTS cross 2^33 mid-GOP places every
+// continuation (dev-1061): a track whose PTS and DTS cross 2^33 mid-GOP places every
 // unit, opens no boundary, and hands the packager timestamps that keep counting
 // past 2^33, since it maps each unit through the anchor again from its own.
 //
@@ -968,7 +968,7 @@ func TestALadderWrappingAtDifferentUnitsKeepsOneInterval(t *testing.T) {
 // rollover the unwrapped timeline sits at wrapAt: the audio frame before wrapAt
 // crosses first, v720 and v1080 at wrapAt, and v540, 19.4 ms behind, a frame
 // later. Every leg keeps inside the band of the map whichever of them gives it,
-// its keyframes opening their positions (#1262): v540 33 ms behind, as these
+// its keyframes opening their positions (dev-1262): v540 33 ms behind, as these
 // fixtures had it, sat in the position before and was refused.
 var wrapSkew = map[api.TrackID]int64{legHi: 1500, legLo: -1750}
 
@@ -1462,7 +1462,7 @@ func describe(units []GridUnit) []string {
 
 // TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked is the hole
 // `anomalous`'s two-half rule had at the one instant a track has no first half
-// (#184), and the fixture is the state #176's instruments found the live lane in
+// (dev-184), and the fixture is the state dev-176's instruments found the live lane in
 // rather than a state invented for it.
 //
 // A re-anchor pins the new anchor to the first video IDR after the break
@@ -1498,7 +1498,7 @@ func TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked(t *testing.T) {
 		restartAt = 100
 		frames    = 700
 		// A second of audio leads the anchoring IDR, inside the 0.26 s to 1.19 s
-		// #176 measured, so the whole burst maps below the new anchor.
+		// dev-176 measured, so the whole burst maps below the new anchor.
 		lead = 90000
 		// The returning audio is on another source's clock, ten seconds out. It is
 		// what the failover lane switches between.
@@ -1580,7 +1580,7 @@ func TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked(t *testing.T) {
 		}
 	}
 
-	// And since #233 the audio is not lost for it. The channel anchor is not
+	// And since dev-233 the audio is not lost for it. The channel anchor is not
 	// this track's to move, so it is given one of its own — synced to where the
 	// video legs sit, which is why the worst reading above is 0 and not merely
 	// inside the margin — and nothing is refused on either series.
@@ -1589,7 +1589,7 @@ func TestTheUnitAfterAReanchorDroppedAWholeBurstIsStillChecked(t *testing.T) {
 }
 
 // TestAReanchorDoesNotHandTheTracksItLeftBehindAFreePass is the same hole
-// (#184) reached without a second break at all, and it is the answer to whether
+// (dev-184) reached without a second break at all, and it is the answer to whether
 // the defect needs the failover lane's conditions to bite. It does not: one
 // encoder restart is enough.
 //
@@ -1660,27 +1660,27 @@ func TestAReanchorDoesNotHandTheTracksItLeftBehindAFreePass(t *testing.T) {
 	trackDeliversInFull(t, units, placed, legAud)
 }
 
-// audioUnanchorableIsEmpty is #233's half of the two #184 lanes: a track the
+// audioUnanchorableIsEmpty is dev-233's half of the two dev-184 lanes: a track the
 // channel anchor cannot place is given a map of its own rather than refused,
 // so neither series moves.
 func audioUnanchorableIsEmpty(t *testing.T, report *recordingReporter) {
 	t.Helper()
 	if len(report.unanchorable) != 0 || len(report.implausible) != 0 {
 		t.Errorf("the stage refused %d audio units as unanchorable and %d as implausible; a "+
-			"track whose own timeline moved takes an anchor of its own (#233)",
+			"track whose own timeline moved takes an anchor of its own (dev-233)",
 			len(report.unanchorable), len(report.implausible))
 	}
 }
 
-// trackDeliversInFull is the assertion #184's lanes could not make before
-// #233: the track keeps its media instead of being refused in whole evidence
+// trackDeliversInFull is the assertion dev-184's lanes could not make before
+// dev-233: the track keeps its media instead of being refused in whole evidence
 // buffers for as long as it keeps sending.
 //
 // The budget is one segment's worth of audio frames and it is not slack. A
 // break costs the units that map *below* the anchor that replaced the one they
 // were numbered on — audio needs no random-access point and resumes at once,
 // so the frames between the break and the IDR ADR-0002 pins the new anchor to
-// are all below it (#176 measured 0.26 s to 1.19 s of them). That is a bounded
+// are all below it (dev-176 measured 0.26 s to 1.19 s of them). That is a bounded
 // cost at the seam; being refused 256 units at a time for ever is not, and it
 // is the difference the number here has to be able to see.
 func trackDeliversInFull(t *testing.T, sent []api.MediaUnit, placed []GridUnit, track api.TrackID) {
@@ -1711,7 +1711,7 @@ type authorityLeg struct {
 // authorityLadder is 500 frames of 25 fps legs and audio, each unit arriving
 // at its source instant, with order deciding which leg's unit comes first
 // among the same instant's, and the audio after them. ms stamps every
-// timestamp on a 1 kHz clock, as an RTMP publish per rung does (#1106).
+// timestamp on a 1 kHz clock, as an RTMP publish per rung does (dev-1106).
 func authorityLadder(legs []authorityLeg, step int64, ms bool, order []api.TrackID) []api.MediaUnit {
 	const frames, at = 500, 263 * videoStep
 	rank := map[api.TrackID]int{legAud: len(order)}
@@ -1776,29 +1776,29 @@ func arrivalOrders(ids []api.TrackID) [][]api.TrackID {
 }
 
 // TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder is decision O1 and the
-// band in every order (#1254; #1262): only ReferenceVideo, read from the
+// band in every order (dev-1254; dev-1262): only ReferenceVideo, read from the
 // declaration, moves the channel's map, and a leg outside the band, its
 // keyframes opening no position the map gives them, is refused and counted on
 // its own series, never arbitrated by its siblings. Every row gives the same
 // verdict under every order of the legs' units of one instant (law 6), where
 // the sibling veto read that order:
 //
-//   - #1100: one leg other than the reference stepping alone moves nothing,
+//   - dev-1100: one leg other than the reference stepping alone moves nothing,
 //     judged first or last; 100 ms off, it is refused, and the rest lose no
 //     position; 10 ms off, inside the band, nothing is refused or lost.
-//   - #1104: a 50 fps leg stepping alone by more than one of its frames and
+//   - dev-1104: a 50 fps leg stepping alone by more than one of its frames and
 //     less than one 25 fps frame re-anchored the channel when its units came
 //     first, and the 25 fps reference lost positions.
-//   - #1086: legs stepping together, by 30 ms or by 100 ms, open one Interval
+//   - dev-1086: legs stepping together, by 30 ms or by 100 ms, open one Interval
 //     on the reference's IDR, refuse nothing, and lose no later position.
 //   - The reference stepping alone opens one Interval, and its siblings,
 //     100 ms off the new map, are refused (decision O1).
 //   - The band's late edge is one of the leg's own frames, its early edge half
-//     a frame, the cut rule's (#1262, #1449): on 40 ms frames a leg 30 ms late,
+//     a frame, the cut rule's (dev-1262, dev-1449): on 40 ms frames a leg 30 ms late,
 //     or 15 ms early on the map the reference moved, is inside it and loses
 //     nothing; a frame late, or 30 ms early, it is outside and refused.
 //
-// #1106's legs stamped on their own millisecond clocks are
+// dev-1106's legs stamped on their own millisecond clocks are
 // TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder.
 func TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder(t *testing.T) {
 	t.Parallel()
@@ -1824,14 +1824,14 @@ func TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder(t *testing.T) {
 		refused   []api.TrackID // the legs whose media is refused, outside the band
 		unharmed  []api.TrackID // the legs that lose no position
 	}{
-		{"#1100: one leg alone, 100 ms", three(legMid), 9000, false, 0, []api.TrackID{legMid}, []api.TrackID{legLo, legHi}},
-		{"#1100: one leg alone, 10 ms", three(legLo), 900, false, 0, nil, []api.TrackID{legLo, legMid, legHi}},
-		{"#1104: the 50 fps leg alone, 20 ms", mixed(legLo), 1800, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
-		{"#1104: the 50 fps leg alone, 25 ms", mixed(legLo), 2250, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
-		{"#1104: the 50 fps leg alone, 30 ms", mixed(legLo), 2700, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
-		{"#1104: the 50 fps leg alone, 35 ms", mixed(legLo), 3150, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
-		{"#1086: both legs, 30 ms", mixed(legHi, legLo), 2700, false, 1, nil, []api.TrackID{legHi, legLo}},
-		{"#1086: every leg, 100 ms", three(legLo, legMid, legHi), 9000, false, 1, nil, []api.TrackID{legLo, legMid, legHi}},
+		{"dev-1100: one leg alone, 100 ms", three(legMid), 9000, false, 0, []api.TrackID{legMid}, []api.TrackID{legLo, legHi}},
+		{"dev-1100: one leg alone, 10 ms", three(legLo), 900, false, 0, nil, []api.TrackID{legLo, legMid, legHi}},
+		{"dev-1104: the 50 fps leg alone, 20 ms", mixed(legLo), 1800, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
+		{"dev-1104: the 50 fps leg alone, 25 ms", mixed(legLo), 2250, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
+		{"dev-1104: the 50 fps leg alone, 30 ms", mixed(legLo), 2700, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
+		{"dev-1104: the 50 fps leg alone, 35 ms", mixed(legLo), 3150, false, 0, []api.TrackID{legLo}, []api.TrackID{legHi}},
+		{"dev-1086: both legs, 30 ms", mixed(legHi, legLo), 2700, false, 1, nil, []api.TrackID{legHi, legLo}},
+		{"dev-1086: every leg, 100 ms", three(legLo, legMid, legHi), 9000, false, 1, nil, []api.TrackID{legLo, legMid, legHi}},
 		{"the reference alone, 100 ms", three(legHi), 9000, false, 1, []api.TrackID{legLo, legMid}, nil},
 		{"one leg alone, 30 ms late", three(legMid), 2700, false, 0, nil, []api.TrackID{legLo, legMid, legHi}},
 		{"one leg alone, a frame late", three(legMid), 3600, false, 0, []api.TrackID{legMid}, []api.TrackID{legLo, legHi}},
@@ -1899,17 +1899,17 @@ func TestOnlyTheReferenceLegMovesTheMapInEveryArrivalOrder(t *testing.T) {
 	}
 }
 
-// TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder is #1106's
-// residual (#1262): two legs stamped independently on a 1 kHz clock, one RTMP
+// TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder is dev-1106's
+// residual (dev-1262): two legs stamped independently on a 1 kHz clock, one RTMP
 // publish per rung, each frame of each leg ±1 ms on its own draw from the
-// third frame on, as PR #1105 drew them. #1257's nearest-slot placement took
+// third frame on, as PR dev-1105 drew them. dev-1257's nearest-slot placement took
 // the half where an IDR stamped 1 ms early lost its position; what was left
 // was the sibling veto reading which leg's units of one instant came first, so
 // the same feed opened a different number of Intervals and lost different
 // positions in each order (2,681 of 6,880 row pairs). Only the reference
 // moving the map, the channel's Intervals, each leg's lost positions and its
 // refused units are the same whichever leg's units come first. The jitter
-// itself is #1101's trade (JudgeFrames one frame), not this row's.
+// itself is dev-1101's trade (JudgeFrames one frame), not this row's.
 func TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder(t *testing.T) {
 	t.Parallel()
 	independent := func(r *rand.Rand) func(n int64) int64 {
@@ -1946,17 +1946,17 @@ func TestLegsOnTheirOwnMillisecondClocksGetOneVerdictInEveryOrder(t *testing.T) 
 	}
 }
 
-// TestAStepAtTheToleranceOnACutClockKeepsTheAudioWithItsVideo is #1926: video
+// TestAStepAtTheToleranceOnACutClockKeepsTheAudioWithItsVideo is dev-1926: video
 // and audio stepped back together by d/2 inside a GOP, on a clock cut to 1 ms.
 // The reference's step, read off three cut timestamps, came to -22590 ticks,
-// past the tolerance of 22522, so the audio took a map of its own (#1923),
+// past the tolerance of 22522, so the audio took a map of its own (dev-1923),
 // while its video, judging its own units, was concealed onto the anchor in
 // force a step off until its next IDR: -250.32 ms in one position. The audio
 // waits for its video's verdict instead of reading it off the step. Where the
 // video re-anchors, the audio keeps a map of its own and never steps back over
 // audio already placed: a step just past d/2 on an exact clock, read with two
 // quanta of slack, concealed the audio while its video waited for its IDR, and
-// the packager cut the eleven units that went back (#1928).
+// the packager cut the eleven units that went back (dev-1928).
 func TestAStepAtTheToleranceOnACutClockKeepsTheAudioWithItsVideo(t *testing.T) {
 	for _, row := range []struct {
 		clock      int64
@@ -2009,16 +2009,16 @@ func TestAStepAtTheToleranceOnACutClockKeepsTheAudioWithItsVideo(t *testing.T) {
 	}
 }
 
-// TestVideoAndAudioSteppedBackTogetherStayOnOneMap is #1470: video and audio
+// TestVideoAndAudioSteppedBackTogetherStayOnOneMap is dev-1470: video and audio
 // stepped back together inside a GOP. The audio's debounce corroborated the
-// step first and took a map of its own (#233), while its video, concealed
+// step first and took a map of its own (dev-233), while its video, concealed
 // onto the anchor in force by its own continuation, stayed there until its
 // next IDR moved the map: one position held the two a step apart, -291.97 ms
 // on the issue's example. Law 5 bounds the gap at max(20 ms, half a frame).
 // Concealed with its video, the audio is placed where its video is, and none
 // of it that arrived before the map moved is lost: held for the move instead,
 // audio a second behind its video was dropped below the new boundary, seconds
-// of it (#1897).
+// of it (dev-1897).
 func TestVideoAndAudioSteppedBackTogetherStayOnOneMap(t *testing.T) {
 	for _, row := range []struct {
 		fps, gop int
@@ -2041,7 +2041,7 @@ func TestVideoAndAudioSteppedBackTogetherStayOnOneMap(t *testing.T) {
 		// the contract's half a segment.
 		{25, 50, 2 * time.Second, 1858 * time.Millisecond, 147, -26276, -900 * time.Millisecond},
 		// The issue's example with the audio 100 ms ahead of its video, under
-		// its debounce of 8 AAC frames (171 ms); past it is #1898's shape.
+		// its debounce of 8 AAC frames (171 ms); past it is dev-1898's shape.
 		{25, 50, 2 * time.Second, 1858 * time.Millisecond, 147, -26276, 100 * time.Millisecond},
 	} {
 		f := timingshapes.Feed{
@@ -2083,11 +2083,11 @@ func TestVideoAndAudioSteppedBackTogetherStayOnOneMap(t *testing.T) {
 // TestAudioSteppedAloneAfterTheMapMovedTakesItsOwnMap holds where
 // TestVideoAndAudioSteppedBackTogetherStayOnOneMap's step ends: once the map
 // moves, the reference's step is gone, and a later step of the audio alone,
-// as far, takes a map of its own as any audio-only step does (#233), rather
+// as far, takes a map of its own as any audio-only step does (dev-233), rather
 // than being concealed onto its video's.
 func TestAudioSteppedAloneAfterTheMapMovedTakesItsOwnMap(t *testing.T) {
 	f := timingshapes.Feed{
-		Name: "#1470's example, then the audio alone as far from frame 350", Family: "named",
+		Name: "dev-1470's example, then the audio alone as far from frame 350", Family: "named",
 		Source: timingshapes.MPEGTS, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
 		GOP: 50, Segment: 2 * time.Second, Frames: 500, Phase: 1858 * time.Millisecond,
 		Legs:  []timingshapes.Leg{{ID: timingshapes.V720, Stepped: true}},
@@ -2138,15 +2138,15 @@ func TestAudioSteppedAloneAfterTheMapMovedTakesItsOwnMap(t *testing.T) {
 	t.Errorf("the audio stepped alone by %v stayed on its video's map", step)
 }
 
-// TestAudioSteppedPastTheClampWithItsVideoIsNotRefused is #1920: video and
+// TestAudioSteppedPastTheClampWithItsVideoIsNotRefused is dev-1920: video and
 // audio stepped together inside a GOP by 2^32 ticks, half a wrap, which the
 // unwrap reads as a step back (TestAPTSWrapKeepsOneInterval's broken arm).
 // The anchor in force cannot place a unit 13 hours off, so its video waits for
 // its IDR to move the map, and the audio concealed onto it with its video
-// (#1470) was refused whole as implausible: eight AAC frames, one debounce.
+// (dev-1470) was refused whole as implausible: eight AAC frames, one debounce.
 func TestAudioSteppedPastTheClampWithItsVideoIsNotRefused(t *testing.T) {
 	f := timingshapes.Feed{
-		Name: "#1470's example stepped by 2^32", Family: "named",
+		Name: "dev-1470's example stepped by 2^32", Family: "named",
 		Source: timingshapes.MPEGTS, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
 		GOP: 50, Segment: 2 * time.Second, Frames: 500, Phase: 1858 * time.Millisecond,
 		Legs:  []timingshapes.Leg{{ID: timingshapes.V720, Stepped: true}},
@@ -2158,11 +2158,11 @@ func TestAudioSteppedPastTheClampWithItsVideoIsNotRefused(t *testing.T) {
 	}
 }
 
-// TestAudioEpochSteppedWithItsVideoIsNotRefused is #1922, the live clean
+// TestAudioEpochSteppedWithItsVideoIsNotRefused is dev-1922, the live clean
 // swap: a second encode takes over with video and audio 6 s back, and its
 // audio restates its parameter sets on its first unit. Out of band, that
 // epoch is a reconfiguration on its first unit (classify), a run of one, and
-// concealed onto the anchor in force with its video (#1470) it was screened
+// concealed onto the anchor in force with its video (dev-1470) it was screened
 // from the unit before the step as a lone outlier and refused as implausible.
 // Released unscreened, it was placed 6 s back, at positions its video had
 // already left, which the packager refuses as settled: a video stepped past
@@ -2212,7 +2212,7 @@ func TestAudioEpochSteppedWithItsVideoIsNotRefused(t *testing.T) {
 	}
 }
 
-// TestATrackOnItsOwnMapIsCarriedOnItAcrossAJudgedJump is #2125's shape, the
+// TestATrackOnItsOwnMapIsCarriedOnItAcrossAJudgedJump is dev-2125's shape, the
 // 100,000-shape draw's law 2 red: a reordered 50 fps feed stepped +88200 ticks
 // at frame 306 with its audio not stepped, so the audio takes a map of its own
 // at the 8 s re-anchor, and a jump judged at 10 s replaces the channel anchor.
@@ -2298,7 +2298,7 @@ func pulledFeed(segments, perSeg int, frame int64, lost, audioLost map[int]time.
 	return units
 }
 
-// TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo covers #2355,
+// TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo covers dev-2355,
 // the two pulled channels of the 2026-11-24 feeds trial.
 //
 // A video segment timed out and was given up at its deadline. The next one
@@ -2312,18 +2312,18 @@ func pulledFeed(segments, perSeg int, frame int64, lost, audioLost map[int]time.
 // or by a segment, for as long as the feed ran.
 //
 // When the audio loses the same segment and comes back late with its video, the
-// whole feed returned late, and the channel still re-anchors (#253). The check
+// whole feed returned late, and the channel still re-anchors (dev-253). The check
 // reads the audio unit at the IDR's decode time, not the newest audio unit. A
 // pulled segment stamps one arrival on all its units, so the newest audio unit
 // can sit up to a segment past the IDR with the same arrival, and read against
-// the IDR it looked a segment early, as on time (#2407).
+// the IDR it looked a segment early, as on time (dev-2407).
 //
 // A video whose timeline steps forward on its own, with nothing lost, is still
 // followed by its audio (PKG-6), across a step between the tolerance and a
 // segment too: there its audio, fetched a segment at a time, is also placed
 // past the step's end, and only the video's arrival tells the two apart. A lost
 // segment's return keeps pace with the video before it; a step's arrives early
-// by the step (#2407).
+// by the step (dev-2407).
 func TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -2355,7 +2355,7 @@ func TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo(t *testing.T
 		{"nhk, the video steps 8.008 s", 3003, 180, nil, nil, false, 240 * 3003},
 		// Two segments given up in one window: the second return comes while the
 		// first one's catch-up is still in the window, and those units arrived late
-		// against their decode time (#2407).
+		// against their decode time (dev-2407).
 		{"nhk, two segments given up, back 11.567 s then 2 s late", 3003, 180,
 			map[int]time.Duration{18: 11567 * time.Millisecond, 22: 2 * time.Second}, nil, false, 0},
 		{"nhk, two segments given up, back 11.567 s then 5.6 s late", 3003, 180,
@@ -2412,7 +2412,7 @@ func TestAVideoSegmentGivenUpAndAReturnLateLeavesItsAudioOnItsVideo(t *testing.T
 }
 
 // TestAStepWhoseReturnIsLateByMoreThanTheStepLessHalfASegmentReadsAsLoss pins
-// ADR-0015's known limit (#2355, #2407): a genuine forward video step of X,
+// ADR-0015's known limit (dev-2355, dev-2407): a genuine forward video step of X,
 // shorter than a segment, whose return arrives late by L arrives early against
 // the video before it by X − L. Early by more than the drift tolerance (d/2)
 // it is a step and the audio follows it (keptPace tells it from a lost

@@ -11,11 +11,11 @@ import (
 )
 
 // The anchoring stage's discards outside a re-anchor are counted on StageEdge
-// (#658): what a channel's first anchor leaves behind, and the pacer's tail a
+// (dev-658): what a channel's first anchor leaves behind, and the pacer's tail a
 // stream's end drops. Each test counts the units that went missing itself and
 // holds the edge to that number, and ReanchorEdge to none.
 
-// TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind is #658. The
+// TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind is dev-658. The
 // feed is joined mid-GOP: the video frames ahead of the first IDR are a
 // partial GOP no segment can open on, and the audio timestamped before that
 // IDR maps below the anchor taken from it. Both used to be dropped on no
@@ -53,7 +53,7 @@ func TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind(t *testing.T) {
 		if got := report.dropped[ReanchorEdge]; got != 0 {
 			t.Errorf("paced %t: a channel starting counted %d on %q", paced, got, ReanchorEdge)
 		}
-		// Each on the track it belonged to, video and audio both (#768).
+		// Each on the track it belonged to, video and audio both (dev-768).
 		perTrack := map[api.TrackID]int{}
 		for _, unit := range units {
 			perTrack[unit.TrackID]++
@@ -71,7 +71,7 @@ func TestAChannelStartingCountsWhatItsFirstAnchorLeavesBehind(t *testing.T) {
 	}
 }
 
-// TestAStreamsEndCountsThePacersTail is #658. The feed's last second is
+// TestAStreamsEndCountsThePacersTail is dev-658. The feed's last second is
 // delivered at once, ahead of the wall clock, so the pacer still holds it when
 // the input closes, and a stream's end drops what the clock never reached.
 func TestAStreamsEndCountsThePacersTail(t *testing.T) {
@@ -99,7 +99,7 @@ func TestAStreamsEndCountsThePacersTail(t *testing.T) {
 	}
 }
 
-// TestAStageStoppedByItsContextCountsWhatItHeld (#658): a channel stopped by
+// TestAStageStoppedByItsContextCountsWhatItHeld (dev-658): a channel stopped by
 // cancelling its pipeline's context, as a stop or a reload does, returned
 // without flushing, so what the pacer still held ahead of the clock went on no
 // series. The last second of a paced feed is delivered at once and the context
@@ -149,7 +149,7 @@ func TestAStageStoppedByItsContextCountsWhatItHeld(t *testing.T) {
 	}
 }
 
-// TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld (#658): a stream that
+// TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld (dev-658): a stream that
 // ends before any IDR could anchor it leaves what the stage held waiting for
 // one, and that was dropped on no series.
 func TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld(t *testing.T) {
@@ -169,7 +169,7 @@ func TestAStreamThatEndsBeforeItsFirstAnchorCountsWhatItHeld(t *testing.T) {
 	}
 }
 
-// TestAStageWhoseSendFailsCountsWhatWasInFlight (#658): a stage blocked handing
+// TestAStageWhoseSendFailsCountsWhatWasInFlight (dev-658): a stage blocked handing
 // a unit downstream when its context ends stops mid-send, and what it held and
 // what was in flight — the unit it could not hand on, the rest of the run or
 // replay it was part of, and the pacer's queue — used to go on no series.

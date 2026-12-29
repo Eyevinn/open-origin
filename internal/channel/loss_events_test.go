@@ -35,7 +35,7 @@ func filledNow(run *lossRun, verdict fill) int {
 // rather than on media, which is the rule this file exists to hold
 // ("what ends a fill is media, sustained, and nothing else").
 //
-// Who does consume them: #157 for the republish, #162 for the switch, both in
+// Who does consume them: dev-157 for the republish, dev-162 for the switch, both in
 // the sink's re-anchor path rather than here. This test is what keeps the
 // interval between now and then from being an accident — a `default:` arm
 // added to observe's switch, or a case folded in beside SourceLost, fails here

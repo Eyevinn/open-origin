@@ -273,7 +273,7 @@ func TestReadyzFailsOnTheBoundAsTheClockMoves(t *testing.T) {
 }
 
 // TestReadyzHoldsTheBoundTheDocumentDeclares is the transition above at an
-// operator's bound rather than the built-in one (#287): under a loaded
+// operator's bound rather than the built-in one (dev-287): under a loaded
 // freshnessBound of 30s a channel twenty seconds off the grid is still ready,
 // which the 10s default would already have answered 503.
 func TestReadyzHoldsTheBoundTheDocumentDeclares(t *testing.T) {

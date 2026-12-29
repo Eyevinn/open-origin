@@ -239,7 +239,7 @@ func pulledNews(extra string) []byte {
 `)
 }
 
-// TestTheDryRunAppliesAHeldFirstRead (#1635): with a first read of 3.2 s
+// TestTheDryRunAppliesAHeldFirstRead (dev-1635): with a first read of 3.2 s
 // held, a candidate the transaction's load refuses for it is refused by the dry
 // run too, with the same sentences, because the dry run loads through
 // Options.DryRunLoad and not through config.Load.
@@ -272,7 +272,7 @@ func TestTheDryRunAppliesAHeldFirstRead(t *testing.T) {
 	}
 }
 
-// TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks (#1635): with no read
+// TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks (dev-1635): with no read
 // held, a channel whose d is the source's is valid, with one warning at its
 // segmentDuration naming the fields whose rules skip an unresolved d, and a
 // channel whose d is written gets none.
@@ -289,7 +289,7 @@ func TestTheDryRunWarnsOfTheRulesOnlyTheFirstReadChecks(t *testing.T) {
 		t.Errorf("the warning is at %q, want channels.news.segmentDuration", warning.Path)
 	}
 	// Rules the loader skips while d is unresolved, and the node's readiness
-	// bound, which reads every channel's d (#1731).
+	// bound, which reads every channel's d (dev-1731).
 	for _, field := range []string{"presentationDelay", "hlsWindow", "window", "chunkDuration",
 		"readiness.freshnessBound"} {
 		if !strings.Contains(warning.Msg, field) {
@@ -484,7 +484,7 @@ func controlWith(
 // pollSchedules runs the XMLTV schedule's poll loop of each channel that has
 // run, on clock until the test ends, as its stage would, and waits for the
 // first read of each file that exists: the handler reads only what a poll loop
-// read (#1402). A rejected channel, and an admitted one whose stages never
+// read (dev-1402). A rejected channel, and an admitted one whose stages never
 // started, has no poll loop, as on a node.
 func pollSchedules(
 	t *testing.T, cfg *config.Config, channels scripted, schedules *schedule.Schedules, clock *timing.ScriptedClock,

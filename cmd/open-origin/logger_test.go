@@ -13,7 +13,7 @@ import (
 )
 
 // TestTheLoggingBlockShapesTheNodesLogger is MON-1's three knobs, from a loaded
-// document to the lines newLogger writes (#288): every handler × level × utc
+// document to the lines newLogger writes (dev-288): every handler × level × utc
 // the schema admits, so a copy replaced by its default (text, info, true) fails
 // the cases that moved it.
 //

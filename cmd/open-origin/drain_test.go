@@ -47,7 +47,7 @@ import (
 // anything; what it can still do is cancel, which is what actually ends the
 // stages, and what leaves the spill packs this run had open in a state the next
 // start can keep. Skipped, they stayed footerless — and the next start reads a
-// footerless pack as a run that was killed or crashed (#57), which is not what a
+// footerless pack as a run that was killed or crashed (dev-57), which is not what a
 // busy shutdown is. An operator would have been told their node had died, every
 // deploy, by a node that drained exactly as asked.
 //
@@ -80,7 +80,7 @@ func TestEveryDrainPhaseRunsEvenWhenTheOneBeforeItOverran(t *testing.T) {
 		t.Errorf("the open spill packs were sealed %d times after a delivery drain that overran, want 1: "+
 			"the channels are stopped whatever the phase before them did with the deadline, and their "+
 			"packs are sealed when they stop — a run that skipped it would have the next start "+
-			"reclaim this window's media and report a crash that did not happen (#57, NFR-13)", got)
+			"reclaim this window's media and report a crash that did not happen (dev-57, NFR-13)", got)
 	}
 
 	logged := log.String()
@@ -94,7 +94,7 @@ func TestEveryDrainPhaseRunsEvenWhenTheOneBeforeItOverran(t *testing.T) {
 	}
 }
 
-// TestADrainSealsEveryOpenPackAfterTheOtherPhasesSpentTheDeadline is #2359: a
+// TestADrainSealsEveryOpenPackAfterTheOtherPhasesSpentTheDeadline is dev-2359: a
 // five-channel node of three tracks each stopped with a 5 s drainTimeout, its
 // channels spent 4.92 s finishing their positions, and the seal, on what was
 // left, sealed 5 of its 15 packs. The seal has a bound of its own, derived from
@@ -152,8 +152,8 @@ func TestADrainSealsEveryOpenPackAfterTheOtherPhasesSpentTheDeadline(t *testing.
 	}
 }
 
-// TestADrainSealCutShortSaysTheNextStartRecoversThePacks is #2359's warning,
-// read against the recovery path: since #2261 the next start keeps every whole
+// TestADrainSealCutShortSaysTheNextStartRecoversThePacks is dev-2359's warning,
+// read against the recovery path: since dev-2261 the next start keeps every whole
 // segment of a footerless pack (store.recoverPack), so the line says that, and
 // says what the seal's bound was derived from.
 func TestADrainSealCutShortSaysTheNextStartRecoversThePacks(t *testing.T) {
@@ -176,7 +176,7 @@ func TestADrainSealCutShortSaysTheNextStartRecoversThePacks(t *testing.T) {
 		}
 	}
 	if strings.Contains(logged, "depth goes with it") {
-		t.Errorf("the seal's WARN still says the next start loses the partition's depth, which #2261 "+
+		t.Errorf("the seal's WARN still says the next start loses the partition's depth, which dev-2261 "+
 			"recovers\n%s", logged)
 	}
 }
@@ -274,8 +274,8 @@ func (s *unwrittenSealer) Unwritten() []store.Unwritten {
 	return runs
 }
 
-// TestADrainMarksWhatItsLastCommitLeavesUnwritten is #2576 at the drain
-// (#2576): a refused position the ring still holds when the process ends is
+// TestADrainMarksWhatItsLastCommitLeavesUnwritten is dev-2576 at the drain
+// (dev-2576): a refused position the ring still holds when the process ends is
 // never let go, so it would reach no mark, and the next process would list it
 // and answer it 404. Once the drain's seal has run, its last commit, every
 // position the tier holds unwritten, a refusal at that commit included, is
@@ -388,10 +388,10 @@ func TestADeclaredContributionDoorBindsAndSaysNobodyIsServingIt(t *testing.T) {
 
 	// The door this test declares is listeners.cmafIngest and not
 	// listeners.rtmp, because the claim below is about a door this build has no
-	// *reader* for — and since #157 the RTMP door has one, so on that door
+	// *reader* for — and since dev-157 the RTMP door has one, so on that door
 	// readerImplemented reads true and the line means the opposite of what this
 	// test was written to assert. CMAF-Ingest is the remaining door with no
-	// reader; #158 inherits this same move when it lands one.
+	// reader; dev-158 inherits this same move when it lands one.
 	cfg := drainOnly(t, 5*time.Second)
 	cfg.Listeners.CMAFIngest = &config.CMAFIngestListenerConfig{
 		IngestDoorConfig: config.IngestDoorConfig{
@@ -567,7 +567,7 @@ func bindForDrain(t *testing.T, node *reapplyNode) {
 	node.supervision.listeners, node.supervision.served = listeners, served
 }
 
-// TestADrainStopsTheChannelsAfterATransactionInFlight is #573's second guard.
+// TestADrainStopsTheChannelsAfterATransactionInFlight is dev-573's second guard.
 // The drain stopped the channels without the transaction lock, so a PUT that
 // was reconciling when SIGTERM landed went on after the stop and started its
 // channels again, past the drain and with nothing left to stop them. Under the
@@ -609,7 +609,7 @@ func TestADrainStopsTheChannelsAfterATransactionInFlight(t *testing.T) {
 	case err := <-drained:
 		finish()
 		t.Fatalf("the drain finished (%v) while a transaction was still reconciling: it stopped the "+
-			"channels without waiting for the transaction lock (#573)", err)
+			"channels without waiting for the transaction lock (dev-573)", err)
 	case <-time.After(250 * time.Millisecond):
 	}
 	finish()
@@ -642,12 +642,12 @@ func TestADrainStopsTheChannelsAfterATransactionInFlight(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("after the drain the hub has no channel b: the transaction's reconcile ran after the "+
-			"channels stopped, rather than before (#573)\n%s", node.log)
+			"channels stopped, rather than before (dev-573)\n%s", node.log)
 	}
 }
 
-// TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins is #606. A
-// transaction is refused once readiness has failed (#573), but a reload was not:
+// TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins is dev-606. A
+// transaction is refused once readiness has failed (dev-573), but a reload was not:
 // a SIGHUP queued on the transaction lock behind a PUT's reconcile when SIGTERM
 // landed took the lock before the drain's Quiesce did, then loaded, swapped and
 // reconciled — a new generation and a new channel, mid-drain. It is refused the
@@ -659,7 +659,7 @@ func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T
 	var held atomic.Bool
 	// What the log said each time channel b stopped. The last is the drain's
 	// stop, and the reload's refusal is in the log by then only if the reload
-	// took the lock before the drain's Quiesce did: the order #606 is about.
+	// took the lock before the drain's Quiesce did: the order dev-606 is about.
 	var log atomic.Pointer[lockedLog]
 	var refusedBeforeTheStop atomic.Bool
 	node := newReapplyNode(t, reapplyRig{
@@ -741,20 +741,20 @@ func TestAReloadQueuedBehindATransactionIsRefusedOnceTheDrainBegins(t *testing.T
 	}
 	logged := node.log.String()
 	if strings.Contains(logged, "configuration applied") {
-		t.Errorf("a reload applied a generation after the drain began (#606):\n%s", logged)
+		t.Errorf("a reload applied a generation after the drain began (dev-606):\n%s", logged)
 	}
 	if !strings.Contains(logged, "reload refused: this node is draining") {
-		t.Errorf("the refused reload logged no refusal (#606):\n%s", logged)
+		t.Errorf("the refused reload logged no refusal (dev-606):\n%s", logged)
 	} else if !refusedBeforeTheStop.Load() {
 		t.Errorf("the drain stopped channel b before the reload was refused: the reload was not queued on the "+
-			"lock ahead of the drain's Quiesce, so this run did not reproduce #606's order:\n%s", logged)
+			"lock ahead of the drain's Quiesce, so this run did not reproduce dev-606's order:\n%s", logged)
 	}
 	if _, generation := node.configs.Current(); generation != 2 {
 		t.Errorf("after the drain the node is at generation %d, want 2: the PUT's, and no reload's", generation)
 	}
 	for _, state := range node.channels.Snapshot() {
 		if state.ID == "c" {
-			t.Errorf("the hub has channel c (%s): a reload refused by the drain started it (#606)", state.Lifecycle)
+			t.Errorf("the hub has channel c (%s): a reload refused by the drain started it (dev-606)", state.Lifecycle)
 		}
 	}
 }
@@ -778,7 +778,7 @@ func waitOnMutex(t *testing.T, caller string) {
 }
 
 // hangingStages is a channel whose stop hangs: its sink ends on hang and on
-// nothing else, so a stop waits for its whole deadline. It is the reapply #577 is
+// nothing else, so a stop waits for its whole deadline. It is the reapply dev-577 is
 // about, whose stop of the old pipeline does not end inside drainTimeout.
 func hangingStages(hang <-chan struct{}) hub.Stages {
 	return func(o hub.StageOptions) (hub.Source, hub.Sink) {
@@ -792,7 +792,7 @@ func hangingStages(hang <-chan struct{}) hub.Stages {
 }
 
 // TestASIGTERMDuringAReapplyFailsReadinessAtOnceAndDrainsInsideOneDeadline is
-// #577. The signal loop ran a SIGHUP's reapply inline, so a SIGTERM that arrived
+// dev-577. The signal loop ran a SIGHUP's reapply inline, so a SIGTERM that arrived
 // while the reapply's reconcile waited on a stop that hangs sat in the signal
 // channel: the node answered ready until the reconcile's own drainTimeout ran
 // out, and only then began a drain that spent another. drainTimeout is one
@@ -800,7 +800,7 @@ func hangingStages(hang <-chan struct{}) hub.Stages {
 // it.
 //
 // Both are orders, not elapsed times, since the deadlines are wall-clock
-// contexts (#1826). Readiness fails while the reapply's stop is still in flight,
+// contexts (dev-1826). Readiness fails while the reapply's stop is still in flight,
 // before it runs out and says so; inline, it failed only after. That the drain
 // and the reconcile in flight end at one deadline is
 // TestAReconcileNeverRunsPastTheShutdownDeadline's, on the deadlines themselves.
@@ -856,7 +856,7 @@ func TestASIGTERMDuringAReapplyFailsReadinessAtOnceAndDrainsInsideOneDeadline(t 
 	}
 	if strings.Contains(node.log.String(), ranOut) {
 		t.Errorf("/readyz answered %s only after the reapply's stop ran out: readiness fails at the signal, "+
-			"not after the reapply in flight (#577, NFR-13):\n%s", readyz, node.log)
+			"not after the reapply in flight (dev-577, NFR-13):\n%s", readyz, node.log)
 	}
 
 	select {
@@ -866,11 +866,11 @@ func TestASIGTERMDuringAReapplyFailsReadinessAtOnceAndDrainsInsideOneDeadline(t 
 	}
 }
 
-// TestAReconcileNeverRunsPastTheShutdownDeadline is #577's other half, at the
+// TestAReconcileNeverRunsPastTheShutdownDeadline is dev-577's other half, at the
 // deadline itself: a reconcile in flight at the signal is cut at the shutdown
 // deadline, and one that begins after it carries that deadline rather than a
 // fresh drainTimeout. The wait for the transaction lock, which the drain makes
-// before it stops the channels (#573), is bounded by exactly that.
+// before it stops the channels (dev-573), is bounded by exactly that.
 func TestAReconcileNeverRunsPastTheShutdownDeadline(t *testing.T) {
 	shutdown := newShutdownDeadline()
 	inFlight, releaseInFlight := shutdown.bound(t.Context(), time.Hour)
@@ -895,7 +895,7 @@ func TestAReconcileNeverRunsPastTheShutdownDeadline(t *testing.T) {
 	if err := inFlight.Err(); !errors.Is(err, context.Canceled) {
 		t.Errorf("the reconcile in flight ended with %v, want the shutdown's cut (context.Canceled)", err)
 	}
-	// The deadline is a wall-clock context (#1433 keeps it there), so not-early
+	// The deadline is a wall-clock context (dev-1433 keeps it there), so not-early
 	// is a lower bound, which load can only make later.
 	if early := time.Until(at); early > 0 {
 		t.Errorf("the reconcile in flight was cut %s before the shutdown deadline", early)
@@ -904,7 +904,7 @@ func TestAReconcileNeverRunsPastTheShutdownDeadline(t *testing.T) {
 
 // doorDrain is a drain over the three contribution doors, a channel, and a
 // delivery listener the test can hold open: the pieces whose order
-// supervision.drain is the only thing that fixes (NFR-13, SM3, #1724). The
+// supervision.drain is the only thing that fixes (NFR-13, SM3, dev-1724). The
 // order is what is asserted below and not the calls, so a drain that makes every
 // call in the wrong order fails them.
 type doorDrain struct {
@@ -1007,10 +1007,10 @@ func newDoorDrain(t *testing.T, public http.Handler) *doorDrain {
 	return rig
 }
 
-// TestTheDrainClosesTheDoorsOnlyAfterTheChannelsHaveStopped is #1997: a
+// TestTheDrainClosesTheDoorsOnlyAfterTheChannelsHaveStopped is dev-1997: a
 // contribution door that is closed before the channel phase drops the
 // sessions whose channels were finishing the position they were writing, which
-// is what telling the doors first and closing them last is for (NFR-13, #1724).
+// is what telling the doors first and closing them last is for (NFR-13, dev-1724).
 //
 // The observable is whether the door still accepts a connection at the moment a
 // channel's stage has ended, which is inside the hub's stop.
@@ -1041,11 +1041,11 @@ func TestTheDrainClosesTheDoorsOnlyAfterTheChannelsHaveStopped(t *testing.T) {
 	if !held.Load() {
 		t.Errorf("the contribution door at %s was already closed when channel b stopped: the drain closed "+
 			"the doors before the channel phase, so every session's channel lost the position it was "+
-			"writing (NFR-13, SM3, #1724)", addr)
+			"writing (NFR-13, SM3, dev-1724)", addr)
 	}
 }
 
-// TestTheDrainTellsEveryDoorBeforeItDrainsDelivery is #1997: the doors refuse a
+// TestTheDrainTellsEveryDoorBeforeItDrainsDelivery is dev-1997: the doors refuse a
 // new session from the start of the drain, not from the end of its first phase:
 // the delivery phase waits for requests in flight, and a door told only after
 // that admits a new session for as long as one slow viewer holds it.

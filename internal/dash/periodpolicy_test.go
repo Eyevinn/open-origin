@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The periodPolicy tests (#1063). A channel whose Intervals open under
+// The periodPolicy tests (dev-1063). A channel whose Intervals open under
 // periodPolicy "interval" gets a Period per Interval. The policy is read off
 // each api.IntervalOpened row, so these fixtures state it there, as the writer
 // does, and never as a channel setting.
@@ -186,7 +186,7 @@ func TestEachIntervalRendersUnderThePolicyItOpenedWith(t *testing.T) {
 	}
 }
 
-// TestAnIntervalIDOpensAtMostOnePeriod: before #1076 an in-process resume
+// TestAnIntervalIDOpensAtMostOnePeriod: before dev-1076 an in-process resume
 // opened its ConfigID again at Interval 1 (internal/channel's nextConfigID), so
 // a log written then can hold one IntervalID twice. The first row wins and a Period id never repeats.
 // An Interval that starts at or before the Period in front of it opens nothing

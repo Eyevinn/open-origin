@@ -11,11 +11,11 @@ import (
 )
 
 // Concern: a stepped IDR's wait for the next position (steppedOffLattice,
-// #2149) holds the pacer on the wall clock's ticks as on the arrivals: a
+// dev-2149) holds the pacer on the wall clock's ticks as on the arrivals: a
 // restart whose wait a pause or a stall overlaps places what it placed
-// without the wait (#2149).
+// without the wait (dev-2149).
 
-// restartWithSilence is #1888's restart, the first session's audio sent ahead
+// restartWithSilence is dev-1888's restart, the first session's audio sent ahead
 // of its video, with the replay's arrivals silent from delta past the seam for
 // length: the units sent in it arrive at its end. Each unit's payload carries
 // its session.
@@ -57,20 +57,20 @@ func placements(placed []clockedUnit) []string {
 	return out
 }
 
-// TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout is #2149 on a
-// wait the feed falls silent in: the replay of #1888's restart goes quiet past
+// TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout is dev-2149 on a
+// wait the feed falls silent in: the replay of dev-1888's restart goes quiet past
 // lostAfter while its stepped IDR waits for the next position. The wall
 // clock's ticks then release nothing: released, the first session's audio the
 // pacer still held went out ahead of the break that discards it, and the
 // packager kept up to 24 frames more of it and that many fewer of the replay's
-// (#2153).
+// (dev-2153).
 //
 // A pause leaves the placement the steady replay's, as it did without the wait.
 // In a stall, no unit goes out while the feed is silent, and what arrived by
 // its end goes out within one position of it: the release lag accepted for a
-// restart (#2149). A stall of 1.2 s leaves the placement the steady replay's,
+// restart (dev-2149). A stall of 1.2 s leaves the placement the steady replay's,
 // as it did without the wait. One of 2.5 s drops replay audio, with or without
-// it (#2153).
+// it (dev-2153).
 func TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout(t *testing.T) {
 	options := func() StageOptions {
 		o := twoTracks()
@@ -124,7 +124,7 @@ func TestAPauseOrAStallInAStepWaitPlacesWhatTheRestartPlacedWithout(t *testing.T
 // feed then falls silent 3 s and catches up in one burst, video first, while
 // its audio carries on. The stepped IDR's snap lands behind the video already
 // placed, so it waits for the next position's first unit, the lattice IDR at
-// frame 100 (steppedOffLattice, #2149). send says which video frames are sent,
+// frame 100 (steppedOffLattice, dev-2149). send says which video frames are sent,
 // and may change one. Each unit's payload carries its frame.
 func steppedRestart(send func(frame int, unit *api.MediaUnit) bool) []api.MediaUnit {
 	const stepped = 75
@@ -162,7 +162,7 @@ func steppedRestart(send func(frame int, unit *api.MediaUnit) bool) []api.MediaU
 	return units
 }
 
-// TestAStepWaitGivenUpBreaksOnItsSteppedIDR is SM11.F5 and F6 (#2667): each
+// TestAStepWaitGivenUpBreaksOnItsSteppedIDR is SM11.F5 and F6 (dev-2667): each
 // way a stepped IDR's wait ends with no next position's first unit to end it.
 // A session that skipped the loss, a run that reaches the evidence buffer's
 // bound (12 units, under the 25 from the stepped IDR to the lattice IDR), a

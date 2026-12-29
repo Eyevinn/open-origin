@@ -12,7 +12,7 @@
 // GET /api/config with the evaluated read of a member, and, through /origin/*,
 // the delivery origin's programmes route and the player's documents. It edits
 // through the /api transactions with If-Match, and has no route of its own that
-// changes anything (#1512); the value it shows, and every rule about what it
+// changes anything (dev-1512); the value it shows, and every rule about what it
 // says, lives here.
 //
 // Two things reach past the node's own state, and each is a seam. The series
@@ -37,23 +37,23 @@
 // MON-9, OPS-5). A rejected document reaches neither disk nor memory, which is
 // an ordering property rather than rollback machinery. The dry run, POST
 // /api/config/validate, is that same load, the first reads of hls-pull channels
-// applied and nothing of them kept (Options.DryRunLoad, #1635), and the same
+// applied and nothing of them kept (Options.DryRunLoad, dev-1635), and the same
 // resolution of what the document names outside itself (Options.Resolve), with
 // none of the rest, so an operator's errors and the log's errors cannot
 // disagree. Both answers carry warnings beside errors, in the same shape, for
 // what that resolution accepted but has to say: a #SecretRef the document
 // leaves as the running generation declares it that cannot be read any more
-// (#648). The dry run adds one for a channel whose segmentDuration its first
+// (dev-648). The dry run adds one for a channel whose segmentDuration its first
 // read has not resolved yet, naming the rules only that read checks.
 //
 // Which file that is, this package never decides. The composition root resolves
 // it at startup and re-opens it on every reload it accepts, handing back the
 // document and the bytes it was opened from through the adopt ControlPlane.Reload
 // gives it. The whole reload runs under the transaction's own lock, so a reload
-// and a transaction never interleave (#451); an operator who edits the file
+// and a transaction never interleave (dev-451); an operator who edits the file
 // behind the node's back and reloads is adopted rather than refused for the life
 // of the process, and a document that can no longer be opened refuses mutations
-// with config.OpenDocument's own sentence (ADR-0011, #143).
+// with config.OpenDocument's own sentence (ADR-0011, dev-143).
 //
 // What it does decide about the state it reports is how old a reading may be
 // before the node stops vouching for it. A service name arrives from a

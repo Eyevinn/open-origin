@@ -270,7 +270,7 @@ func TestATrackNameWithADotIsLookedUpWholeBeforeAnExtensionIsStripped(t *testing
 }
 
 // TestAPrftBoxGivesTheCMAFIngestInputsOneWayLatency is MON-17 on CMAF ingest
-// (#1663): a fragment the door accepts after a prft reports its arrival less
+// (dev-1663): a fragment the door accepts after a prft reports its arrival less
 // the prft's NTP time, under source prft, and a fragment with no prft before
 // it reports nothing.
 func TestAPrftBoxGivesTheCMAFIngestInputsOneWayLatency(t *testing.T) {
@@ -304,7 +304,7 @@ func TestAPrftBoxGivesTheCMAFIngestInputsOneWayLatency(t *testing.T) {
 	}
 }
 
-// TestAPrftWhoseFlagsAreNot24ExportsNothing is the other half of #1663's
+// TestAPrftWhoseFlagsAreNot24ExportsNothing is the other half of dev-1663's
 // decision on prft flags: only flags 24 time the box as it was written, so a
 // prft with any other flags reports nothing. Flags 0 is the prft open-origin's
 // own packager writes (fragment.go), whose time is the grid position, so a

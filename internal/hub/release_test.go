@@ -12,16 +12,16 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #785 (#748): a channel that fails or stops and stays configured used to hold
+// dev-785 (dev-748): a channel that fails or stops and stays configured used to hold
 // its store window, its packs and its quota share until an operator re-admitted
-// it, because only a reapply's stop or reject marked a channel for #568's
+// it, because only a reapply's stop or reject marked a channel for dev-568's
 // release. The hub now tells Options.Release when such a channel's pipeline
 // ends, and only then: never for a channel a reapply stopped, never while
 // another pipeline under the id is still running, and never in the drain.
 //
 // internal/store's release_test.go (same basename) is a different release: a
 // namespace a newer Configuration took over from is released once the window has
-// passed it (#498, #525).
+// passed it (dev-498, dev-525).
 
 // releases records Options.Release and Options.Forget calls.
 type releases struct {
@@ -105,7 +105,7 @@ func TestAChannelThatEndsWhileConfiguredIsReleased(t *testing.T) {
 // there would only hand the drain's seal to the removed-channel sweeper, which
 // seals a marked channel's open packs on its next tick: ahead of the drain's
 // own count, and inside a channels-phase overrun that is meant to leave them
-// footerless (#785).
+// footerless (dev-785).
 func TestADrainedChannelIsNotReleased(t *testing.T) {
 	calls := newReleases()
 	channels := New(Options{
@@ -163,11 +163,11 @@ func TestAReapplysStopIsNotARelease(t *testing.T) {
 	}
 }
 
-// TestALeftoverEndingAfterItsReplacementStartedIsNotARelease (#785): a restart
+// TestALeftoverEndingAfterItsReplacementStartedIsNotARelease (dev-785): a restart
 // whose stop the deadline cut leaves the old pipeline running beside its
 // replacement. If its end marked the id, the mark would land after the
 // replacement had opened its write session, and SweepRemoved would seal the
-// replacement's open pack under it (#586).
+// replacement's open pack under it (dev-586).
 func TestALeftoverEndingAfterItsReplacementStartedIsNotARelease(t *testing.T) {
 	stall := make(chan struct{})
 	channels, calls, settled := leftoverHub(t, stall, func(o StageOptions) (Source, Sink) { return NullStages(o) })
@@ -242,7 +242,7 @@ func TestAChannelThatFailsBesideALeftoverIsReleasedWhenTheLeftoverEnds(t *testin
 	stopHub(t, channels)
 }
 
-// TestALeftoverEndingInsideTheDrainReleasesNothing (#900): the replacement
+// TestALeftoverEndingInsideTheDrainReleasesNothing (dev-900): the replacement
 // fails beside a cut leftover, and the drain begins after the leftover's
 // pipeline ended but before awaitLeftover settles its books. The release
 // awaitLeftover owes the failed replacement falls inside the drain then, and a
@@ -291,7 +291,7 @@ func TestALeftoverEndingInsideTheDrainReleasesNothing(t *testing.T) {
 }
 
 // startBesideTheLeftover passes the drain deadline a cut restart's replacement
-// waits for its leftover at most (#971), and returns once the replacement has
+// waits for its leftover at most (dev-971), and returns once the replacement has
 // started beside the leftover still running: the shape these tests probe.
 func startBesideTheLeftover(t *testing.T, channels *Hub) {
 	t.Helper()

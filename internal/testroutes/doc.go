@@ -20,7 +20,7 @@
 // as its own interface rather than taken as chi.Routes, which is that pair plus
 // the matching half. A handler is walkable by having a route tree, not by
 // implementing everything a chi router implements, and the difference is two
-// forwarding methods that monitor.ControlPlane no longer carries (#242).
+// forwarding methods that monitor.ControlPlane no longer carries (dev-242).
 //
 // Governed by: MON-10, SEC-1.
 //

@@ -17,7 +17,7 @@
 // floor below raises, and never infers a span. The one exception is a takeover:
 // a taker's Release (takeover.go) withdraws held rows for positions it serves as
 // the running node cut them, and groups held segments.missing rows into spans to
-// judge each span whole (#2489, #2505). And it never holds delivery keys, only KIDs and ranges (DRM-13).
+// judge each span whole (dev-2489, dev-2505). And it never holds delivery keys, only KIDs and ranges (DRM-13).
 //
 // Three properties are load-bearing and easy to lose:
 //
@@ -27,7 +27,7 @@
 //   - Appends are fenced. A session carries a term and every append re-checks
 //     it, so a demoted leader cannot interleave events with its successor's
 //     (HA-3).
-//   - An Interval row's stamp is floored (#1093). An IntervalOpened or
+//   - An Interval row's stamp is floored (dev-1093). An IntervalOpened or
 //     IntervalClosed appended after its Configuration's ConfigurationOpened is
 //     stamped no earlier than the latest one for its {channel, configID}, so no
 //     appender can write one, after its Configuration, that sorts ahead of it and
@@ -38,7 +38,7 @@
 //     process-local cache.
 //
 // The packaged-through watermark and the resolved-through checkpoint beside it
-// (both packaged.go; the second only on an hls-program-date-time channel, #1343)
+// (both packaged.go; the second only on an hls-program-date-time channel, dev-1343)
 // are the two things here that are not rows, and they are stated plainly rather
 // than left to be discovered: each is a checkpoint beside the log, updated in
 // place, because it moves once per segment and ADR-0004 fixes the log at a few

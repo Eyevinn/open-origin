@@ -158,7 +158,7 @@ func TestAPESLengthThatLiesFailsAgainstTheBoundRatherThanAllocating(t *testing.T
 }
 
 // TestAContinuityBreakMidPESDropsTheFrameRatherThanSplicingIt is the reset a
-// jump in the counter makes (#282): the frame open across the break is
+// jump in the counter makes (dev-282): the frame open across the break is
 // dropped, the bytes after it are not appended to it, and the next PES is the
 // only frame the track's parser is handed.
 func TestAContinuityBreakMidPESDropsTheFrameRatherThanSplicingIt(t *testing.T) {
@@ -207,7 +207,7 @@ func TestAContinuityBreakMidPESDropsTheFrameRatherThanSplicingIt(t *testing.T) {
 	}
 }
 
-// TestAContinuityBreakCountsTheFrameItDrops is #2279: the frame the reset above
+// TestAContinuityBreakCountsTheFrameItDrops is dev-2279: the frame the reset above
 // drops is counted, once, and a break that finds no frame in progress counts
 // nothing, because it dropped nothing.
 func TestAContinuityBreakCountsTheFrameItDrops(t *testing.T) {
@@ -265,7 +265,7 @@ func TestAContinuityBreakCountsTheFrameItDrops(t *testing.T) {
 	}
 }
 
-// TestAnArrivalGapCountsTheFrameItDrops is #2286: the tear an input's silence
+// TestAnArrivalGapCountsTheFrameItDrops is dev-2286: the tear an input's silence
 // makes drops the frame in progress on each declared track, and counts it once,
 // whether or not the counter also jumps across the silence. A silence that finds
 // no frame in progress counts nothing, and a pause shorter than the bound tears

@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestTheUntakeableEndSizesWhatItDiscards is #2689's decision at the node: the ERROR a taker
+// TestTheUntakeableEndSizesWhatItDiscards is dev-2689's decision at the node: the ERROR a taker
 // that answered but stopped reading after the seal costs names the datagrams this node read
 // and could not send, and their bytes. The rig is
 // TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits's.

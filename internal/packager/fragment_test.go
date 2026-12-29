@@ -1130,7 +1130,7 @@ type recordingReporter struct {
 	dropped  map[string]int
 
 	// droppedTracks is what was dropped per track, on the one edge this stage
-	// reports on (#768).
+	// reports on (dev-768).
 	droppedTracks map[api.TrackID]int
 
 	// violations is every output identity a position broke (identity_test.go).
@@ -1353,7 +1353,7 @@ func TestADeadRenditionStopsProducingWhileHealthyOnesKeepCompleting(t *testing.T
 // assertion with teeth here. The stalled position was completed with the media
 // that did arrive in it: it is in the store and the origin serves it, so a span
 // covering it would be an EXT-X-GAP over bytes a client can fetch — the shape
-// closeSegment's own comment records as fatal to hls.js (#21). Its deadline was
+// closeSegment's own comment records as fatal to hls.js (dev-21). Its deadline was
 // still missed, and SegmentMissed still says so.
 func TestCheckDeadlinesCompletesAStalledSegmentAndRecordsWhatFollowsIt(t *testing.T) {
 	written := newRecordingWriter()
@@ -2178,7 +2178,7 @@ func TestTheBackstopDoesNotRejudgeProducedPositions(t *testing.T) {
 	}
 	// One span, not two. The planting firing completed firstSegment short with
 	// the media it held, so that position is in the store and the origin serves
-	// it — a span there is an EXT-X-GAP over fetchable bytes (#21). The refusal
+	// it — a span there is an EXT-X-GAP over fetchable bytes (dev-21). The refusal
 	// is the only event that leaves a position absent.
 	if len(opens) != 1 {
 		t.Fatalf("v720 opened %d spans (%v), want one — the refused position", len(opens), opens)
@@ -2415,7 +2415,7 @@ func TestAConfigurationEndingMidOutageSettlesThePositionsTheGraceWithheld(t *tes
 	// And not openSeg, which is the other half of the same rule. The backstop
 	// completed it short with the media that had arrived in it, so it is in the
 	// store and the origin serves it: marking it would be an EXT-X-GAP over
-	// bytes a client can fetch (#21).
+	// bytes a client can fetch (dev-21).
 	if _, complete := written.segment("v720", openSeg); !complete {
 		t.Fatalf("position %d is not in the store — the test's own premise", openSeg)
 	}
@@ -2570,7 +2570,7 @@ func acceleratingUnits() []timing.GridUnit {
 	for pts, frame, opened := int64(0), 0, int64(noSegment); pts < int64(wholeSegments+1)*2*timing.VideoTimescale; frame++ {
 		// A sync sample on every frame that opens a position, whatever the rate
 		// did: that is the closed-GOP contract the sink enforces and the packager
-		// relies on (#70). A position opened on anything else is a lost head, and
+		// relies on (dev-70). A position opened on anything else is a lost head, and
 		// is not published.
 		seg := video.Segment(anchor.GridTime(grid, pts, timing.VideoTimescale))
 		units = append(units, timing.GridUnit{
@@ -2596,7 +2596,7 @@ func acceleratingUnits() []timing.GridUnit {
 	return units
 }
 
-// TestAUnitForASettledPositionIsRefused covers #121.
+// TestAUnitForASettledPositionIsRefused covers dev-121.
 //
 // push acted on any unit whose position differed from the open one, in either
 // direction. A unit arriving for a position at or below the open one therefore
@@ -2615,10 +2615,10 @@ func acceleratingUnits() []timing.GridUnit {
 // done, which is what push now checks.
 //
 // The refusal is a WARN once per position and each unit is counted on the
-// packager edge (DroppedOn, #869). It was a log line only when #121 wrote this,
+// packager edge (DroppedOn, dev-869). It was a log line only when dev-121 wrote this,
 // before Reporter had a method for a dropped unit. internal/channel's
 // TestARestartedAudioReturningInsideDIsCountedAndSaidOnce holds the count and
-// the once (#2443).
+// the once (dev-2443).
 func TestAUnitForASettledPositionIsRefused(t *testing.T) {
 	units := fixtureUnits()
 	var video []timing.GridUnit
@@ -2668,7 +2668,7 @@ func TestAUnitForASettledPositionIsRefused(t *testing.T) {
 			if after := writer.completed("v720"); !slices.Equal(after, completedBefore) {
 				t.Errorf("a late unit for settled position %d changed what is complete: %v before, %v "+
 					"after. The position had already been ruled on, and a unit arriving for it now is "+
-					"an upstream defect, not a second ruling (#121)", settled, completedBefore, after)
+					"an upstream defect, not a second ruling (dev-121)", settled, completedBefore, after)
 			}
 		})
 	}

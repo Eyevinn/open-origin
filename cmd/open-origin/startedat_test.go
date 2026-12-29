@@ -22,7 +22,7 @@ var startingLine = regexp.MustCompile(`msg="open-origin starting".* started_at=(
 // carries the serving process's pid and started_at", through serve's own
 // wiring: internal/monitor's restart_test.go renders a fixture Options.StartedAt,
 // and with serve's StartedAt argument zeroed every other gate stays green
-// (#2793). This test runs serve itself and reads its /api/streams, so it
+// (dev-2793). This test runs serve itself and reads its /api/streams, so it
 // asserts neither literal: started_at is the instant the node's starting line
 // states, within the run, and pid is this process's.
 func TestStreamsCarriesTheServingProcesssPidAndStart(t *testing.T) {

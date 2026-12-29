@@ -16,7 +16,7 @@ import (
 )
 
 // A channel a reapply removes writes nothing more, and a namespace sweeps itself
-// only on its own writes, so before #568 everything it held — the ring, its
+// only on its own writes, so before dev-568 everything it held — the ring, its
 // inits, its open pack and fd, and every committed pack against the quota —
 // stayed for the life of the process. Now the node clock sweeps it with the
 // window it last ran with, and it goes one window after it stopped.
@@ -221,7 +221,7 @@ func TestARemovedChannelIsReleasedOneWindowAfterItStops(t *testing.T) {
 	}
 }
 
-// TestACorruptSpillPackIsCountedAndNamedOnce is #570's store half: a committed
+// TestACorruptSpillPackIsCountedAndNamedOnce is dev-570's store half: a committed
 // pack that does not read back reaches the caller as ErrPackCorrupt through
 // Memory.Read, every such read is counted, and the pack is named in one WARN
 // however many viewers seek through it. A clean miss is neither.
@@ -276,7 +276,7 @@ func TestACorruptSpillPackIsCountedAndNamedOnce(t *testing.T) {
 	}
 }
 
-// TestKeptPacksOfAChannelThatNeverWritesLeaveOneWindowAfterStartup (#661): a
+// TestKeptPacksOfAChannelThatNeverWritesLeaveOneWindowAfterStartup (dev-661): a
 // configured channel's previous run's packs are kept and counted at startup, and
 // only an eviction of one of this run's namespaces took them off the books. A
 // channel that opens no namespace in this run (its encoder never came back, the
@@ -324,7 +324,7 @@ func TestKeptPacksOfAChannelThatNeverWritesLeaveOneWindowAfterStartup(t *testing
 
 // TestKeptPacksOfAChannelThatWritesAreLeftToItsEvictions: a channel holding a
 // namespace in this run is not idle, so the node clock leaves its kept packs to
-// the evictions its own writes drive (#661).
+// the evictions its own writes drive (dev-661).
 func TestKeptPacksOfAChannelThatWritesAreLeftToItsEvictions(t *testing.T) {
 	dir := t.TempDir()
 	seedCommittedPack(t, dir, string(channelA), "1", "v0", 0, testPartition)
@@ -355,8 +355,8 @@ func TestKeptPacksOfAChannelThatWritesAreLeftToItsEvictions(t *testing.T) {
 // the removed set under m.mu and seals each channel's open packs after letting
 // it go. A writer that re-opened the channel in between (OpenWrite takes the
 // mark back) and wrote had its open pack sealed under it, and its next write to
-// the same partition opened a second pack beside the first (#970, the
-// pre-existing gap #955's G3 recorded; #900's failed-then-re-admitted path
+// the same partition opened a second pack beside the first (dev-970, the
+// pre-existing gap dev-955's G3 recorded; dev-900's failed-then-re-admitted path
 // reaches it too).
 func TestAChannelReAdmittedWhileTheSweepSealsKeepsItsOpenPack(t *testing.T) {
 	spill := newSpillWith(t, t.TempDir(), removedWindow, 1<<20, nil)

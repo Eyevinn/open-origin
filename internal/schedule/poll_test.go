@@ -12,12 +12,12 @@ import (
 )
 
 // A concern file: the XMLTV poll loop, Run, and what a slow read of the file
-// costs the readers, which answer from the last good read (#1402).
+// costs the readers, which answer from the last good read (dev-1402).
 
 // A read of the file that never returns delays no reader: NowNext,
 // Observed and a table's For answer from the last good read while a poll hangs
 // inside the read, and the poll's rewrite is picked up once the read returns
-// (#1402). The read is the seam a stalled mount would hang in.
+// (dev-1402). The read is the seam a stalled mount would hang in.
 func TestAHungReadDelaysNoReader(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "svt1.xml")
 	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), scheduleA)
@@ -69,7 +69,7 @@ func TestAHungReadDelaysNoReader(t *testing.T) {
 
 // Run polls at once and then at every PollInterval of the clock it is handed,
 // stamping each good read with that clock's instant, and returns when its
-// context ends (#1402).
+// context ends (dev-1402).
 func TestRunPollsOnItsClockUntilItsContextEnds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "svt1.xml")
 	writeXMLTV(t, path, utc("2026-10-22T13:00:00Z"), scheduleA)

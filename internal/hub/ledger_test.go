@@ -33,9 +33,9 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The door-to-segment ledger (#894). internal/channel's conservation test
+// The door-to-segment ledger (dev-894). internal/channel's conservation test
 // balances from channel entry to stored segments, and the door ledgers in
-// internal/ingest balance at the door; two uncounted drops (#887, #885) were in
+// internal/ingest balance at the door; two uncounted drops (dev-887, dev-885) were in
 // the seam between them. This one runs the whole path a CMAF-Ingest POST takes:
 // the door, the composite's branches and leg forwarders, the hub's pipeline,
 // the channel's sink, the packager and the store, each built the way serve
@@ -56,19 +56,19 @@ import (
 // the arbiter's discarding the leg it is not forwarding is not a loss, and the
 // union is what was fed.
 //
-// The limit (#894): no counter names the unit it dropped (every reporter takes
+// The limit (dev-894): no counter names the unit it dropped (every reporter takes
 // an edge, a track and a count), so the ledger cannot attribute a tag to a
 // drop. It is net per track and shape: a unit counted twice and a unit lost
 // uncounted on the same track in the same shape cancel, and this test cannot
 // see them. A duplicate or a phantom it sees, per tag.
 //
 // What it reaches only by chance: the hub pipeline's drain after the sink
-// returns (#885). Pipeline.Run cancels the context before it drains, and the
+// returns (dev-885). Pipeline.Run cancels the context before it drains, and the
 // only sender into the sink's input is the leg forwarder, whose send selects
 // on that context. A forwarder parked on its send wakes on the cancellation,
-// so its unit is the door edge's (#887), and the drain receives only from a
+// so its unit is the door edge's (dev-887), and the drain receives only from a
 // forwarder that enters its select after the cancellation, which is a
-// scheduling race: reverting #885's count turned "stop under backpressure"
+// scheduling race: reverting dev-885's count turned "stop under backpressure"
 // red in 2 of 85 runs, by one unit each, and left every other shape green.
 // The hub's own test drives that drain deterministically, with a source that
 // finishes its sends after the sink has returned
@@ -281,8 +281,8 @@ func (l *ledger) post(path string, track api.TrackID, body []byte) int {
 }
 
 // header is one track's CMAF header. With edits, the video's carries the edit
-// list a reordering encoder writes (#899) and the audio's one that skips a
-// priming frame (#903).
+// list a reordering encoder writes (dev-899) and the audio's one that skips a
+// priming frame (dev-903).
 func header(t *testing.T, track api.TrackID, edits bool) []byte {
 	t.Helper()
 	init := mp4.CreateEmptyInit()
@@ -323,7 +323,7 @@ type feeder struct {
 	// burst is media seconds per second of arrival; zero leaves the arrival
 	// clock to another feeder, as the second leg of a pair does.
 	burst int
-	// edits is a reordering encoder with its edit lists (#899, #903).
+	// edits is a reordering encoder with its edit lists (dev-899, dev-903).
 	edits bool
 	// wall moves the node clock with the arrival clock, for a shape whose
 	// verdict is the node's clock's: the arbiter declares a silent leg lost
@@ -476,7 +476,7 @@ func (f *feeder) fragment(track api.TrackID, first, n int) ([]byte, []uint32) {
 			}
 			if f.edits {
 				// Shifted one sample on so no offset is negative; the edit
-				// list in the header takes the shift back (#899).
+				// list in the header takes the shift back (dev-899).
 				sample.CompositionTimeOffset = int32((presentation(i%gop) + 1 - i%gop) * videoStep)
 			}
 			data = binary.BigEndian.AppendUint32(nil, uint32(1+len(tag)))
@@ -698,15 +698,15 @@ func (l *ledger) unpublished(track api.TrackID, seen map[uint32]int) string {
 
 // TestEveryAdmittedUnitIsPublishedOrCountedFromTheDoorToTheSegment is the
 // ledger, one subtest per event shape whose drop is counted, on the CMAF-Ingest
-// door. Each shape is red without the count it names: #887's on the first two,
-// #869's on the restart, #885's only when its race lands.
+// door. Each shape is red without the count it names: dev-887's on the first two,
+// dev-869's on the restart, dev-885's only when its race lands.
 func TestEveryAdmittedUnitIsPublishedOrCountedFromTheDoorToTheSegment(t *testing.T) {
 	const path, backup = "/live/" + ledgerChannel, "/live/" + ledgerChannel + "-backup"
 	single := ledgerDocument("", ledgerInput("main", path, "active", bothTracks...))
 
 	// A graceful stop while the feed outruns the sink: the sink finishes its
 	// position and returns, and what the door, the branch and the leg
-	// forwarder still hold is counted on the door's edge (#766, #887).
+	// forwarder still hold is counted on the door's edge (dev-766, dev-887).
 	t.Run("stop under backpressure", func(t *testing.T) {
 		l := newLedger(t, single)
 		f := &feeder{l: l, path: path, tracks: bothTracks, burst: 4}
@@ -721,7 +721,7 @@ func TestEveryAdmittedUnitIsPublishedOrCountedFromTheDoorToTheSegment(t *testing
 
 	// The pipeline cancelled with units queued above the sink, rather than
 	// asked to finish its position: the sink returns on the cancellation, and
-	// the forwarder's unit is the door edge's (#887).
+	// the forwarder's unit is the door edge's (dev-887).
 	t.Run("pipeline cancelled with units queued", func(t *testing.T) {
 		l := newLedger(t, single)
 		f := &feeder{l: l, path: path, tracks: bothTracks, burst: 4}
@@ -735,7 +735,7 @@ func TestEveryAdmittedUnitIsPublishedOrCountedFromTheDoorToTheSegment(t *testing
 		l.balance()
 	})
 
-	// #869's shape on this door: an unpaced burst runs the grid ahead of
+	// dev-869's shape on this door: an unpaced burst runs the grid ahead of
 	// arrival, the encoder restarts from zero and re-anchors behind what the
 	// burst published, and the packager refuses each resumed unit for a
 	// settled position.
@@ -761,7 +761,7 @@ func TestEveryAdmittedUnitIsPublishedOrCountedFromTheDoorToTheSegment(t *testing
 	// once the active is down, and the active, back, takes it again after the
 	// hysteresis. At the default thresholds the switch lands on the door's 5 s
 	// silence threshold, past the 4 s loss timeout, and the shape is red
-	// unless continuity holds the standby's units that long (#920).
+	// unless continuity holds the standby's units that long (dev-920).
 	t.Run("failover and switch-back on a redundant pair", func(t *testing.T) {
 		l := newLedger(t, ledgerDocument(`switchBack: "preferred"`,
 			ledgerInput("main", path, "active", bothTracks...),
@@ -825,7 +825,7 @@ func TestEveryAdmittedUnitIsPublishedOrCountedFromTheDoorToTheSegment(t *testing
 	})
 
 	// A reordering encoder with its edit lists, to the stream's end: the
-	// CMAF-Ingest door's #899 and #903 move every timestamp it delivers, and
+	// CMAF-Ingest door's dev-899 and dev-903 move every timestamp it delivers, and
 	// nothing it moves may be lost.
 	t.Run("reordered video and edit lists, stream end", func(t *testing.T) {
 		l := newLedger(t, single)

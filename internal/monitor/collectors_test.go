@@ -7,7 +7,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// TestTheRefusalHelpTextNamesHLSPull (#1336), for the series: an hls-pull input's
+// TestTheRefusalHelpTextNamesHLSPull (dev-1336), for the series: an hls-pull input's
 // refusals are counted on open_origin_ingest_refusals_total with no door behind
 // them, so its HELP says that series is where they are.
 func TestTheRefusalHelpTextNamesHLSPull(t *testing.T) {

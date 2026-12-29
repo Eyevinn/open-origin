@@ -12,15 +12,15 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A source that delivers whole segments (#1266): a puller of an HLS origin, an
+// A source that delivers whole segments (dev-1266): a puller of an HLS origin, an
 // encoder POSTing one fragment per segment. Every unit of a position arrives
 // together, some time after that position's end on the grid. The deadline is
 // d·(N+1) + timing.DeadlineGraceSegments·d, and the renderers, the fill and the
-// door's warning all count it from the position's end. Before #1266 the
+// door's warning all count it from the position's end. Before dev-1266 the
 // packager completed a position only on the next position's first unit, which
 // such a source sends a whole segment later, so each position had d past its
 // end: a pull of SVT's 3.2 s segments missed 47–60 % of its positions, every
-// one of them produced (#1245, attempt 1).
+// one of them produced (dev-1245, attempt 1).
 //
 // internal/channel's wholesegment_test.go (same basename) proves the same
 // through the running sink and the channel's verdicts.
@@ -101,7 +101,7 @@ func runWholeSegments(
 }
 
 // TestAWholeSegmentArrivingUpTo2dAfterItsEndIsInTime is the packager's half of
-// #1266: on an inherited timeline, a position delivered whole up to 2·d after
+// dev-1266: on an inherited timeline, a position delivered whole up to 2·d after
 // its end is produced and not missed, as long as the source stated its last
 // sample's duration.
 func TestAWholeSegmentArrivingUpTo2dAfterItsEndIsInTime(t *testing.T) {
@@ -133,7 +133,7 @@ func TestAWholeSegmentArrivingUpTo2dAfterItsEndIsInTime(t *testing.T) {
 // TestAStatedEndCompletesThePositionWithTheBytesTheNextUnitWouldHave: the
 // stated duration is the step to the next unit, so completing on it changes
 // when a position completes and nothing about what it holds — which two nodes
-// fed the same bytes rely on (#328).
+// fed the same bytes rely on (dev-328).
 func TestAStatedEndCompletesThePositionWithTheBytesTheNextUnitWouldHave(t *testing.T) {
 	t.Parallel()
 	const d = 2 * time.Second
@@ -157,7 +157,7 @@ func TestAStatedEndCompletesThePositionWithTheBytesTheNextUnitWouldHave(t *testi
 	}
 }
 
-// TestTheDeadlineStillDecidesWhatCompletingAtTheStatedEndDoesNot (#1266). A
+// TestTheDeadlineStillDecidesWhatCompletingAtTheStatedEndDoesNot (dev-1266). A
 // position whose media never comes — the source stopped — is declared missing
 // at its deadline, d·(N+1) + 2·d, and not a poll earlier; media arriving past
 // that deadline is missed; and channels the change does not cover — the
@@ -202,7 +202,7 @@ func TestTheDeadlineStillDecidesWhatCompletingAtTheStatedEndDoesNot(t *testing.T
 			run := runWholeSegments(t, row.inherited, row.stated, row.late, math.MaxInt64, time.Time{})
 			if len(run.reported.missed) == 0 {
 				t.Errorf("whole segments %v after their end were all in time; this channel's bound "+
-					"is unchanged by #1266 and they should have missed", row.late)
+					"is unchanged by dev-1266 and they should have missed", row.late)
 			}
 		})
 	}

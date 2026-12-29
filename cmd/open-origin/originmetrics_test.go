@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// The console's playback through the control port's /origin/ (#1511), with the
+// The console's playback through the control port's /origin/ (dev-1511), with the
 // real origin newOrigin builds: internal/monitor cannot build one, as
 // internal/output imports it, so this concern lives where serve wires the two
 // together.

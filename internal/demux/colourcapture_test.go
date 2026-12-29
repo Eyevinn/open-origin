@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The two colour captures, and the reason there are two more (#366).
+// The two colour captures, and the reason there are two more (dev-366).
 //
 // Every capture before them made two colour facts true by accident. Each one
 // that described a colour at all described **primaries equal to matrix** —

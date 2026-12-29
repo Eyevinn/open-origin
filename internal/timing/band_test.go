@@ -15,14 +15,14 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the band a non-reference leg must keep to (#1262), judged by the
+// Concern: the band a non-reference leg must keep to (dev-1262), judged by the
 // timing stage. Its basename is shared with internal/channel/band_test.go, which
 // proves the same band through the sink and the packager; this file proves the
 // stage's refusal and recovery rules and the log lines it writes.
 
 const (
 	// leftBand and backInBand are the WARN and INFO lines band writes as a
-	// leg leaves the band and comes back (#1262).
+	// leg leaves the band and comes back (dev-1262).
 	leftBand   = "a rendition's keyframes do not open the positions the channel's map gives them"
 	backInBand = "a rendition's keyframes open the positions the channel's map gives them again"
 )
@@ -39,7 +39,7 @@ func linesNaming(logged, msg string, track api.TrackID) []string {
 }
 
 // TestALegThatLeavesTheBandIsRefusedUntilItsKeyframesOpenTheirPositions is
-// #1262's band both ways, out and back. v720, placed inside the band, is
+// dev-1262's band both ways, out and back. v720, placed inside the band, is
 // stamped 60 ms (then 100 ms) late from its third GOP to its sixth, on 40 ms
 // frames, and on time again from there.
 //
@@ -55,7 +55,7 @@ func linesNaming(logged, msg string, track api.TrackID) []string {
 //
 // The reference (v1080) and v540 lose nothing, and the channel does not
 // re-anchor: v720 is not the reference. The ladder sent in decode order with
-// two B-frames has the same verdict (#1625).
+// two B-frames has the same verdict (dev-1625).
 func TestALegThatLeavesTheBandIsRefusedUntilItsKeyframesOpenTheirPositions(t *testing.T) {
 	t.Parallel()
 	const (
@@ -133,7 +133,7 @@ func TestALegThatLeavesTheBandIsRefusedUntilItsKeyframesOpenTheirPositions(t *te
 }
 
 // decodeOrder is units with each video track sent in decode order with reorder
-// B-frames, as timingshapes.Feed.Reorder sends a ladder (#1625): each unit
+// B-frames, as timingshapes.Feed.Reorder sends a ladder (dev-1625): each unit
 // keeps its DTS and arrival, and presents the frame timingshapes.Presentation
 // gives its slot, reorder 25 fps frames later on every leg alike.
 func decodeOrder(units []api.MediaUnit, reorder int) []api.MediaUnit {
@@ -176,7 +176,7 @@ func placedOffSync(placed []GridUnit, track api.TrackID) int {
 
 // TestTheReferenceMovingTheMapNeitherShowsNorHidesALegsDeparture is
 // the band when the reference re-anchors while a leg is outside it, as a
-// reference's own jitter does under the cut rule (#1101). v720 is stamped
+// reference's own jitter does under the cut rule (dev-1101). v720 is stamped
 // 60 ms late from its third GOP; v1080, the reference, steps 10 ms early and
 // moves the map, so v720 is 70 ms late on the new one: still outside. The map
 // moves either while v720 is held, its next keyframe having shown the
@@ -191,13 +191,13 @@ func placedOffSync(placed []GridUnit, track api.TrackID) int {
 //
 // So too when v720's units arrive more than the drift tolerance after the
 // instant they map to, as an encoder started after the reference on its
-// timestamp origin does (#1448's two-encoder rig, 2.9 s): the map moving
+// timestamp origin does (dev-1448's two-encoder rig, 2.9 s): the map moving
 // forgets v720's last placed unit (breakAnchor), so its next units are judged
 // on arrival alone and held as a run (anomalous), and released from that hold
-// they are judged against the band as any other unit is (#1450). Released
+// they are judged against the band as any other unit is (dev-1450). Released
 // past it, they went to positions they opened off a sync sample, uncounted on
 // A26: at the input's end on a clean clock, and all along while the reference
-// moves the map on its own ±1 ms jitter (#1101), before the WARN as well as
+// moves the map on its own ±1 ms jitter (dev-1101), before the WARN as well as
 // after it. What band was still holding of v720 when the hold refused it is
 // judged at the input's end by its keyframe's own offset on the new map: by
 // where v720's last unit sat, a keyframe behind it read as opening its
@@ -260,7 +260,7 @@ func TestTheReferenceMovingTheMapNeitherShowsNorHidesALegsDeparture(t *testing.T
 				})
 			}
 			placed := runStage(t, units, options)
-			markedByBreak(t, placed, legHi) // #1956: the units a later break carries
+			markedByBreak(t, placed, legHi) // dev-1956: the units a later break carries
 
 			got := boundaryUnits(placed)
 			if len(got) == 0 || (!tc.jitter && len(got) != 1) ||
@@ -322,8 +322,8 @@ func TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder(t *testing.T
 }
 
 // TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition is a leg's
-// return to the band on the paths band is not asked on (#1450's outsideBand,
-// #1456). Two 29.97 fps legs share one ±10 ms jitter on a millisecond clock,
+// return to the band on the paths band is not asked on (dev-1450's outsideBand,
+// dev-1456). Two 29.97 fps legs share one ±10 ms jitter on a millisecond clock,
 // as an RTMP publish per rung does, under a declared 500/11 the stream
 // contradicts (TIME-3 keeps a declaration and says so once). On that grid
 // v540's cadence locks at a length the 2.002 s d does not divide: band leaves
@@ -335,8 +335,8 @@ func TestASiblingTheReferenceLeavesAFrameEarlyIsRefusedInEveryOrder(t *testing.T
 // refused to the input's end. That keyframe is the first v540 unit to carry
 // the cadence locked, 2.003 s, which GOPDividesSegment refuses: the sink stops
 // the channel there on PKG-6, so the row ends at the return and asserts the
-// refusal the keyframe carries (#1462). The feed is drawn as PR #1105 drew it,
-// at seed 29, which before #1467's fix reached this undeclared: the last
+// refusal the keyframe carries (dev-1462). The feed is drawn as PR dev-1105 drew it,
+// at seed 29, which before dev-1467's fix reached this undeclared: the last
 // step's rate locked was 500/11. Undeclared now, or declared 30000/1001, it
 // locks 30000/1001 and v540 never leaves the band.
 func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing.T) {
@@ -375,7 +375,7 @@ func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing
 		ChunkDuration:   500 * time.Millisecond,
 		Classification:  ladderPolicy(),
 		SourceTimescale: 1000,
-		// The rate the grid had at seed 29 before #1467's fix: the return
+		// The rate the grid had at seed 29 before dev-1467's fix: the return
 		// path is the subject here, not how the grid got its rate.
 		FrameRate: api.Rational{Num: 500, Den: 11},
 		Tracks: map[api.TrackID]Track{
@@ -418,11 +418,11 @@ func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing
 	}
 }
 
-// TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace is #1459
+// TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace is dev-1459
 // (twice): a ladder leg other than the reference with nothing placed is placed
 // on the map in force past anomalous's margin, d + DriftTolerance behind,
 // while its units sit less than the packager's grace, DeadlineGraceSegments·d,
-// behind or ahead of their map (ahead: #1794), and the band judges it there by
+// behind or ahead of their map (ahead: dev-1794), and the band judges it there by
 // its keyframes. The map does not move (decision O1). Further off it keeps the
 // refusal it had: one WARN, its media refused on A26.
 //
@@ -441,9 +441,9 @@ func TestALegBandDoesNotJudgeComesBackOnAKeyframeThatOpensItsPosition(t *testing
 // far behind is dropped at the packager's deadline with no line naming it, one
 // off phase stops a degraded channel on PKG-6 (internal/channel's band_test),
 // and one more than 60 s off is counted implausible alone: so it is refused, as
-// at the base (#1789). Ahead inside the grace it is placed: what it has waiting
+// at the base (dev-1789). Ahead inside the grace it is placed: what it has waiting
 // in the pacer when the reference moves the map is re-placed on the new anchor
-// (#1794, TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor).
+// (dev-1794, TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor).
 func TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace(t *testing.T) {
 	const (
 		gop, frames = 60, 1800
@@ -471,7 +471,7 @@ func TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace(t *test
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// v540 arriving a segment or more before v1080's first unit is the
-			// reference wait's (#1416), so it starts two GOPs in, after it.
+			// reference wait's (dev-1416), so it starts two GOPs in, after it.
 			from := int64(0)
 			if -tc.lag >= time.Duration(gop*frame)*time.Second/time.Duration(MPEG2TSTimescale) {
 				from = 2 * gop
@@ -571,14 +571,14 @@ func TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace(t *test
 	}
 }
 
-// TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor is #1794: on a paced
+// TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor is dev-1794: on a paced
 // stage, a ladder leg placed ahead of its map waits in the pacer for its grid
 // instant, and when the reference moves the map by a judged jump, what it has
 // waiting at or past the new boundary is re-placed on the new anchor, the
 // Boundary the jump owes the leg on the first of it. At the base it left on the
 // replaced anchor past the new boundary, which B4 forbids: once per frame of
 // lead. And the leg is placed up to DeadlineGraceSegments·d ahead, as behind
-// (#1459), where the base refused it past DriftTolerance.
+// (dev-1459), where the base refused it past DriftTolerance.
 //
 // TestALegWithNothingPlacedGoesOnTheMapInForceInsideThePackagersGrace's two
 // legs, paced, with v540 in phase from frame 120 and arriving lag before
@@ -650,7 +650,7 @@ func TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor(t *testing.T) {
 			for _, c := range clocked {
 				placed = append(placed, c.GridUnit)
 			}
-			markedByBreak(t, placed, legHi) // #1956: the units replaceCarried re-places
+			markedByBreak(t, placed, legHi) // dev-1956: the units replaceCarried re-places
 			boundaries := boundaryUnits(placed)
 			if len(boundaries) != 1 {
 				t.Fatalf("opened %d Intervals, want the reference's one: %v", len(boundaries), describe(boundaries))
@@ -687,7 +687,7 @@ func TestASiblingAheadOfItsMapLeavesThePacerOnTheNewAnchor(t *testing.T) {
 	}
 }
 
-// TestASiblingPastTheGraceAtTheReferencesJumpIsRefused is #1809: when the
+// TestASiblingPastTheGraceAtTheReferencesJumpIsRefused is dev-1809: when the
 // reference moves the map, a ladder leg's held run is judged on the new anchor
 // as hold judges it (anomalous): inside the packager's grace it is placed,
 // past it it is refused, one WARN and its media on A26. At the base
@@ -774,16 +774,16 @@ func TestASiblingPastTheGraceAtTheReferencesJumpIsRefused(t *testing.T) {
 	}
 }
 
-// TestAnAudioRunTheReferencesReanchorLeavesOffTheNewMapIsRemapped is #1809's
+// TestAnAudioRunTheReferencesReanchorLeavesOffTheNewMapIsRemapped is dev-1809's
 // judgement on an audio track (a released sibling run is judged as hold
 // judges it). The whole ladder restarts and the audio comes back on a
 // timeline of its own, 3 s ahead of its video's. It holds a run when the
 // reference re-anchors, and the new anchor cannot place it either: hold gives
 // such a run the track's own map onto its video's offset (reanchorTrack,
-// #233), and released unjudged it was placed 3 s ahead of its video and ran
+// dev-233), and released unjudged it was placed 3 s ahead of its video and ran
 // on there.
 //
-// And 1.5 s ahead (#1840): the new map's snap leaves the video 0.6 s behind
+// And 1.5 s ahead (dev-1840): the new map's snap leaves the video 0.6 s behind
 // its arrival, so the audio drifts 0.9 s from its own, inside DriftTolerance.
 // Judged from zero, as anomalous measured a track breakAnchor left with no
 // offset of its own, the run was not anomalous and was placed 1.5 s off its
@@ -847,7 +847,7 @@ func aheadAudioRemapped(t *testing.T, ahead int64) {
 	}
 }
 
-// TestARemappedAudioRunLandsOnItsVideoWhateverTheMuxsArrivalSkew is #1844: the
+// TestARemappedAudioRunLandsOnItsVideoWhateverTheMuxsArrivalSkew is dev-1844: the
 // ladder's restart above, with the mux delivering the audio 300 ms ahead of or
 // behind its video all along. The re-map put the audio's drift where its
 // video's is, which lines the two up in arrival time, and so left the mux's
@@ -870,7 +870,7 @@ func TestARemappedAudioRunLandsOnItsVideoWhateverTheMuxsArrivalSkew(t *testing.T
 	}
 }
 
-// TestAnAudioTailTheMuxsSkewPutsAfterTheReanchorHeadsNoRun is #1845: the mux
+// TestAnAudioTailTheMuxsSkewPutsAfterTheReanchorHeadsNoRun is dev-1845: the mux
 // delivering the audio 300 ms behind its video puts the closed Interval's last
 // audio unit after the reference's re-anchor, where the new map holds it, and
 // the new encode's audio joined the run it headed a step back inside the
@@ -878,9 +878,9 @@ func TestARemappedAudioRunLandsOnItsVideoWhateverTheMuxsArrivalSkew(t *testing.T
 // unmapped, the audio's whole lead off its video. The tail is discarded, as
 // place discards one, and the run behind it is re-mapped onto its video. At a
 // restart 75 frames in, the video's second break leaves the audio the mux's
-// skew off it, which is #1847's. The last row's audio carries its lead in-band
+// skew off it, which is dev-1847's. The last row's audio carries its lead in-band
 // from the start, so the first break measures no skew for it and its run keeps
-// base's placement, as #1843's class does: there that placement is on its
+// base's placement, as dev-1843's class does: there that placement is on its
 // video, and discarding the tail would put the run 1.5 s off.
 func TestAnAudioTailTheMuxsSkewPutsAfterTheReanchorHeadsNoRun(t *testing.T) {
 	for _, row := range []struct {
@@ -908,17 +908,17 @@ func TestAnAudioTailTheMuxsSkewPutsAfterTheReanchorHeadsNoRun(t *testing.T) {
 	}
 }
 
-// TestAnAudioTrackThatStartsWithTheNewEncodeIsRemappedOnItsArrival is #1844's
+// TestAnAudioTrackThatStartsWithTheNewEncodeIsRemappedOnItsArrival is dev-1844's
 // other half: audio that first arrives with the new encode is placed on the old
 // map until its video's run breaks the anchor, and the lead the closed Interval
 // measured of it is of the new encode's media on that map, 1 s here. Kept in
 // the target, it left the audio 1 s off its video after its re-map and lost an
 // eighth of it, and a quarter of it where the restart came less than a segment
-// after the Interval opened (#1846). A lead is the mux's skew only
+// after the Interval opened (dev-1846). A lead is the mux's skew only
 // when it was read a segment or more before the break. Without one the audio
-// goes where its video's offset puts it, as before (#1843), and lands on it
+// goes where its video's offset puts it, as before (dev-1843), and lands on it
 // here, where the mux has no skew. The units the old map placed first are
-// #1843's.
+// dev-1843's.
 func TestAnAudioTrackThatStartsWithTheNewEncodeIsRemappedOnItsArrival(t *testing.T) {
 	for _, restartAt := range []int{100, 45, 40} {
 		t.Run(fmt.Sprint(restartAt), func(t *testing.T) {
@@ -932,15 +932,15 @@ func TestAnAudioTrackThatStartsWithTheNewEncodeIsRemappedOnItsArrival(t *testing
 	}
 }
 
-// TestAnAudioRunRemappedAtASecondBreakKeepsNoLeadFromTheFirstRestart (#1846):
+// TestAnAudioRunRemappedAtASecondBreakKeepsNoLeadFromTheFirstRestart (dev-1846):
 // where the restart's snap leaves the video off, a second break of the video's
 // corrects it, and the lead the closed Interval measured at that break is of
 // the new encode's media on the restart's map. Kept in the target, it left the
 // audio as far off its video as it came back ahead of it. Only the channel's
 // first break measures the mux's skew; at a later one the audio goes where its
-// video's offset puts it, as before (#1843), off its video by no more than the
+// video's offset puts it, as before (dev-1843), off its video by no more than the
 // mux's skew. That bound accepts base's error at a later break: measuring the
-// skew there is #1847, which tightens it to maxTrackAnchorAVSkew.
+// skew there is dev-1847, which tightens it to maxTrackAnchorAVSkew.
 func TestAnAudioRunRemappedAtASecondBreakKeepsNoLeadFromTheFirstRestart(t *testing.T) {
 	for _, restartAt := range []int{75, 30} {
 		for _, row := range []struct{ ahead, skew time.Duration }{

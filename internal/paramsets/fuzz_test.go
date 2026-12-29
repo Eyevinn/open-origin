@@ -16,7 +16,7 @@ import (
 
 // FuzzParamSets is ING-12's continuous lane over the mp4ff wrap itself.
 //
-// It exists because #158 found that this package is where the allocations
+// It exists because dev-158 found that this package is where the allocations
 // mp4ff v0.56.0 bounded are actually reached, and that nothing fuzzed it. Every
 // init in this system — from a transport stream, from an FLV sequence header,
 // from a posted CMAF header — arrives here as api.ParamSets.Records and leaves
@@ -39,11 +39,11 @@ import (
 // **Every exported reader is called, and that is the rule rather than the
 // current list.** A reader added to this package and not added here is a reader
 // over hostile bytes that nothing fuzzes, which is exactly the state
-// internal/paramsets was in when #171 — an unbounded allocation reachable from
+// internal/paramsets was in when dev-171 — an unbounded allocation reachable from
 // every door — sat undiscovered behind VideoColour.
 func FuzzParamSets(f *testing.F) {
 	// The seeds are the real parameter sets this package's own tests carry,
-	// and the three malformed shapes the v0.56.0 bump bounded. #158 recorded
+	// and the three malformed shapes the v0.56.0 bump bounded. dev-158 recorded
 	// that the PPS and VPS parsers mp4ff bounded are reached by nothing else
 	// in this tree, so those two seeds are the only cover they have.
 	for _, seed := range []struct {
@@ -66,7 +66,7 @@ func FuzzParamSets(f *testing.F) {
 		// this splitter skips rather than the sets it wants.
 		{string(api.CodecAVC), nil, nil, nil},
 		{string(api.CodecAVC), []byte{0x06, 0x89}, []byte{0x06, 0x8a}, nil},
-		// #552's HRD shapes: x264 --nal-hrd at a bit_rate_scale of 0 and of 8,
+		// dev-552's HRD shapes: x264 --nal-hrd at a bit_rate_scale of 0 and of 8,
 		// a NAL and a VCL HRD both in spec, and a VCL HRD declaring 1000 CPBs
 		// behind a NAL one, plain and behind a chroma_format_idc mp4ff reads
 		// as 3. They are what the property below is held over, so a walk that
@@ -119,7 +119,7 @@ func FuzzParamSets(f *testing.F) {
 					codec, width, height)
 			}
 		}
-		// The sample aspect ratio divides a tile's size (#1160), so a zero
+		// The sample aspect ratio divides a tile's size (dev-1160), so a zero
 		// would be a divide by zero in every renderer.
 		if sarWidth, sarHeight, err := SampleAspectRatio(sets); err == nil && (sarWidth <= 0 || sarHeight <= 0) {
 			t.Fatalf("SampleAspectRatio(%s) = %d:%d with no error", codec, sarWidth, sarHeight)
@@ -134,30 +134,30 @@ func FuzzParamSets(f *testing.F) {
 			}
 		}
 		_, _ = VideoColour(sets)
-		// The #171 bound, held against mp4ff rather than against itself: an
+		// The dev-171 bound, held against mp4ff rather than against itself: an
 		// SPS the HRD walk lets through is one mp4ff parses with both counts
 		// inside the bound. A walk that reads a different bit than mp4ff for
-		// any field before an HRD count is what fails this (#552).
+		// any field before an HRD count is what fails this (dev-552).
 		if sps, _, err := SplitAVC(records); err == nil && refuseUnboundedHRD(sps[0]) == nil {
 			if parsed, _ := avc.ParseSPSNALUnit(sps[0], true); parsed != nil && parsed.VUI != nil {
 				for _, hrd := range []*avc.HrdParameters{parsed.VUI.NalHrdParameters, parsed.VUI.VclHrdParameters} {
 					if hrd != nil && hrd.CpbCountMinus1 > maxHRDCpbCount {
 						t.Fatalf("the HRD bound let through an SPS mp4ff reads cpb_cnt_minus1 = %d in; "+
-							"the walk and mp4ff disagree on where the count is (#171, #552)", hrd.CpbCountMinus1)
+							"the walk and mp4ff disagree on where the count is (dev-171, dev-552)", hrd.CpbCountMinus1)
 					}
 				}
 			}
 		}
 		_ = HDRTransfer(sets)
 		// VideoSampling beside it, and named rather than folded into the list
-		// below: it is the reader #161-A added for the init-defining comparison
+		// below: it is the reader dev-161-A added for the init-defining comparison
 		// (chroma format and the two bit depths), so it is reached from every
 		// init this system builds and it reads the same hostile records
 		// VideoColour does. Its AVC arm passes parseVUIBeyondAspectRatio=false
-		// and is therefore off the HRD path #171 bounded — which is a reason to
+		// and is therefore off the HRD path dev-171 bounded — which is a reason to
 		// cover it, not a reason to skip it: a target over this package that
 		// skipped one of its readers is the gap the target exists to close, and
-		// #171 was found in twelve seconds by covering a reader nothing else
+		// dev-171 was found in twelve seconds by covering a reader nothing else
 		// reached.
 		_, _ = VideoSampling(sets)
 		_, _ = HDRMetadata(sets)
@@ -175,7 +175,7 @@ func FuzzParamSets(f *testing.F) {
 // The rule is stated in FuzzParamSets' header — every exported reader is called,
 // because a reader added to this package and not added there is a reader over
 // hostile bytes that nothing fuzzes. Prose does not survive the next reader: the
-// state internal/paramsets was in when #171 sat undiscovered behind VideoColour
+// state internal/paramsets was in when dev-171 sat undiscovered behind VideoColour
 // is precisely the state a stale list here would restore, one function at a
 // time.
 //
@@ -251,6 +251,6 @@ func TestFuzzParamSetsCallsEveryExportedReader(t *testing.T) {
 	if len(missing) > 0 {
 		t.Errorf("FuzzParamSets does not call %v;\n"+
 			"  every exported reader here is called from one target, because a reader over hostile\n"+
-			"  bytes that nothing fuzzes is how #171 stayed hidden behind VideoColour", missing)
+			"  bytes that nothing fuzzes is how dev-171 stayed hidden behind VideoColour", missing)
 	}
 }

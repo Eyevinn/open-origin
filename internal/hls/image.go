@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A thumbnail track (ADR-0010, #477) is rendered as an Image Media Playlist (the
+// A thumbnail track (ADR-0010, dev-477) is rendered as an Image Media Playlist (the
 // HLS image playlist specification, v0.4): one EXT-X-IMAGE-STREAM-INF in the
 // multivariant playlist, and a media playlist marked EXT-X-IMAGES-ONLY whose
 // segments are the sheets, each described by EXT-X-TILES.
@@ -24,7 +24,7 @@ import (
 // Sheet s holds preview.SheetTiles tiles, one every k grid positions
 // (timing.ThumbnailCadence), so it covers positions s·3k to s·3k+3k−1 of the
 // absolute grid; its last tile, s·3k+2k, is its store key, and the newest
-// complete sheet's last tile is the track's watermark (#481, O7). It is listed
+// complete sheet's last tile is the track's watermark (dev-481, O7). It is listed
 // exactly when that last tile is inside the window the track's own evidence
 // narrows the document to, which is internal/dash's rule too: the playlist never
 // lists a sheet past the watermark. A media sequence number is a sheet number,
@@ -34,10 +34,10 @@ import (
 // does not.
 //
 // Its EXT-X-TARGETDURATION is a sheet's span rounded to the second, 30 at
-// d = 2s, and it lists the whole window, not hlsWindow (#1018), so RFC 8216
+// d = 2s, and it lists the whole window, not hlsWindow (dev-1018), so RFC 8216
 // §6.2.2's three target durations are the window's to hold: internal/config
 // refuses a thumbnails channel's window below timing.MinimumThumbnailWindow, 94s
-// at d = 2s, and an unset one is that minimum (#1162).
+// at d = 2s, and an unset one is that minimum (dev-1162).
 //
 // hls-m3u8 has no image tags, so they are written as custom tags. A custom tag
 // map is iterated in random order, so each map holds one tag: the multivariant
@@ -74,7 +74,7 @@ func tileSize(ref api.InitRef) (width, height int, err error) {
 // resolution is "the size of individual Image Tiles in the Grid". BANDWIDTH is
 // timing.ImageBandwidth over the whole sheet, the same call internal/dash makes
 // for @bandwidth, so the two documents state one number for one track. Nothing
-// here holds the ladder back (#338): no player starts on an image stream, and the
+// here holds the ladder back (dev-338): no player starts on an image stream, and the
 // image playlist answers api.ErrNothingListed on its own until its first sheet is
 // complete.
 func setImageStreams(playlist *m3u8.MasterPlaylist, in api.ManifestInput, ref *api.InitRef) error {
@@ -102,7 +102,7 @@ type sheetRun struct {
 // sheetsOf is the sheets whose last tile is inside each media run, which carries
 // the window, the handover, the bound, the retention floor and the watermark
 // exactly as a segment run does. timing.SheetsIn is the key the stage writes by
-// (timing.SheetPosition) read back (#481). A run starts above a missing span
+// (timing.SheetPosition) read back (dev-481). A run starts above a missing span
 // of the track's own, which is a resume's floor (timing.HeldFrom).
 func sheetsOf(in api.ManifestInput, runs []mediaRun, track api.TrackID) []sheetRun {
 	var out []sheetRun
@@ -126,7 +126,7 @@ func sheetURI(configID api.ConfigID, track api.TrackID, sheet int64) string {
 // A discontinuity is stated on the first sheet whose last tile is at or after
 // it, the first sheet whose pictures are from the far side. A sheet cannot be
 // split, so n boundaries inside one sheet's 3k positions are n
-// EXT-X-DISCONTINUITY tags before its one URI (#994): a segment's Discontinuity
+// EXT-X-DISCONTINUITY tags before its one URI (dev-994): a segment's Discontinuity
 // Sequence Number counts the tags before it (RFC 8216bis 6.2.1), so each sheet's
 // is the one the video playlists give its last tile's segment, as matching
 // content's must be (6.2.4), and EXT-X-DISCONTINUITY-SEQUENCE counts boundaries,

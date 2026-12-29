@@ -2,7 +2,7 @@ package ingest
 
 import "time"
 
-// One-way latency from a sender's wall clock (MON-17, #1663).
+// One-way latency from a sender's wall clock (MON-17, dev-1663).
 //
 // A transport-stream timestamp is the encoder's own clock, so arrival less a PCR
 // gives jitter and drift but never the constant offset. A sender that stamps a
@@ -37,7 +37,7 @@ func ntpTime(ntp uint64) (time.Time, bool) {
 // oneWayLatency is arrival less the sender's NTP stamp, and false where that is
 // not a latency: no stamp, or a sender ahead of the arrival. A negative one-way
 // latency is a clock that is not synced, and a wrong absolute value is worse
-// than none (#1663's decision), so it is not reported.
+// than none (dev-1663's decision), so it is not reported.
 func oneWayLatency(arrival time.Time, ntp uint64) (time.Duration, bool) {
 	sent, stamped := ntpTime(ntp)
 	if !stamped || arrival.Before(sent) {

@@ -3,7 +3,7 @@ package timing
 import "testing"
 
 // TestASixtyFourBitJumpOnAChannelWithNoTSInputIsNotUnwrapped holds the 33-bit
-// unwrap's domain by framing (DS2, #1954, #1712): on a channel none of whose
+// unwrap's domain by framing (DS2, dev-1954, dev-1712): on a channel none of whose
 // inputs is a TS framing, a CMAF-Ingest or hls-pull one on arrival-time, a 90 kHz
 // stage that is not inherited adds no wrap. A jump there is the break it is and
 // re-anchors, and every unit leaves the stage at its own DTS. Every jump starts

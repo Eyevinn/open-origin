@@ -123,7 +123,7 @@ func TestTheFloorIsTheNodesDepthAndNotTheRings(t *testing.T) {
 	writeSegments(t, openSession(t, memStore, 0), written)
 	// An evicted pack still committing is served by a read that lands between
 	// its footer and its settle, so the position below the floor misses only
-	// once the commits have landed (#2284).
+	// once the commits have landed (dev-2284).
 	spill.Settle()
 
 	floor, claimed := retainedFrom(t, memStore)
@@ -286,7 +286,7 @@ func TestTheFloorIsPerTrackAndPerConfiguration(t *testing.T) {
 }
 
 // TestOneTracksEvictionRaisesEveryTracksFloorOverTheKeptPacksItDropped is the
-// edge #119 put teeth into, and it was harmless until then.
+// edge dev-119 put teeth into, and it was harmless until then.
 //
 // EvictPartition raises the retention cursor for the *one* track it was called
 // for, and calls dropKeptLocked, which unlinks the previous run's packs of
@@ -295,7 +295,7 @@ func TestTheFloorIsPerTrackAndPerConfiguration(t *testing.T) {
 // one leg's eviction of it is the whole channel's statement that it has left the
 // window. What did not follow the packs out was the floor. A second leg's
 // ContiguousFrom stayed where it was, RetainedFrom went on reporting a depth
-// reaching down into media that had just been removed, and before #119 nothing
+// reaching down into media that had just been removed, and before dev-119 nothing
 // listed those positions so nobody could tell. They are advertised now: a floor
 // that lags there is a playlist listing bytes the volume no longer has, which is
 // the one failure this whole change exists to prevent.
@@ -343,7 +343,7 @@ func TestOneTracksEvictionRaisesEveryTracksFloorOverTheKeptPacksItDropped(t *tes
 	if floor <= 3 {
 		t.Errorf("%s reports a retention floor of %d over a volume whose packs for positions 0-3 "+
 			"were unlinked by %s's eviction; both manifests list from that floor, so every "+
-			"position under it is advertised and 404s (#119)", stalled, floor, trackV0)
+			"position under it is advertised and 404s (dev-119)", stalled, floor, trackV0)
 	}
 	for seg := int64(0); seg < floor; seg++ {
 		if _, _, err := memStore.Read(refFor(stalled, 1), seg); err == nil {

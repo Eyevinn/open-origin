@@ -313,7 +313,7 @@ func wholePositionChunkUnits(t *testing.T) []timing.GridUnit {
 }
 
 // TestAUnitForASettledPositionIsNotForwardedToTheSibling. push refuses a unit for
-// a position at or below the one already open and says so once (#121). Forwarding
+// a position at or below the one already open and says so once (dev-121). Forwarding
 // it would have the sibling refuse it a second time and log a second line about
 // one unit — and, worse, would be the one path on which the two tracks are told
 // different things about the same unit.
@@ -340,7 +340,7 @@ func TestAUnitForASettledPositionIsNotForwardedToTheSibling(t *testing.T) {
 	}
 
 	// The first unit again, long after its position was settled: a sync sample
-	// for a position below the open one, which is exactly the shape #121 refuses.
+	// for a position below the open one, which is exactly the shape dev-121 refuses.
 	before := len(written.advances)
 	if err := media.Push(units[0]); err != nil {
 		t.Fatalf("Push(replayed): %v", err)

@@ -271,7 +271,7 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 		"past its predecessor's, and the media below it is dropped: 57 units in the run that first counted it")
 	h.expectsReanchorDiscards(boundedByEvents, "the resolution change opens a Configuration on a new anchor, and the retired encode's "+
 		"tail and what maps below the new IDR are discarded: 2 units in the run that first "+
-		"counted it (#645)")
+		"counted it (dev-645)")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	var initialMPD []byte
 	var initialPositions []Position
@@ -374,7 +374,7 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 		// condition read the new format off. Not the playlist's last path: the
 		// $Number$ MPD carries a Configuration's Period from the instant it opens,
 		// and HLS lists it only once its first segment is packaged, so at the settle
-		// instant the playlist still names the old one (#1173: 82 of 82 persisted
+		// instant the playlist still names the old one (dev-1173: 82 of 82 persisted
 		// cycles).
 		periodIDs := periodIDPattern.FindAllSubmatch(settledMPD, -1)
 		latestConfig := strings.TrimPrefix(string(periodIDs[len(periodIDs)-1][1]), "cfg-")
@@ -440,7 +440,7 @@ func TestAResolutionChangeKeepsBothProtocolsContinuous(t *testing.T) {
 
 // TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANew
 // is the resolution lane's change with the input lost between its two feeds
-// (#1648): the loss, the slate served under the Configuration in force when the
+// (dev-1648): the loss, the slate served under the Configuration in force when the
 // input went, then on resume a Configuration of the new format. The resolution
 // lane restarts its encoder at once and never reads a slate. Sender: one ffmpeg
 // lavfi process, three legs over UDP (startFeedWithSizes), stopped and started
@@ -462,7 +462,7 @@ func TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANe
 	d := cfg.Channels["ladder"].SegmentDuration.Duration()
 
 	h.expectsDiscards("ingest-demux", "the feed resumes after a fill, more than a second of silence on the same "+
-		"session, and the arrival gap drops the frame each track still held from the old run (#2286)")
+		"session, and the arrival gap drops the frame each track still held from the old run (dev-2286)")
 	h.stopFeed()
 	waitForFilledSegments(t, h, tracks...)
 	// The slate is told from media by the node's own row (developer guide §6,
@@ -471,7 +471,7 @@ func TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANe
 	// From of the first row naming v1080. The span's opening row names only the
 	// tracks whose fill starts there; one whose ingest wrote that position is
 	// named by a later join, dated at its own first slate (internal/channel
-	// fill.go, #692). A position read off the playlist before the stop can still
+	// fill.go, dev-692). A position read off the playlist before the stop can still
 	// be followed by media under the old Configuration.
 	records := timelineRecords(t, h)
 	spans := recordsOfType(withoutFillerJoins(records), "filler.opened")
@@ -553,7 +553,7 @@ func TestAnInputLostThenResumedAtANewFormatSlatesTheOldConfigurationThenOpensANe
 }
 
 // assertPresentationTimeOffset is DEMUX-10's DASH signal at a Configuration
-// boundary (#1173), read off the Period the boundary minted. In every media
+// boundary (dev-1173), read off the Period the boundary minted. In every media
 // template of it @presentationTimeOffset is @startNumber·@duration, and both
 // restate Period@start in the template's timescale
 // (internal/dash/reconfigure_test.go's relation). Then a segment of the new

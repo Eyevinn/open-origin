@@ -7,20 +7,20 @@ import (
 )
 
 // TestASkewedClockIsLetDriftAndNeverReanchored pins TIME-5's refusal to correct a
-// drifting clock (ADR-0008's 2026-10-12 addendum; #980): a source clock at ±1500
+// drifting clock (ADR-0008's 2026-10-12 addendum; dev-980): a source clock at ±1500
 // ppm for two hours drifts 10.8 s from its arrivals, far past the margin the drift
 // half of `anomalous` judges by, and the stage opens no Interval for it.
 //
 // This is the behaviour as it is, and an accepted departure from TIME-5 (its
-// REQUIREMENTS.md note, #1065): the row asks for a fast or slow clock to be
+// REQUIREMENTS.md note, dev-1065): the row asks for a fast or slow clock to be
 // detected, and the stage instead lets a fast clock lead until the pacer refuses
 // it at MaxLead and a slow one lag until its positions pass the packager's
 // grace. The skew gauge (runbook A16) is the detection, and no estimator returns
-// (removed in #955). Were one ever built, this test would change with it.
+// (removed in dev-955). Were one ever built, this test would change with it.
 //
 // What holds it is the step arm, which returns before the drift is read whenever
 // a unit continues its track by about one frame. No test held that arm against
-// a skewed clock: re-adding #609's offset bound — a small step falls through to
+// a skewed clock: re-adding dev-609's offset bound — a small step falls through to
 // the drift judgement once its offset passes d — failed only the burst-delivery
 // tests, and the +1 % fixture asks for at least one boundary with no upper bound.
 // A periodic re-anchor on a skewed clock would have returned silently.

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// This file is #377's lane, #373's HEVC half: libx265 restarted mid-channel
+// This file is dev-377's lane, dev-373's HEVC half: libx265 restarted mid-channel
 // with one option changed.
 //
 // internal/demux strips the VPS, SPS and PPS out of every HEVC sample, so over
@@ -25,7 +25,7 @@ import (
 // coded with it 1. Measured before the fix on every transport and every sender
 // below: `absorbed` = 1, one Configuration, and every position of the second
 // encode broken, 6 to 9 of 16 or 17 served positions a cell
-// (measured for #377).
+// (measured for dev-377).
 //
 // Now such a restart is adopted: one Configuration boundary, and an init with
 // the encoder's own sets. A bitrate-only restart, whose sets differ in the
@@ -69,7 +69,7 @@ var hevcRestartEpochs = []hevcRestartEpoch{
 	{name: "sao", params: "vbv-maxrate=1200:vbv-bufsize=2400:hrd=1:sao=1", adopted: true},
 }
 
-// TestAnHEVCEncoderRestartedWithOtherSlicesDecodesFromItsOwnInit is #377.
+// TestAnHEVCEncoderRestartedWithOtherSlicesDecodesFromItsOwnInit is dev-377.
 func TestAnHEVCEncoderRestartedWithOtherSlicesDecodesFromItsOwnInit(t *testing.T) {
 	t.Parallel()
 	senders, err := replaySenders(os.Getenv(sendersVar))
@@ -110,10 +110,10 @@ func assertHEVCRestarts(t *testing.T, transport, sender string, files map[string
 	r.expectsTruncationDiscards(boundedByEvents, "the restarted encoder's first IDR can land inside the position its predecessor left "+
 		"open: 50 units on SRT in the run that first counted it")
 	r.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the restarted encoder begins a timeline of its "+
-		"own: one re-anchor in every arm of the four archived runs (#1674)")
+		"own: one re-anchor in every arm of the four archived runs (dev-1674)")
 	r.expectsReanchorDiscards(boundedByEvents, "each restart is re-anchored, and the units of the new session that no Interval can "+
 		"place, ahead of its first IDR or below its boundary, are discarded: 2 units an arm in the "+
-		"run that first counted it (#645)")
+		"run that first counted it (dev-645)")
 	tracks := r.tracks()
 
 	configurations := 0
@@ -156,7 +156,7 @@ func assertHEVCRestarts(t *testing.T, transport, sender string, files map[string
 		for _, position := range own[:3] {
 			if complaint := decodeServed(t, r.Harness, "ffmpeg", position); complaint != "" {
 				t.Errorf("ffmpeg decoding %s's position %d from its init (%s) complained — its frames were "+
-					"decoded against parameter sets they were not coded for (#377):\n%s",
+					"decoded against parameter sets they were not coded for (dev-377):\n%s",
 					epoch.name, position.Number, position.Init, firstLines(complaint, 12))
 				continue
 			}
@@ -171,11 +171,11 @@ func assertHEVCRestarts(t *testing.T, transport, sender string, files map[string
 		name := fmt.Sprintf(`open_origin_format_adoptions_total{channel="ladder",outcome=%q,track=%q}`, outcome, r.video)
 		if value, present, body, err := r.metric(name); err != nil || !present || value != want {
 			t.Errorf("%s = %v (present=%t, err=%v), want %v: the bitrate-only restart is absorbed and the "+
-				"sao=1 one adopted (#377)\n%s", name, value, present, err, want, body)
+				"sao=1 one adopted (dev-377)\n%s", name, value, present, err, want, body)
 		}
 	}
 	if opened := recordsOfType(timelineRecords(t, r.Harness), "configuration.opened"); len(opened) != configurations {
-		t.Errorf("%d Configurations opened, want %d: the first encode's and the sao=1 restart's (#377)",
+		t.Errorf("%d Configurations opened, want %d: the first encode's and the sao=1 restart's (dev-377)",
 			len(opened), configurations)
 	}
 
@@ -186,7 +186,7 @@ func assertHEVCRestarts(t *testing.T, transport, sender string, files map[string
 
 // hevcRestartFiles encodes the lane's three encodes once, each as Matroska for
 // the binding doors and as a transport stream at tsfeed's mux rate for the
-// rest, with a mono AAC sine for matrixFeed's reason (#77).
+// rest, with a mono AAC sine for matrixFeed's reason (dev-77).
 func hevcRestartFiles(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	files := map[string]string{}

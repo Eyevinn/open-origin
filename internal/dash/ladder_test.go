@@ -319,7 +319,7 @@ func TestTheColourDescriptorsAreOnTheVideoSetAndBothDocumentsCarryThem(t *testin
 	}
 }
 
-// TestEachCICPDescriptorCarriesItsOwnCodePoint is #366's DASH half, and the
+// TestEachCICPDescriptorCarriesItsOwnCodePoint is dev-366's DASH half, and the
 // reason it exists is that the test above cannot tell the three descriptors
 // apart. Its stream is 9/16/9, so writing the matrix into ColourPrimaries
 // writes 9 where 9 belongs, and a mutation probe that did exactly that at
@@ -450,7 +450,7 @@ func hdrLadder(at time.Time) api.ManifestInput {
 // shared between packages is a fixture neither package can change.
 //
 // pqParamSets720 is internal/demux/testdata/capture-hevc-hdr10.ts's own VPS, SPS
-// and PPS — the capture #103 produced and #104 read the colour out of.
+// and PPS — the capture dev-103 produced and dev-104 read the colour out of.
 // pqParamSets540 was produced the same way at a second frame size,
 // hlgParamSets540 differs from it in transfer=arib-std-b67 alone, and
 // hevcSDRParamSets is x265 with no colour flags at all, which is the shape that
@@ -536,7 +536,7 @@ var (
 
 // bt601MatrixParamSets and fullRangeParamSets are the demuxed epochs of
 // internal/demux/testdata's capture-avc-bt601-matrix.ts and
-// capture-hevc-full-range.ts, the two captures #366 added so that some stream
+// capture-hevc-full-range.ts, the two captures dev-366 added so that some stream
 // in this tree has primaries that are not its matrix (commands in
 // test/fixtures.md, "The two colour captures"):
 //

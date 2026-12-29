@@ -170,7 +170,7 @@ var _ unitProducer = (*scriptedProducer)(nil)
 // The clock is scripted and never advanced, so a stamp taken from anywhere else
 // — time.Now(), the wire, the demuxer — reads as a wall-clock instant and fails.
 // On the datagram shape the instant is the reader's, taken at the read less the
-// datagram's real wait in the socket's queue (#2290), so it lies no further
+// datagram's real wait in the socket's queue (dev-2290), so it lies no further
 // before the scripted instant than the test has run; on the access-unit shape it
 // is the branch's, taken when the units reached it. Both are this one clock.
 func TestEveryUnitIsStampedFromTheInjectedClockOnBothSeamShapes(t *testing.T) {

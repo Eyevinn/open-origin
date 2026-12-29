@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// This file is #456: the eRTMP door's stream keys are resolved once per applied
+// This file is dev-456: the eRTMP door's stream keys are resolved once per applied
 // generation, and a publish reads none of them.
 //
 // Before the fix the door's Keys closure resolved every eRTMP input's
@@ -35,9 +35,9 @@ import (
 const ertmpPublishes = 5
 
 // ertmpUnreadable is the line the keyring logs when it installs a generation
-// with a stream key it could not read. Since #608 that happens only on a
+// with a stream key it could not read. Since dev-608 that happens only on a
 // generation without an RTMP door, while the door bound at start still runs:
-// one with a door is refused before anything is installed. Before #456 every
+// one with a door is refused before anything is installed. Before dev-456 every
 // publish logged it, so a count of it here is a count of reads made outside a
 // generation, and it must stay zero.
 const ertmpUnreadable = "an rtmp stream key could not be read"
@@ -47,7 +47,7 @@ const ertmpUnreadable = "an rtmp stream key could not be read"
 // nothing: they are routed by the table the starting generation resolved, and
 // log no failure. A generation by either path then reads it and cannot. The
 // edit left the reference as it was, so the generation is applied with a
-// warning that the next start will refuse it (#648), and the node keeps the key
+// warning that the next start will refuse it (dev-648), and the node keeps the key
 // it last read: the table still routes both tenants, the first with the key the
 // start resolved.
 func TestAnERTMPPublishReadsNoStreamKeyReference(t *testing.T) {
@@ -88,7 +88,7 @@ func TestAnERTMPPublishReadsNoStreamKeyReference(t *testing.T) {
 			for range ertmpPublishes {
 				if answer := node.publishRTMP(t, app, "the-stream-key"); answer != ertmpRouted {
 					t.Errorf("a publish with the key the node last read was %s after a generation that could "+
-						"not read it, want %s: the node did not keep the last good key (#648)", answer, ertmpRouted)
+						"not read it, want %s: the node did not keep the last good key (dev-648)", answer, ertmpRouted)
 				}
 			}
 			if reads := strings.Count(node.log.String(), ertmpUnreadable); reads != 0 {
@@ -109,7 +109,7 @@ func TestAnERTMPPublishReadsNoStreamKeyReference(t *testing.T) {
 }
 
 // TestAnERTMPStreamKeyRewrittenBehindItsReferenceIsTheNextGenerations is the
-// consequence #456 states: a key file rewritten with no SIGHUP and no
+// consequence dev-456 states: a key file rewritten with no SIGHUP and no
 // transaction takes effect at the next applied generation, not at the next
 // publish, which is how every other secret in this node is read. And it does
 // take effect then, by either path.
@@ -197,7 +197,7 @@ func (n *reapplyNode) applyGeneration(t *testing.T, arrival string) {
 // publishRTMP is one publish of key to app on the rig's rtmp engine, and the
 // door's answer, read off the refusal counter it moves before it tells the
 // publisher. Not off its log line: the door logs a repeated refusal at most once
-// a minute (#1153), and the counter counts every one.
+// a minute (dev-1153), and the counter counts every one.
 func (n *reapplyNode) publishRTMP(t *testing.T, app, key string) string {
 	t.Helper()
 

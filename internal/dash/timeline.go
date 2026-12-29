@@ -84,17 +84,17 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 // loaded in that window therefore sits d behind the wall clock, which on a
 // SegmentTimeline that lists a segment only once it is complete is no lead at
 // all: its picture stops for 2.5–4 s until a DVR-window clamp seeks it forward,
-// and it goes on rebuffering at every segment boundary (#350).
+// and it goes on rebuffering at every segment boundary (dev-350).
 //
 // Only here, not in newDocument: an S run lists exactly the segments that exist,
 // so a deeper buffer here promises nothing about positions before the handover.
 // A $Number$ template has no such list. Its depth is the only thing that bounds
 // which positions a client computes as available, so the one-segment floor
-// stays there (#39).
+// stays there (dev-39).
 //
 // The raised depth is rounded up to whole positions of the oldest Period, the
 // quantum timeShiftBufferDepth works in, so it stays a number of the positions
-// it describes when that Period's d is not the live one (#722).
+// it describes when that Period's d is not the live one (dev-722).
 func coverThePresentationDelay(document *mpd.MPD, quantum time.Duration) {
 	delay := time.Duration(*document.SuggestedPresentationDelay)
 	if time.Duration(*document.TimeShiftBufferDepth) < delay {
@@ -117,7 +117,7 @@ func coverThePresentationDelay(document *mpd.MPD, quantum time.Duration) {
 // sits just after the instant a segment is listed, the lead runs out at every
 // boundary. Chrome's audio renderer doubles its resume threshold on each such
 // underflow (200 ms up to its 3 s cap), until it waits for a whole segment:
-// a ~2 s stall, 2 of 7 dash.js sessions on the #360 rig. At d/2 the wait for
+// a ~2 s stall, 2 of 7 dash.js sessions on the dev-360 rig. At d/2 the wait for
 // the listing is at most half a segment and the same rig stalled 0 of 7
 // times. The cost is one more MPD request per segment per dash.js viewer.
 //
@@ -144,7 +144,7 @@ func refreshTwiceASegment(document *mpd.MPD, segment time.Duration) {
 // never needs.
 //
 // renderNumber asks it too, and serves its own document exactly when this one
-// lists a Period (#338). $Number$ has nothing to list, but it advertises by
+// lists a Period (dev-338). $Number$ has nothing to list, but it advertises by
 // time: a client handed it before the first segment completes derives a
 // segment that 404s, and dash.js 4.7.4 then froze with error 27 in 2 of 4
 // loads in that window. Asking the timeline is what makes both DASH documents
@@ -167,7 +167,7 @@ func listedPeriods(in api.ManifestInput, lock api.TimingLock, spans []periodSpan
 	return listed, nil
 }
 
-// listing keeps the Periods whose every Representation lists a segment (#316).
+// listing keeps the Periods whose every Representation lists a segment (dev-316).
 //
 // A Configuration that has just taken over has nothing complete for about one
 // segment, and rendering its Period then gives it `<SegmentTimeline>` with no S.
@@ -187,7 +187,7 @@ func listedPeriods(in api.ManifestInput, lock api.TimingLock, spans []periodSpan
 // shape, or a lossTimeout longer than the window) lists no S while its siblings
 // play on. The live Period then leaves both documents, and the channel answers
 // 404 over DASH until the track returns, while HLS carries the hole as
-// EXT-X-GAP (#565). The gate stays anyway: keeping the Period would hand
+// EXT-X-GAP (dev-565). The gate stays anyway: keeping the Period would hand
 // dash.js 4.7.4 that empty S run in a Period it is playing, and it throws on
 // the same S.length read and wedges, with no error event and no recovery once
 // the S come back. It did so 3 of 3 times against test/player: after the throw
@@ -197,10 +197,10 @@ func listedPeriods(in api.ManifestInput, lock api.TimingLock, spans []periodSpan
 // and the one there is has nothing to address. That is a channel's first
 // Period before its first segment completes, and dash.js 4.7.4 loading then
 // fails the same way from the other end, reading a DVR range off the empty
-// timeline in _initializeForFirstStream (#322). renderTimeline answers it with
+// timeline in _initializeForFirstStream (dev-322). renderTimeline answers it with
 // api.ErrNothingListed, on which the origin holds the request until there is a
 // segment to list, and past its bound answers the 404 a channel gets before its
-// first Configuration opens (#338).
+// first Configuration opens (dev-338).
 func listing(periods []*mpd.Period) []*mpd.Period {
 	kept := make([]*mpd.Period, 0, len(periods))
 	for _, period := range periods {
@@ -323,7 +323,7 @@ func segmentTimelineTemplate(
 	// keyed by track for that Configuration alone, and a closed Period is already
 	// bounded above by the handover, which is a stronger claim than a watermark.
 	// The floor is each Period's own namespace's (api.ManifestInput.
-	// RetainedFromByConfig, #723): a retired namespace on a node whose spill
+	// RetainedFromByConfig, dev-723): a retired namespace on a node whose spill
 	// refused packs has let its early positions go too, and a Period listed down
 	// to the window's bottom over them was a run of 404s for up to a window. Never
 	// the one in force's: a floor of ~the reconfiguration instant applied to the
@@ -331,7 +331,7 @@ func segmentTimelineTemplate(
 	// Period in force, as it always was, and on a retired one only where
 	// periodSpan.floored says so — from the oldest Period up to the first one it
 	// leaves anything in — because a floor that emptied a Period between two
-	// others would take it out of the middle of the document (#316's gate).
+	// others would take it out of the middle of the document (dev-316's gate).
 	//
 	// The Period in force is the exception that gate already lives with: its
 	// floor empties its run only when the node has let go of everything it wrote.
@@ -344,7 +344,7 @@ func segmentTimelineTemplate(
 }
 
 // endAtTo states a programme's position holding an off-grid To for what it
-// presents, To less its start, as the origin serves it trimmed (#1577): the
+// presents, To less its start, as the origin serves it trimmed (dev-1577): the
 // last S, split off its run, is shortened. A last position ending by To is
 // left as it is.
 func endAtTo(timeline *mpd.SegmentTimelineType, grid api.GridConfig, last int64, to time.Time) {
@@ -381,7 +381,7 @@ func trackRun(in api.ManifestInput, span periodSpan, track api.TrackID, window t
 // Until then both documents stay the start-over dynamic one, because a static
 // MPD is never re-fetched: one served in the packaging lag after To is a
 // SegmentTimeline short of the programme, or a $Number$ template naming
-// positions not yet written, for the player that got it (#1502). Only the
+// positions not yet written, for the player that got it (dev-1502). Only the
 // Period in force is trimmed by the watermark; a retired last Period, which a
 // Configuration taking over at or after To's position leaves, is finished once
 // handedOver says so. A track that is not a Representation (an I-frame or
@@ -425,7 +425,7 @@ func programmeEnd(in api.ManifestInput, span periodSpan) int64 {
 // Configuration in force alone, on its own grid. The writer before is closed
 // before the one in force opens (internal/channel's commitReconfigure), so the
 // new Configuration packaging its first position is the first fact that the old
-// run is finished (#1502). A track with no entry claims nothing, as everywhere
+// run is finished (dev-1502). A track with no entry claims nothing, as everywhere
 // else.
 func handedOver(in api.ManifestInput, span periodSpan) bool {
 	at := timing.SegmentAt(in.Grid, timing.InstantOfSegment(span.Grid, span.Bound))

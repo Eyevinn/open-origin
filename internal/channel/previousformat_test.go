@@ -17,7 +17,7 @@ import (
 
 // The volume an upgrade meets (OUT-8): testdata/previousformat/segdir is
 // what a binary from before the timeline database left behind: FLXPACK2 packs
-// and a .configuration record, and no .state/ (#2367). It
+// and a .configuration record, and no .state/ (dev-2367). It
 // was written by `open-origin serve` with one channel, ch-a, declaring this
 // package's fixture tracks (one UDP input carrying v720 and a-main, d 2s,
 // chunks 500ms, window 60s, segdirQuota set), fed the first 3.2 s of
@@ -55,7 +55,7 @@ func previousFormatServed(t *testing.T) map[string]string {
 	return served
 }
 
-// TestTheHeadRestartedOverAPreviousFormatSegdirServesWhatItHeld (#2367): the
+// TestTheHeadRestartedOverAPreviousFormatSegdirServesWhatItHeld (dev-2367): the
 // head, restarted over the previous format's volume with no surviving log,
 // resumes the Configuration its .configuration names, so every v720 and a-main
 // segment the previous binary served is served again at its URL byte for byte,

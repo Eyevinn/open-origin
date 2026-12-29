@@ -470,7 +470,7 @@ func TestAnOversizeFragmentIsRefusedAndTheSessionKeepsGoing(t *testing.T) {
 	}
 }
 
-// TestASegmentPostOverTheBudgetIsTakenWhenEveryFragmentIsInsideIt is #553. The
+// TestASegmentPostOverTheBudgetIsTakenWhenEveryFragmentIsInsideIt is dev-553. The
 // budget is per fragment and §6.2 item 3's shape is a POST per segment, so a
 // segment POST with a declared Content-Length over the 16 MiB default, carrying
 // several CMAF chunks each well inside it, is taken whole — the door used to
@@ -561,7 +561,7 @@ func TestAPostThatEndsInsideABoxIsReportedAsALossAtOnce(t *testing.T) {
 	body = append(body, testFragment(t, 1, 0, testVideoSamples(2, 3600), 512)...)
 	// A cut, as net/http's server body reports one: io.ErrUnexpectedEOF. A
 	// bytes.Reader that merely runs out gives a plain io.EOF, which a door
-	// reads as the framing met, a complete body that happens to be short (#1787).
+	// reads as the framing met, a complete body that happens to be short (dev-1787).
 	cut := io.MultiReader(bytes.NewReader(body[:len(body)-200]), iotest.ErrReader(io.ErrUnexpectedEOF))
 	request := httptest.NewRequest(http.MethodPost, "/live/ch1/v1080", cut)
 	request.RemoteAddr = "10.1.2.3:44444"
@@ -701,7 +701,7 @@ func TestTwoInputsOnOverlappingPublishingPointsAreRefusedAtBind(t *testing.T) {
 }
 
 // A restarted channel's branch takes its publishing point from a predecessor
-// whose session has not detached yet (#556, the SRT door's #495 on this door).
+// whose session has not detached yet (dev-556, the SRT door's dev-495 on this door).
 // When a drain overruns its deadline the hub cancels the old run and starts the
 // next without waiting, and the old session detaches on its own branch's
 // goroutine, so the successor can attach first. It used to be refused as an
@@ -777,7 +777,7 @@ func TestARestartedCMAFBranchTakesItsRouteFromAPredecessorThatHasNotDetached(t *
 	}
 }
 
-// At the drain a publisher's next POST is not a new source (#1724): a
+// At the drain a publisher's next POST is not a new source (dev-1724): a
 // per-fragment encoder opens one per fragment, and its fragments are delivered
 // until the channel stops, never cut at an item boundary.
 func TestAtTheDrainAPublishersNextPostIsDelivered(t *testing.T) {
@@ -875,7 +875,7 @@ func TestTheLimitersReasonIsReadBackFromItsError(t *testing.T) {
 
 // An input says whether its channel reads the grid or estimates it, which is the
 // field ING-14 says Describe exists for — and it says it from its channel's
-// anchor, on every transport, never from the transport itself (#248).
+// anchor, on every transport, never from the transport itself (dev-248).
 //
 // The transport used to be the answer here, and it is the wrong question asked
 // on both halves. A cmaf-ingest input on a channel that declared no anchorSource
@@ -907,7 +907,7 @@ func TestAnInputReportsItsChannelsAnchorAndNotItsOwnTransport(t *testing.T) {
 
 	if got := describe(TransportCMAFIngest, false); got.TimelineInherited {
 		t.Error("a cmaf-ingest input on a channel anchored from arrival reports that it " +
-			"carries its own timeline, which is the door answering for the anchor (#248)")
+			"carries its own timeline, which is the door answering for the anchor (dev-248)")
 	}
 	if got := describe(TransportCMAFIngest, true); !got.TimelineInherited {
 		t.Error("a cmaf-ingest input on the inherited anchor reports that its grid is estimated")
@@ -923,7 +923,7 @@ func TestAnInputReportsItsChannelsAnchorAndNotItsOwnTransport(t *testing.T) {
 		if !describe(transport, true).TimelineInherited {
 			t.Errorf("a %s input on a channel anchored on the encoder's timeline reports that "+
 				"this node estimates its grid — the door answering for the anchor in the "+
-				"other direction (#248)", transport)
+				"other direction (dev-248)", transport)
 		}
 	}
 }
@@ -1005,7 +1005,7 @@ func (r *tickingReader) Read(p []byte) (int, error) {
 	return r.from.Read(p)
 }
 
-// The CMAF-Ingest door's ArrivalTS rule (DS1, #1711): a fragment's units carry
+// The CMAF-Ingest door's ArrivalTS rule (DS1, dev-1711): a fragment's units carry
 // the instant the fragment was complete, its mdat read, and not the instant its
 // moof arrived. On the arrival-time anchor this is the fragment of latency the
 // IDR at a fragment's start carries.
@@ -1168,7 +1168,7 @@ func TestAFragmentThatPanicsTheDecoderCostsOneRequestAndTheDoorGoesOnAccepting(t
 }
 
 // A panic in a box decoder, before any item reaches deliver, is contained the
-// same way: answered, named in the log and counted (#1148). Without the guard
+// same way: answered, named in the log and counted (dev-1148). Without the guard
 // around the read loop it would leave ServeHTTP for net/http's recover.
 //
 // mp4ff's decoder table is process-global, so this test is not parallel and
@@ -1272,7 +1272,7 @@ func TestTheAuthenticationSchemeIsComparedCaseInsensitively(t *testing.T) {
 }
 
 // The same refusal at the door: counted, answered, and no unit reaches the
-// branch (#178).
+// branch (dev-178).
 //
 // The counter and the silence are the two halves that matter. Before this, such
 // an init was accepted here and the track's units were quarantined two packages
@@ -1370,11 +1370,11 @@ func wallclockTfdt(at time.Time, grid int64) uint64 {
 // rule in this file live at all.**
 //
 // It is asserted before the rule that needs it because it was missing: the two
-// checks #159 wrote — the off-grid boundary and the non-sync start — read
+// checks dev-159 wrote — the off-grid boundary and the non-sync start — read
 // `cmafTrack.grid`, and nothing outside their own unit tests ever set it.
 // CompositeOptions carried d to the door and the door never took it off, so
 // both refusals were inert in production and the lane that covers them asserts
-// an *absence* of refusals, which passes either way (#173).
+// an *absence* of refusals, which passes either way (dev-173).
 func TestTheChannelsGridReachesTheTrackThatEnforcesIt(t *testing.T) {
 	door, _, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	_, inherited := testInheritedBranch(t, door, clock, "/live/ch1", "v1080")
@@ -1393,14 +1393,14 @@ func TestTheChannelsGridReachesTheTrackThatEnforcesIt(t *testing.T) {
 }
 
 // A zero-based tfdt on an inherited-timeline channel is refused at the door
-// (#173).
+// (dev-173).
 //
 // On `anchorSource: cmaf-ingest-tfdt` the segment number is tfdt / d against a
 // grid whose origin is the Unix epoch, so an encoder counting from zero is
-// perfectly **on** the grid and refused by nothing: #159's off-grid rule does
+// perfectly **on** the grid and refused by nothing: dev-159's off-grid rule does
 // not fire and `place`'s 60 s plausibility clamp is deliberately off on this
 // path. The channel's live edge lands in 1970, the packager's deadline backstop
-// fails the stage, and the only symptom is a restart every ~8 s. #159 measured
+// fails the stage, and the only symptom is a restart every ~8 s. dev-159 measured
 // exactly that before its poster gained -wallclock; runbook A25 documents it as
 // the first thing to check.
 func TestAZeroBasedTfdtOnAnInheritedTimelineIsRefusedAndCounted(t *testing.T) {
@@ -1490,7 +1490,7 @@ func TestAWallclockTfdtPassesAndAZeroBasedOneIsFineOnArrivalTime(t *testing.T) {
 }
 
 // testIdleDoor is testDoor with the door's own idle bound set, which is the one
-// option no other test in this file varies (#235, #237).
+// option no other test in this file varies (dev-235, dev-237).
 //
 // A helper of its own rather than a sixth parameter on testDoor, because a door
 // with no idle bound is what every other test here is about and a door with one
@@ -1542,7 +1542,7 @@ func firstLoss(t *testing.T, session *cmafSession) error {
 }
 
 // A per-fragment encoder that stops posting is reported on the door's own idle
-// bound, with no open request to time out (#235).
+// bound, with no open request to time out (dev-235).
 //
 // This is the shape DASH-IF Interface 1 §6.2 item 3 describes and the one
 // ffmpeg's dash muxer sends: every POST ends cleanly, thousands of times over a
@@ -1583,7 +1583,7 @@ func TestAnInputThatStopsPostingBetweenFragmentsIsReportedOnTheIdleBound(t *test
 }
 
 // A healthy per-fragment encoder is not reported: the bound is re-armed by every
-// item, so an encoder posting inside it goes on for ever (#235's other half).
+// item, so an encoder posting inside it goes on for ever (dev-235's other half).
 func TestAnEncoderThatKeepsPostingIsNeverReportedIdle(t *testing.T) {
 	const idle = 8 * time.Second
 	door, refusals, clock := testIdleDoor(t, idle)
@@ -1652,7 +1652,7 @@ func (d *deadlineRecorder) armed() []time.Time {
 }
 
 // A read deadline this door armed is its own clock running out, and it is
-// answered, counted and reported as one (#237).
+// answered, counted and reported as one (dev-237).
 //
 // Before the bound existed it arrived here as RefusedFragmentMalformed with the
 // detail "reading a box header: ... i/o timeout" — the same reason and the same
@@ -1700,7 +1700,7 @@ func TestAReadDeadlineUnderAnOpenPostIsAnIdleLossAndNotAMalformedFragment(t *tes
 	armed := recorder.armed()
 	if len(armed) < 3 {
 		t.Fatalf("the door armed a read deadline %d times over a body it read in several reads; "+
-			"a deadline set once is a whole-request deadline, which is what #237 was about",
+			"a deadline set once is a whole-request deadline, which is what dev-237 was about",
 			len(armed))
 	}
 	if last := armed[len(armed)-1]; !last.IsZero() {
@@ -1716,7 +1716,7 @@ func TestAReadDeadlineUnderAnOpenPostIsAnIdleLossAndNotAMalformedFragment(t *tes
 }
 
 // A request arriving while its branch rebinds is held until the route is back
-// and then served, rather than being refused at all (#232).
+// and then served, rather than being refused at all (dev-232).
 //
 // **The refusal this replaced was measured doing real harm.** Answering the
 // window 503 rather than 404 told the truth and was not enough: on the live
@@ -1769,7 +1769,7 @@ func TestAnEncoderRetryingWhileTheBranchRebindsIsHeldAndThenServed(t *testing.T)
 
 // A branch that does not come back inside the door's patience gets the 503 and
 // the Retry-After after all, and a publishing point nobody rebinds is an
-// unknown path again once the grace is out (#232).
+// unknown path again once the grace is out (dev-232).
 func TestAnEncoderIsToldToComeBackWhenTheRebindOutlastsTheDoorsPatience(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
@@ -1798,8 +1798,8 @@ func TestAnEncoderIsToldToComeBackWhenTheRebindOutlastsTheDoorsPatience(t *testi
 	// rather than after the door's patience, since there is no longer anything
 	// to be patient for.
 	//
-	// The hold is on the wall clock (awaitRebind; #1433 keeps it there), so "at
-	// once" is asserted as what a hold ends in, not how long it took (#1826): an
+	// The hold is on the wall clock (awaitRebind; dev-1433 keeps it there), so "at
+	// once" is asserted as what a hold ends in, not how long it took (dev-1826): an
 	// expired mark held as a rebind answers 503 and counts RefusedRebinding again.
 	clock.Advance(rebindGrace)
 	if got := post(t, door, "/live/ch1/v1080",
@@ -1819,7 +1819,7 @@ func TestAnEncoderIsToldToComeBackWhenTheRebindOutlastsTheDoorsPatience(t *testi
 }
 
 // A whole-request readTimeout expiring is not a loss, and is not the door's own
-// idle bound either (#237).
+// idle bound either (dev-237).
 //
 // **The split was measured rather than reasoned into.** With the two folded
 // together, a wedged arm carrying readTimeout 5s and no idle bound filled 4.3 s
@@ -1868,15 +1868,15 @@ func TestAWholeRequestDeadlineIsRefusedAndNotReportedAsALoss(t *testing.T) {
 
 // The bound is per track: one track going quiet under a live one is counted
 // once, named, and is not an input loss; the input is gone only when every
-// track is quiet (#1271, which rewrote #235's whole-input rule).
+// track is quiet (dev-1271, which rewrote dev-235's whole-input rule).
 //
 // §6.2 item 8 has an ingest source use a parallel connection per CMAF track, so
-// half an encoder failing is a shape this door actually meets. Under #235 it
+// half an encoder failing is a shape this door actually meets. Under dev-235 it
 // was reported as the whole input gone, which on a seven-track pulled ladder
 // turned each late segment into a rebind, a no-init refusal on every track and
 // three to five positions of filler on every track. So the quiet track goes to
 // filler alone, by the channel's own starvation rule, and the input is gone
-// only when every track is idle (#1246).
+// only when every track is idle (dev-1246).
 func TestOneQuietTrackUnderALiveOneIsCountedAndTheInputIsGoneOnlyWhenEveryTrackIs(t *testing.T) {
 	const idle = 8 * time.Second
 	door, refusals, clock := testIdleDoor(t, idle)
@@ -1940,7 +1940,7 @@ func TestOneQuietTrackUnderALiveOneIsCountedAndTheInputIsGoneOnlyWhenEveryTrackI
 }
 
 // A read deadline on one track's open POST while another track delivers is
-// that track's silence alone (#1271): answered 408 and counted once, and not
+// that track's silence alone (dev-1271): answered 408 and counted once, and not
 // counted again when the watchdog sees the same silence. The input is gone
 // only once the other track is quiet too.
 func TestAReadDeadlineOnOneTrackUnderALiveOneIsNotAnInputLoss(t *testing.T) {
@@ -1990,7 +1990,7 @@ func TestAReadDeadlineOnOneTrackUnderALiveOneIsNotAnInputLoss(t *testing.T) {
 
 // The other order of the same silence: the watchdog counts a quiet track
 // first, and then a POST on that track that never completes an item meets its
-// read deadline. It is one silence, so it is counted once (#1271). A chunked
+// read deadline. It is one silence, so it is counted once (dev-1271). A chunked
 // track that stalls after part of its next fragment arrives this way.
 func TestAQuietTrackTheWatchdogCountedIsNotCountedAgainByItsReadDeadline(t *testing.T) {
 	const idle = 8 * time.Second
@@ -2049,7 +2049,7 @@ func waitForIdleCount(t *testing.T, refusals *recordingRefusals, want int) {
 }
 
 // A two-track encoder is never left with one track live and the other refused
-// under the attempt bound (#249).
+// under the attempt bound (dev-249).
 //
 // **The bound this door had was per request, and an encoder is not a request.**
 // §6.2 item 8 has an ingest source open a connection per CMAF track and §6.2
@@ -2057,7 +2057,7 @@ func waitForIdleCount(t *testing.T, refusals *recordingRefusals, want int) {
 // encoder spent its own attempt budget on itself. The observed failure was one
 // track declaring its format while the other went on being refused under
 // `attempts` until that feeder gave up, leaving the channel running on audio
-// alone: the shape #233's media loss is reached through, manufactured by the
+// alone: the shape dev-233's media loss is reached through, manufactured by the
 // door out of an ordinary reconnect.
 //
 // The budget here is one. Under the old rule the second track could not be
@@ -2097,14 +2097,14 @@ func TestATwoTrackEncoderIsNeverLeftHalfAdmittedByTheAttemptBound(t *testing.T) 
 	for _, track := range []api.TrackID{"v1080", "a-main"} {
 		if session.tracks[track].timescale == 0 {
 			t.Errorf("track %s never declared its format, so this channel is running on the "+
-				"other one alone — which is what #249 is about", track)
+				"other one alone — which is what dev-249 is about", track)
 		}
 	}
 }
 
 // And the bound still bites a source that is arriving rather than publishing:
 // the exemption is for an encoder already being served, not for everyone who
-// shares its address (#249).
+// shares its address (dev-249).
 func TestTheAttemptBoundStillRefusesASourceThatIsOnlyArriving(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone},
 		Limits{AttemptsPerMinute: 2}, 0)
@@ -2129,7 +2129,7 @@ func TestTheAttemptBoundStillRefusesASourceThatIsOnlyArriving(t *testing.T) {
 
 // The attempt exemption is the publishing point's and not the address's, so a
 // second client sharing a peer address gets nothing from a publisher's session
-// unless it is posting into the same publishing point (#250).
+// unless it is posting into the same publishing point (dev-250).
 //
 // **This is the NAT case, and the door cannot tell it from the encoder's own
 // second track.** "One peer address" and "one encoder" are not the same thing
@@ -2137,7 +2137,7 @@ func TestTheAttemptBoundStillRefusesASourceThatIsOnlyArriving(t *testing.T) {
 // this door — so an exemption keyed on the address alone hands
 // `attemptsPerMinute` to whoever shares it. Keyed on the publishing point as
 // well, the co-located client is exempt only where it is already being served,
-// which is exactly the case #249 is about.
+// which is exactly the case dev-249 is about.
 func TestTheAttemptExemptionIsThePublishingPointsAndNotTheAddresss(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone},
 		Limits{AttemptsPerMinute: 1}, 0)
@@ -2150,11 +2150,11 @@ func TestTheAttemptExemptionIsThePublishingPointsAndNotTheAddresss(t *testing.T)
 		t.Fatalf("the publisher's first request was answered %d, want 200", got)
 	}
 	// Its own next request into the same publishing point rides on that
-	// session, which is #249 and must go on being true.
+	// session, which is dev-249 and must go on being true.
 	if got := post(t, door, "/live/ch1/v1080",
 		testFragment(t, 1, 0, testVideoSamples(2, 3600), 512), nil).StatusCode; got != 200 {
 		t.Fatalf("the publisher's own second request into its publishing point was answered %d, "+
-			"want 200: one encoder must not spend its budget on itself (#249)", got)
+			"want 200: one encoder must not spend its budget on itself (dev-249)", got)
 	}
 
 	// And the client next to it behind the same NAT, posting somewhere else,
@@ -2162,7 +2162,7 @@ func TestTheAttemptExemptionIsThePublishingPointsAndNotTheAddresss(t *testing.T)
 	if got := post(t, door, "/live/ch2/v1080", header, nil).StatusCode; got != 429 {
 		t.Errorf("a request from the publisher's address to a *different* publishing point was "+
 			"answered %d, want 429: the exemption is the publishing point's, not the address's "+
-			"(#250)", got)
+			"(dev-250)", got)
 	}
 	if got := refusals.count(TransportCMAFIngest, RefusedAttempts); got != 1 {
 		t.Errorf("%s = %d, want 1: %v", RefusedAttempts, got, refusals.byWho)
@@ -2171,7 +2171,7 @@ func TestTheAttemptExemptionIsThePublishingPointsAndNotTheAddresss(t *testing.T)
 
 // And an unauthenticated request is never exempt, whatever address it comes
 // from, so the timing of a 429 says nothing about which publishing points are
-// live (#250).
+// live (dev-250).
 //
 // That is the same property this door's gate order already buys for the status
 // codes — authentication is answered before the routing table so that an
@@ -2207,7 +2207,7 @@ func TestAnUnauthenticatedRequestIsNeverExemptFromTheAttemptBound(t *testing.T) 
 	}
 	if got := post(t, door, "/live/ch1/v1080", header, nil).StatusCode; got != 429 {
 		t.Errorf("an unauthenticated request from an established publisher's address was answered "+
-			"%d, want 429: nothing is exempt before it has presented a credential (#250)", got)
+			"%d, want 429: nothing is exempt before it has presented a credential (dev-250)", got)
 	}
 	if got := refusals.count(TransportCMAFIngest, RefusedAttempts); got != 1 {
 		t.Errorf("%s = %d, want 1: %v", RefusedAttempts, got, refusals.byWho)
@@ -2215,7 +2215,7 @@ func TestAnUnauthenticatedRequestIsNeverExemptFromTheAttemptBound(t *testing.T) 
 }
 
 // A chunked POST cut inside a chunk surfaces as io.ErrUnexpectedEOF from
-// net/http, not io.EOF; it is a truncation, the same as a plain EOF (#1491).
+// net/http, not io.EOF; it is a truncation, the same as a plain EOF (dev-1491).
 func TestChunkedCutInsideMdatIsTruncated(t *testing.T) {
 	box := make([]byte, 8, 108)
 	binary.BigEndian.PutUint32(box, 1000) // the mdat declares more than arrives
@@ -2230,7 +2230,7 @@ func TestChunkedCutInsideMdatIsTruncated(t *testing.T) {
 
 // The same cut through the door itself, over a request body that is net/http's
 // chunked reader: no fragment-malformed is counted and the branch is told the
-// input went away (#1491).
+// input went away (dev-1491).
 func TestAChunkedPostCutInsideAnMdatIsALossAndNotARefusal(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
@@ -2273,12 +2273,12 @@ func TestAChunkedPostCutInsideAnMdatIsALossAndNotARefusal(t *testing.T) {
 // What the door makes of a body, over a real connection. The door reads its
 // body's plain io.EOF as the framing met (Content-Length reached, or the
 // terminating zero chunk read) and a cut as io.ErrUnexpectedEOF, so:
-//   - a body cut short is the input going away: a loss and no refusal (#1491);
-//   - a reset connection is the same (#1787 O1);
+//   - a body cut short is the input going away: a loss and no refusal (dev-1491);
+//   - a reset connection is the same (dev-1787 O1);
 //   - a body complete by its framing that still ends inside a box, a box header,
 //     after a moof, or after a styp with only prft or emsg boxes since, is the
-//     peer's malformed fragment: refused, and no loss (#1784, #1787, #1790 O-b,
-//     #1951);
+//     peer's malformed fragment: refused, and no loss (dev-1784, dev-1787, dev-1790 O-b,
+//     dev-1951);
 //   - a body complete by its framing that ends between whole fragments is a
 //     success.
 func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
@@ -2294,11 +2294,11 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 	moofOnly := append(append([]byte{}, init...), fragment[:moofLen]...)      // a moof, no mdat
 	partialMdat := append(append([]byte{}, init...), fragment[:moofLen+5]...) // a moof, 5 bytes of an mdat header
 	largesize := []byte{0, 0, 0, 1, 'm', 'd', 'a', 't'}                       // the first 8 bytes of a largesize mdat header
-	// A fragment that opened with its styp and never started its media (#1790 O-b).
+	// A fragment that opened with its styp and never started its media (dev-1790 O-b).
 	styp := []byte{0, 0, 0, 16, 's', 't', 'y', 'p', 'c', 'm', 'f', 's', 0, 0, 0, 0}
 	stypOnly := append(append([]byte{}, init...), styp...)
 	// The same, with a prft, an emsg or both after the styp: they reset the
-	// fragment's position and still leave it begun (#1951).
+	// fragment's position and still leave it begun (dev-1951).
 	encode := func(box mp4.Box) []byte {
 		var out bytes.Buffer
 		if err := box.Encode(&out); err != nil {
@@ -2315,7 +2315,7 @@ func TestTheDoorTellsACutBodyFromACompleteMalformedOne(t *testing.T) {
 	// A whole fragment led by all three: a per-fragment POST ending between
 	// fragments, which stays a success.
 	ledFragment := concat(init, styp, prft, emsg, fragment)
-	// Any other box after a styp ends the item, as before #1951: not widened.
+	// Any other box after a styp ends the item, as before dev-1951: not widened.
 	stypPrftFree := concat(init, styp, prft, []byte{0, 0, 0, 8, 'f', 'r', 'e', 'e'})
 
 	const head = "POST /live/ch1/v1080 HTTP/1.1\r\nHost: x\r\n"
@@ -2589,7 +2589,7 @@ var (
 	}
 )
 
-// refusedAndNotLost is the answer (#1960) to a POST cut inside a fragment by an
+// refusedAndNotLost is the answer (dev-1960) to a POST cut inside a fragment by an
 // HTTP/2 reset or drop, by the node's own close, or by the peer while the node
 // drains: refused fragment-malformed once, which is deny's WARN "a cmaf-ingest
 // request was refused", and nothing told to the branch.
@@ -2599,17 +2599,17 @@ func refusedAndNotLost(t *testing.T, refusals *recordingRefusals, session *cmafS
 	if got := refusals.count(TransportCMAFIngest, RefusedFragmentMalformed); got != 1 {
 		refusals.mu.Lock()
 		defer refusals.mu.Unlock()
-		t.Errorf("%s = %d, want 1 (#1960): %v", RefusedFragmentMalformed, got, refusals.byWho)
+		t.Errorf("%s = %d, want 1 (dev-1960): %v", RefusedFragmentMalformed, got, refusals.byWho)
 	}
 	select {
 	case lost := <-session.lost:
-		t.Errorf("a loss was reported (%v), want the refusal alone (#1960)", lost)
+		t.Errorf("a loss was reported (%v), want the refusal alone (dev-1960)", lost)
 	default:
 	}
 }
 
 // Over HTTP/2 a POST reset or dropped inside a fragment, with or without a
-// Content-Length, is refused fragment-malformed and is not a loss (#1960). Go's
+// Content-Length, is refused fragment-malformed and is not a loss (dev-1960). Go's
 // h2 server body reports a RST_STREAM as an http2StreamError and a dropped
 // connection as "client disconnected", neither io.ErrUnexpectedEOF nor
 // ECONNRESET. An h2 encoder that dies mid-POST gets no immediate SourceLost,
@@ -2634,7 +2634,7 @@ func TestOverHTTP2APostResetOrDroppedInsideAFragmentIsRefused(t *testing.T) {
 }
 
 // Over HTTP/2 an END_STREAM short of the declared Content-Length is a loss and
-// not a refusal, the HTTP/2 form of HTTP/1's body cut short of it (#1790: "short
+// not a refusal, the HTTP/2 form of HTTP/1's body cut short of it (dev-1790: "short
 // body = loss"). Go's h2 server ends that body with an error that has no type of
 // its own, which doorBody matches by its words; this row goes red if Go rewords
 // it.
@@ -2661,7 +2661,7 @@ func TestOverHTTP2ABodyShortOfItsContentLengthIsALoss(t *testing.T) {
 // Over HTTP/2 a POST whose DATA runs past the Content-Length it declared is the
 // peer's malformed request (RFC 9113 §8.1.1), not an input that went away: Go's
 // h2 server stops the body with an error of its own and resets the stream
-// PROTOCOL_ERROR, and the door refuses it fragment-malformed (#1790: only a body
+// PROTOCOL_ERROR, and the door refuses it fragment-malformed (dev-1790: only a body
 // short of its Content-Length is a loss). Go's client will not send past a
 // declared length, so this row speaks raw frames: HEADERS with a content-length,
 // then DATA carrying most of a fragment, then DATA with END_STREAM that crosses
@@ -2739,7 +2739,7 @@ func TestOverHTTP2ABodyLongerThanItsContentLengthIsRefused(t *testing.T) {
 // At node shutdown the node closes the door's connections under any POST still
 // being read (Drain, then output.Listeners.CloseIngest). That POST is refused
 // fragment-malformed and is not a loss, over HTTP/1, where the read sees
-// net.ErrClosed, and over HTTP/2 (#1960). The drain and restart live lanes
+// net.ErrClosed, and over HTTP/2 (dev-1960). The drain and restart live lanes
 // declare the WARN.
 func TestAPostTheNodeClosesAtShutdownIsRefused(t *testing.T) {
 	for _, h2 := range []bool{false, true} {
@@ -2761,8 +2761,8 @@ func TestAPostTheNodeClosesAtShutdownIsRefused(t *testing.T) {
 
 // Outside a drain the node closes a door's connections only on Serve's failure
 // path. An HTTP/1 POST it closes there reads net.ErrClosed, and is refused
-// fragment-malformed and not a loss (#1960), unlike the peer's own reset or
-// mid-box EOF, which is a loss (#1491).
+// fragment-malformed and not a loss (dev-1960), unlike the peer's own reset or
+// mid-box EOF, which is a loss (dev-1491).
 func TestOverHTTP1APostTheNodeClosesOutsideADrainIsRefused(t *testing.T) {
 	door, refusals, clock := testDoor(t, CMAFIngestAuth{Mode: CMAFIngestAuthNone}, Limits{}, 0)
 	_, session := testBranch(t, door, clock, "/live/ch1", "v1080")
@@ -2775,7 +2775,7 @@ func TestOverHTTP1APostTheNodeClosesOutsideADrainIsRefused(t *testing.T) {
 
 // A peer's cut inside a fragment in the window between Drain and CloseIngest is
 // refused fragment-malformed and is not a loss, over HTTP/1 and HTTP/2 alike
-// (#1960). Over HTTP/1 the same cut outside a drain is a loss (#1491).
+// (dev-1960). Over HTTP/1 the same cut outside a drain is a loss (dev-1491).
 func TestAPeersCutWhileTheNodeDrainsIsRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

@@ -10,7 +10,7 @@ import (
 )
 
 // ReadBack reads SO_RCVBUF back as the kernel reports it, Linux's
-// doubled figure included, and zero where it cannot be read (#2266).
+// doubled figure included, and zero where it cannot be read (dev-2266).
 func ReadBack(conn syscall.RawConn) (granted int) {
 	_ = conn.Control(func(fd uintptr) {
 		granted, _ = unix.GetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF)
@@ -20,7 +20,7 @@ func ReadBack(conn syscall.RawConn) (granted int) {
 
 // SizeReceive asks for an asked-byte SO_RCVBUF on the socket before it is bound
 // and returns what the kernel then reports, which is the size its owner runs on
-// (#1359).
+// (dev-1359).
 //
 // The ask is clamped to the OS cap, never forced past it, and the two kernels
 // this build targets clamp differently. Linux takes any ask and caps it at
@@ -34,7 +34,7 @@ func SizeReceive(conn syscall.RawConn, asked int) (granted int, err error) {
 }
 
 // SizeSend is SizeReceive for SO_SNDBUF, Linux's cap being
-// net.core.wmem_max (#2314).
+// net.core.wmem_max (dev-2314).
 func SizeSend(conn syscall.RawConn, asked int) (granted int, err error) {
 	return size(conn, unix.SO_SNDBUF, asked)
 }

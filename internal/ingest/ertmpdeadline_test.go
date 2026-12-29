@@ -12,7 +12,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// The eRTMP door's two deadlines beside its idle one (#285): readHeaderTimeout
+// The eRTMP door's two deadlines beside its idle one (dev-285): readHeaderTimeout
 // bounds the handshake, connect, publish and routing decision, and writeTimeout
 // bounds each write once the publish is handed over.
 
@@ -28,7 +28,7 @@ func TestAnRTMPPeerThatNeverHandshakesIsClosedAtReadHeaderTimeout(t *testing.T) 
 
 	// The door arms the deadline at accept, which can land before Dial returns, so
 	// the clock starts before Dial: the wait can then only be longer than the
-	// deadline, never shorter by the accept-to-return gap (#872).
+	// deadline, never shorter by the accept-to-return gap (dev-872).
 	began := time.Now()
 	conn, err := net.Dial("tcp", rig.listener.Addr().String())
 	if err != nil {
@@ -36,7 +36,7 @@ func TestAnRTMPPeerThatNeverHandshakesIsClosedAtReadHeaderTimeout(t *testing.T) 
 	}
 	defer func() { _ = conn.Close() }()
 
-	// No ceiling but the test's own deadline (#1433): nothing else on this door
+	// No ceiling but the test's own deadline (dev-1433): nothing else on this door
 	// closes a peer before routing, so a build without the deadline fails here.
 	_ = conn.SetReadDeadline(time.Now().Add(testsupport.WaitCap(t)))
 	if _, err := conn.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {

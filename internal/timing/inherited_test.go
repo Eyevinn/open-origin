@@ -389,11 +389,11 @@ func TestAnInheritedTimelinePlacesEveryUnitAtItsOwnTimestampOverD(t *testing.T) 
 	}
 }
 
-// TestACleanInheritedFeedReportsAResidualOfZero is #2242:
+// TestACleanInheritedFeedReportsAResidualOfZero is dev-2242:
 // open_origin_ingest_pts_residual_seconds stays on an inherited timeline (hls-pull,
 // cmaf-ingest-tfdt), where no cut rule reads it and it says only how the encoder's
 // own stamps sit on the declared rate's lattice. Unlike A/V drift, which the stage
-// leaves out there (#1672), it is reported for every placed video frame, and a feed
+// leaves out there (dev-1672), it is reported for every placed video frame, and a feed
 // whose every frame is on its slot reads 0, with a noise of 0, and nothing for an
 // audio track.
 func TestACleanInheritedFeedReportsAResidualOfZero(t *testing.T) {
@@ -426,7 +426,7 @@ func TestACleanInheritedFeedReportsAResidualOfZero(t *testing.T) {
 	}
 }
 
-// TestAnInheritedTimelinePlacesAReorderedFragmentByItsDecodeTime is #317 at the
+// TestAnInheritedTimelinePlacesAReorderedFragmentByItsDecodeTime is dev-317 at the
 // stage. An encoder whose IDR carries a positive composition offset decodes its
 // fragment over [d·N, d·(N+1)) and presents it two frames later, so the last
 // pictures of the GOP present past d·(N+1). The fragment is the encoder's

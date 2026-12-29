@@ -11,12 +11,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAHealthyJoinGoesFromFillerStraightToLive is #319: a cold start joined by
+// TestAHealthyJoinGoesFromFillerStraightToLive is dev-319: a cold start joined by
 // a healthy encoder leaves FILLER for LIVE and never reads DEGRADED between.
 //
 // The two tracks of a joining feed start their runs of real media a few frames
 // apart: a muxer interleaves by decode time, so a reordered feed's audio reaches
-// the node behind the video it presents with (#314). Each track's fill ends on
+// the node behind the video it presents with (dev-314). Each track's fill ends on
 // its own hysteresis, measured from its own first unit, and the decision is
 // taken on a poll. A poll that landed between the two windows closing released
 // video and kept audio filled, and the channel read DEGRADED for that poll —
@@ -57,7 +57,7 @@ func TestAHealthyJoinGoesFromFillerStraightToLive(t *testing.T) {
 // the release it holds back is held for one poll and no longer. Audio a second
 // and a half behind its video closes its window past the poll after the video's,
 // so video is released on its own poll and the channel reads DEGRADED until the
-// audio follows, as it did before #319. A hold without that bound would keep a
+// audio follows, as it did before dev-319. A hold without that bound would keep a
 // released track reported on slate for as long as any sibling was still in its
 // window.
 func TestATrackLaterThanAPollIsReleasedOnItsOwnPoll(t *testing.T) {

@@ -4,10 +4,10 @@
 // exceptional. A zero readHeaderTimeout inherits readTimeout, and on the
 // CMAF-Ingest door readTimeout is "0s" — so its header deadline would be none,
 // and a connection that sends its headers one byte a minute holds a slot for
-// ever (#284).
+// ever (dev-284).
 //
 // The SRT and RTMP doors' header deadlines are theirs and not net/http's, and a
-// zero is no bound on a peer that connects and then says nothing (#285). The SRT
+// zero is no bound on a peer that connects and then says nothing (dev-285). The SRT
 // door's idleTimeout is gosrt's peer-idle timer, which the library arms with no
 // check: a zero would drop every connection the instant it was made.
 listeners: {

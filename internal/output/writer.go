@@ -83,11 +83,11 @@ type WriterOptions struct {
 
 	// ChunkDuration is the chunk cadence this run packages at, stated on the
 	// ConfigurationOpened row it records so a filler position is regenerated on
-	// read at the cadence it was served at live (#499).
+	// read at the cadence it was served at live (dev-499).
 	ChunkDuration time.Duration
 
 	// ReferenceVideo is the channel's declared reference video, stated on the
-	// ConfigurationOpened row, or empty for a channel that declared none (#1664).
+	// ConfigurationOpened row, or empty for a channel that declared none (dev-1664).
 	ReferenceVideo api.TrackID
 
 	// Tracks and Inits describe the track set. Inits carry the bytes as well as
@@ -117,18 +117,18 @@ type WriterOptions struct {
 
 	// Resolved publishes the resolved-through checkpoint beside the watermark:
 	// an hls-program-date-time channel's, whose positions are ruled on the
-	// origin's live edge (#1343). False, every other channel's, publishes none,
+	// origin's live edge (dev-1343). False, every other channel's, publishes none,
 	// and its documents render from the wall clock as they always have.
 	Resolved bool
 
 	// Interval is the Interval this run opens the Configuration with. Zero
 	// opens its first. An in-process resume over a surviving log passes one past
-	// the highest the log holds for the Configuration (#1076).
+	// the highest the log holds for the Configuration (dev-1076).
 	Interval api.IntervalID
 
 	// Resumed is what the volume already held under this Configuration when a
 	// restart resumed it rather than minting it. The zero value is a mint, and
-	// is what every Configuration that opened before #119 was.
+	// is what every Configuration that opened before dev-119 was.
 	Resumed Resumption
 
 	// State is the content condition the channel opens in. Zero means
@@ -144,7 +144,7 @@ type WriterOptions struct {
 
 	// Schedule is the channel's planned schedule (DEMUX-12). The writer appends
 	// the Programme on air when it opens and after each segment it completes, so
-	// a row lands within one segment of its From (#1293). Nil appends none.
+	// a row lands within one segment of its From (dev-1293). Nil appends none.
 	Schedule Schedule
 
 	// Programmes are the Programmes the channel's log already holds a row for,
@@ -178,7 +178,7 @@ type Schedule interface {
 
 // Resumption is the window a resumed Configuration inherited from the run
 // before it: what the durable tier holds under this namespace, as the positions
-// it holds rather than as a depth (#119).
+// it holds rather than as a depth (dev-119).
 //
 // It is filled in by internal/channel, which is the only component that can ask
 // the question — the store answers "which positions are committed under this
@@ -202,7 +202,7 @@ type Resumption struct {
 	// described by rows it can read — but it fills this in with that same
 	// outage, because the run before it left the top of the window either open
 	// or ruled by nobody and only a row settles either (internal/channel's
-	// unsettled, #123 and #124).
+	// unsettled, dev-123 and dev-124).
 	Holes []Hole
 }
 
@@ -212,7 +212,7 @@ type Resumption struct {
 // ConfigID is the namespace the span is in, and zero is the writer's own. One
 // caller sets it: a minted Configuration stating what its predecessor left
 // unruled up to this one's handover, which is the predecessor's namespace and
-// whose end only the successor knows (internal/channel's retiredTail, #721).
+// whose end only the successor knows (internal/channel's retiredTail, dev-721).
 type Hole struct {
 	ConfigID api.ConfigID
 	Track    api.TrackID
@@ -277,7 +277,7 @@ type Writer struct {
 // is 43,200 roundings a day. The sum is bits, so a track would have to deliver
 // about 36 years at 8 Gbit/s to overflow it. The sum times time.Second is
 // another matter: it passes int64 at 9.22 Gbit, 26 minutes of a 5.9 Mb/s track,
-// which is why perSecond takes the product in 128 bits (#1058).
+// which is why perSecond takes the product in 128 bits (dev-1058).
 type trackBitrate struct {
 	peak     int
 	bits     int64
@@ -511,7 +511,7 @@ func (w *Writer) seedPackaged(o WriterOptions) error {
 		if adopted, inherited := o.Resumed.PackagedThrough[init.Ref.Track]; inherited {
 			// A resumed Configuration has produced something: the positions the
 			// previous run left on the volume are under this namespace, fetchable
-			// now, and the watermark is where they stop (#119). Seeding the floor
+			// now, and the watermark is where they stop (dev-119). Seeding the floor
 			// instead would tell the renderer that a window it is listing has
 			// produced nothing, and it would list nothing.
 			through = adopted
@@ -683,13 +683,13 @@ func (w *Writer) PublishState(state api.ChannelState) error {
 // and the next Configuration opens its own, so no row ever spans two grids.
 //
 // Opening, tracks names the tracks the generator takes over, which is what
-// bounds a read's regeneration to them (#566). A call made while the span is
+// bounds a read's regeneration to them (dev-566). A call made while the span is
 // already open is a track joining it, and is recorded the same way: a further
 // FillerOpened naming the joining tracks, which a reader adds to the open span
 // without moving its start (api.FillerOpened's Tracks says so). Closing with
 // no tracks closes the span for every track at once; closing with tracks is
 // those tracks leaving a span that stays open for the others, which ends their
-// part of it for a read (api.FillerClosed's Tracks, #664).
+// part of it for a read (api.FillerClosed's Tracks, dev-664).
 //
 // It is not part of api.OutputWriter, for the reason PublishState is not: which
 // producer is on air is a channel-level fact rather than a protocol-shape
@@ -754,14 +754,14 @@ func (w *Writer) RecordMissing(event api.SegmentsMissing) error {
 }
 
 // unwrittenSource is a store session that hands over the positions its ring let
-// go of that no lower tier holds (internal/store's session, #2523).
+// go of that no lower tier holds (internal/store's session, dev-2523).
 type unwrittenSource interface {
 	Unwritten() []store.Unwritten
 }
 
 // recordUnwritten logs each run the store's ring let go of unwritten as a
 // closed missing span the volume did not keep, two rows as adoptedHoles states
-// one: nothing serves those positions now (#2523). The store hands a run over
+// one: nothing serves those positions now (dev-2523). The store hands a run over
 // once, so a span whose rows do not append is lost: it is logged, and a later
 // process lists those positions with no gap mark.
 func (w *Writer) recordUnwritten() {
@@ -793,7 +793,7 @@ func unkept(run store.Unwritten, at time.Time) api.SegmentsMissing {
 // MarkUnwritten logs each run as recordUnwritten does, two rows of a closed
 // span the volume did not keep, through an append session of its own per run:
 // the runs a process's last commit leaves, the drain's seal or a takeover's,
-// which no writer of its own is left to record (#2576). Its scope's term is a
+// which no writer of its own is left to record (dev-2576). Its scope's term is a
 // writer's, unset (internal/channel's stoppedBetweenConfigurations says why).
 // A run whose rows do not append is named in the error; nothing tries it
 // again.
@@ -825,7 +825,7 @@ func (w *Writer) recordClosed(span api.SegmentsMissing) error {
 }
 
 // RecordResolved publishes that the packager's backstop has ruled track's
-// positions missing through through (#1343); the ones produced are the
+// positions missing through through (dev-1343); the ones produced are the
 // watermark's. It publishes nothing on
 // a channel whose writer was not opened Resolved. A failure is not returned,
 // for advancePackaged's reason: the ruling stands, and the next append surfaces
@@ -850,7 +850,7 @@ func (w *Writer) RecordResolved(track api.TrackID, through int64) {
 // but internal/hls does read one number from them: a position concealed short
 // is listed at nominal minus the row's shortfall, because EXTINF is the
 // segment's duration and the grid's figure advertised a quarter second as 2 s
-// (#70). It reads the row through timing.Shortfalls and never the bytes, which
+// (dev-70). It reads the row through timing.Shortfalls and never the bytes, which
 // is what keeps the playlist a pure function of the log (ARC-3). This is where
 // the fact stops being only a counter.
 func (w *Writer) RecordConcealed(event api.SegmentConcealed) error {
@@ -864,7 +864,7 @@ func (w *Writer) RecordConcealed(event api.SegmentConcealed) error {
 }
 
 // RecordPDT appends a pulled input's PDT transition, an api.PDTOffsetChanged
-// or an api.PDTMissing (#1249), for RecordMissing's reason: it is a
+// or an api.PDTMissing (dev-1249), for RecordMissing's reason: it is a
 // channel-level fact the frozen writer interface has no verb for.
 func (w *Writer) RecordPDT(event api.TimelineEvent) error {
 	w.mu.Lock()
@@ -877,7 +877,7 @@ func (w *Writer) RecordPDT(event api.TimelineEvent) error {
 }
 
 // RecordDrift appends an open Interval's drift read again, an
-// api.IntervalDriftMeasured (#2260), for RecordMissing's reason.
+// api.IntervalDriftMeasured (dev-2260), for RecordMissing's reason.
 func (w *Writer) RecordDrift(event api.IntervalDriftMeasured) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -889,16 +889,16 @@ func (w *Writer) RecordDrift(event api.IntervalDriftMeasured) error {
 }
 
 // RecordProgramme appends the Programme on air now, unless the log already
-// holds a row for it (DEMUX-12, #1293). Only the Programme on air: one that
+// holds a row for it (DEMUX-12, dev-1293). Only the Programme on air: one that
 // started and ended while the channel was not writing gets no row, since no
 // media covers it, and one not yet started is never appended ahead of its From
-// (#1291, #1293). The row is stamped at its From, through this generation's
+// (dev-1291, dev-1293). The row is stamped at its From, through this generation's
 // fenced appender, so a superseded term's append is refused with
 // api.ErrStaleTerm (HA-3).
 //
 // The schedule answers from its last good read and never reads its file here
 // or in open, whatever lock the caller holds: its file is read by its poll loop
-// alone, so no segment completion waits on a read (#1402).
+// alone, so no segment completion waits on a read (dev-1402).
 func (w *Writer) RecordProgramme() error {
 	now := w.onAir(w.clk.Now())
 
@@ -954,7 +954,7 @@ func (w *Writer) record(events ...api.TimelineEvent) error {
 //
 // It exists for one caller — internal/channel persisting it as the resumption
 // record beside segdir, so a restarted node can tell its own declaration
-// continuing from a declaration it has no history of (#116). Handing back the
+// continuing from a declaration it has no history of (dev-116). Handing back the
 // event rather than the parts is what makes that record and the log the same
 // statement: api.TimingLockAt over the decoded record yields exactly the lock
 // the in-process projection yields over this row, so the restart runs the
@@ -1018,7 +1018,7 @@ func (w *Writer) StartInterval(boundary api.IntervalBoundary) error {
 	// sorted ahead of its own Configuration and the projection read an Interval
 	// opening under a Configuration not yet in force: every manifest for the
 	// channel answered 500 for the life of the process while the channel
-	// reported healthy (#222).
+	// reported healthy (dev-222).
 	//
 	// So the stamp is floored at the instant this namespace opened. It is the
 	// *stamp* and nothing else: the Anchor still says where the content changed,
@@ -1122,9 +1122,9 @@ func (w *Writer) Close() error {
 // Abandon releases both sessions and records nothing, which is what a SIGKILL
 // leaves: the open Interval stays open and the segments still open are
 // abandoned, so none of them reaches a pack. A drain that ran out of time ends a
-// channel this way (#2318), so the next process holds the position it was
+// channel this way (dev-2318), so the next process holds the position it was
 // building as missing (internal/channel's killedBuilding) rather than serving it
-// half-built (#2315).
+// half-built (dev-2315).
 func (w *Writer) Abandon() error {
 	w.mu.Lock()
 	if w.closed {
@@ -1234,7 +1234,7 @@ func (s *segmentWriter) Complete() error {
 	// The segment is stored whatever the schedule's row does, so a failed
 	// append fails nothing here: the Programme stays unrecorded and the next
 	// segment tries again, and a stale term surfaces on the next append that
-	// reports one. The failure is logged once per kind (#1422).
+	// reports one. The failure is logged once per kind (dev-1422).
 	if err := s.writer.RecordProgramme(); err != nil {
 		s.writer.warnProgramme(err)
 	}
@@ -1243,7 +1243,7 @@ func (s *segmentWriter) Complete() error {
 
 // warnProgramme logs a failed Programme append once per kind of failure for the
 // writer's life, a superseded term or any other: the append is tried again after
-// every segment, so a line per try would be one per segment (#1422).
+// every segment, so a line per try would be one per segment (dev-1422).
 func (w *Writer) warnProgramme(err error) {
 	warned := &w.appendWarned
 	if errors.Is(err, api.ErrStaleTerm) {

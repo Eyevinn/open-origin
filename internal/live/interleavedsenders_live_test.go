@@ -9,14 +9,14 @@ import (
 	"time"
 )
 
-// #737: two transport streams on one UDP input.
+// dev-737: two transport streams on one UDP input.
 //
-// Before #737 every PAT moved the demux to the program it named, so a second
+// Before dev-737 every PAT moved the demux to the program it named, so a second
 // sender interleaved on the input spliced itself into each track every PSI
 // interval. The splice's IDRs missed the grid's boundaries, and once three
 // segment starts in a row had missed (the channel's sapMissesForDefect), the
 // channel failed on misalignedSegmentStart and stayed off air for as long as it
-// was watched (4 of 6 runs in #732). Now the program the demux follows keeps
+// was watched (4 of 6 runs in dev-732). Now the program the demux follows keeps
 // the input until its PMT has been silent for MaxArrivalSilence (1 s), and a
 // clean swap to another muxer is followed after that.
 
@@ -37,7 +37,7 @@ const (
 
 	// samePMTStartPID is the second sender's elementary PIDs on the
 	// ts-same-pmt-pid arms, where it announces them on the cell's own PMT PID
-	// (#846): no sender on the axis uses it either.
+	// (dev-846): no sender on the axis uses it either.
 	samePMTStartPID = 0x0200
 
 	// interleavedSize differs from every cell's feed, so a track the second
@@ -45,14 +45,14 @@ const (
 	interleavedSize = "320x180"
 )
 
-// TestASecondSenderOnAUDPInputDoesNotTakeTheChannel is #737's claim, live, on
+// TestASecondSenderOnAUDPInputDoesNotTakeTheChannel is dev-737's claim, live, on
 // UDP TS and every sender: a second transport stream interleaved on the input
 // for overlapSegments·d leaves the first sender on air, every position from the
 // overlap's start to d past its end real, no format change on either track,
 // and the channel never STOPPED.
 //
-// The ts-same-pmt-pid arm is #846's: the second sender announces the cell's own
-// PMT PID at version 1 with other elementary PIDs, which #737's rule, keyed on
+// The ts-same-pmt-pid arm is dev-846's: the second sender announces the cell's own
+// PMT PID at version 1 with other elementary PIDs, which dev-737's rule, keyed on
 // the PMT PID, never saw.
 func TestASecondSenderOnAUDPInputDoesNotTakeTheChannel(t *testing.T) {
 	cell := cellShape{transport: "udp", framing: "ts"}
@@ -136,13 +136,13 @@ func overlapArm(program func(sender string) interleavedProgram) func(t *testing.
 
 // TestACleanSwapToAnotherMuxerOnAUDPInputCostsOnePosition is the other half: a
 // UDP input whose sender stops while a muxer with other PIDs sends in its place
-// is followed, at the cost of at most one EXT-X-GAP position, as before #737.
+// is followed, at the cost of at most one EXT-X-GAP position, as before dev-737.
 //
 // One position because the demux follows the new program once the old PMT has
 // been silent for MaxArrivalSilence (1 s, under d), and the new sender's media
 // then opens a Configuration at its first IDR, which -g 50 puts within d.
 //
-// The ts-same-pmt-pid arm is #846's: the new muxer announces the cell's own PMT
+// The ts-same-pmt-pid arm is dev-846's: the new muxer announces the cell's own PMT
 // PID at the cell's own version 0 with other elementary PIDs, which a demux that
 // read only the version took for a repeat and never followed.
 func TestACleanSwapToAnotherMuxerOnAUDPInputCostsOnePosition(t *testing.T) {
@@ -160,7 +160,7 @@ func cleanSwapArm(program func(sender string) interleavedProgram) func(t *testin
 		r.expectsTruncationDiscards(boundedByEvents, "the second muxer's first IDR can land inside the position the "+
 			"first one left open, which is that re-anchor's cut")
 		r.expectsReanchorDiscards(boundedByEvents, "the second muxer's media is a new Configuration, and its units ahead of its "+
-			"first IDR have no Interval to be placed in (#645)")
+			"first IDR have no Interval to be placed in (dev-645)")
 		r.startFeed(defaultMatrixFeed())
 		waitForLive(t, r.Harness, r.tracks()...)
 		waitForPublishedHLSPlaylists(t, r.Harness)
@@ -218,13 +218,13 @@ func (p interleavedProgram) String() string {
 	return fmt.Sprintf("a muxer on PMT 0x%x version %d, elementary PIDs from 0x%x", p.pmtPID, p.version, p.startPID)
 }
 
-// anotherProgram is #737's second sender: a program no sender on the axis
+// anotherProgram is dev-737's second sender: a program no sender on the axis
 // announces.
 func anotherProgram(string) interleavedProgram {
 	return interleavedProgram{pmtPID: interleavedPMTPID, startPID: interleavedStartPID}
 }
 
-// samePMTPID is #846's second sender at version: the cell's own PMT PID, read
+// samePMTPID is dev-846's second sender at version: the cell's own PMT PID, read
 // off the sender (GStreamer's mpegtsmux announces 0x20, ffmpeg and tsduck's
 // ffmpeg-written feed 0x1000), with elementary PIDs none of them uses.
 func samePMTPID(version int) func(sender string) interleavedProgram {

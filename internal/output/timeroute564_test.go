@@ -11,8 +11,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestARetiredPeriodIsFetchableByTimeAfterASegmentDurationChange is #564: since
-// #533, timeline.mpd keeps a retired Configuration's Period on that
+// TestARetiredPeriodIsFetchableByTimeAfterASegmentDurationChange is dev-564: since
+// dev-533, timeline.mpd keeps a retired Configuration's Period on that
 // Configuration's own grid for a window, so every S@t it lists is a multiple of
 // the retired d. The $Time$ route has to divide by the same d, the one the
 // path's configID recorded, or every address the document lists for that

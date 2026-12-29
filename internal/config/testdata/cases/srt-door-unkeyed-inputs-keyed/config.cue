@@ -1,4 +1,4 @@
-// The third way out of #509's rule: a door off loopback with no key of its own
+// The third way out of dev-509's rule: a door off loopback with no key of its own
 // is not an open door when every listener-mode input routed through it declares
 // its own passphraseRef, because each route then refuses an unencrypted
 // connection. A caller-mode input is not routed through the door and needs none.

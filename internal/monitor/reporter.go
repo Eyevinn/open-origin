@@ -112,13 +112,13 @@ const (
 	EdgeDemuxTrunk Edge = "demux-trunk"
 
 	// EdgeTimingReanchor is the media a re-anchor leaves with no Interval to
-	// place it in (#645): what the pacer held ahead of the clock for the
+	// place it in (dev-645): what the pacer held ahead of the clock for the
 	// abandoned anchor, and what maps below the new one. A count here is the
 	// cost of a re-anchor that happened, not a fault of its own. The string is
 	// the timing stage's, which reports it.
 	EdgeTimingReanchor Edge = timing.ReanchorEdge
 
-	// The four below are the stages' own deliberate discards (#658), one edge
+	// The four below are the stages' own deliberate discards (dev-658), one edge
 	// per stage, each the cost of an event that has a signal of its own. None
 	// is a fault by itself; a climb with no such event beside it is.
 
@@ -139,28 +139,28 @@ const (
 	EdgePackager Edge = packager.StageEdge
 
 	// EdgeCMAFIngest is what a CMAF-Ingest session still held when it closed —
-	// a stopping or restarting channel, a route taken over (#556), or an input
+	// a stopping or restarting channel, a route taken over (dev-556), or an input
 	// reported lost: its buffered units and the rest of any fragment a POST was
 	// delivering into it. The string is the door's.
 	EdgeCMAFIngest Edge = ingest.CMAFIngestEdge
 
 	// EdgeERTMPIngest is what an Enhanced RTMP publish had handed the branch
 	// and a stopping channel never forwarded: the tail of a batch a cancelled
-	// forward abandoned (#827). It is not ingest-demux, which A10 pages on,
+	// forward abandoned (dev-827). It is not ingest-demux, which A10 pages on,
 	// because a stop must never page. The string is the door's.
 	EdgeERTMPIngest Edge = ingest.ERTMPIngestEdge
 
 	// EdgeTSIngest is the same tail on the transport-stream doors, UDP, RTP
-	// and SRT, which share one demux path (#827): the access units a datagram
+	// and SRT, which share one demux path (dev-827): the access units a datagram
 	// had demuxed into and a stopping channel never forwarded. It also counts,
 	// under track="", each UDP or RTP datagram from an address the input's
-	// allowSources does not name (#826): the door's refusal, which belongs to
+	// allowSources does not name (dev-826): the door's refusal, which belongs to
 	// no track and is no demux fault. The string is the doors'.
 	EdgeTSIngest Edge = ingest.TSIngestEdge
 
 	// EdgeHLSPull is what an hls-pull input decoded and never offered: a
 	// segment that completed after its position's deadline, and what a closing
-	// session still held (#1248). A segment never fetched has no units and is
+	// session still held (dev-1248). A segment never fetched has no units and is
 	// not counted here. The string is the transport's.
 	EdgeHLSPull Edge = ingest.HLSPullEdge
 )
@@ -175,7 +175,7 @@ func AllEdges() []Edge {
 	}
 }
 
-// StageEdges are the edges one stage discards on, each counted per track (#768):
+// StageEdges are the edges one stage discards on, each counted per track (dev-768):
 // a stage holds the unit it drops, so it knows the track, and a count an
 // operator can turn into seconds needs that track's frame duration. Every other
 // edge is a transport's, counted in datagrams or packets that belong to no track,
@@ -191,7 +191,7 @@ func StageEdges() []Edge {
 // label vocabulary of open_origin_format_adoptions_total (MON-12, ADR-0008's
 // response set).
 //
-// This type, the series and its help text are the one signature #160 and #161
+// This type, the series and its help text are the one signature dev-160 and dev-161
 // share; a second spelling of either would be two series an operator has to
 // add together.
 type Adoption string
@@ -278,7 +278,7 @@ type Reporter interface {
 	Dropped(edge Edge, n int)
 
 	// DroppedOn reports units one stage discarded on one of StageEdges, on the
-	// track they belonged to (#768).
+	// track they belonged to (dev-768).
 	DroppedOn(edge Edge, track api.TrackID, n int)
 
 	// QueueDepth reports how much an edge is currently holding.
@@ -287,10 +287,10 @@ type Reporter interface {
 	// PTSImplausible reports a unit internal/timing refused to place: its own
 	// PTS implied a grid position too far from its wall-clock arrival to be
 	// ordinary jitter, its PTS was a segment or more from its DTS, it left its
-	// neighbours' timeline (#727), or it repeated the decode time its track
+	// neighbours' timeline (dev-727), or it repeated the decode time its track
 	// placed last without opening a new parameter-set epoch (any input but
 	// Enhanced RTMP, which counts the repeat on
-	// open_origin_ingest_dts_repeats_total instead; #1702, #1715, #1786).
+	// open_origin_ingest_dts_repeats_total instead; dev-1702, dev-1715, dev-1786).
 	// Non-zero means a track is receiving corrupt timestamps — upstream, not a
 	// fault here — the same reading SegmentRefused gives for a corruption the
 	// store caught one layer later.
@@ -298,7 +298,7 @@ type Reporter interface {
 
 	// DTSRepeated reports a unit internal/timing passed on although its track
 	// had already placed that decode time, on the FLV door, where a sender's
-	// muxer clamps a late frame's stamp to the last one it wrote (#1786). Apart
+	// muxer clamps a late frame's stamp to the last one it wrote (dev-1786). Apart
 	// from PTSImplausible because the sender is lawful and the stage passes
 	// the unit on (the packager then drops an audio repeat and ends a video
 	// repeat's position early): every other door refuses such a unit there.
@@ -309,15 +309,15 @@ type Reporter interface {
 	// the channel anchor (ADR-0002 anchors on a GOP-start IDR, and only the
 	// reference video moves the map, ADR-0012) and could not be given a map
 	// of its own either. And a unit of a ladder leg outside the band, its
-	// keyframes opening no position the map gives them (#1262). Non-zero
+	// keyframes opening no position the map gives them (dev-1262). Non-zero
 	// means this node is dropping media whose timestamps are *consistent* —
 	// which is the opposite reading from PTSImplausible's, and the reason the
-	// two are apart (#233).
+	// two are apart (dev-233).
 	UnitsUnanchorable(track api.TrackID, seg int64)
 
 	// GOPOffGrid reports that the channel refused a track because its measured
 	// keyframe cadence does not divide segmentDuration (TIME-9), once per
-	// refusal, which fails the channel (#1640). It counts on the unanchorable
+	// refusal, which fails the channel (dev-1640). It counts on the unanchorable
 	// series under reason="gop-off-grid", apart from UnitsUnanchorable's
 	// reason="off-map", because it counts a refusal and not units dropped.
 	GOPOffGrid(track api.TrackID)
@@ -328,7 +328,7 @@ type Reporter interface {
 	SegmentMissed(track api.TrackID, seg int64)
 
 	// Reanchored reports that the channel opened a new Interval under a broken
-	// anchor, and why as far as the anchoring stage could tell (#759). The
+	// anchor, and why as far as the anchoring stage could tell (dev-759). The
 	// counter is what an operator reads to confirm a re-anchor happened, and
 	// how many times, without grepping the timeline for it; the cause is what
 	// lets a rule read a rebind apart from an encoder restart.
@@ -343,14 +343,14 @@ type Reporter interface {
 	AVDrift(drift time.Duration)
 
 	// TrackOffset reports how far the node placed a track off the channel's
-	// timing reference track, later positive (#2356): from the timing stage's
+	// timing reference track, later positive (dev-2356): from the timing stage's
 	// maps on an arrival-time anchor, from the hls-pull door's move off each
 	// track's PDT on the hls-program-date-time anchor. The reference reads 0.
 	TrackOffset(track api.TrackID, offset time.Duration)
 
 	// PTSResidual, FrameNoise and JumpWithinNoise are the input's shape on a
-	// video track, reported by the timing stage and never acted on (#1259,
-	// #1254): a placed frame's signed distance from its lattice slot, the
+	// video track, reported by the timing stage and never acted on (dev-1259,
+	// dev-1254): a placed frame's signed distance from its lattice slot, the
 	// frame-to-frame noise σ of those distances, and a jump the stage judged
 	// that the noise band would have absorbed.
 	PTSResidual(track api.TrackID, residual time.Duration)
@@ -358,15 +358,15 @@ type Reporter interface {
 	JumpWithinNoise(track api.TrackID)
 
 	// TimingInvariantViolated adds n to the judgements at which the timing
-	// stage's state broke an invariant (#1678): after each unit forward takes,
-	// and once when the stage stops (abandon, #1763). Reported only by a node
+	// stage's state broke an invariant (dev-1678): after each unit forward takes,
+	// and once when the stage stops (abandon, dev-1763). Reported only by a node
 	// with node.timingInvariants on, at 0 for every invariant as each stage
 	// starts.
 	TimingInvariantViolated(invariant string, n int)
 
 	// OutputIdentityViolated reports a position the packager wrote that broke
 	// one of the output's identities with no timeline row recording why
-	// (#1259): its tfdt is not the previous one plus that position's duration,
+	// (dev-1259): its tfdt is not the previous one plus that position's duration,
 	// or its media is more than a frame off the EXTINF its row states.
 	OutputIdentityViolated(track api.TrackID, identity string)
 
@@ -390,7 +390,7 @@ type Reporter interface {
 
 	// DTSRecurred reports one reading that the key a redundant group's merge
 	// continues a switch by, DTS equality inside its window, was not unique on
-	// a track (internal/ingest's continuity, #1096): a DTS the trunk carried
+	// a track (internal/ingest's continuity, dev-1096): a DTS the trunk carried
 	// twice inside the window, switch or not, or a leg taking over with two
 	// copies of the trunk's last unit. input is the leg
 	// that forwarded the unit, or the leg taking over. Bounded by inputs ×
@@ -405,7 +405,7 @@ type Reporter interface {
 	IngestRate(input string, bits, packets float64, at time.Time)
 
 	// DialRejected reports one dial this node made that the peer answered with
-	// a rejection (#272). reason is internal/ingest's closed vocabulary over
+	// a rejection (dev-272). reason is internal/ingest's closed vocabulary over
 	// the protocol's reject codes (MON-12), never the peer's own string.
 	DialRejected(input, reason string)
 
@@ -420,12 +420,12 @@ type Reporter interface {
 	Hedged(input, object, outcome string)
 
 	// SRTLatency reports the TSBPD delay one SRT input's connection negotiated,
-	// once per connection (#272). It is the larger of the two ends' values, so
+	// once per connection (dev-272). It is the larger of the two ends' values, so
 	// it can differ from what this node configured.
 	SRTLatency(input string, latency time.Duration)
 
 	// UDPReceiveBuffer reports the receive buffer one UDP or RTP input's socket
-	// holds, as the kernel reads it back, at each bind (#2266).
+	// holds, as the kernel reads it back, at each bind (dev-2266).
 	UDPReceiveBuffer(input string, granted int)
 
 	// SRTConnection hands over how to read one SRT input's live connection's
@@ -484,7 +484,7 @@ type Reporter interface {
 
 	// ThumbnailFailed counts n blank thumbnail tiles under one reason: a
 	// decode that failed, under preview's reasons, or a tile the stage's queue
-	// had no room for, under "queue" (PKG-12, #481). The stage reports every
+	// had no room for, under "queue" (PKG-12, dev-481). The stage reports every
 	// reason with n zero when a Configuration opens on a channel that declares
 	// thumbnails, so each series is present from zero. It is not DroppedOn: a
 	// blank tile discards no media unit.
@@ -605,7 +605,7 @@ type channelHealth struct {
 	// map, both carry a zero for every declared edge from the moment a channel
 	// exists: "nothing has been dropped" is the assertion the trunk edge is there
 	// to make, and an absent series could not make it. dropped is per track as
-	// well (#768): a transport edge holds one entry, under "", and a stage edge
+	// well (dev-768): a transport edge holds one entry, under "", and a stage edge
 	// one per track the open Configuration declares, at zero until something is
 	// dropped (Open).
 	dropped map[Edge]map[api.TrackID]int64
@@ -617,15 +617,15 @@ type channelHealth struct {
 	implausible map[api.TrackID]int64
 
 	// dtsRepeats is DTSRepeated's, apart from implausible because the stage
-	// passed the units on (#1786), and absent until the first like it.
+	// passed the units on (dev-1786), and absent until the first like it.
 	dtsRepeats map[api.TrackID]int64
 
 	// unanchorable is refuse's own series, apart from implausible for the
-	// reason the two counters are apart (#233): one says the feed's timestamps
+	// reason the two counters are apart (dev-233): one says the feed's timestamps
 	// disagree with when they arrived, the other says they agree with each
 	// other and this node dropped the media anyway. It is exported under
 	// reason="off-map", and gopOffGrid, GOPOffGrid's, under
-	// reason="gop-off-grid" on the same series (#1640).
+	// reason="gop-off-grid" on the same series (dev-1640).
 	unanchorable map[api.TrackID]int64
 	gopOffGrid   map[api.TrackID]int64
 	missed       map[api.TrackID]int64
@@ -637,7 +637,7 @@ type channelHealth struct {
 	clockSkew map[api.TrackID]time.Duration
 
 	// residuals, frameNoise and jumpsWithinNoise are the input's shape on each
-	// declared video track (#1259), present at zero from the stage's first
+	// declared video track (dev-1259), present at zero from the stage's first
 	// report (FrameNoise at 0), which is how a video track is told from an
 	// audio one here. identityViolations is every declared track's, at zero
 	// for each identity from Open (MON-11's first-increment trap).
@@ -648,7 +648,7 @@ type channelHealth struct {
 
 	// invariantViolations is per invariant, channel-scoped like reanchors: the
 	// stage's state is the channel's. Absent unless node.timingInvariants is
-	// on, and then present at zero from the stage's start (#1678).
+	// on, and then present at zero from the stage's start (dev-1678).
 	invariantViolations map[string]int64
 
 	// thumbnailFailures is per reason, channel-scoped like reanchors: a
@@ -680,12 +680,12 @@ type channelHealth struct {
 	// dialRejections is per input and per reason, absent until the first
 	// rejection for refused's reason; srtLatency is the latency each SRT
 	// input's most recent connection negotiated, absent until its first one
-	// (#272).
+	// (dev-272).
 	dialRejections map[string]map[string]int64
 	srtLatency     map[string]time.Duration
 
 	// udpBuffer is each UDP or RTP input's socket receive buffer as the
-	// kernel read it back at its last bind, absent until its first (#2266).
+	// kernel read it back at its last bind, absent until its first (dev-2266).
 	udpBuffer map[string]int
 
 	// srt is each SRT input's connection statistics (SRTConnection), absent
@@ -695,7 +695,7 @@ type channelHealth struct {
 	oneWay map[string]map[string]time.Duration
 
 	// fetchFailures is per input, then per object and reason, absent until the
-	// input's first failed request (FetchFailed, #1248).
+	// input's first failed request (FetchFailed, dev-1248).
 	fetchFailures map[string]map[fetchFailure]int64
 
 	// hedges is per input, then per object and outcome, absent until the input's
@@ -719,12 +719,12 @@ type channelHealth struct {
 	//
 	// resident is kept per Configuration and exported as the sum, because a
 	// reconfiguration that keeps a track's id leaves two namespaces under one
-	// {channel, track} for a window, each sweep reporting its own (#786).
+	// {channel, track} for a window, each sweep reporting its own (dev-786).
 	resident  map[api.TrackID]map[api.ConfigID]int64
 	evictions map[api.TrackID]int64
 
 	// heldByCommit is the partitions the ring keeps past its hot tail because
-	// their pack's commit has not settled (#2322), per Configuration for
+	// their pack's commit has not settled (dev-2322), per Configuration for
 	// resident's reason. It is reported only with a spill tier attached.
 	heldByCommit map[api.TrackID]map[api.ConfigID]int64
 
@@ -742,14 +742,14 @@ type channelHealth struct {
 	packsRefused  map[api.TrackID]int64
 
 	// spillReadFailures is reads the disk tier could not answer for a reason
-	// other than a miss (#570), absent until the first for packsRefused's
+	// other than a miss (dev-570), absent until the first for packsRefused's
 	// reason.
 	spillReadFailures map[api.TrackID]int64
 
 	// declared is the tracks the Configuration this channel's stages last
 	// opened declares (Open). Released keeps a released namespace's store
 	// counters for a track in it, because the live namespace reports under the
-	// same channel and track (#579).
+	// same channel and track (dev-579).
 	declared []api.TrackID
 
 	// service is what the multiplex publishes about this channel — the SDT's
@@ -792,7 +792,7 @@ func NewHealth(clk timing.Clock) *Health {
 // than resetting.
 //
 // Nothing here ends a channel's series. Open cuts them back to the Configuration
-// a stage build opens, and Forget drops a channel the hub has removed (#572).
+// a stage build opens, and Forget drops a channel the hub has removed (dev-572).
 func (h *Health) Channel(id api.ChannelID) Reporter {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -863,7 +863,7 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 
 // Open is Channel for a stage build of one Configuration: the same handle, with
 // every per-track and per-input series cut back to the tracks and inputs that
-// Configuration declares (#572).
+// Configuration declares (dev-572).
 //
 // A supervised rebuild opens the Configuration it already ran, so nothing is cut
 // and its series continue as Channel promises. A restart onto a Configuration
@@ -875,16 +875,16 @@ func (h *Health) Channel(id api.ChannelID) Reporter {
 // The channel-scoped readings (state, anchor, the SDT readout, the
 // transport edges' counters, every edge's depth) are not keyed by a track or an
 // input and are left alone. A stage edge's counters are, and get a zero for
-// each declared track (#768). The exceptions are the thumbnail-failures
+// each declared track (dev-768). The exceptions are the thumbnail-failures
 // family, which describes an optional feature: a Configuration without
-// thumbnails drops it, and one with them keeps its counts (#1140); and the A/V
+// thumbnails drops it, and one with them keeps its counts (dev-1140); and the A/V
 // drift gauge, which is the latest reading of a stage now replaced and which an
 // inherited-timeline stage never makes again, so it is dropped until the new
-// stage places both reference tracks (#1672); and the track offset gauge, for
-// the same reason, dropped until the new stage places each track (#2356); and
+// stage places both reference tracks (dev-1672); and the track offset gauge, for
+// the same reason, dropped until the new stage places each track (dev-2356); and
 // which leg of a redundant group carries, dropped until the new stage's
 // arbiter reports its legs, and never reported by a stage with no standby
-// (#2471).
+// (dev-2471).
 func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, thumbnails bool) Reporter {
 	reporter := h.Channel(id)
 	h.edit(id, func(c *channelHealth) {
@@ -915,9 +915,9 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 				c.identityViolations[track][identity] += 0
 			}
 		}
-		// A stage edge's series is one per declared track, always (#768).
+		// A stage edge's series is one per declared track, always (dev-768).
 		// track="" is kept: only ts-ingest has one, its allowlist drops, which
-		// are no track's and are not cut by a reopen (#826).
+		// are no track's and are not cut by a reopen (dev-826).
 		for _, edge := range StageEdges() {
 			retain(c.dropped[edge], append(slices.Clone(tracks), ""))
 			for _, track := range tracks {
@@ -931,7 +931,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 		// Cleared, not retained: the redundancy arbiter a stage builds after
 		// this reports every leg again, and a stage with no standby builds
 		// none, so a retained leg would say a group no longer declared still
-		// chooses (#2471).
+		// chooses (dev-2471).
 		clear(c.inputActive)
 		retain(c.ingestRate, inputs)
 		retain(c.dialRejections, inputs)
@@ -959,7 +959,7 @@ func (h *Health) Open(id api.ChannelID, tracks []api.TrackID, inputs []string, t
 // it for each channel a reapply takes down without rebuilding — one the
 // generation removed, or one it no longer admits (hub.Options.Forget) — so a
 // removed channel leaves /readyz, /api/streams and the scrape rather than
-// freezing in all three at its last reading (#572).
+// freezing in all three at its last reading (dev-572).
 //
 // A rejected channel keeps its lifecycle and its reason, because those are the
 // hub's and /api/streams reads them from the hub; what goes is the content
@@ -1116,9 +1116,9 @@ func (r channelReporter) ThumbnailFailed(reason string, n int) {
 }
 
 // Reanchored counts a re-anchor under its cause. One with none is the
-// anchoring stage's promise broken (#759), which the sink says as an ERROR
+// anchoring stage's promise broken (dev-759), which the sink says as an ERROR
 // naming the channel and the track; it is counted under timeline, so the label
-// set stays the stage's (#955).
+// set stays the stage's (dev-955).
 func (r channelReporter) Reanchored(_ uint64, cause timing.ReanchorCause) {
 	if cause == "" {
 		cause = timing.CauseTimeline
@@ -1184,12 +1184,12 @@ func (c *channelHealth) residualOf(track api.TrackID) *residualHistogram {
 }
 
 // ResidualBuckets are open_origin_ingest_pts_residual_seconds's upper bounds, in
-// seconds (#1259): the contract's 1 ms (RTMP's millisecond stamps) and half a
+// seconds (dev-1259): the contract's 1 ms (RTMP's millisecond stamps) and half a
 // frame (10 ms at 50 fps, 20 ms at 25), one frame at 25 fps (40 ms), and the
 // edges between. The residual is the distance to the nearest frame slot, so it
 // never exceeds half a frame and a step is not visible in it (docs/runbook.md,
 // Reading the input's shape). Half a frame at 29.97 and 59.94 fps falls between
-// edges and is read at the next one up (#1259).
+// edges and is read at the next one up (dev-1259).
 var ResidualBuckets = [...]float64{0.0005, 0.001, 0.002, 0.005, 0.01, 0.02, 0.04}
 
 // residualSides are the histogram's side label values: an early residual is
@@ -1207,7 +1207,7 @@ type residualHistogram struct {
 func (h *residualHistogram) observe(residual time.Duration) {
 	// 0 is late, as the band counts it: its edges are more than half a frame
 	// early and a frame or more late, so an offset of 0 sits on its late side
-	// (#1262; ADR-0012's note of 2026-10-28).
+	// (dev-1262; ADR-0012's note of 2026-10-28).
 	side := 1
 	if residual < 0 {
 		side, residual = 0, -residual
@@ -1236,7 +1236,7 @@ func (r channelReporter) IngestJitter(input string, jitter time.Duration) {
 }
 
 // muxDelayBuckets are open_origin_ingest_mux_delay_seconds's upper bounds, in
-// seconds: 0.05 s steps from 0.1 to 2 s (#1662). Each is a count of
+// seconds: 0.05 s steps from 0.1 to 2 s (dev-1662). Each is a count of
 // twentieths divided once, so 0.15 is the float 0.15 and not 3 × 0.05.
 var muxDelayBuckets = func() []float64 {
 	bounds := make([]float64, 0, 39)
@@ -1386,7 +1386,7 @@ func (s *srtReading) now() (stats ingest.SRTStats, live bool) {
 // still safe after it closed, so the one replaced is read a last time and its
 // counts kept: by the closing connection's own call, or by a new connection's
 // if that came first. A close that comes after a newer connection registered,
-// a reapply's leftover pipeline's (#771), finds its read already replaced and
+// a reapply's leftover pipeline's (dev-771), finds its read already replaced and
 // leaves the newer one alone.
 func (r channelReporter) SRTConnection(input string, read func() ingest.SRTStats) (closed func()) {
 	conn := &srtConnection{read: read}
@@ -1494,7 +1494,7 @@ func (h *Health) Resident(ref api.TrackRef, segments int) {
 }
 
 // HeldByCommit records the partitions the ring keeps past its hot tail
-// because their pack's commit has not settled (#2322). A zero is written, as
+// because their pack's commit has not settled (dev-2322). A zero is written, as
 // for Resident: it is the steady state, and the reading a stalled commit moves.
 func (h *Health) HeldByCommit(ref api.TrackRef, partitions int) {
 	h.editTrack(ref, func(c *channelHealth) { setNamespace(c.heldByCommit, ref, int64(partitions)) })
@@ -1509,7 +1509,7 @@ func setNamespace(series map[api.TrackID]map[api.ConfigID]int64, ref api.TrackRe
 }
 
 // releaseNamespace deletes one namespace's figure, and the track's entry with
-// its last one: a track no namespace reports for has no series (#579).
+// its last one: a track no namespace reports for has no series (dev-579).
 func releaseNamespace(series map[api.TrackID]map[api.ConfigID]int64, ref api.TrackRef) {
 	delete(series[ref.Track], ref.ConfigID)
 	if len(series[ref.Track]) == 0 {
@@ -1553,7 +1553,7 @@ func (h *Health) PackRefused(ref api.TrackRef, _ int64) {
 }
 
 // SpillReadFailed records one read the disk tier could not answer for a reason
-// other than a miss — a pack that does not read back (#570). The client got a
+// other than a miss — a pack that does not read back (dev-570). The client got a
 // 404 either way; this is the series that tells a failing volume from an
 // evicted position.
 func (h *Health) SpillReadFailed(ref api.TrackRef) {
@@ -1561,8 +1561,8 @@ func (h *Health) SpillReadFailed(ref api.TrackRef) {
 }
 
 // Released drops the store's series for a track whose namespace the store has
-// forgotten (#579). The two resident gauges lose that namespace's share, and go
-// with the track's last one (#786). The counters stay while the Configuration
+// forgotten (dev-579). The two resident gauges lose that namespace's share, and go
+// with the track's last one (dev-786). The counters stay while the Configuration
 // the channel last opened still declares the track: its live namespace counts
 // under the same channel and track, so those series are still its. Until the
 // release they stay, because the ring still holds that namespace's segments
@@ -1584,7 +1584,7 @@ func (h *Health) Released(ref api.TrackRef) {
 }
 
 // SpillSegmentsRecovered records the whole segments the start-up sweep kept out
-// of a previous run's footerless spill packs (store.RecoveryReporter, #2261). It
+// of a previous run's footerless spill packs (store.RecoveryReporter, dev-2261). It
 // is node-level for DoorRefused's first two reasons: the sweep runs before any
 // channel and knows directory names, not tracks.
 func (h *Health) SpillSegmentsRecovered(segments int) {
@@ -1691,7 +1691,7 @@ type ContentHealth struct {
 	Inputs []InputRate
 
 	// SRTLatency is the TSBPD delay each SRT input's most recent connection
-	// negotiated (#272), absent for an input that is not SRT or has not
+	// negotiated (dev-272), absent for an input that is not SRT or has not
 	// connected yet.
 	SRTLatency map[string]time.Duration
 }
@@ -1785,7 +1785,7 @@ func (h *Health) ContentAsOf(now time.Time) map[api.ChannelID]ContentHealth {
 //
 // Name and Provider are bounded, control-free text: they arrive from the network
 // and are sanitised on their way in here (see sanitise), so every consumer of
-// this type — the JSON body, and the page #34 renders from the same snapshot —
+// this type — the JSON body, and the page dev-34 renders from the same snapshot —
 // gets the same string rather than each applying its own idea of safe.
 type serviceReading struct {
 	ID       uint16
@@ -1844,7 +1844,7 @@ const ellipsis = "…"
 // there would destroy evidence the fuzz corpus and the demux tests depend on.
 // This is the boundary where the fact stops being a parse and starts being
 // something a person reads, and both surfaces that read it — the response body
-// and the page #34 renders — read it from here (ING-12, MON-12).
+// and the page dev-34 renders — read it from here (ING-12, MON-12).
 func sanitise(text string) string {
 	cleaned := strings.Map(func(r rune) rune {
 		// Cf is the format class: the zero-width joiners, the byte-order mark,

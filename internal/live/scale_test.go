@@ -97,7 +97,7 @@ const (
 	// cost is taken from it. A cap and not a duration: the wait ends when the
 	// climb does.
 	//
-	// Twelve minutes rather than eight since #150, and the arithmetic is the
+	// Twelve minutes rather than eight since dev-150, and the arithmetic is the
 	// fifty-channel span's own. Eight minutes is thirty-two scaleSettleStep
 	// readings, of which that span's fill took twenty-two before it went flat,
 	// leaving ten -- so scaleSettlePlateauSteps was unreachable in the lane
@@ -129,7 +129,7 @@ const (
 	// 261). So a reading that is still the highest one seen is not a settled
 	// reading on the strength of being flat.
 	//
-	// "Usually", because #150 is the two runs where it was not, and the clause
+	// "Usually", because dev-150 is the two runs where it was not, and the clause
 	// that ends their wait is scaleSettlePlateauSteps.
 	scaleSettleStep      = 15 * time.Second
 	scaleSettleTolerance = 0.02
@@ -144,7 +144,7 @@ const (
 	// `make scale-soak`'s pre-flight another at twenty (311.8 against 311.8) in
 	// one session on 2026-09-13 -- and the soak's then moved 4 MB over the next
 	// ten minutes and finished its three-hour window 0.15% above the plateau.
-	// Neither was climbing (#150).
+	// Neither was climbing (dev-150).
 	//
 	// Duration is what separates the two shapes, because nothing else does: a
 	// mid-fill plateau and a finished one read identically for as long as the
@@ -233,7 +233,7 @@ func (s *rssSettleTracker) observe(rss float64) bool {
 	// which is how the two are told apart -- or flat for so long that no fill
 	// this lane has recorded has ever paused that long, which is the only thing
 	// that can end the wait on a process that plateaus at its own peak and
-	// hands nothing back (#150).
+	// hands nothing back (dev-150).
 	return s.flat >= scaleSettleFlatSteps && rss < s.peak*(1-scaleSettleTolerance) ||
 		s.flat >= scaleSettlePlateauSteps
 }
@@ -293,14 +293,14 @@ func TestAFillWithAPlateauInItIsNotASettledProcess(t *testing.T) {
 }
 
 // TestAnUnsettledCreepAndAnUnsettledPlateauAreTheSameRecordUntilTheMovementIsIn
-// is #183, replayed: the two shapes a wait can end on without settling, and the
+// is dev-183, replayed: the two shapes a wait can end on without settling, and the
 // fields that tell them apart.
 //
 // The first is the one-channel CMAF-Ingest arm as measured on 2026-09-17 —
 // 39.0 MB at the first reading, 44.9 four minutes later, the tolerance anchor
 // moving four times on the way — and the second is a process that has stopped
 // and is sitting at its high-water mark. Every field the record carried before
-// #183 reads identically for the two: the same current reading, the same peak,
+// dev-183 reads identically for the two: the same current reading, the same peak,
 // the same count of consecutive flat steps, the same false verdict. That is how
 // an arm's report came to be read as a flat process wrongly refused, when what
 // it described was one that had grown six megabytes while the wait watched.
@@ -358,7 +358,7 @@ func TestAnUnsettledCreepAndAnUnsettledPlateauAreTheSameRecordUntilTheMovementIs
 // on climbing, which is the shape the descent half was written for and which a
 // long-enough-flat-run escape hatch could undo if its run were short.
 //
-// The reading it is built from is the one #146 settled wrongly: a Go heap
+// The reading it is built from is the one dev-146 settled wrongly: a Go heap
 // plateaus while the allocator has headroom and steps up when GC raises the
 // goal, so flat and at the maximum seen says only that nothing above it has
 // happened *yet*.
@@ -387,7 +387,7 @@ func TestAPlateauAtThePeakThatStepsUpAgainIsNotSettled(t *testing.T) {
 }
 
 // TestAPlateauAtThePeakThatHoldsIsSettledOnTheStepItOutlastsAFill is the other
-// half, and it is the reading #150 was filed for: `make scale-soak`'s pre-flight
+// half, and it is the reading dev-150 was filed for: `make scale-soak`'s pre-flight
 // sat at 311.8 MB against a 311.8 MB peak for twenty steps, was reported "still
 // climbing" at the cap, and then drifted 0.15% over the following three hours.
 //
@@ -413,7 +413,7 @@ func TestAPlateauAtThePeakThatHoldsIsSettledOnTheStepItOutlastsAFill(t *testing.
 	}
 	// The record a plateau settles on reads like a floor -- the reading is the
 	// peak -- so the step count is the only thing in it that says which it is,
-	// and #147 read that field to decide whether it had a measurement.
+	// and dev-147 read that field to decide whether it had a measurement.
 	got := tracker.record(true, 311.8, scaleSettleCap)
 	if !got.Settled || got.FlatSteps != scaleSettlePlateauSteps || got.RSSMB != got.PeakMB {
 		t.Errorf("the record reads %+v", got)
@@ -439,7 +439,7 @@ func TestAClimbJustUnderTheToleranceNeverSettles(t *testing.T) {
 // settledRSS is what waitForSettledRSS observed, and it goes into the report
 // whole rather than as a bool.
 //
-// A bool cannot tell #147 the difference between the two things it has to
+// A bool cannot tell dev-147 the difference between the two things it has to
 // tell apart: a node that genuinely stopped growing, and one that ran out of cap
 // still climbing -- whose per-channel figure is a floor. The step count and the
 // elapsed time are what separate them, and they also say how hard the wait
@@ -450,7 +450,7 @@ type settledRSS struct {
 
 	// RSSMB is the reading the verdict was reached on, and PeakMB the highest
 	// the wait saw. The two being equal is how a run that timed out mid-climb
-	// reads -- and, since #150, also how a process that settled at its own
+	// reads -- and, since dev-150, also how a process that settled at its own
 	// high-water mark reads, which is why Settled is the field that tells them
 	// apart and the equality on its own is not.
 	RSSMB  float64 `json:"rssMB"`
@@ -458,7 +458,7 @@ type settledRSS struct {
 
 	// FirstMB is the reading this wait started from and AnchorMoves how many
 	// times the tolerance anchor had to move, and they are here because the two
-	// fields above cannot say what an unsettled run did (#183).
+	// fields above cannot say what an unsettled run did (dev-183).
 	//
 	// A process that creeps upward reads RSSMB == PeakMB at every step, exactly
 	// as a process sitting still at its high-water mark does, so an unsettled
@@ -476,7 +476,7 @@ type settledRSS struct {
 	// reaching FlatStepsRequired settles a reading that has also descended from
 	// the peak, and reaching PlateauStepsRequired settles one that has not.
 	// Both are carried because an unsettled run showing more flat steps than
-	// the first of them is not a contradiction, and read as one before #150.
+	// the first of them is not a contradiction, and read as one before dev-150.
 	FlatSteps            int     `json:"consecutiveFlatSteps"`
 	FlatStepsRequired    int     `json:"consecutiveFlatStepsRequired"`
 	PlateauStepsRequired int     `json:"consecutiveFlatStepsAtPeakRequired"`
@@ -716,9 +716,9 @@ func TestTheGeneratedScaleDocumentIsAValidConfiguration(t *testing.T) {
 //
 // It is here because the premise is not obviously true and is not this file's to
 // declare: maxUnits' default is derived from the weights in internal/hub/cost.go,
-// those weights are provisional until #147 recalibrates them, and the lane's
+// those weights are provisional until dev-147 recalibrates them, and the lane's
 // assertion -- that the refusal says over_budget and not at_capacity -- holds
-// only while a generated channel weighs exactly a reference channel. If #147
+// only while a generated channel weighs exactly a reference channel. If dev-147
 // moves a weight and this stops being so, the failure belongs here, in a second,
 // rather than three quarters of an hour into a fifty-channel run.
 func TestFiftyScaleChannelsExactlyFillTheShippedBudgetAndTheFiftyFirstDoesNotFit(t *testing.T) {
@@ -762,7 +762,7 @@ func TestFiftyScaleChannelsExactlyFillTheShippedBudgetAndTheFiftyFirstDoesNotFit
 // soak reaches.
 //
 // It is the number `make scale-load` divides by the channel count to get the
-// per-channel cost #147 calibrates the weights from, so what it must not do
+// per-channel cost dev-147 calibrates the weights from, so what it must not do
 // is round: a lane that reported whole seconds would report a twenty-channel
 // node and a fifty-channel node as costing the same per channel for the first
 // minute of each.

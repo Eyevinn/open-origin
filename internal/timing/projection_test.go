@@ -120,7 +120,7 @@ func TestFillBoundsLeavesTheLastKeptSpanOpen(t *testing.T) {
 }
 
 // Shortfalls is what lets a document state a short position's real duration
-// from the log alone (#70, ARC-3). The two claims a renderer trusts it for: only
+// from the log alone (dev-70, ARC-3). The two claims a renderer trusts it for: only
 // a row answered with the short policy contributes — a padded or spliced
 // position is full length — and where two rows name one position the later one
 // by At is the answer, whichever order the slice happens to hold them in.

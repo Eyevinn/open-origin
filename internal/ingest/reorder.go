@@ -150,7 +150,7 @@ func (w *window) forward() ([][]byte, int) {
 }
 
 // probation is RFC 3550 Appendix A.1's source tracking, and it exists because a
-// sender restart is not a redial (#294).
+// sender restart is not a redial (dev-294).
 //
 // On UDP and RTP a sender that goes away and comes back closes nothing: the
 // socket stays bound, the branch never redials, and this window outlives the

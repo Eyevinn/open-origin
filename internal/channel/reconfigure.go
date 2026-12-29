@@ -78,7 +78,7 @@ type pendingReconfigure struct {
 	// track the Configuration opened without has stated its first epoch, with
 	// expected video to wait for. Its boundary goes at the expected video's
 	// next random-access point that opens a position, not at the triggering
-	// unit (ADR-0008's track-added amendment, #1878): put at the trigger, which
+	// unit (ADR-0008's track-added amendment, dev-1878): put at the trigger, which
 	// can sit anywhere inside a position, it cut every video track's position
 	// short and opened the new Configuration mid-GOP, so video lost that
 	// position and the takeover was announced up to a whole position in the
@@ -126,7 +126,7 @@ func newPendingReconfigure(placed timing.GridUnit, expectedVideo []api.TrackID) 
 // boundary — below the trigger's next position while no random-access point
 // has been seen, which is where PKG-6 puts the latest one can come. A point
 // placed before the trigger is not ahead of it, so when the audio trails the
-// video the boundary is the next one, a position later (ADR-0008, #2044).
+// video the boundary is the next one, a position later (ADR-0008, dev-2044).
 func (p *pendingReconfigure) keepsOld(placed timing.GridUnit) bool {
 	if !p.adds {
 		return false
@@ -191,7 +191,7 @@ func (p *pendingReconfigure) hold(placed timing.GridUnit) {
 // evidence none is coming. The add then commits where the trigger put it. When
 // the video's point for that position was placed before the trigger, the next
 // is a position later and sets atRAP in keepsOld before this bound can judge
-// the wait expired (#2044). Only
+// the wait expired (dev-2044). Only
 // a held unit is that evidence, so an added track that falls silent on a video
 // track that never carries a random-access point waits until either speaks;
 // such a video already breaks PKG-6.

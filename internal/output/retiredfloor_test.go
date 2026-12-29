@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A retired Configuration's own retention floor end to end (#723): the origin
+// A retired Configuration's own retention floor end to end (dev-723): the origin
 // reads the floor of every Configuration a document lists, not only the one in
 // force, so no position below a retired namespace's floor is listed and then
 // answers 404. It also pins the limit: a namespace this process did not write
@@ -23,7 +23,7 @@ import (
 // (same basename) prove the renderers' half of the rule one layer down, on
 // scripted floors.
 
-// TestARetiredConfigurationListsNothingBelowItsOwnFloor is #723: on a node whose
+// TestARetiredConfigurationListsNothingBelowItsOwnFloor is dev-723: on a node whose
 // spill quota is below what the window needs, a reconfiguration left the
 // retired Configuration listing positions its own namespace had already let
 // go. The origin asked the store for the floor of the Configuration in force
@@ -164,11 +164,11 @@ func successor(t *testing.T, segments *store.Memory, events *timeline.InProcess,
 	}
 }
 
-// TestAFloorIsOnlyClaimedForANamespaceThisRunHolds pins a limit of #723's floors
+// TestAFloorIsOnlyClaimedForANamespaceThisRunHolds pins a limit of dev-723's floors
 // rather than a guarantee. The store reports a floor only for a namespace this
 // process has written or swept, so a Configuration a previous process retired
 // has no floor, and its Period falls back to the window as every Configuration
-// did before #723. In standalone no document lists one, because the log that
+// did before dev-723. In standalone no document lists one, because the log that
 // named it died with that process; a durable log (HA) keeps it, and
 // this is what such a node renders until the store answers for a namespace it
 // did not start.

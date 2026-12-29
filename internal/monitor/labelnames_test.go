@@ -6,7 +6,7 @@ import (
 )
 
 // allowedLabelNames is every label name this node's /metrics may carry. It was
-// taken from what the registry exported on the day it was written (#425), so it
+// taken from what the registry exported on the day it was written (dev-425), so it
 // changes no metric: it closes the vocabulary where it already stood.
 //
 // Two rules are why it is a list and not a review habit. A TLS family is never
@@ -21,12 +21,12 @@ import (
 // is not.
 var allowedLabelNames = []string{
 	"channel",   // bounded and validated channel IDs (MON-12)
-	"cause",     // why a re-anchor opened its Interval, timing.ReanchorCauses (#759)
+	"cause",     // why a re-anchor opened its Interval, timing.ReanchorCauses (dev-759)
 	"code",      // HTTP status code
 	"edge",      // a pipeline edge: ingest-demux or demux-trunk (NFR-3)
-	"identity",  // an output identity: tfdt-chain or extinf-sum (#1259)
+	"identity",  // an output identity: tfdt-chain or extinf-sum (dev-1259)
 	"input",     // one of a channel's configured inputs
-	"invariant", // a timing stage's state invariant, A1 to E2 (#1678)
+	"invariant", // a timing stage's state invariant, A1 to E2 (dev-1678)
 	"kind",      // manifest, init or media (MON-2)
 	"lifecycle", // a channel's lifecycle state
 	"listener",  // a TLS listener by its configured name (MON-8)
@@ -34,7 +34,7 @@ var allowedLabelNames = []string{
 	"outcome",   // how a manifest hold, a format adoption or an hls-pull hedge ended
 	"protocol",  // DASH or HLS
 	"reason",    // a closed vocabulary of refusal and failure reasons
-	"side",      // a residual's side of its lattice slot: early or late (#1259)
+	"side",      // a residual's side of its lattice slot: early or late (dev-1259)
 	"source",    // the anchor source pinning a channel's grid (ADR-0002)
 	"state",     // a channel's ChannelState
 	"track",     // one of a channel's configured tracks

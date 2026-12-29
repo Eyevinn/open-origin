@@ -129,7 +129,7 @@ func TestSystemTickerFires(t *testing.T) {
 	}
 }
 
-// TestSettleTicksWaitsForTheConsumerToFinish is the property #20 turned on: a
+// TestSettleTicksWaitsForTheConsumerToFinish is the property dev-20 turned on: a
 // barrier that returns while the consumer is still inside the tick lets a test
 // move scripted time through its hands, and everything the consumer then reads
 // off the clock is an instant the product never saw.
@@ -258,7 +258,7 @@ func TestTickersCountsTheCadencesHandedOut(t *testing.T) {
 	}
 }
 
-// TestAdvanceBetweenTicksStopsInsideTheInterval is what #64 exists for: an
+// TestAdvanceBetweenTicksStopsInsideTheInterval is what dev-64 exists for: an
 // instant the clock can hold that is past the last tick and short of the next,
 // so that an event landing there — a Configuration opening between two polls —
 // is expressible in scripted time at all.
@@ -341,7 +341,7 @@ func TestAdvanceBetweenTicksTakesTheEarliestTickersGrid(t *testing.T) {
 
 // TestAdvanceBetweenTicksRejectsAClockWithNoGrid: with nothing registered there
 // is no grid to be off, and a run that silently stayed on it is the failure mode
-// #64 is about.
+// dev-64 is about.
 func TestAdvanceBetweenTicksRejectsAClockWithNoGrid(t *testing.T) {
 	t.Parallel()
 	c := NewScriptedClock(epoch)

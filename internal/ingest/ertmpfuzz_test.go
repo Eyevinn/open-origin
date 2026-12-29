@@ -25,7 +25,7 @@ import (
 // mean different things to the two functions: an empty access unit, a declared
 // length that exceeds the tag, a sequence header with no SPS, and a sequence
 // header whose SPS internal/paramsets refuses. Each is a shape that has broken
-// a real parser in this repository before (#148's ADTS seed, #100's four mp4ff
+// a real parser in this repository before (dev-148's ADTS seed, dev-100's four mp4ff
 // allocation fixes), and each reaches a different branch here.
 //
 // The invariants are the ones the rest of the pipeline is entitled to assume,
@@ -140,7 +140,7 @@ func FuzzERTMPVideoTag(f *testing.F) {
 // point of validating here is that a refusal at the door names the sequence
 // header, where a refusal three stages later names an init segment.
 //
-// Both doors over the same bytes, because #167 added the second one and it is
+// Both doors over the same bytes, because dev-167 added the second one and it is
 // the wider of the two. The in-band reading keeps only the NAL units whose own
 // first byte says parameter set, so ertmpVideoEpoch sees a filtered list. An
 // *extended* sequence start carries its parameter sets in a decoder

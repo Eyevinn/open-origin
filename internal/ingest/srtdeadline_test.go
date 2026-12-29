@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The SRT door's three connection deadlines (#285): idleTimeout is gosrt's
+// The SRT door's three connection deadlines (dev-285): idleTimeout is gosrt's
 // peer-idle timeout, and readHeaderTimeout and readTimeout are this package's
 // own bounds on the wait for a payload.
 //
@@ -248,7 +248,7 @@ func TestAnSRTPeerIsEndedAtReadTimeoutOnlyOnceItStopsDelivering(t *testing.T) {
 }
 
 // A door that writes no readTimeout ends a peer that stopped delivering at the
-// lossTimeout of the channel its route admits it to (#2677), so a live stack
+// lossTimeout of the channel its route admits it to (dev-2677), so a live stack
 // with no payload is cut when its channel declares the input lost. The header
 // bound is a minute, so only the route's read bound can end it.
 func TestAnSRTPeerIsEndedAtItsChannelsLossTimeoutWhenTheDoorWritesNoReadTimeout(t *testing.T) {
@@ -264,7 +264,7 @@ func TestAnSRTPeerIsEndedAtItsChannelsLossTimeoutWhenTheDoorWritesNoReadTimeout(
 }
 
 // A door that writes "0s" keeps the payload clock off whatever its channels'
-// lossTimeout: the override wins over the route's bound (#2677).
+// lossTimeout: the override wins over the route's bound (dev-2677).
 func TestAnSRTDoorsZeroReadTimeoutOverridesItsChannelsLossTimeout(t *testing.T) {
 	events, peer := srtDeadlineSource(t, time.Minute, new(time.Duration), srtDeadlineBound)
 	if _, err := peer.Write(nullPayload()); err != nil {

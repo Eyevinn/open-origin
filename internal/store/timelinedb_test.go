@@ -9,9 +9,9 @@ import (
 )
 
 // A concern file: the timeline database beside the packs, which the start-up
-// sweep leaves alone (#2259).
+// sweep leaves alone (dev-2259).
 
-// TestTheSweepLeavesTheTimelineDatabaseAlone is #2259's sweep half:
+// TestTheSweepLeavesTheTimelineDatabaseAlone is dev-2259's sweep half:
 // .state/timeline.db, the two files SQLite keeps beside it, the marker a
 // failed write leaves and a file set aside after one are the node's history,
 // not a channel's media, so a start keeps them silently, whether or not a

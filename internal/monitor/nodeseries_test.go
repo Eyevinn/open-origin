@@ -13,20 +13,20 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testgolden"
 )
 
-// GET /api/node/series, the overview's node panel and all node trends (#1550's
+// GET /api/node/series, the overview's node panel and all node trends (dev-1550's
 // visual spec §12): the node route's templates, each kept per instance, and its
 // refusals, on the channel route's terms that series_test.go asserts. Its
 // fake Prometheus and helpers are series_test.go's.
 
 // everyNodeSeries names every series the node route answers, in the order of
-// #1550's visual spec §12.
+// dev-1550's visual spec §12.
 const everyNodeSeries = "name=units&name=delivery&name=deliveryp95&name=deliveryp95all&name=holds&name=control&name=controlp95" +
 	"&name=refusals&name=previews&name=previewfailures&name=previewp95&name=tlsexpiry&name=tlsrenewals" +
 	"&name=slew&name=cpu&name=rss&name=goroutines"
 
 func nodeSeriesTarget(query string) string { return "/api/node/series?" + query }
 
-// TestTheNodeSeriesRouteKeepsEachInstance: the node route (#1550's visual spec
+// TestTheNodeSeriesRouteKeepsEachInstance: the node route (dev-1550's visual spec
 // §12) sends each name its template under the channel route's rules, keeps the
 // instance label because the node cannot tell which scrape target is itself,
 // limits the process and Go runtime series to open-origin nodes, and answers one
@@ -123,7 +123,7 @@ func TestTheNodeSeriesRouteKeepsEachInstance(t *testing.T) {
 // TestTheNodeSeriesRouteRefusesAsTheChannelRouteDoes: a name that is not a node
 // series, a channel series among them, a repeated name and a span over the bound
 // are each a 400 that sends Prometheus nothing; no open-origin node scraped is a
-// 200 saying so, which the control listener counts as no 5xx (D1, #1602).
+// 200 saying so, which the control listener counts as no 5xx (D1, dev-1602).
 func TestTheNodeSeriesRouteRefusesAsTheChannelRouteDoes(t *testing.T) {
 	fake := newFakePrometheus(t)
 	handler, _ := seriesHandler(t, fake.server.URL+"/prom", fake.client(), "ch-a")

@@ -8,13 +8,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The resolved-through checkpoint's own rules (#1343). internal/channel,
+// The resolved-through checkpoint's own rules (dev-1343). internal/channel,
 // internal/output and internal/packager have a resolved_test.go too (same
 // basename): which channel publishes it, the origin rendering from it, and the
 // backstop that publishes it.
 
 // TestTheResolvedCheckpointHasTheWatermarksRules: never regressing, fenced,
-// kept apart from the watermark beside it, and absent until published (#1343).
+// kept apart from the watermark beside it, and absent until published (dev-1343).
 // A ruling that went backwards would take back a window's top or a gap mark,
 // which is the retraction the checkpoint exists to make impossible.
 func TestTheResolvedCheckpointHasTheWatermarksRules(t *testing.T) {

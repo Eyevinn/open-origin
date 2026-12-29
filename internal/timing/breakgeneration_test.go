@@ -10,12 +10,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: a break onto an anchor equal in value to the one in force (#1821,
-// #1888): the runner tells the two anchors apart by the stage's break count, so
+// Concern: a break onto an anchor equal in value to the one in force (dev-1821,
+// dev-1888): the runner tells the two anchors apart by the stage's break count, so
 // no invariant counts a violation on units placed before the break, and B3
 // still counts one on a unit placed after it that lacks its Boundary.
 
-// TestAReplayBrokenOntoAnEqualAnchorBreaksNoInvariant is #1821: an encoder
+// TestAReplayBrokenOntoAnEqualAnchorBreaksNoInvariant is dev-1821: an encoder
 // restarted inside the position its first IDR arrived in replays that IDR's
 // PTS, so breakAnchor snaps an anchor equal in value to the one in force and
 // owes every track a Boundary on it. Compared by value, B3 read the audio's
@@ -34,7 +34,7 @@ func TestAReplayBrokenOntoAnEqualAnchorBreaksNoInvariant(t *testing.T) {
 		f := restartFixture{before: before, gap: 100 * time.Millisecond, after: 6 * time.Second, videoReturns: true}
 		all := runStage(t, f.units(), options)
 
-		// The shape is #1821's only if the replay opened an Interval on an
+		// The shape is dev-1821's only if the replay opened an Interval on an
 		// anchor equal in value to the first.
 		seam := stageEpoch.Add(f.before + f.gap)
 		equal := false
@@ -43,7 +43,7 @@ func TestAReplayBrokenOntoAnEqualAnchorBreaksNoInvariant(t *testing.T) {
 		}
 		if !equal {
 			t.Fatalf("before=%s: the replay opened no Interval on an anchor equal to %v, so this is not "+
-				"#1821's shape", before, all[0].Anchor)
+				"dev-1821's shape", before, all[0].Anchor)
 		}
 		for id, n := range report.invariants {
 			if n != 0 {
@@ -54,7 +54,7 @@ func TestAReplayBrokenOntoAnEqualAnchorBreaksNoInvariant(t *testing.T) {
 	}
 }
 
-// TestAudioPacedOnTheReplacedEqualAnchorBreaksNoInvariant is #1888, #1821's
+// TestAudioPacedOnTheReplacedEqualAnchorBreaksNoInvariant is dev-1888, dev-1821's
 // shape with the first session's audio running past its video and sent ahead
 // of it, as a TS mux leads its audio: when the replay breaks onto an anchor
 // equal in value to the one in force, the pacer still holds that audio, placed
@@ -64,7 +64,7 @@ func TestAReplayBrokenOntoAnEqualAnchorBreaksNoInvariant(t *testing.T) {
 // 18 counts on the corruption lane's teardown sweep. The stage did
 // nothing wrong; the runner tells the units placed before the break apart.
 //
-// Since #2149 the break waits for the next position, and the pacer releases
+// Since dev-2149 the break waits for the next position, and the pacer releases
 // that audio before it, still on the replaced anchor; the placement is the
 // same as before the wait, and the Interval opens up to one position later.
 func TestAudioPacedOnTheReplacedEqualAnchorBreaksNoInvariant(t *testing.T) {
@@ -92,11 +92,11 @@ func TestAudioPacedOnTheReplacedEqualAnchorBreaksNoInvariant(t *testing.T) {
 	options.Report = report
 	placed := runStageClocked(t, units, options)
 
-	// The shape is #1888's only if the replay opened an Interval on an anchor
+	// The shape is dev-1888's only if the replay opened an Interval on an anchor
 	// equal in value to the first, and the pacer still held audio of the first
 	// session, placed on the replaced anchor, once the replay had arrived. The
 	// replay's IDR is off the lattice and snaps behind placed video, so its break
-	// waits for the next position (steppedOffLattice, #2149) and that audio goes
+	// waits for the next position (steppedOffLattice, dev-2149) and that audio goes
 	// out before the Interval opens: none of it is placed on the map the break
 	// set (OnInterval).
 	seam := stageEpoch.Add(before + gap)
@@ -104,11 +104,11 @@ func TestAudioPacedOnTheReplacedEqualAnchorBreaksNoInvariant(t *testing.T) {
 		return u.Boundary && !u.Unit.ArrivalTS.Before(seam) && u.Anchor == placed[0].Anchor
 	})
 	if opened < 0 {
-		t.Fatalf("the replay opened no Interval on an anchor equal to %v, so this is not #1888's shape", placed[0].Anchor)
+		t.Fatalf("the replay opened no Interval on an anchor equal to %v, so this is not dev-1888's shape", placed[0].Anchor)
 	}
 	first := func(u clockedUnit) bool { return u.Unit.TrackID == "a-main" && u.Unit.ArrivalTS.Before(seam) }
 	if !slices.ContainsFunc(placed[:opened], func(u clockedUnit) bool { return first(u) && !u.clock.Before(seam) }) {
-		t.Fatal("the pacer held no audio of the first session once the replay had arrived, so this is not #1888's shape")
+		t.Fatal("the pacer held no audio of the first session once the replay had arrived, so this is not dev-1888's shape")
 	}
 	if i := slices.IndexFunc(placed, func(u clockedUnit) bool { return first(u) && u.OnInterval }); i >= 0 {
 		t.Errorf("audio of the first session, pts %d, went out on the map the replay's break set, not on the "+
@@ -122,7 +122,7 @@ func TestAudioPacedOnTheReplacedEqualAnchorBreaksNoInvariant(t *testing.T) {
 	}
 }
 
-// TestB3StillReadsANewAnchorUnitWithNoBoundaryOnAnEqualAnchor is #1888's
+// TestB3StillReadsANewAnchorUnitWithNoBoundaryOnAnEqualAnchor is dev-1888's
 // constraint: the units the pacer held at the last check are the replaced
 // anchor's, and none placed after them, whether or not the break discarded
 // them. A unit placed on the new anchor, equal in value to the replaced one,

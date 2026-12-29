@@ -28,7 +28,7 @@ func (r *recordingSlate) Generate(target api.SlateTarget, span api.SlateSpan) ([
 	return r.SlateGenerator.Generate(target, span)
 }
 
-// TestEveryTrackCountsTheOverlayFromTheSpansStart is #563. The audio leg goes
+// TestEveryTrackCountsTheOverlayFromTheSpansStart is dev-563. The audio leg goes
 // first and opens the span; the three video renditions keep going for a
 // position longer and join it. Live, every track's overlay clock counts from
 // the span's start — FillerOpened.From, which is what a read regenerates the
@@ -90,7 +90,7 @@ func TestEveryTrackCountsTheOverlayFromTheSpansStart(t *testing.T) {
 		}
 	}
 	if late == 0 {
-		t.Fatalf("no track started filling after the span opened at %d; the scenario cannot see #563", from)
+		t.Fatalf("no track started filling after the span opened at %d; the scenario cannot see dev-563", from)
 	}
 
 	requireRegenerated(t, run, "v720", "a-main")

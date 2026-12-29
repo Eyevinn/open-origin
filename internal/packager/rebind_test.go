@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// --- #471: a source that returns after a lost session ----------------------
+// --- dev-471: a source that returns after a lost session ----------------------
 //
 // This file runs a rebind's stamp through the real anchoring stage and into
 // the packager on a stepped clock, with the writer refusing an append to a
@@ -24,7 +24,7 @@ import (
 
 // lateOutage is past the packager backstop's 2·d on the fixture's 2 s grid,
 // which is what makes a late return cost positions rather than headroom:
-// measured in #471's package-level reproduction, audio 3.9 s behind its grid
+// measured in dev-471's package-level reproduction, audio 3.9 s behind its grid
 // positions refused nothing and 4.1 s refused every one of them.
 const lateOutage = 4500 * time.Millisecond
 
@@ -37,7 +37,7 @@ const shortOutage = 520 * time.Millisecond
 // more from a fresh session whose first unit per track carries the stamp.
 // continuing says the source's timeline kept running through the outage, so
 // its step matches the outage; otherwise the timeline resumes where it
-// stopped and arrives the whole outage late on the wall clock — #469's relay,
+// stopped and arrives the whole outage late on the wall clock — dev-469's relay,
 // which dialled with the sender's last timestamps.
 func rebindUnits(outage time.Duration, continuing bool) []api.MediaUnit {
 	const span = 10 * time.Second
@@ -191,7 +191,7 @@ func runRebind(t *testing.T, units []api.MediaUnit, outage time.Duration) rebind
 	return outcome
 }
 
-// TestASourceThatReturnsLateWithItsTimelineIntactReanchors is #471's defect. The
+// TestASourceThatReturnsLateWithItsTimelineIntactReanchors is dev-471's defect. The
 // returning session's timeline continues the old one exactly, so every step is
 // one frame and inside DriftTolerance, while its arrival is 4.5 s later than
 // those timestamps say. On the old anchor the whole return sits past the

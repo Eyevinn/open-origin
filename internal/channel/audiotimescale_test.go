@@ -12,16 +12,16 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A channel's failure reason when its segment duration does not fit (#744). With
+// A channel's failure reason when its segment duration does not fit (dev-744). With
 // no frame rate declared the loader cannot refuse d, so the channel fails at its
 // stage's bound and the reason is the only place the operator learns which
 // segmentDuration to type. One test covers a d whose audio restatement at 48000
 // is not whole, one a d that holds no whole frames, and one a d whose positions
-// begin at no whole nanosecond (#1239); each reason must name its own refusal and
+// begin at no whole nanosecond (dev-1239); each reason must name its own refusal and
 // not the others'. internal/timing's wholeticks_test.go and grid_test.go cover
 // the refusals themselves.
 
-// TestAChannelWhoseSegmentAudioCannotHoldFailsNamingTheTimescale is #744's runtime
+// TestAChannelWhoseSegmentAudioCannotHoldFailsNamingTheTimescale is dev-744's runtime
 // floor: a channel that declares no frame rate, a d of 2.1021 s, and a feed at
 // 30000/1001 fps.
 //
@@ -78,7 +78,7 @@ func TestAChannelWhoseSegmentAudioCannotHoldFailsNamingTheTimescale(t *testing.T
 }
 
 // TestAChannelWhoseSegmentHoldsNoWholeFramesFailsNamingTheFrames is the twin of
-// the test above for NewGrid's other refusal (#744): a d of 2.1 s against a feed at
+// the test above for NewGrid's other refusal (dev-744): a d of 2.1 s against a feed at
 // 30000/1001 fps is 62.937 frames, so the grid is refused for its frames before
 // any track's timescale is asked. The reason must not blame a track's timescale,
 // which is the other refusal's cause.
@@ -126,7 +126,7 @@ func TestAChannelWhoseSegmentHoldsNoWholeFramesFailsNamingTheFrames(t *testing.T
 }
 
 // TestAChannelWhoseSegmentStartsOffAWholeNanosecondFailsNamingTheNanoseconds is
-// the third twin, for NewGrid's refusal of #1239: a d typed as 2.083334 s floors
+// the third twin, for NewGrid's refusal of dev-1239: a d typed as 2.083334 s floors
 // to 500000 ticks, which against a feed at 24 fps is 50 whole frames and whole at
 // 48000, but no multiple of three ticks, so most positions begin at no whole
 // nanosecond and the grid is refused. The d holds whole frames and whole audio

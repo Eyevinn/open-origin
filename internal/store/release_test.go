@@ -13,7 +13,7 @@ import (
 )
 
 // A namespace a newer Configuration took over from is released once the window
-// has passed it (#498), and a release leaves nothing behind (#525): not its
+// has passed it (dev-498), and a release leaves nothing behind (dev-525): not its
 // inits, and not its two spill book entries. An init goes later than the
 // namespace can, and the documents say when. Both renderers name a retired
 // Configuration's init until the window's start passes the position its
@@ -21,10 +21,10 @@ import (
 // leaves a namespace the window has already passed while its init is still
 // named. So the manifests themselves are rendered here. Whatever they name, the
 // store must read back. They are rendered at one d because across a d change the
-// renderers put the bound on the wrong grid (#533).
+// renderers put the bound on the wrong grid (dev-533).
 //
 // internal/hub's release_test.go (same basename) is a different release: the hub
-// telling Options.Release that a configured channel's pipeline ended (#785).
+// telling Options.Release that a configured channel's pipeline ended (dev-785).
 
 // retiredInit is config 1's one init, the bytes a manifest names at
 // ../1/v0/init-1.mp4.
@@ -92,7 +92,7 @@ func TestARetiredConfigurationsInitReadsBackWhileAManifestNamesItAndIsForgottenA
 	}
 }
 
-// TestAReleasedNamespaceLeavesNoInitAndNoSpillBooksAfterADChange is #525's own
+// TestAReleasedNamespaceLeavesNoInitAndNoSpillBooksAfterADChange is dev-525's own
 // regression test: after a segmentDuration change and a window, nothing of
 // config 1 is left in the store's books.
 func TestAReleasedNamespaceLeavesNoInitAndNoSpillBooksAfterADChange(t *testing.T) {

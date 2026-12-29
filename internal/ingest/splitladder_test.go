@@ -26,8 +26,8 @@ func splitLadder() []InputSpec {
 	}
 }
 
-// TestASplitLadderSaysALostActiveWhileItsSiblingCarries is #1992 at the relay.
-// On a pair with two actives and no healthy standby, #1723 said a Lost only
+// TestASplitLadderSaysALostActiveWhileItsSiblingCarries is dev-1992 at the relay.
+// On a pair with two actives and no healthy standby, dev-1723 said a Lost only
 // when no leg carried, so one active's transport Lost while its sibling still
 // carried reached the channel as nothing and its tracks filled at the sink's
 // loss timeout. The pair now says a Lost naming that active, which the channel

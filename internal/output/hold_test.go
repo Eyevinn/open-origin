@@ -16,7 +16,7 @@ import (
 
 // A manifest request that reads the clock, arriving while its document has
 // nothing to list, is held and re-rendered every holdPoll until there is
-// something, for at most holdBound (#338). These tests step
+// something, for at most holdBound (dev-338). These tests step
 // the origin's own scripted clock through that hold, so what they assert is the
 // scripted instant the answer arrives at, not a wall-clock race.
 
@@ -82,7 +82,7 @@ func awaitHold(t *testing.T, clock *timing.ScriptedClock, path string) {
 // the hold stops its ticker before it returns, and the response reaches done
 // only after the handler does. So the clock stays put until that answer
 // arrives; stepping on, with no ticker left to settle, would run scripted time
-// past the instant it was answered at (#1050).
+// past the instant it was answered at (dev-1050).
 func stepUntilAnswered(t *testing.T, clock *timing.ScriptedClock, path string,
 	done <-chan *httptest.ResponseRecorder,
 ) (*httptest.ResponseRecorder, time.Duration) {
@@ -192,7 +192,7 @@ func TestAHeldManifestAnswers404AtItsBound(t *testing.T) {
 
 // TestTheHoldBoundFollowsTheRunsChunkDuration: the margin a hold allows past
 // 1.5·d is the chunkDuration the run in force states on its ConfigurationOpened
-// row, not a constant (#2677). Off the 500 ms default, at 1 s and at 200 ms, a
+// row, not a constant (dev-2677). Off the 500 ms default, at 1 s and at 200 ms, a
 // document that never lists is held 1.5·d plus that chunk, so the bound moves
 // with what an operator configured.
 func TestTheHoldBoundFollowsTheRunsChunkDuration(t *testing.T) {
@@ -215,7 +215,7 @@ func TestTheHoldBoundFollowsTheRunsChunkDuration(t *testing.T) {
 
 // TestTheHoldBoundFollowsTheLatestRunsChunkDuration: a chunkDuration change
 // resumes the same Configuration and the resumed run writes a row of its own
-// (#499), so the run in force is the latest row, not the first. A run at the
+// (dev-499), so the run in force is the latest row, not the first. A run at the
 // default 500 ms, resumed at 1 s before the request, holds it 1.5·d + 1 s.
 func TestTheHoldBoundFollowsTheLatestRunsChunkDuration(t *testing.T) {
 	_, written := fixture(t)

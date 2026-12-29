@@ -44,7 +44,7 @@ channels: {
 
 // A RAM-only node's windows all land in one process's RAM, so the warning sums
 // them and compares the sum with the memory the process can see, and names
-// every channel that contributes (#2677). Two 600 MB windows are under any
+// every channel that contributes (dev-2677). Two 600 MB windows are under any
 // one-channel threshold and over 1 GiB together; with 2 GiB visible, the same
 // two fit and nothing is said.
 func TestTheRAMWarningSumsEveryRAMOnlyWindowAgainstTheVisibleMemory(t *testing.T) {

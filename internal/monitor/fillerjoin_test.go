@@ -9,7 +9,7 @@ import (
 )
 
 // TestATrackJoiningAFillerSpanReadsAsAJoin: a FillerOpened written while its
-// Configuration's span is open is a track joining it (#566), and the history
+// Configuration's span is open is a track joining it (dev-566), and the history
 // says so rather than showing the generator taking over a second time. A row
 // after the span closed opens a span again.
 func TestATrackJoiningAFillerSpanReadsAsAJoin(t *testing.T) {
@@ -35,7 +35,7 @@ func TestATrackJoiningAFillerSpanReadsAsAJoin(t *testing.T) {
 }
 
 // TestATrackLeavingAnOpenFillerSpanReadsAsLeaving: a FillerClosed naming tracks
-// is them coming back while the span stays open for the others (#664). The
+// is them coming back while the span stays open for the others (dev-664). The
 // history says so rather than showing the span closing, and the same track lost
 // again inside that span reads as a join.
 func TestATrackLeavingAnOpenFillerSpanReadsAsLeaving(t *testing.T) {

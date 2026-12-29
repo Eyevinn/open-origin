@@ -20,14 +20,14 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #373 is #371's other half. An epoch that describes the same init as the
+// dev-373 is dev-371's other half. An epoch that describes the same init as the
 // Configuration's is absorbed and reaches no init. Over a transport stream the
 // encoder's own SPS and PPS ride in every IDR, so the real frames decode against
 // them whatever slice shape they code. Over eRTMP and CMAF-Ingest with avc1 the
 // samples carry none, so a decoder has only the init's sets, and libx264's
 // frames on a declared hi264 channel were decoded against a pic_order_cnt_type
 // they were not coded for: 10 of 10 served positions decoded 2 to 4 of their 50
-// frames (measured for #373).
+// frames (measured for dev-373).
 
 // TestAnEpochWhoseSamplesCarryNoSetsIsAbsorbedOnlyIfItCodesTheSameSlices is the
 // verdict, read where it is reached and counted.
@@ -59,14 +59,14 @@ func TestAnEpochWhoseSamplesCarryNoSetsIsAbsorbedOnlyIfItCodesTheSameSlices(t *t
 			want:   monitor.AdoptionAdopted,
 		},
 		{
-			// A transport stream: #371's case, which stays absorbed.
+			// A transport stream: dev-371's case, which stays absorbed.
 			name:    "libx264 on a declared channel, the IDR carrying its sets",
 			inForce: declared, arriving: x264,
 			sample: lengthPrefixed(x264SPS, x264PPS, idr),
 			want:   monitor.AdoptionAbsorbed,
 		},
 		{
-			// The #161 pair differs in the HRD's bitrate alone, which codes
+			// The dev-161 pair differs in the HRD's bitrate alone, which codes
 			// no slice differently, so it stays absorbed with nothing in band.
 			name:    "a bitrate-only change, samples carrying no sets",
 			inForce: avcSets(fieldsCBR2MSPS), arriving: avcSets(fieldsCBR4MSPS),
@@ -108,7 +108,7 @@ func TestAnEpochWhoseSamplesCarryNoSetsIsAbsorbedOnlyIfItCodesTheSameSlices(t *t
 }
 
 // TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit is the defect end to
-// end: #371's declared channel and libx264's real sets, but the IDRs carry no
+// end: dev-371's declared channel and libx264's real sets, but the IDRs carry no
 // sets, as over eRTMP. Every stored position is decoded as a player does, from
 // its Configuration's init and then its own samples.
 func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
@@ -132,7 +132,7 @@ func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
 	if len(configs) != 2 {
 		t.Fatalf("libx264's sets opened %d Configurations, want the declared one and one of its own: an "+
 			"epoch whose slices the declared init cannot parse and whose samples carry no sets of their "+
-			"own was absorbed (#373)", len(configs))
+			"own was absorbed (dev-373)", len(configs))
 	}
 	decodedEncoder := 0
 	for _, config := range configs {
@@ -288,6 +288,6 @@ func TestAConfigurationIsNotResumedByAnEncoderThatCodesOtherSlices(t *testing.T)
 	}}
 	if sink.matches(prior, x264) {
 		t.Error("libx264's sets resumed the declared Configuration, whose init holds an SPS its slices " +
-			"do not parse against (#373)")
+			"do not parse against (dev-373)")
 	}
 }

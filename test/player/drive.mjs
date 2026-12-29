@@ -22,7 +22,7 @@
 // start-over-behind, node-restart.
 // An unknown --scenario fails immediately with this list.
 //
-// node-restart (#2400) presses POST <node-control>/api/node/restart, the
+// node-restart (dev-2400) presses POST <node-control>/api/node/restart, the
 // node's own control listener and not --control's rig, mid-playback, or with
 // --observe watches a press something else makes, and judges the player across
 // it; --programme start-over|play-programme plays that programme instead of the
@@ -138,12 +138,12 @@ function originDownHint() {
 }
 
 // The DASH documents index.html can hand dash.js: timeline.mpd, its default,
-// or manifest.mpd, which a PDT channel serves as its SegmentTimeline (#1343)
+// or manifest.mpd, which a PDT channel serves as its SegmentTimeline (dev-1343)
 // and any other channel as $Number$.
 const DASH_MPDS = ["timeline", "manifest"];
 
 // The pages this driver drives: test/player's, which plays hls.js and dash.js
-// side by side, and viewer's (#2395), which plays one engine at a time, the
+// side by side, and viewer's (dev-2395), which plays one engine at a time, the
 // one its <select> names, so --player both is one load per player there. The
 // viewer's harness probes start only on ?harness; its addresses are hashes.
 const PAGES = ["player", "viewer"];
@@ -1182,7 +1182,7 @@ async function runEncoderRestart(page, control, ctx) {
   });
 }
 
-// runPDTStep (#1356): the origin was started to step its PDT back at a set
+// runPDTStep (dev-1356): the origin was started to step its PDT back at a set
 // media sequence, so the "mutation" is waiting for it. await-pdt-step answers
 // once every track told the step, and refuses if it was told before the
 // player was stably playing, so a step during startup is blocked, never
@@ -1204,7 +1204,7 @@ async function runReconfiguration(page, control, ctx) {
   // encoder restart at the same format: no Configuration boundary a player
   // could see, and the recovery verdict's "decoding a rendition from the new
   // ladder" was satisfied by any height at all. Disjoint heights make that
-  // check a real one, and they are what exposes #224 in this lane's own
+  // check a real one, and they are what exposes dev-224 in this lane's own
   // evidence: after the boundary the manifest's rung label still reads the
   // old ladder while decodedHeight reads the new one.
   const sizes = { hi: "534x300", mid: "426x240", lo: "256x144" };
@@ -1242,14 +1242,14 @@ async function runReconfiguration(page, control, ctx) {
   });
 }
 
-// --- thumbnails (PKG-12, #485) --------------------------------------------
+// --- thumbnails (PKG-12, dev-485) --------------------------------------------
 //
 // Two claims about dash.js 4.7.4 and the node's image AdaptationSet, judged by
 // assertions.mjs (judgeThumbnail): at three points across the Period the player
 // is playing, provideThumbnail answers the tile the point's presentation time
 // owes, and the sheet it names is served. Then, across a
 // reconfiguration, the share of the new Period's sheets it answers for, before
-// and after a reload (#992). That share before the reload is measured and
+// and after a reload (dev-992). That share before the reload is measured and
 // recorded, not graded; after the reload every sample is owed.
 //
 // Where dash.js 4.7.4 has no answer to give, and why the samples stay out of it
@@ -1259,7 +1259,7 @@ async function runReconfiguration(page, control, ctx) {
 //     (Stream.activate -> _initializeMedia -> _initializeMediaForType(IMAGE)),
 //     so a Period the player has not played answers nothing: an earlier Period
 //     in the DVR window of a player that loaded at the live edge, and a new
-//     Period whose image set was withheld when the player activated it (#992).
+//     Period whose image set was withheld when the player activated it (dev-992).
 //     The earlier Periods' answers are recorded, not graded.
 //   - A SegmentTimeline sheet is available to dash.js once its span has ended,
 //     and the node lists a sheet at its last tile, one cadence earlier; a time in
@@ -1347,7 +1347,7 @@ async function measureWithheldPeriod(page, control, ctx, loaded) {
   const before = thumbnailFraction(withheld);
   const after = thumbnailFraction(reloaded);
   const evidence = { sizes, periodId: newest.periodId, periodStart: newest.periodStart, sheets: newest.sheets, before, after, withheld, reloaded };
-  const measured = `#992: ${before.answered}/${before.total} of the new Period's tiles answered before a reload, ${after.answered}/${after.total} after it`;
+  const measured = `dev-992: ${before.answered}/${before.total} of the new Period's tiles answered before a reload, ${after.answered}/${after.total} after it`;
   if (after.answered !== after.total) {
     return { verdict: "measured-not-passed", status: "failed", reason: `${measured}; a reload owes every one`, evidence };
   }
@@ -1423,7 +1423,7 @@ async function runProgramme(page, control, ctx) {
   return results;
 }
 
-// --- node-restart (#2400) ------------------------------------------------
+// --- node-restart (dev-2400) ------------------------------------------------
 
 // readNodeStreams reads the node half of GET <node>/api/streams: the serving
 // pid and the last press's outcome (MON-3). Never throws.
@@ -1520,7 +1520,7 @@ async function runNodeRestart(page, control, ctx) {
   const decided = {};
   for (;;) {
     const snap = await snapshotOf(page).catch((err) => {
-      // A page closed mid-attempt (#2552): the attempt's report keeps what each player was seen doing.
+      // A page closed mid-attempt (dev-2552): the attempt's report keeps what each player was seen doing.
       err.observed = Object.fromEntries(active.map((p) => [p, decided[p] ??
         { evidence: { press: { ...press } }, samples: combined.map((s) => perPlayer(s, p)) }]));
       throw err;
@@ -1620,7 +1620,7 @@ async function captureBaseline(page, pageErrors) {
 // nextLoad is the players whose load starts next in an attempt that has run
 // loads, or null once none does: test/player's page plays every player in one
 // load, viewer's one load per player in turn, and none starts once
-// loadNotStarted refuses it at nowMs (#2486). It reads no clock.
+// loadNotStarted refuses it at nowMs (dev-2486). It reads no clock.
 function nextLoad(args, players, loads, nowMs) {
   const left = players.filter((p) => !(p in loads));
   if (left.length === 0 || loadNotStarted(args, nowMs)) return null;
@@ -1630,7 +1630,7 @@ function nextLoad(args, players, loads, nowMs) {
 // runOneAttempt is one load of test/player's page with every player, or on
 // viewer's one load per player, each choosing its own programme, since a
 // start-over is over once the load before it has played it to its end. A load
-// nextLoad does not start is listed as not started (#2486). load and now are
+// nextLoad does not start is listed as not started (dev-2486). load and now are
 // runOneLoad and the wall clock; a test passes a stub of each.
 async function runOneAttempt(browser, args, attempt, load = runOneLoad, now = Date.now) {
   const players = playersToRun(args.player);
@@ -1725,7 +1725,7 @@ async function runOneLoad(browser, args, attempt, players) {
   }
 }
 
-// A programme run's raised attempt keeps what its players were seen doing (err.observed, #2552), and
+// A programme run's raised attempt keeps what its players were seen doing (err.observed, dev-2552), and
 // one that raised once the run was sent SIGTERM was ended from outside:
 // blocked-not-failed. Any other raise is the harness's, and a soak run's is kept with no samples.
 let terminated = false;
@@ -1742,7 +1742,7 @@ function inconclusiveAttempt(args, attempt, err) {
 }
 
 // How long browser.close() may take before the report is written without it
-// (#2400). Installed Chrome starts GoogleUpdater about 19 s after launch, and
+// (dev-2400). Installed Chrome starts GoogleUpdater about 19 s after launch, and
 // the updater's children inherit Chrome's stdio; with two Chromes side by side
 // they lived for minutes, and Playwright's close waits for that stdio to end,
 // so it never settled. Nothing in the report depends on the close. 30 s is
@@ -1832,7 +1832,7 @@ async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
   }
 
   // A programme run notes a SIGTERM while Playwright's own handler keeps the process alive and
-  // closes the browser (inconclusiveAttempt, #2552). Once that handler is gone, Chrome having
+  // closes the browser (inconclusiveAttempt, dev-2552). Once that handler is gone, Chrome having
   // exited, a SIGTERM ends the run as it would with no listener.
   const onTerm = () => {
     terminated = true;
@@ -1851,7 +1851,7 @@ async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
       try {
         attempts.push(await runOneAttempt(browser, args, attempt));
       } catch (err) {
-        // A programme run has no soak, and still reports what it saw (#2552).
+        // A programme run has no soak, and still reports what it saw (dev-2552).
         if (args.soakSeconds === 0 && !args.programme) throw err;
         attempts.push(inconclusiveAttempt(args, attempt, err));
         // A control scenario may have failed between opposite mutations. Its
@@ -1913,7 +1913,7 @@ async function main(chromium, closeBoundMs = CLOSE_BOUND_MS) {
   // tail of the report cut off at exactly 65536 bytes. run() exits only once
   // stdout and stderr have drained: it cannot wait for the event loop to
   // empty, since a close cut off by closeBounded leaves Chrome's stdio
-  // sockets open and the loop never empties (#2400).
+  // sockets open and the loop never empties (dev-2400).
   process.stdout.write(JSON.stringify(report, null, 2) + "\n");
 
   const expectation = outcomeForRun(overall, args.expectVerdict, soak);

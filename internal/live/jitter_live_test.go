@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Concern: a jittered feed loses no position (#1257), on a real tsfeed sender
+// Concern: a jittered feed loses no position (dev-1257), on a real tsfeed sender
 // with --jitter.
 
 // jitterDocument is one UDP input on a 5.005 s segment: 150 frames at 29.97
@@ -44,16 +44,16 @@ channels: jitter: {
 `
 
 // jitterReanchors is why a jittered feed's re-anchors are declared with any
-// amount (#1674): the count is the draws', not an event's.
+// amount (dev-1674): the count is the draws', not an event's.
 const jitterReanchors = "a millisecond of jitter that lasts into the frame after a keyframe is read as a jump and " +
-	"opens an Interval (#1254; the noise band measures, it does not gate)"
+	"opens an Interval (dev-1254; the noise band measures, it does not gate)"
 
-// TestAJitteredFeedLosesNoPosition is #1257: tsfeed's --jitter 1 moves every
+// TestAJitteredFeedLosesNoPosition is dev-1257: tsfeed's --jitter 1 moves every
 // PES's timestamps by up to a millisecond either way, so about every other
 // boundary IDR lands before its boundary. Placed by the floor of its timestamp
 // such an IDR opened the position before, and its own was dropped whole on the
-// packager edge (#1103). Under the cut rule each IDR takes the position whose
-// boundary it is nearest (#1254): over five minutes the packager drops nothing
+// packager edge (dev-1103). Under the cut rule each IDR takes the position whose
+// boundary it is nearest (dev-1254): over five minutes the packager drops nothing
 // and every position is listed, no gap among them. Jitter that lasts into the
 // frame after an IDR is read as a jump and opens an Interval (the noise band
 // measures, it does not gate), so the Intervals are counted and logged, not
@@ -81,9 +81,9 @@ func TestAJitteredFeedLosesNoPosition(t *testing.T) {
 	}
 
 	h := newHarnessFromBody(t, "jitter", []byte(jitterDocument), feedChoice{coldStart: true})
-	h.expectsReanchors("jitter", 0, "judged jump", anyAmount, jitterReanchors+": 18 in the survey of #1674")
+	h.expectsReanchors("jitter", 0, "judged jump", anyAmount, jitterReanchors+": 18 in the survey of dev-1674")
 	// A judged jump's new boundary can split an audio frame the replaced anchor
-	// carries (#1257): it fits neither Interval and is discarded at the re-anchor.
+	// carries (dev-1257): it fits neither Interval and is discarded at the re-anchor.
 	// The sweep's bound is a position a re-anchor; the lane holds it to one a-main
 	// unit a jump, and no video.
 	h.expectsReanchorDiscards(boundedByEvents, "a judged jump's new boundary can split an audio frame the "+

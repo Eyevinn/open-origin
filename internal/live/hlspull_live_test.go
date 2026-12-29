@@ -19,8 +19,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// hls-pull's lanes (#1248): the node pulls the poster's HLS origin (-serve hls,
-// #1243) with no feeder and no bridge. The origin's ladder is three video
+// hls-pull's lanes (dev-1248): the node pulls the poster's HLS origin (-serve hls,
+// dev-1243) with no feeder and no bridge. The origin's ladder is three video
 // renditions labelled 4, 2 and 1 Mb/s and two audio renditions in one AUDIO
 // group, each the fixture's one track.
 
@@ -63,14 +63,14 @@ node: timingInvariants: true
 }
 
 // pullHarness starts a node on the document. A pulled channel's hold-out
-// until its first read is an INFO line (#1248), so a clean start declares no
+// until its first read is an INFO line (dev-1248), so a clean start declares no
 // warning.
 func pullHarness(t *testing.T, body []byte) *Harness {
 	t.Helper()
 	return newHarnessFromBody(t, "hls-pull", body, feedChoice{})
 }
 
-// TestAnHLSPullChannelPackagesTheLadderUnderItsCap is #1248: an hls-pull
+// TestAnHLSPullChannelPackagesTheLadderUnderItsCap is dev-1248: an hls-pull
 // channel packages every declared rendition at or under maxBandwidth, and every
 // one with no cap, plus both audio tracks of the selected renditions' AUDIO
 // group, and goes LIVE; the rendition over the cap is not built, so the channel
@@ -93,7 +93,7 @@ func TestAnHLSPullChannelPackagesTheLadderUnderItsCap(t *testing.T) {
 
 	// The PDT anchor is an inherited timeline: its arrivals are fetches, one per
 	// object, so the two reference tracks' skews differ by the fetches' phase and
-	// the node exports no A/V drift there (#1672). An absence read before the
+	// the node exports no A/V drift there (dev-1672). An absence read before the
 	// reference tracks place would pass on a stage that reports, so each channel
 	// is first held until every declared track has a skew: the drift is reported
 	// in the pass that sets the second reference's.
@@ -125,7 +125,7 @@ func TestAnHLSPullChannelPackagesTheLadderUnderItsCap(t *testing.T) {
 	h.Close()
 }
 
-// TestAMissingSegmentCostsOnlyItsPosition is #1248: a segment the origin
+// TestAMissingSegmentCostsOnlyItsPosition is dev-1248: a segment the origin
 // answers 404 on every rendition is retried every T/2 until its position's
 // deadline and given up, so
 // open_origin_pull_fetch_failures_total{object="segment",reason="http-4xx"} moves
@@ -141,9 +141,9 @@ func TestAMissingSegmentCostsOnlyItsPosition(t *testing.T) {
 	h := pullHarness(t, pullDocument(master, map[string]int{"capped": 2_500_000}))
 	// Each declaration names the faulted segment on one rendition and nothing
 	// else: another object, another reason or another segment is a finding
-	// (#1284). The packager declares nothing: a missing segment's position is
+	// (dev-1284). The packager declares nothing: a missing segment's position is
 	// filled or concealed whole. A request is named by its URI relative to the
-	// master, then the configured master (#2405).
+	// master, then the configured master (dev-2405).
 	renditions := map[string]string{"v2000": "video1", "v1000": "video2", "a0": "audio0", "a1": "audio1"}
 	for track, rendition := range renditions {
 		object := fmt.Sprintf("%s/%d.m4s", rendition, missing)
@@ -275,7 +275,7 @@ func assertOneStepEach(t *testing.T, steps map[string][]timelineRecord, tracks [
 	}
 }
 
-// TestAForwardPDTStepLeavesItsLengthFilled is #1249: the origin's PDT steps one
+// TestAForwardPDTStepLeavesItsLengthFilled is dev-1249: the origin's PDT steps one
 // segment forward on every rendition at once, with its tfdt running on
 // (-fault-pdt-step). The media follows the PDT, each track tells one
 // pdt.offset-changed of +d, and the channel opens no Interval and re-anchors
@@ -292,7 +292,7 @@ func TestAForwardPDTStepLeavesItsLengthFilled(t *testing.T) {
 	master := startHLSOrigin(t, "-fault-pdt-step", fmt.Sprint(k), "-fault-pdt-step-at", fmt.Sprint(pdtStepAt))
 	h := pullHarness(t, pullDocument(master, map[string]int{"capped": 2_500_000}))
 	h.expectsWarning("an hls-pull track's PDT stepped against its media",
-		"-fault-pdt-step steps every rendition's PDT one segment forward (#1249)")
+		"-fault-pdt-step steps every rendition's PDT one segment forward (dev-1249)")
 	video, audio := []string{"v2000", "v1000"}, []string{"a0", "a1"}
 	tracks := append(slices.Clone(video), audio...)
 	waitForLiveChannel(t, h, "capped", tracks...)
@@ -402,8 +402,8 @@ func decodeRecord(t *testing.T, record timelineRecord) api.TimelineEvent {
 	return event
 }
 
-// TestABackwardPDTStepDropsOnlyTheOverlap is #1249 at a step of two segments
-// (#1342): the origin's PDT steps two segments back on every rendition. The
+// TestABackwardPDTStepDropsOnlyTheOverlap is dev-1249 at a step of two segments
+// (dev-1342): the origin's PDT steps two segments back on every rendition. The
 // first two segments at the new offset land on positions each track already
 // offered, so their units, and no others, are dropped and counted on the
 // hls-pull edge: a video segment's 50 frames (2 s at 25 fps) each, and an audio
@@ -420,7 +420,7 @@ func TestABackwardPDTStepDropsOnlyTheOverlap(t *testing.T) {
 
 // TestABackwardPDTStepOnALateListingOriginStaysLive is the same lane at a step
 // of one segment on an origin that lists each segment 2.4 s (1.2·d) after its
-// end, SVT's shape (#1342): in time by the 2·d grace before the step, and on the
+// end, SVT's shape (dev-1342): in time by the 2·d grace before the step, and on the
 // wall clock late by 0.4 s after it, every segment, for as long as the step
 // lasted. Judged on the origin's edge, the step costs only its overlap.
 func TestABackwardPDTStepOnALateListingOriginStaysLive(t *testing.T) {
@@ -438,9 +438,9 @@ func backwardStepLane(t *testing.T, k int, extra ...string) {
 		fmt.Sprint(pdtStepAt)}, extra...)...)
 	h := pullHarness(t, pullDocument(master, map[string]int{"capped": 2_500_000}))
 	h.expectsWarning("an hls-pull track's PDT stepped against its media",
-		"-fault-pdt-step steps every rendition's PDT back (#1249)")
+		"-fault-pdt-step steps every rendition's PDT back (dev-1249)")
 	h.expectsWarning("an hls-pull segment repeats media the track already offered",
-		"the segments after a backward step land on media each track already offered (#1249)")
+		"the segments after a backward step land on media each track already offered (dev-1249)")
 	h.expectsDiscards("hls-pull", "the backward step's overlap repeats media each track already offered, "+
 		"counted on the input's edge (ADR-0015 behaviour 1); its size is asserted per track below")
 	tracks := []string{"v2000", "v1000", "a0", "a1"}
@@ -467,7 +467,7 @@ func backwardStepLane(t *testing.T, k int, extra ...string) {
 	assertOneStepEach(t, steps, tracks, -time.Duration(k)*d)
 	perSegment := map[string]float64{"v2000": 50, "v1000": 50, "a0": 94, "a1": 94}
 	// A track may give up the step's first repeat at its deadline, which the
-	// step moved back to about the instant it is listed (#1361): it tells the step
+	// step moved back to about the instant it is listed (dev-1361): it tells the step
 	// one position later than the first track to tell it, and drops one segment's
 	// units fewer. Only the first can race: by the second the Frontier has moved
 	// by the step. The last track to list the step is judged on a Frontier it
@@ -515,7 +515,7 @@ func backwardStepLane(t *testing.T, k int, extra ...string) {
 	h.Close()
 }
 
-// TestAForwardStepAfterABackwardOneLeavesItsLengthFilled is #1342: the origin's
+// TestAForwardStepAfterABackwardOneLeavesItsLengthFilled is dev-1342: the origin's
 // PDT steps two segments back, the channel runs 2·d behind the wall clock, and
 // ten segments later the origin steps it forward again (-fault-pdt-step-until).
 // The forward step's clock move reaches the packager only behind each track's
@@ -530,9 +530,9 @@ func TestAForwardStepAfterABackwardOneLeavesItsLengthFilled(t *testing.T) {
 		"-fault-pdt-step-until", fmt.Sprint(pdtStepAt+10))
 	h := pullHarness(t, pullDocument(master, map[string]int{"capped": 2_500_000}))
 	h.expectsWarning("an hls-pull track's PDT stepped against its media",
-		"-fault-pdt-step steps every rendition's PDT back and -fault-pdt-step-until forward again (#1342)")
+		"-fault-pdt-step steps every rendition's PDT back and -fault-pdt-step-until forward again (dev-1342)")
 	h.expectsWarning("an hls-pull segment repeats media the track already offered",
-		"the segments after the backward step land on media each track already offered (#1249)")
+		"the segments after the backward step land on media each track already offered (dev-1249)")
 	h.expectsDiscards("hls-pull", "the backward step's overlap, counted on the input's edge (ADR-0015 behaviour 1)")
 	video, audio := []string{"v2000", "v1000"}, []string{"a0", "a1"}
 	tracks := append(slices.Clone(video), audio...)
@@ -611,7 +611,7 @@ func (o *outageOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.proxy.ServeHTTP(w, r)
 }
 
-// TestAnUnreachableOriginFillsAndRecovers is #1249: the origin answers nothing
+// TestAnUnreachableOriginFillsAndRecovers is dev-1249: the origin answers nothing
 // usable for 20 s, past three target durations on every track, so every track
 // goes idle, the input is reported lost as playlist.unreachable and the channel
 // fills; when the origin answers again a track delivers, the input is reported
@@ -626,7 +626,7 @@ func TestAnUnreachableOriginFillsAndRecovers(t *testing.T) {
 	}
 	// To the origin's root: a proxy to the master's URL joins its path with the
 	// request's, and the node's GET of the master would ask for it twice over
-	// (#1307).
+	// (dev-1307).
 	origin := &outageOrigin{proxy: httputil.NewSingleHostReverseProxy(&url.URL{Scheme: upstream.Scheme,
 		Host: upstream.Host})}
 	server := httptest.NewServer(origin)
@@ -639,7 +639,7 @@ func TestAnUnreachableOriginFillsAndRecovers(t *testing.T) {
 		gone,
 		"an hls-pull segment was given up at its position's deadline",
 	} {
-		h.expectsWarning(warning, "the lane's origin answers 503 for 20 s (#1249)")
+		h.expectsWarning(warning, "the lane's origin answers 503 for 20 s (dev-1249)")
 	}
 	h.expectsDiscards("hls-pull", "a segment listed before the outage and fetched after its deadline once the "+
 		"origin answers again is counted late on the input's edge")
@@ -712,7 +712,7 @@ func (o *slowOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	o.proxy.ServeHTTP(w, r)
 }
 
-// TestASlowButInTimeOriginIsDelivered is #1325: an origin that holds every
+// TestASlowButInTimeOriginIsDelivered is dev-1325: an origin that holds every
 // segment's answer past half its target duration, and well inside the
 // position's deadline, is waited for. Every position the slow span covers is
 // delivered on every track: none is filled or missed, no request is counted
@@ -799,7 +799,7 @@ func pullMetricSum(t *testing.T, h *Harness, prefix string) float64 {
 // sumByPrefix sums the series whose text starts with prefix. It refuses a
 // prefix on open_origin_reanchors_total: the node sorts that series' labels, so
 // cause comes before channel and a channel-first prefix matches nothing, which
-// reads as zero re-anchors whatever the node did (#1457). Use reanchorsOf.
+// reads as zero re-anchors whatever the node did (dev-1457). Use reanchorsOf.
 func sumByPrefix(values map[string]float64, prefix string) (float64, error) {
 	if strings.HasPrefix(prefix, "open_origin_reanchors_total") {
 		return 0, fmt.Errorf("prefix %q cannot match the labelled series, use reanchorsOf", prefix)

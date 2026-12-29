@@ -31,7 +31,7 @@ type PackReader struct {
 
 // OpenPack opens the pack at path read-only. The bool is "this pack committed".
 // A pack with no footer, which is the newest partition of a running node or what
-// a crash left, is read as the next start would recover it (#2261): a reader of
+// a crash left, is read as the next start would recover it (dev-2261): a reader of
 // its whole segments, uncommitted, or (nil, false, nil) when it holds none, as a
 // FLXPACK2 one does. A pack whose footer is present and does not read back is
 // ErrPackCorrupt, wrapped in a *packError that names the path.

@@ -124,7 +124,7 @@ const (
 // reads them, and a switch names both its inputs in Input and Previous), GEN-7
 // (the input-loss detector reads them, and its partial-loss clause is why a
 // loss names its input: one input's loss fills only that input's tracks,
-// #349), ADR-0012 (missing data and multi-input policy attach here).
+// dev-349), ADR-0012 (missing data and multi-input policy attach here).
 type SourceEvent struct {
 	// Kind is what happened.
 	Kind SourceEventKind
@@ -146,7 +146,7 @@ type SourceEvent struct {
 	//
 	// It is control flow, where Detail is not. A SourceLost that names its input
 	// fills that input's tracks and no others; one that names none is read as
-	// every track (GEN-7's partial loss, #349).
+	// every track (GEN-7's partial loss, dev-349).
 	Input string
 
 	// Previous is the declared input a SourceSwitched moved the channel away
@@ -203,6 +203,6 @@ type SourceInfo struct {
 	// false reading on a channel that does read its timeline is a grid that is
 	// reproducible and does not say so; a true one on a channel that does not
 	// is an operator told the plausibility clamp is off when it is on, which is
-	// the wrong half of a timestamp investigation to start from (#248).
+	// the wrong half of a timestamp investigation to start from (dev-248).
 	TimelineInherited bool
 }

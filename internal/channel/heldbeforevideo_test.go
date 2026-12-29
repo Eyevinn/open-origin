@@ -12,7 +12,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The anchoring stage's hold filled before any video (#2528/3): what the
+// The anchoring stage's hold filled before any video (dev-2528/3): what the
 // channel says, and whether the hub retries it.
 
 const (
@@ -73,7 +73,7 @@ channels: news: {
 }
 
 // TestAPulledChannelWhoseAudioFillsTheHoldIsRetried is C on a channel the
-// composition root stages (#2528): an hls-pull input's audio fills the hold
+// composition root stages (dev-2528): an hls-pull input's audio fills the hold
 // before its first video, which is its followers' fetch order and not the feed's,
 // so the sink returns no permanent defect and the hub's restart path joins the
 // origin again; the stage's line says what was held.
@@ -92,8 +92,8 @@ func TestAPulledChannelWhoseAudioFillsTheHoldIsRetried(t *testing.T) {
 	}
 }
 
-// TestAMixedPairWhoseAudioFillsTheHoldFailsAtOnce is #2528's "pushed inputs fail
-// at once" for a channel whose pull input is paired with a pushed one (#2531):
+// TestAMixedPairWhoseAudioFillsTheHoldFailsAtOnce is dev-2528's "pushed inputs fail
+// at once" for a channel whose pull input is paired with a pushed one (dev-2531):
 // the held units carry no input, so they may be the pushed leg's, where audio
 // alone really is no video. Only a channel whose every input is pulled is
 // retried.
@@ -110,7 +110,7 @@ func TestAMixedPairWhoseAudioFillsTheHoldFailsAtOnce(t *testing.T) {
 }
 
 // TestAPushedChannelWhoseAudioFillsTheHoldFailsAtOnce is the pushed half of
-// #2528: on a streaming input 512 interleaved units with no video really is no
+// dev-2528: on a streaming input 512 interleaved units with no video really is no
 // video, so the channel fails at once and keeps its sentence; only the stage's
 // line names what was held.
 func TestAPushedChannelWhoseAudioFillsTheHoldFailsAtOnce(t *testing.T) {
@@ -127,7 +127,7 @@ func TestAPushedChannelWhoseAudioFillsTheHoldFailsAtOnce(t *testing.T) {
 	}
 }
 
-// TestAHoldOfVideoWithNoKeyframeIsNotCalledNoVideo is P2 (#2528): video
+// TestAHoldOfVideoWithNoKeyframeIsNotCalledNoVideo is P2 (dev-2528): video
 // arrived, with no GOP-start IDR among it, so "the feed carries no video" would
 // be false; the channel says its video states no grid, and fails at once on a
 // pulled input too, since a new join brings the same video.

@@ -112,7 +112,7 @@ func TestAMissingSpanOnOneTrackDoesNotBreakAnothers(t *testing.T) {
 // test of the same name: internal/packager appends exactly one row while an
 // outage is ongoing, and this document must mark the positions its own To had
 // not named when it was appended — as far as the backstop's grace can have
-// reached at the view instant, and no further (#21).
+// reached at the view instant, and no further (dev-21).
 func TestAStillOpenSpanExtendsToTheBackstopsFrontier(t *testing.T) {
 	in := input(renderEpoch.Add(10 * time.Second)) // segments 0..4 complete
 	// The track stopped after its first position, so the rest of the run is
@@ -236,12 +236,12 @@ func TestATrackWithNoWatermarkKeepsThePredictiveEdge(t *testing.T) {
 
 // TestAChannelsFirstPeriodIsNothingListedUntilItsFirstSegment: a channel's
 // first Configuration has nothing to list for up to one segment after it opens,
-// and there is no earlier Period to end the document on (#322). An empty
+// and there is no earlier Period to end the document on (dev-322). An empty
 // <SegmentTimeline> there is what dash.js 4.7.4 loads and never recovers from,
 // so the renderer gives no document at all — api.ErrNothingListed — until the
 // first segment is complete, and then the ordinary one.
 //
-// The $Number$ document answers the same way at the same instants (#338). It
+// The $Number$ document answers the same way at the same instants (dev-338). It
 // needs no S, but it advertises by time: handed out before the first segment
 // completes, it names a segment that 404s, and dash.js 4.7.4 froze on it with
 // error 27.
@@ -279,7 +279,7 @@ func TestAChannelsFirstPeriodIsNothingListedUntilItsFirstSegment(t *testing.T) {
 	}
 }
 
-// TestALegDeadForAWindowTakesBothDocumentsOffTheAir pins #565's decision
+// TestALegDeadForAWindowTakesBothDocumentsOffTheAir pins dev-565's decision
 // (2026-10-02). The audio track has been recorded missing since +10 s, the span
 // is still open, and its watermark is stuck at the position before; the video
 // plays on. While the 60 s window still holds audio from before the outage,
@@ -287,7 +287,7 @@ func TestAChannelsFirstPeriodIsNothingListedUntilItsFirstSegment(t *testing.T) {
 // audio run is empty and both documents are api.ErrNothingListed. The other
 // way would be a live Period with an empty S, which dash.js 4.7.4 throws on and
 // never recovers from. The state is set directly: that the sink records an
-// unfillable track missing for a whole window is the scenario #565 maps, not
+// unfillable track missing for a whole window is the scenario dev-565 maps, not
 // one this test traces.
 func TestALegDeadForAWindowTakesBothDocumentsOffTheAir(t *testing.T) {
 	for _, c := range []struct {
@@ -321,11 +321,11 @@ func TestALegDeadForAWindowTakesBothDocumentsOffTheAir(t *testing.T) {
 // TestATimelineDepthCoversItsPresentationDelay: in a channel's first 2·d the
 // handover clamp holds the depth at one segment, under the four-second
 // @suggestedPresentationDelay. dash.js takes the shorter of the two as its live
-// delay for good, and a player loaded then froze its picture for 2.5–4 s (#350).
+// delay for good, and a player loaded then froze its picture for 2.5–4 s (dev-350).
 // The S run lists only what exists, so the timeline document raises its depth
 // to the delay. The $Number$ document keeps its one-segment floor, because
 // there the depth is what bounds which positions a client computes as
-// available (#39). Past 2·d the two documents agree again.
+// available (dev-39). Past 2·d the two documents agree again.
 func TestATimelineDepthCoversItsPresentationDelay(t *testing.T) {
 	for _, c := range []struct {
 		age              time.Duration
@@ -384,7 +384,7 @@ func TestBothDocumentsDelayPastTwoSegments(t *testing.T) {
 
 // TestAPDTTimelineWithADelayIsAGolden pins the whole document of a PDT channel
 // whose clock may run 6 s behind the wall clock: SPD = 2·d + 6 s. It exists so
-// that make dashif-check sees a non-zero PresentationDelay (#1364).
+// that make dashif-check sees a non-zero PresentationDelay (dev-1364).
 func TestAPDTTimelineWithADelayIsAGolden(t *testing.T) {
 	in := input(renderEpoch.Add(time.Minute))
 	in.PresentationDelay = 6 * time.Second
@@ -395,7 +395,7 @@ func TestAPDTTimelineWithADelayIsAGolden(t *testing.T) {
 // only once it is complete, so at the suggested 2·d a player has d of slack
 // to refresh and fetch in. At a refresh of d, dash.js's refresh drifted across
 // the grid and ran out of lead at segment boundaries, and Chrome's audio
-// renderer turned the fourth such underflow into a ~2 s stall (#360). The
+// renderer turned the fourth such underflow into a ~2 s stall (dev-360). The
 // timeline document announces d/2 at every age of the channel, and keeps the
 // shorter announcement around a handover. The $Number$ document keeps d.
 func TestATimelineRefreshesTwiceASegment(t *testing.T) {

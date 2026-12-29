@@ -13,7 +13,7 @@ import (
 // the bound cuts no value the walk that finds the #SecretRef positions descends
 // into (fields, list elements, patterns and disjunction branches). A
 // position past the bound is missed by the position list, by cmd/open-origin's
-// classification and by #613's redaction alike, and the list test below cannot
+// classification and by dev-613's redaction alike, and the list test below cannot
 // see it unless its author already knew to add it. The shapes listed in the
 // test below, which #Config does not use yet, are held there.
 func TestTheSchemaWalkReachesEveryValueOfConfig(t *testing.T) {
@@ -40,7 +40,7 @@ func TestTheSchemaWalkReachesEveryValueOfConfig(t *testing.T) {
 // lists, most of which #Config does not use yet: a #SecretRef keyed by a pattern
 // other than [string], in a fixed-length list or in a list beside a default was
 // not descended into, so it would have been missing from the position list and
-// its value echoed in a refusal (#2739). Each source holds one #SecretRef, so
+// its value echoed in a refusal (dev-2739). Each source holds one #SecretRef, so
 // the walk finds exactly one position.
 func TestTheSchemaWalkFindsASecretRefInTheseShapes(t *testing.T) {
 	for _, tc := range []struct{ shape, src, want string }{

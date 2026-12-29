@@ -15,9 +15,9 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The programme schedule's lane (#1295): a channel shows the same Programmes
+// The programme schedule's lane (dev-1295): a channel shows the same Programmes
 // whichever ingest carries it, because its schedule is the channel's and no
-// input's (#1294).
+// input's (dev-1294).
 //
 // Each cell writes its own two-programme XMLTV file, so each arm's rows are
 // compared with its own fixture: the boundary is an instant of that cell's run,
@@ -43,7 +43,7 @@ type programmeFixture struct {
 // It is written before the node starts, since the schedule is polled once per
 // 30 s and a file that appears after the first poll is read up to 30 s late
 // (schedule.PollInterval). The boundary is the write plus waitForLive's bound
-// plus one segment, rounded up to the whole second XMLTV carries (#1295): after
+// plus one segment, rounded up to the whole second XMLTV carries (dev-1295): after
 // LIVE whenever the start is within waitForLive's own patience, and after the
 // first segment completion that records the first Programme.
 func writeProgrammeFixture(t *testing.T) (string, programmeFixture) {
@@ -72,7 +72,7 @@ func writeProgrammeFixture(t *testing.T) (string, programmeFixture) {
 	return file, fx
 }
 
-// TestTheSameProgrammesOnEveryTransport is #1295: on every transport, with
+// TestTheSameProgrammesOnEveryTransport is dev-1295: on every transport, with
 // every sender that can carry it, and on hls-pull, the timeline holds the
 // fixture's two ProgrammeEntry rows, the second appended within one segment of
 // its boundary, and /api/streams' programme.now flips at the boundary within
@@ -103,7 +103,7 @@ func TestTheSameProgrammesOnEveryTransport(t *testing.T) {
 	}
 	// hls-pull has no sender: the node pulls the poster's HLS origin on the
 	// hls-program-date-time anchor, as the 24 h trial's svt1 does, so the arm
-	// runs once (#1295). Its d is not the matrix's: pullDocument leaves it to
+	// runs once (dev-1295). Its d is not the matrix's: pullDocument leaves it to
 	// the source, the poster's 2 s EXTINF (test/cmafposter), which equals
 	// matrixSegment, so the fixture and the bounds below read matrixSegment on
 	// this arm too.
@@ -256,11 +256,11 @@ func everyTrackCompletesAPosition(t *testing.T, h *Harness, tracks []string) {
 	})
 }
 
-// --- the XMLTV file on a running node (#1649; DEMUX-12, MON-5) ---------------
+// --- the XMLTV file on a running node (dev-1649; DEMUX-12, MON-5) ---------------
 //
 // Three lanes, one clause each, on the ladder scenario: three paced UDP legs
 // from one ffmpeg process (the harness's default feed), since the schedule is
-// the channel's and no input's (#1294) and any sender carries it alike. Each
+// the channel's and no input's (dev-1294) and any sender carries it alike. Each
 // lane writes its file before the node starts, as writeProgrammeFixture does,
 // and names its schedule in its own document: the ladder template with a
 // `schedule` appended.
@@ -314,7 +314,7 @@ func programmeBlock(t *testing.T, h *Harness) (now string, observed time.Time, s
 }
 
 // TestAnXMLTVFileRewrittenInPlaceIsReadAtTheNextPoll is DEMUX-12's re-read on
-// a node (#1649): the file the channel names is rewritten with a new
+// a node (dev-1649): the file the channel names is rewritten with a new
 // modification time and the same size, and within one poll of the rewrite
 // /api/streams says the new title is on and observed_at has moved to the read.
 // The size is kept so that the modification time is the one thing that says
@@ -377,18 +377,18 @@ func TestAnXMLTVFileRewrittenInPlaceIsReadAtTheNextPoll(t *testing.T) {
 }
 
 // TestAnXMLTVFileHoldingOnlyAnotherChannelGivesNoScheduleAndOneWarning is
-// DEMUX-12's filter to the channel's own XMLTV id on a node (#1649): a file
+// DEMUX-12's filter to the channel's own XMLTV id on a node (dev-1649): a file
 // whose only programme is another XMLTV channel's is read good and gives the
 // channel neither now nor next and no Programme row, and the node says so in
 // one WARN line, which a later poll of the unchanged file does not repeat
-// (#1422).
+// (dev-1422).
 func TestAnXMLTVFileHoldingOnlyAnotherChannelGivesNoScheduleAndOneWarning(t *testing.T) {
 	t.Parallel()
 	const foreign = "other.open-origin.test"
 	const warning = "the channel's schedule file holds no programme for its XMLTV channel"
 	h, _ := xmltvLane(t, xmltvDocument(foreign, "Another Channel's Programme"), matrixScheduleRefresh)
 	h.expectsWarning(warning, "the lane's file holds only another XMLTV channel's programmes, which the node "+
-		"says once per file (#1422); the lane counts the line")
+		"says once per file (dev-1422); the lane counts the line")
 	tracks := []string{"v1080", "v720", "v540", "a-main"}
 	waitForLive(t, h, tracks...)
 
@@ -421,10 +421,10 @@ func TestAnXMLTVFileHoldingOnlyAnotherChannelGivesNoScheduleAndOneWarning(t *tes
 }
 
 // TestTheProgrammeBlockGoesStaleAfterTwiceItsRefreshAndNotBefore is MON-5 on
-// a node (#1649): a file nobody rewrites is fresh on /api/streams until twice
+// a node (dev-1649): a file nobody rewrites is fresh on /api/streams until twice
 // its declared refresh past its read, and stale after it.
 //
-// The refresh is the lane's own (#1648): the smallest one with twice the
+// The refresh is the lane's own (dev-1648): the smallest one with twice the
 // refresh longer than one poll, so a converter rewriting on time is never
 // judged stale between two polls. In whole seconds, the resolution observed_at
 // is reported in: PollInterval/2 plus one.

@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// onTheGridShape sets s up as #2354's shape needs (d = 4 s, reference v) on the
+// onTheGridShape sets s up as dev-2354's shape needs (d = 4 s, reference v) on the
 // channel's moves, and returns the PDT a whole second before grid line n.
 func onTheGridShape(p *pdtSession, s *hlsSession, moves *trackMoves) func(n int64) time.Time {
 	s.branch.options.SegmentDuration, s.grid = 4*time.Second, 4*deliveredTimescale
@@ -28,11 +28,11 @@ func (p *pdtSession) offsets() map[api.TrackID]time.Duration {
 	return offsets
 }
 
-// TestTheTrackOffsetReadsEachTracksMoveOffItsPDTAgainstTheReference is #2356 on
-// #2354's shape (skynewsarabia, #2353): at d = 4 s the video PDT is printed in
+// TestTheTrackOffsetReadsEachTracksMoveOffItsPDTAgainstTheReference is dev-2356 on
+// dev-2354's shape (skynewsarabia, dev-2353): at d = 4 s the video PDT is printed in
 // whole seconds, one second before each grid line, and the audio's to the
 // millisecond. place moves the video 1 s onto the grid line, R being a whole
-// second, and the audio by its video's move (#2354), so the reference video
+// second, and the audio by its video's move (dev-2354), so the reference video
 // reads 0 and the audio 0 too: the move off each track's PDT less the
 // reference's, not the difference of their PDT − tfdt offsets.
 func TestTheTrackOffsetReadsEachTracksMoveOffItsPDTAgainstTheReference(t *testing.T) {
@@ -72,7 +72,7 @@ func (p *pdtSession) secondSession(pdt *PDTFacts) *follower {
 	return audio
 }
 
-// TestATrackOnAnInputWithoutTheReferenceReadsAgainstIt (#2418): on an
+// TestATrackOnAnInputWithoutTheReferenceReadsAgainstIt (dev-2418): on an
 // hls-program-date-time channel whose video and audio come through two active
 // hls-pull inputs, the audio's input never places the reference, and still
 // reads the audio's move against the video's, the channel's.
@@ -94,7 +94,7 @@ func TestATrackOnAnInputWithoutTheReferenceReadsAgainstIt(t *testing.T) {
 	}
 }
 
-// TestEveryBranchOfOneStartSharesTheChannelsTrackMoves (#2418): the tests above
+// TestEveryBranchOfOneStartSharesTheChannelsTrackMoves (dev-2418): the tests above
 // hand each session the moves themselves, so this one holds what Composite
 // hands them. Every input of one start gets the same moves, or a track on an
 // input without the reference never reads (none), or never reads against it
@@ -111,7 +111,7 @@ func TestEveryBranchOfOneStartSharesTheChannelsTrackMoves(t *testing.T) {
 	}
 }
 
-// TestAStandbysMovesReadNothingAndAnInputThatStopsCarryingDropsItsOwn (#2418):
+// TestAStandbysMovesReadNothingAndAnInputThatStopsCarryingDropsItsOwn (dev-2418):
 // an input that does not carry the channel reports no offset for media the
 // channel never carried, and once it stops carrying, the moves it recorded are
 // no longer what the carrying input's tracks read against.

@@ -9,15 +9,15 @@ import (
 )
 
 // Concern: a reordered GOP stepped across a position boundary no IDR opens
-// (#2019): no unit is placed in a position behind the one before it.
+// (dev-2019): no unit is placed in a position behind the one before it.
 
-// TestAReorderedGOPSteppedAcrossABoundaryNeverGoesBack is #2019: a feed sent in
+// TestAReorderedGOPSteppedAcrossABoundaryNeverGoesBack is dev-2019: a feed sent in
 // decode order with two B-frames, stepped on an arrival anchor so that a
 // mini-GOP's tail crosses a boundary no IDR opens. Its P frame presents past
 // the boundary and opens N+1. The B-frames decoded after it present before the
 // boundary, which places them back in N (TIME-1, presentation placement). They
 // reference a P that N does not hold, so the stage refuses them and counts them
-// on StageEdge (#2019). Before this, it passed them on one position back, and
+// on StageEdge (dev-2019). Before this, it passed them on one position back, and
 // the packager dropped them.
 //
 // The shapes are the issue's forward step and three members of the oracle's
@@ -47,7 +47,7 @@ func TestAReorderedGOPSteppedAcrossABoundaryNeverGoesBack(t *testing.T) {
 			Order: []api.TrackID{timingshapes.V720, timingshapes.V540, timingshapes.V1080}, Reorder: 2},
 	} {
 		if why := feed.Outside(); why != "" || !feed.ReorderedAndStepped() {
-			t.Fatalf("%s: not #2019's shape inside the input contract (%q)", feed, why)
+			t.Fatalf("%s: not dev-2019's shape inside the input contract (%q)", feed, why)
 		}
 		r := runOracle(t, feed)
 		if r.fault != nil {
@@ -57,7 +57,7 @@ func TestAReorderedGOPSteppedAcrossABoundaryNeverGoesBack(t *testing.T) {
 			t.Errorf("%s: %s", feed, why)
 		}
 		// The audio's own StageEdge count is its early units below the first
-		// anchor (#658); the refused B-frames are video's.
+		// anchor (dev-658); the refused B-frames are video's.
 		if video := r.report.dropped[StageEdge] - r.report.droppedTracks[StageEdge][timingshapes.Audio]; video == 0 {
 			t.Errorf("%s: no video unit refused on StageEdge, so the B-frames behind their P were passed on or dropped uncounted", feed)
 		}

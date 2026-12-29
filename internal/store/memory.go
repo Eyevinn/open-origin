@@ -101,7 +101,7 @@ type Options struct {
 	Reporter Reporter
 
 	// Logger is where a durable-tier read that failed for a reason other than
-	// a miss is named, once per pack (#570). Nil discards.
+	// a miss is named, once per pack (dev-570). Nil discards.
 	Logger *slog.Logger
 }
 
@@ -120,7 +120,7 @@ type Memory struct {
 	reporter  Reporter
 	logger    *slog.Logger
 	// grids is each Configuration's own grid, which is where a namespace's d
-	// comes from (partition.go, #498). It has its own lock, so RetainedFrom and
+	// comes from (partition.go, dev-498). It has its own lock, so RetainedFrom and
 	// the write path can both read it with or without m.mu.
 	grids grids
 
@@ -134,14 +134,14 @@ type Memory struct {
 	// inits holds one init segment per {namespace, version}.
 	inits map[initKey][]byte
 	// removed is the channels Forget marked and no write session has reopened:
-	// the ones SweepRemoved ages out on the node clock (#568).
+	// the ones SweepRemoved ages out on the node clock (dev-568).
 	removed map[api.ChannelID]struct{}
 	// afterRemovedCopy runs in SweepRemoved after it has read removed and let
-	// m.mu go, before it seals (#970). Nil outside the store's own tests.
+	// m.mu go, before it seals (dev-970). Nil outside the store's own tests.
 	afterRemovedCopy func()
 	// unreadable is the packs and track directories whose read failure has been
 	// logged, so a viewer seeking through a broken one is one WARN rather than
-	// one per request (#570, #1165). It holds a path per corrupt pack or
+	// one per request (dev-570, dev-1165). It holds a path per corrupt pack or
 	// unreadable directory, which is a handful on a volume that is failing and
 	// none on one that is not.
 	unreadable map[string]struct{}
@@ -185,7 +185,7 @@ type trackState struct {
 	sweptTo int64
 	// retention is the last evictable Retention this namespace's own writes
 	// swept with: the window it last ran with and its own d. SweepRemoved reads it for a
-	// channel the live snapshot no longer declares (#568).
+	// channel the live snapshot no longer declares (dev-568).
 	retention Retention
 	// unlinkedTo is the same cursor for the durable tier below the ring, and a
 	// separate field rather than a derivation from sweptTo because with a hot
@@ -273,7 +273,7 @@ func (m *Memory) Read(track api.TrackRef, seg int64) (io.ReaderAt, int64, error)
 			// rather than folded into the ErrNotFound below, so an operator
 			// sees "the spill tier is broken" and not "this segment was
 			// evicted". The caller answers it 404 like a miss (ADR-0012), so
-			// this is where it is counted and named (#570).
+			// this is where it is counted and named (dev-570).
 			m.readFailed(track, err)
 			return nil, 0, fmt.Errorf("store: %s/%d/%s segment %d: reading the durable tier: %w",
 				track.Channel, track.ConfigID, track.Track, seg, err)
@@ -389,7 +389,7 @@ func (m *Memory) CommittedPositions(track api.TrackRef) ([]int64, error) {
 	return m.durable.CommittedPositions(track)
 }
 
-// Yielded is Yield's answer per track (#2489).
+// Yielded is Yield's answer per track (dev-2489).
 type Yielded map[api.TrackRef]YieldedTrack
 
 // YieldedTrack is one track's part of Yield's answer: the positions its ring
@@ -407,7 +407,7 @@ type YieldedTrack struct {
 // holds it, the running node's cut, rather than as it cut it: the volume held
 // seg at Yield and the ring did not keep it, whether it gave seg up or never
 // held it. A position the volume lacks, one the ring kept, and every one above
-// the volume's top are the taker's own (#2491).
+// the volume's top are the taker's own (dev-2491).
 func (y Yielded) FromVolume(ref api.TrackRef, seg int64) bool {
 	track := y[ref]
 	_, held := slices.BinarySearch(track.committed, seg)
@@ -418,13 +418,13 @@ func (y Yielded) FromVolume(ref api.TrackRef, seg int64) bool {
 // Yield drops from the ring each completed position, at or below the newest one
 // the durable tier has committed on its track, whose bytes are not the committed
 // ones, and answers them per track. It is a taker's rule (c) on the read side
-// (ADR-0017, #2489): Read answers from the ring first, so without it the taker
+// (ADR-0017, dev-2489): Read answers from the ring first, so without it the taker
 // would serve its own cut of a position the running node committed, where the
 // volume holds that node's. A position whose bytes are the volume's, one still
 // growing, one the volume does not hold, and every one above the newest
 // committed keep their ring copy. A read of the volume that fails other than as
 // a miss is answered before anything is dropped, so the ring is left as it was
-// (#2491).
+// (dev-2491).
 func (m *Memory) Yield() (Yielded, error) {
 	if m.durable == nil {
 		return nil, nil
@@ -453,7 +453,7 @@ func (m *Memory) Yield() (Yielded, error) {
 		top := committed[len(committed)-1]
 		m.mu.Lock()
 		state, ok := m.tracks[keyOf(ref)]
-		if !ok { // swept since the refs were listed (#2491)
+		if !ok { // swept since the refs were listed (dev-2491)
 			m.mu.Unlock()
 			continue
 		}
@@ -471,7 +471,7 @@ func (m *Memory) Yield() (Yielded, error) {
 			found.mu.Unlock()
 			theirs, err := m.durable.Get(ref, seg)
 			// A miss keeps the taker's copy, even of a position the volume listed: a
-			// sweep at the window's tail removes packs between the two reads (#2491).
+			// sweep at the window's tail removes packs between the two reads (dev-2491).
 			if !done || errors.Is(err, ErrNotFound) || (err == nil && bytes.Equal(ours, theirs)) {
 				track.kept = append(track.kept, seg)
 				continue
@@ -517,7 +517,7 @@ func (m *Memory) Yield() (Yielded, error) {
 //
 // The grid is kept here whatever the tier chain, because a RAM-only ring is
 // partitioned on it too: it is the d this Configuration's namespaces are swept
-// with, rather than the live snapshot's (#498).
+// with, rather than the live snapshot's (dev-498).
 func (m *Memory) RecordConfiguration(channel api.ChannelID, opened api.ConfigurationOpened) error {
 	m.grids.record(channel, opened)
 	if m.durable == nil {
@@ -591,7 +591,7 @@ type session struct {
 	// does.
 	filler map[openKey]struct{}
 	// unwritten is what this session's sweeps let go of that no pack holds,
-	// until Unwritten hands it over (#2523).
+	// until Unwritten hands it over (dev-2523).
 	unwritten []Unwritten
 }
 
@@ -660,8 +660,8 @@ func (s *session) AppendChunk(track api.TrackID, seg int64, chunk []byte) error 
 // Unwritten hands over, once, the positions this session's sweeps let go of
 // that no pack holds though the ring was answered "written" for them: the
 // volume refused them, a pack's commit failed, or a takeover's Release could
-// not write them (#2523). The ring served them until now, which is why they are
-// handed over here and not at the refusal (#2523). The session's writer logs
+// not write them (dev-2523). The ring served them until now, which is why they are
+// handed over here and not at the refusal (dev-2523). The session's writer logs
 // them; this tier writes no timeline.
 func (s *session) Unwritten() []Unwritten {
 	s.mu.Lock()
@@ -674,8 +674,8 @@ func (s *session) Unwritten() []Unwritten {
 // finishSweeps does the work the sweeps returned, with no lock held: it
 // releases the evicted segments' readers, unlinks the partitions that left the
 // window, and forgets a released namespace in the durable tier and then in the
-// reporter (#525, #579), in that order, so the reporter's is the last word. It
-// returns the positions the ring let go of that no pack holds (#2523).
+// reporter (dev-525, dev-579), in that order, so the reporter's is the last word. It
+// returns the positions the ring let go of that no pack holds (dev-2523).
 func (m *Memory) finishSweeps(sweeps []sweepResult) []Unwritten {
 	var unwritten []Unwritten
 	for _, swept := range sweeps {
@@ -872,7 +872,7 @@ func (s *session) segmentForWrite(track api.TrackID, seg int64) (*segment, []swe
 	if ret.evictable() {
 		// Only a window the namespace ran with: a reapply installs the
 		// snapshot without a removed channel before it stops it, so the
-		// segment the stop completes opens under a zero Retention (#568).
+		// segment the stop completes opens under a zero Retention (dev-568).
 		state.retention = ret
 	}
 	swept.segments, swept.partitions, swept.keepFrom, _ = s.store.sweepLocked(swept.ref, state, ret, seg, false)
@@ -880,7 +880,7 @@ func (s *session) segmentForWrite(track api.TrackID, seg int64) (*segment, []swe
 	if state.observedPartition != rolledFrom {
 		sweeps[0].ringFrom = state.sweptTo * partitionSize(ret.SegmentDuration)
 		// A roll of the live namespace is the clock every namespace this one's
-		// Configuration took over from has lost (partition.go, #498).
+		// Configuration took over from has lost (partition.go, dev-498).
 		sweeps = append(sweeps, s.store.sweepStaleLocked(swept.ref, seg)...)
 	}
 	return opened, sweeps, nil
@@ -897,13 +897,13 @@ type sweepResult struct {
 	segments   []*segment
 	partitions []int64
 	// keepFrom is the live namespace's disk edge on a roll, zero otherwise: a
-	// previous run's kept packs below it leave the volume (#2500).
+	// previous run's kept packs below it leave the volume (dev-2500).
 	keepFrom int64
 	// ringFrom is the ring's first position after a roll, zero otherwise: the
-	// positions below it that no pack holds are marked missing (#2523).
+	// positions below it that no pack holds are marked missing (dev-2523).
 	ringFrom int64
 	// released reports that the namespace is gone from the ring, so once its
-	// last partitions are unlinked the durable tier forgets it too (#525).
+	// last partitions are unlinked the durable tier forgets it too (dev-525).
 	released bool
 }
 

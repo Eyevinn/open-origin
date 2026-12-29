@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// Multicast inputs that share a port (ING-3, #845): each input hears only its
+// Multicast inputs that share a port (ING-3, dev-845): each input hears only its
 // own group's datagrams, with and without an allowlist naming the sender. The
 // test needs an up interface that can join a group and skips on a host without
 // one, since that is a fact about the host and not about the node. Linux only,
@@ -63,7 +63,7 @@ func probeJoin(t *testing.T, ifi *net.Interface) {
 	}
 }
 
-// TestTwoMulticastInputsOnOnePortHearOnlyTheirOwnGroup is #845: two inputs share
+// TestTwoMulticastInputsOnOnePortHearOnlyTheirOwnGroup is dev-845: two inputs share
 // a port (ING-3) on different groups, and one sender sends to both. Each input's
 // read must see only its own group's datagrams, with and without an allowlist
 // that names the sender.

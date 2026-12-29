@@ -8,7 +8,7 @@ import (
 )
 
 // A concern file: the RTCP neighbour of the port an RTP sender is aimed at
-// (#623). It has no build tag so that `make test` holds the allocator, and
+// (dev-623). It has no build tag so that `make test` holds the allocator, and
 // harness_live_test.go's reservePorts is its one caller.
 //
 // An RTP sender aimed at port P sends its RTCP to P+1. That is RFC 3550 §11's

@@ -13,13 +13,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A thumbnail track (ADR-0010, #477) is rendered as DASH-IF's tiled thumbnails:
+// A thumbnail track (ADR-0010, dev-477) is rendered as DASH-IF's tiled thumbnails:
 // an image AdaptationSet whose one Representation is a sheet of
 // preview.SheetTiles tiles side by side, one tile every k grid positions
 // (timing.ThumbnailCadence), so one sheet stands for 3k positions. Sheet s
 // covers positions s·3k to s·3k+3k−1 of the absolute grid, its last tile is
 // position s·3k+2k, and that last tile is both its store key and, for the newest
-// complete sheet, the track's watermark (#481, O7). The origin serves it as
+// complete sheet, the track's watermark (dev-481, O7). The origin serves it as
 // ../{configID}/{track}/{s}.jpg.
 //
 // Everything is derived from api.ManifestInput (ARC-3, HA-4): the tile size from
@@ -42,7 +42,7 @@ import (
 // sheet is one 404 thumbnail, while a break would renumber every sheet after it
 // for that client; a missing span the track records, which only a resume states,
 // is spent by starting the run above it (timing.HeldFrom). And an image set with nothing to list is left out rather than
-// rendered empty, so it never holds a Period back from timeline.mpd (#316).
+// rendered empty, so it never holds a Period back from timeline.mpd (dev-316).
 
 // thumbnailTileScheme is DASH-IF IOP's descriptor for a tiled thumbnail
 // Representation, and the one dash.js recognises an image track by.
@@ -60,8 +60,8 @@ func renderThumbnailSet(
 	in api.ManifestInput, span periodSpan, address sheetAddressing,
 ) (*mpd.AdaptationSetType, error) {
 	if !in.Window.To.IsZero() {
-		// A programme's document carries no thumbnails (#1500 Skipped), as its HLS
-		// ladder names no image stream (#1501).
+		// A programme's document carries no thumbnails (dev-1500 Skipped), as its HLS
+		// ladder names no image stream (dev-1501).
 		return nil, nil
 	}
 	var ref *api.InitRef
@@ -120,7 +120,7 @@ func sheetTemplate(span periodSpan, track api.TrackID) *mpd.SegmentTemplateType 
 // where the Period starts on a sheet boundary, and the listed run elsewhere,
 // and also while the window holds a span the track has no sheets in: a flat
 // template addresses the whole time-shift buffer, and a resume's media reaches
-// further back than its sheets (#481).
+// further back than its sheets (dev-481).
 func numberedSheets(in api.ManifestInput, now time.Time) sheetAddressing {
 	return func(span periodSpan, track api.TrackID) *mpd.SegmentTemplateType {
 		sheet := timing.SheetSpan(span.Grid)

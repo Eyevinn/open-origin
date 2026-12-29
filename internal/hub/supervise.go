@@ -104,7 +104,7 @@ func (c *Channel) supervise(ctx context.Context, up chan struct{}) {
 		// Asked again after the wait, and before the restart is counted: the
 		// wake and a stop can be ready together, and a stop that lands as the
 		// backoff ends would otherwise build a chain into the drain and count a
-		// restart that never happened (#1721).
+		// restart that never happened (dev-1721).
 		if !c.backoff(ctx, delay, c.restarts.attempt(), err) || c.stopRequested() {
 			c.enter(LifecycleStopped, "")
 			return
@@ -117,7 +117,7 @@ func (c *Channel) supervise(ctx context.Context, up chan struct{}) {
 // came up (zero if it never did) and the cause.
 func (c *Channel) runOnce(ctx context.Context, wired func()) (runningSince time.Time, err error) {
 	// The configuration is copied under the mutex, because Update may replace
-	// it while a rebuild is under way (#574).
+	// it while a rebuild is under way (dev-574).
 	c.mu.Lock()
 	cfg := c.cfg
 	c.mu.Unlock()

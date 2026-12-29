@@ -176,7 +176,7 @@ type MediaUnit struct {
 	// breaks here: a transport stream's discontinuity_indicator on the PCR
 	// PID, latched from whichever of its packets carries it, adaptation-only
 	// ones included, and set on the next unit every declared track opens, since
-	// a time base is the program's (#1124). The indicator on any other PID,
+	// a time base is the program's (dev-1124). The indicator on any other PID,
 	// which only lets that PID's continuity counter jump, sets nothing, and
 	// neither does anything the demuxer only detected (a lost packet, a
 	// silence). Discontinuity is set too, so it stays every break; this is the
@@ -194,7 +194,7 @@ type MediaUnit struct {
 	// packager completes a position on the unit whose stated end reaches the
 	// next position, rather than waiting for that position's first unit: a
 	// source that delivers whole segments would otherwise give each one only
-	// d past its end before the deadline (#1266).
+	// d past its end before the deadline (dev-1266).
 	//
 	// Designed against: ING-14 (the CMAF-Ingest door's timeline is the
 	// encoder's), PKG-5 (the deadline backstop counts from a position's end).

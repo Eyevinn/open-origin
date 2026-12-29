@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The SRT door's canary conformance table (#734, OPS-5): no refusal or routing
+// The SRT door's canary conformance table (dev-734, OPS-5): no refusal or routing
 // error quotes a streamid the document does not declare, since the streamid is
 // where an encoder carries its credential. Every row is a fresh door, because the
 // door names each reason once per process. The canary and the every-reason check
@@ -37,7 +37,7 @@ func canaryDeclares(channel, input string) RouteDeclaration {
 }
 
 // TestNoSRTRefusalWritesAStreamIDItDoesNotDeclare is the SRT door's canary
-// conformance table (#734, OPS-5).
+// conformance table (dev-734, OPS-5).
 //
 // The streamid is the field a peer controls, and it is where an encoder carries
 // a credential: MediaMTX's documented SRT syntax puts the password in it
@@ -261,7 +261,7 @@ func canaryCodecDatagram() []byte {
 }
 
 // The four errors a refused streamid earns name the rule and never the value
-// (#734): the door logs them whole, so a value in one is a value in node.log.
+// (dev-734): the door logs them whole, so a value in one is a value in node.log.
 func TestTheSRTRoutingErrorsDoNotQuoteTheStreamID(t *testing.T) {
 	for _, streamID := range []string{
 		ingestCanary,

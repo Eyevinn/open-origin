@@ -34,7 +34,7 @@ var ErrNoRenderer = errors.New("api: no manifest renderer is registered for this
 // Configuration is open but nothing in it is complete that the protocol could
 // list. It is a sentinel because the caller's response is categorical: the same
 // "not yet" a channel with no Configuration open gets, not a projection failure
-// (#322).
+// (dev-322).
 var ErrNothingListed = errors.New("api: nothing is complete yet that this manifest could list")
 
 // Window is the span of channel time a manifest covers: the half-open interval
@@ -71,10 +71,10 @@ type Window struct {
 	// presentationTimeOffset or an edit list by the renderer that needs it.
 	//
 	// A DASH document whose To is set is rebased to zero whatever this says
-	// (#1502): once To has passed it turns static at the same URL, a static
+	// (dev-1502): once To has passed it turns static at the same URL, a static
 	// MPD's timeline runs from zero, and the start-over document it replaces
 	// must already state the same Periods. HLS, which carries no presentation
-	// offset, ignores it (#1501).
+	// offset, ignores it (dev-1501).
 	RebaseToZero bool
 }
 
@@ -215,7 +215,7 @@ type ManifestInput struct {
 	// the origin's live edge, which runs behind the wall clock by a lag that
 	// varies, so a span still open is extended to what was ruled rather than to
 	// a frontier computed from NowMS, and a mark is never listed early and then
-	// taken back (#21, #1343).
+	// taken back (dev-21, dev-1343).
 	//
 	// It is keyed by Configuration, as RetainedFromByConfig is, because a
 	// span's own namespace is what a ruling is about. A track with no entry
@@ -286,7 +286,7 @@ type ManifestInput struct {
 	// one before it for a window after a reconfiguration. A node whose spill
 	// refused packs has let that retired namespace's early positions go as well,
 	// and without its own floor a renderer listed them down to the window's
-	// bottom: 404s, on the one span the floor was not applied to (#723). It is
+	// bottom: 404s, on the one span the floor was not applied to (dev-723). It is
 	// a second field rather than a change to the first because this struct is
 	// frozen, and an additive field is the route a frozen row takes.
 	//

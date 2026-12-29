@@ -81,7 +81,7 @@ func TestTheFirstUnitCarriesTheFragmentsTfdtVerbatimAndTheTrunGivesTheRest(t *te
 	}
 }
 
-// Every unit states its trun duration in the delivered timescale (#1266), as
+// Every unit states its trun duration in the delivered timescale (dev-1266), as
 // the step to the next unit's decode time — across a fragment boundary too,
 // and at a rate 90 kHz cannot hold exactly (44.1 kHz), where a duration
 // rescaled on its own would land a tick away from the next unit. The packager
@@ -220,7 +220,7 @@ func TestTheConversionIsExactWhenTheTimescalesAgree(t *testing.T) {
 	}
 }
 
-// TestTheConversionNeverWrapsAtTheBound is #555's arithmetic: at maxIngestTicks
+// TestTheConversionNeverWrapsAtTheBound is dev-555's arithmetic: at maxIngestTicks
 // a conversion into 90 kHz from a small timescale needs more than an int64, and
 // quotient × to wrapped it negative. Each result is either the true value —
 // checked against big.Int, with its residue — or, where the true value does not
@@ -246,7 +246,7 @@ func TestTheConversionNeverWrapsAtTheBound(t *testing.T) {
 	}
 }
 
-// TestATfdtPastTheBoundOnceConvertedIsRefusedAndDeliversNothing is #555 at the
+// TestATfdtPastTheBoundOnceConvertedIsRefusedAndDeliversNothing is dev-555 at the
 // session: on an arrival-anchored channel nothing but the bound reads the tfdt,
 // so a 25 Hz track's tfdt just under 2^52 — inside the bound in its own ticks,
 // 3600 times past it in 90 kHz — reached the stage as a negative DTS. It is
@@ -609,7 +609,7 @@ func testAACInitWithConfig(t *testing.T, timescale uint32, config []byte) *mp4.I
 //
 // Zero is legal per ISO/IEC 14496-3 — the layout is then carried in a
 // program_config_element in the payload — and it is the shape internal/paramsets
-// bounds (#177's boundedAACConfig) because this build packages mono and stereo
+// bounds (dev-177's boundedAACConfig) because this build packages mono and stereo
 // only. The same bytes are FuzzParamSets' `aac-asc-with-no-channel-configuration`
 // seed.
 var aacConfigWithNoChannelConfiguration = []byte{0x11, 0x80}
@@ -621,7 +621,7 @@ var aacConfigWithNoChannelConfiguration = []byte{0x11, 0x80}
 // epoch reached internal/channel, failed in describeTrack → InitSegment →
 // describeAudio, and the sink's answer was s.unpackageable — the track's units
 // dropped **silently**, with no counter and no log at that site. The channel ran
-// without its audio and nothing said why (#178).
+// without its audio and nothing said why (dev-178).
 func TestAnInitThePackagerCannotDescribeIsRefusedWhileReadingTheHeader(t *testing.T) {
 	_, _, err := (&cmafTrack{id: "a-main"}).header(
 		testAACInitWithConfig(t, 48000, aacConfigWithNoChannelConfiguration))

@@ -17,13 +17,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The eRTMP door's idle clock (#236).
+// The eRTMP door's idle clock (dev-236).
 //
 // The defect these cover is one a publisher that *disconnects* can never show:
 // every test beside them ends a publish by closing a socket, which this door has
 // always reported in milliseconds. A publisher that freezes — SIGSTOP, an
 // encoder stalled on a full disk, a capture card that has stopped delivering —
-// holds its connection open and says nothing, and until #236 nothing on this
+// holds its connection open and says nothing, and until dev-236 nothing on this
 // door had an opinion about that. The channel's own filler.lossTimeout was the
 // only clock, and the connection slot was held for as long as the publisher's
 // process existed.
@@ -67,7 +67,7 @@ func TestAWedgedPublisherIsEndedByTheDoorsIdleDeadline(t *testing.T) {
 	drainERTMP(t, open, 10)
 
 	wedged.freeze()
-	// No wall-clock ceiling (#1433): this rig sets no handshake deadline, so the
+	// No wall-clock ceiling (dev-1433): this rig sets no handshake deadline, so the
 	// idle deadline is the only clock that can end the session, and errERTMPIdle
 	// says it was that one. The wait is capped by the test's own deadline.
 	err = produceUntilERTMPFails(t, open, testsupport.WaitCap(t))
@@ -94,7 +94,7 @@ func TestAWedgedPublisherIsEndedByTheDoorsIdleDeadline(t *testing.T) {
 	}
 }
 
-// A reaped connection gives its door slot back, which is the half of #236 that
+// A reaped connection gives its door slot back, which is the half of dev-236 that
 // is not a latency difference.
 //
 // `connections` is the only bound in front of a wedged publisher, and the
@@ -154,7 +154,7 @@ func TestAReapedPublisherGivesItsDoorSlotBack(t *testing.T) {
 }
 
 // A door with no idle timeout holds a frozen publisher exactly as it did before
-// #236, which is what "zero is no bound" means on this knob.
+// dev-236, which is what "zero is no bound" means on this knob.
 //
 // It is here so that the knob's off position is a measured fact rather than an
 // assumption: an operator who sets `idleTimeout: "0s"` is asking for the old

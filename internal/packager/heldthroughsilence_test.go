@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// --- #818: paced units held through a silence ------------------------------
+// --- dev-818: paced units held through a silence ------------------------------
 //
 // A feed that leads its anchor (a sender at a little over 1x, as ffmpeg -re
 // after a slow encoder start) goes silent for longer than the deadline grace.
@@ -18,7 +18,7 @@ import (
 // not move through the silence, so they stay held while the backstop concludes
 // their position short. The return's first arrival moves the clock and they
 // come out, past their position's deadline. Audio units are all sync samples,
-// so before #818 they reopened the concluded position and the archive refused
+// so before dev-818 they reopened the concluded position and the archive refused
 // it (runbook A7).
 
 // TestAUnitHeldThroughASilenceDoesNotReopenThePositionTheBackstopConcluded runs
@@ -71,8 +71,8 @@ type heldThroughSilence struct {
 
 // runHeldThroughSilence is a minute of 25 fps video and AAC, paced, whose
 // sender leads its media by lead at the cut 30 s in, silent for 6 s, then
-// on at 1x on its own continuing timeline: the shape of #812. The
-// return comes on a new session, stamped as a datagram door stamps it (#471),
+// on at 1x on its own continuing timeline: the shape of dev-812. The
+// return comes on a new session, stamped as a datagram door stamps it (dev-471),
 // so the stage re-anchors at it.
 //
 // The stage and the packager run in one goroutine. A unit is handed to the

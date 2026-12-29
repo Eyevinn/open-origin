@@ -19,8 +19,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The parameter sets libx264 put in band on #371's declared channel, copied out
-// of the IDR samples the #360 rig captured (runs/rsm-1). Baseline 3.0 at
+// The parameter sets libx264 put in band on dev-371's declared channel, copied out
+// of the IDR samples the dev-360 rig captured (runs/rsm-1). Baseline 3.0 at
 // 640x360, which is what the channel declared, so its init fields match the
 // declared generator's and the epoch is absorbed. pic_order_cnt_type is 2 where
 // the declared generator's is 0 with a 4-bit pic_order_cnt_lsb, so a P slice
@@ -38,7 +38,7 @@ func mustHex(s string) []byte {
 	return b
 }
 
-// TestAPadDecodesAgainstTheParameterSetsInForce is #371: an encoder whose
+// TestAPadDecodesAgainstTheParameterSetsInForce is dev-371: an encoder whose
 // parameter sets describe the same init as the declared ones, but code a slice
 // header differently, is absorbed without a Configuration change — and the pad
 // that covers a cut in its stream was coded against the declared sets, which no
@@ -85,7 +85,7 @@ func padsAgainstTheSetsInForce(t *testing.T, declared api.ParamSets, restart boo
 	now := run.clock.Now()
 	units := codedFeed(t, now, x264SPS, x264PPS, frames)
 	if restart {
-		// 0.12 s after the last frame, inside the #360 rig's 0.02-0.4 s gaps,
+		// 0.12 s after the last frame, inside the dev-360 rig's 0.02-0.4 s gaps,
 		// with its timestamps starting over.
 		back := now.Add(frames*40*time.Millisecond + 120*time.Millisecond)
 		units = append(units, codedFeed(t, back, declared.Records[0], declared.Records[1], 2*reconfGOP)...)
@@ -147,13 +147,13 @@ func padsAgainstTheSetsInForce(t *testing.T, declared api.ParamSets, restart boo
 
 	// The restart's audio follows the closed run's in one position, which then
 	// holds more than its span: the re-anchor's seam, recorded by its
-	// interval.opened row, so no output identity counts it (#1259).
+	// interval.opened row, so no output identity counts it (dev-1259).
 	if broken := run.states.identityViolations(); len(broken) != 0 {
 		t.Errorf("output identities broken with no row recording why: %v", broken)
 	}
 }
 
-// startDeclared640 is startDeclared at the size #371's channel declared, under
+// startDeclared640 is startDeclared at the size dev-371's channel declared, under
 // the pad policy.
 func startDeclared640(t *testing.T) *starvedRun {
 	t.Helper()

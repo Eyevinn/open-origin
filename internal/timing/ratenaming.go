@@ -26,7 +26,7 @@ const audioFrameLCM = 3072
 // units a frame, one per video track and, per audio track, its audio frames
 // in one picture. The slowest rate has the most audio frames to a picture, so it
 // is the rate a channel that declared none has to fit at. Past MaxHeld the
-// stage stops with no rate, so such a channel never starts (#1873;
+// stage stops with no rate, so such a channel never starts (dev-1873;
 // TestHeldToNameRateIsWhereTheStageStops holds the two together).
 func HeldToNameRate(sourceTimescale int64, video, aac, ac3 int) (held int64, rate api.Rational, ok bool) {
 	for _, candidate := range broadcastRates {

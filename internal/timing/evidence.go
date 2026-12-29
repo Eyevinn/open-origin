@@ -10,7 +10,7 @@ import (
 )
 
 // offsetImplausible reports whether a unit's two timestamps disagree about it
-// by a whole segment or more, either way (#727): no encoder reorders a picture
+// by a whole segment or more, either way (dev-727): no encoder reorders a picture
 // by a segment. That is a corrupt timestamp, and the PTS is the one to
 // distrust: the step arm reads DTS, so a flipped PTS over an intact DTS reads
 // as a continuation, and below the 60 s plausibility clamp it was placed
@@ -48,10 +48,10 @@ func (s *stage) heldImplausible(unit api.MediaUnit) bool {
 
 // releaseConcealed releases a track's held run on the anchor in force with no
 // boundary, ADR-0008's concealment, refusing its lone timestamp outliers in
-// place as it goes (#727). Every concealing release takes this path or
+// place as it goes (dev-727). Every concealing release takes this path or
 // releaseScreened under it: a unit continuing its track (send), a run that did
 // not corroborate (Concealed, Absorbed), one that outgrew the evidence buffer
-// undecided. So does every re-anchor's release (release, #820), and a held
+// undecided. So does every re-anchor's release (release, dev-820), and a held
 // run drops one as soon as the unit after it shows it (screenHeld).
 //
 // On a feed with one timestamp per unit a corrupt timestamp moves PTS and DTS
@@ -61,7 +61,7 @@ func (s *stage) heldImplausible(unit api.MediaUnit) bool {
 // from the last unit placed is outside DriftTolerance is off the timeline the
 // units either side of it agree on: that is a corrupt timestamp, and dropping
 // it is the only answer left, since repairing it from its neighbours would be
-// re-stamping it, which this build never does (the build's choice, #1254). It
+// re-stamping it, which this build never does (the build's choice, dev-1254). It
 // is dropped where it stands in decode order, so parameter sets it carried go
 // to the next unit emitted after it (drop, carry) and never to one before it. A
 // continuing unit that itself steps from the last unit placed by more than the
@@ -95,14 +95,14 @@ func (s *stage) releaseConcealed(
 	// continued across it follows that step, as at a break (followFrom): left
 	// on the anchor in force, it sat the step off its video for as long as the
 	// channel ran, or until a break moved the map by the step, and then the
-	// step the other way (#2134, #2136). Not when the unit after the run
+	// step the other way (dev-2134, dev-2136). Not when the unit after the run
 	// returns to the timeline the run left, and is not one frame on from the
 	// run's last: the video has not stepped. One after a stretch the feed lost,
 	// whose arrival paused for the stretch within half the run's step, a return
-	// to the timeline the run left (pausedFor), continues the run (#2142, #2152).
+	// to the timeline the run left (pausedFor), continues the run (dev-2142, dev-2152).
 	// Nor when releaseScreened refuses the run's head as a lone outlier: nothing
 	// of the run is placed at the step, and a follow there moved the track's map
-	// by a step its video never took (#2142).
+	// by a step its video never took (dev-2142).
 	head, held := s.heldHead(track)
 	tail, _ := s.heldTail(track)
 	last, known := s.lastPlaced[track]
@@ -119,14 +119,14 @@ func (s *stage) releaseConcealed(
 	}
 	// A video run that corroborated a break and had no IDR to make it with
 	// (breakAnchor) returned onto the anchor in force, so every override goes,
-	// as at a same-map release (#1421): kept, the override a late audio track
-	// was given meanwhile (#233) sat its lateness off this video for as long
-	// as it played (#1429). The Interval offsets stay: the anchor did not
+	// as at a same-map release (dev-1421): kept, the override a late audio track
+	// was given meanwhile (dev-233) sat its lateness off this video for as long
+	// as it played (dev-1429). The Interval offsets stay: the anchor did not
 	// move, and the overridden track's was recorded at the offset its override
 	// restored, which is where it sits on the anchor once caught up. Recorded
 	// again here, mid catch-up, each read the lateness at that instant, and
 	// the next late return was judged from it: more Intervals and video lost
-	// at 2-4 s late, and audio put off its video at d = 1 s (#1429's sweep).
+	// at 2-4 s late, and audio put off its video at d = 1 s (dev-1429's sweep).
 	if unbroken {
 		s.trackAnchors = nil
 	}
@@ -137,9 +137,9 @@ func (s *stage) releaseConcealed(
 // outliers in place (releaseConcealed's rule) where judge holds and there is a
 // unit before it to judge it from: the last unit its track placed, or, on a
 // track that has placed none (a re-anchor forgets every track's), the run's
-// unit before it that was not refused here (#820).
+// unit before it that was not refused here (dev-820).
 //
-// Each unit is judged against the band first, as send judges one (#1450). A
+// Each unit is judged against the band first, as send judges one (dev-1450). A
 // leg arriving more than the drift tolerance behind the instant its units map
 // to is held on arrival alone whenever the reference moves the map, since that
 // forgets its last placed unit (breakAnchor), and released from the hold
@@ -229,14 +229,14 @@ func (s *stage) duplicates(track api.TrackID, unit api.MediaUnit, last int64) bo
 // flvDoor says the channel's input is the FLV door, Enhanced RTMP, the one
 // transport whose source timescale is FLV's millisecond clock: a sender's muxer
 // may put a unit on its track's last decode time there, and place and B1
-// repeat let it (#1786).
+// repeat let it (dev-1786).
 func (s *stage) flvDoor() bool { return s.options.SourceTimescale == FLVTimescale }
 
 // flvRepeat is the one definition of the repeat flvDoor lets through: unit on
 // last, its track's last decode time, opening no parameter-set epoch. A unit
 // that opens one starts a new Configuration, placed whatever its DTS on every
 // door, so it is no repeat. Placement, the B1 repeat clause and judge ask it,
-// each beside flvDoor (#1817). It is true on every door; callers add the door.
+// each beside flvDoor (dev-1817). It is true on every door; callers add the door.
 func (s *stage) flvRepeat(unit api.MediaUnit, last int64) bool {
 	return unit.DTS == last && unit.ParamSets == nil
 }
@@ -260,31 +260,31 @@ func (s *stage) implausible(unit api.MediaUnit, trackGrid TrackGrid) {
 //
 // The demux's flag substitutes for the step and not for the drift. It is a
 // transport fact — a signalled PCR discontinuity, a continuity-counter break, or
-// a gap in the input's own arrivals (#252) — and ordinary datagram loss raises it
+// a gap in the input's own arrivals (dev-252) — and ordinary datagram loss raises it
 // on a feed whose timestamps never moved, so on its own it must not hold a unit
 // up at all. The third source raises it *more often* than the counter alone did,
 // on exactly the losses the counter's four bits could not see, and this arm is
 // why that costs nothing here: a torn unit whose timing is intact still agrees
 // with the anchor, so it is placed (TestATransportFlagWithIntactTimingIsConcealed).
 // The signalled source alone, which no loss raises, substitutes for the drift
-// too when its step is not one frame (signalled, #1062).
+// too when its step is not one frame (signalled, dev-1062).
 //
 // A steady clock skew never moves the step at any magnitude — what is skewed
 // is when the datagrams arrive and not what the timestamps say — so the two
 // halves together never both fire for it and its drift merely grows. That is
 // accepted and not corrected (ADR-0008's 2026-10-12 addendum): a fast clock's
 // lead grows until the pacer refuses units at MaxLead and, after half a segment
-// of refusals, the stage re-anchors and skips the ~30 s it held (#1045), and a
+// of refusals, the stage re-anchors and skips the ~30 s it held (dev-1045), and a
 // slow clock's lateness until positions pass the packager's deadline grace.
 //
 // And a track with *nothing placed* has no step to read, which is the second case
-// where the anchor half stands alone (#184). The absence of a step is not
+// where the anchor half stands alone (dev-184). The absence of a step is not
 // evidence of a small one: such a track is un-anchored, not trivially in
 // tolerance. It is the state a re-anchor leaves behind on every track whose held
 // run mapped entirely below the new anchor — audio needs no random-access point
 // and resumes at once, so the frames between a break and the IDR ADR-0002 pins
 // the anchor to are all below it and all dropped (0.26 s to 1.19 s of them,
-// measured under #176) — and breakAnchor clears lastPlaced besides. Read as a
+// measured under dev-176) — and breakAnchor clears lastPlaced besides. Read as a
 // small step, the first unit to arrive on such a track went out unchecked and
 // *became the baseline*, so every unit after it had a small step against a
 // position nothing had ever judged. Measured on a paced stage with one
@@ -295,7 +295,7 @@ func (s *stage) implausible(unit api.MediaUnit, trackGrid TrackGrid) {
 func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	step, comparable := s.sourceStep(unit)
 	// A unit decoding before the last one its track placed does not continue
-	// that timeline at any size (#269). DTS only moves forward within one run
+	// that timeline at any size (dev-269). DTS only moves forward within one run
 	// of an encoder, so what steps back is a timeline begun again — an encoder
 	// restarted less than the tolerance into its run replays the timestamps it
 	// began on, a step no larger than a continuation's — and the anchor in
@@ -306,7 +306,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// on the anchor, from the offset the Interval started with, once its later
 	// units pass the old timeline's last timestamp and step forward again;
 	// a video run that opened on a GOP start is not, and stays held while each
-	// unit is its next frame (holdingRestart, #755). A lone backward unit — a
+	// unit is its next frame (holdingRestart, dev-755). A lone backward unit — a
 	// jitter, a duplicate — is held for one unit and released by the next one
 	// that continues the track.
 	backward := comparable && step < 0
@@ -322,13 +322,13 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// backwards, so a backwards step of any size is a replay and skips this arm.
 	//
 	// A track with nothing placed has no step at all, and the absence of a step is
-	// not evidence of a small one (#184). Such a track is un-anchored rather than
+	// not evidence of a small one (dev-184). Such a track is un-anchored rather than
 	// trivially-in-tolerance, so it skips this arm and is judged on the anchor
 	// alone below — which is the only evidence about it that exists.
 	//
 	// The demux's flag stands in for the step on the unit that carries it. On a
 	// run a session's first unit after a lost one opened, it stands in to the
-	// run's end (#471): a source that returned late with its timeline intact —
+	// run's end (dev-471): a source that returned late with its timeline intact —
 	// its step in tolerance, its arrival seconds behind — would otherwise have
 	// its first unit held and the next one, stepping one frame from the last
 	// unit placed, read as a continuation that released the run on the anchor
@@ -338,7 +338,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// delivery and not as the timeline.
 	//
 	// A break the encoder signalled is not judged on the anchor at all when its
-	// step is not one frame (signalled, #1062): it is the source's own word that
+	// step is not one frame (signalled, dev-1062): it is the source's own word that
 	// its timeline moved, so a step inside the tolerance, which this arm and the
 	// anchor's margin both absorb, re-anchors rather than being placed up to d/2
 	// off.
@@ -369,7 +369,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// one segment.
 	//
 	// The forward half is measured from where this Interval's own units sit and
-	// not from zero, which is #233's half of this rule. The snap that makes the
+	// not from zero, which is dev-233's half of this rule. The snap that makes the
 	// argument above also gives every unit of the Interval up to a whole d of
 	// negative offset, so a margin read from zero hands a forward step that
 	// residue as extra headroom: the same one-segment step destroys a track on
@@ -378,11 +378,11 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// intervalDrift is that residue, recorded once per track per anchor, so
 	// what the tolerance bounds is the step the track *took* rather than the
 	// step plus an accident of where the channel started. It cannot reopen
-	// #186: that unit was a retired encoder's audio mapped through an anchor it
+	// dev-186: that unit was a retired encoder's audio mapped through an anchor it
 	// was never numbered on, and measuring its excursion from the live
 	// Interval's offset makes it larger, not smaller.
 	//
-	// That argument is one-sided and so is the margin (#198). The snap rounds an
+	// That argument is one-sided and so is the margin (dev-198). The snap rounds an
 	// anchor *down*, so the offset it hands the Interval is negative: it explains a
 	// unit sitting behind its own arrival and it cannot put one ahead. Nor could
 	// anything else the tree can name — a probe over the whole live suite measured
@@ -391,9 +391,9 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// retired encode's audio, mapped through an anchor it was never numbered on,
 	// landed 2.558 s ahead of its own arrival, inside a 3.000 s symmetric margin, so
 	// it was placed and opened a position the wall clock had not reached — and the
-	// new encode's own audio, for the position below it, was refused (#186). So
+	// new encode's own audio, for the position below it, was refused (dev-186). So
 	// ahead of its arrival a unit gets the tolerance and no segment with it,
-	// except audio with nothing placed before any track is re-anchored (#1465,
+	// except audio with nothing placed before any track is re-anchored (dev-1465,
 	// below). A
 	// steady skew never reaches it: the step arm above returns first, its steps
 	// being exactly one frame duration.
@@ -401,7 +401,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	if !judgeable || s.takenOver(unit) {
 		return false
 	}
-	// A catch-up's units arrive a downtime late on the map the log left (#2520),
+	// A catch-up's units arrive a downtime late on the map the log left (dev-2520),
 	// so neither a track's first unit nor a step is judged on its arrival: only
 	// a timeline that broke, by a step past the tolerance, a replay or the
 	// encoder's own signal, is a break.
@@ -410,7 +410,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	}
 	// A ladder leg other than the reference with nothing placed goes on the map
 	// in force behind the margin below, and band judges it there by its
-	// keyframes as any leg (#1459; #1262). Held, its run was one only the
+	// keyframes as any leg (dev-1459; dev-1262). Held, its run was one only the
 	// reference may act on (canBreakAnchor), so it was refused, and with nothing
 	// placed every later run was judged on the same margin and refused again: a
 	// leg whose units arrived more than d + DriftTolerance behind its map never
@@ -420,14 +420,14 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	// (DeadlineGraceSegments·d): later than that its position closes past the
 	// deadline and the packager drops what it placed with no line naming the
 	// leg, and further off it is no ladder's latency. Ahead, the same grace
-	// (#1459 and #1794): what such a leg has waiting in the pacer at the
+	// (dev-1459 and dev-1794): what such a leg has waiting in the pacer at the
 	// reference's re-anchor is re-placed on the new anchor (replaceCarried).
 	// Outside these the margin judges it as before, and the leg is refused on
 	// A26 with the WARN.
 	//
 	// Except a leg still on the timeline the reference left (offItsReference):
-	// a sibling the reference left behind (#1262, #2042), which the band cannot
-	// judge when the move is whole positions, back (#2113) or forward (#2124).
+	// a sibling the reference left behind (dev-1262, dev-2042), which the band cannot
+	// judge when the move is whole positions, back (dev-2113) or forward (dev-2124).
 	if !comparable && unit.TrackID != s.reference && s.options.Tracks[unit.TrackID].Video {
 		if s.offItsReference(unit, trackGrid) {
 			return true
@@ -440,7 +440,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 		return true
 	}
 	// An audio run held across a re-anchor is judged against its video on the
-	// new map, and stays held while its units continue it there (#1840).
+	// new map, and stays held while its units continue it there (dev-1840).
 	if _, holding := s.heldHead(unit.TrackID); holding && s.aheadOfItsVideo(unit, trackGrid) {
 		return true
 	}
@@ -448,7 +448,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	judged, _ := s.judgedFrom(unit.TrackID)
 	if forward := drift - judged; forward > 0 {
 		// Except for a track other than video with nothing placed on the
-		// channel's first map, before any track is re-anchored (#1109, #1465):
+		// channel's first map, before any track is re-anchored (dev-1109, dev-1465):
 		// the snap that leaves the reference up to a segment behind its arrival
 		// leaves audio arriving ahead of its video that far ahead of its own,
 		// which the forward half read as a step and gave the audio a map of its
@@ -460,7 +460,7 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 		return forward > TicksIn(tolerance, trackGrid.Timescale)
 	}
 	// The backward half is measured from the same offset once the track has
-	// one and its step moved (#253), for the forward half's reason: the margin
+	// one and its step moved (dev-253), for the forward half's reason: the margin
 	// read from zero spends a segment on the snap that intervalDrift already
 	// accounts for. That segment was room for an encoder restarted two seconds
 	// into its run to replay the timestamps it began on — its units landed
@@ -479,29 +479,29 @@ func (s *stage) anomalous(unit api.MediaUnit, trackGrid TrackGrid) bool {
 
 // offItsReference reports whether a ladder leg with nothing placed on the new
 // map is still on the timeline the reference left: the reference's timeline
-// began again behind the last unit it placed (#269's reading, holdingReplay's,
-// applied to the reference to judge its siblings: #2113), and the abandoned
+// began again behind the last unit it placed (dev-269's reading, holdingReplay's,
+// applied to the reference to judge its siblings: dev-2113), and the abandoned
 // anchor places the unit nearer the reference's last placed unit than the
 // anchor in force does. Its timeline did not follow the reference's, so the
-// map, which only the reference moves (#1262), left it.
+// map, which only the reference moves (dev-1262), left it.
 //
 // A reference that stepped forward is judged here only when it stepped ahead of
-// its own clock (aheadOfItsClock: #2124). Its timestamps stepped while its
+// its own clock (aheadOfItsClock: dev-2124). Its timestamps stepped while its
 // siblings' did not, and a step of whole positions keeps their keyframes
 // aligned, so the band placed them one position or more behind it, uncounted. An
 // outage whose timestamps step with the clock and whose return is late moves the
 // map by the lateness too, but the siblings sharing that clock arrive ahead of
 // the new map, not behind it, and the comparison below would refuse them
-// (#2121): they stay placed.
+// (dev-2121): they stay placed.
 //
 // Read off the timestamps and the two maps, never the unit's arrival. The
-// #1459 exemption measures from arrival, where the snap's residue on the new
-// map is headroom (#233): a reference restarting alone four seconds into its
+// dev-1459 exemption measures from arrival, where the snap's residue on the new
+// map is headroom (dev-233): a reference restarting alone four seconds into its
 // run put its siblings 3.4 s ahead of their arrival, inside the exemption's
 // 2·d, and the band, judging keyframes, saw them open the positions two
-// segments on and placed them there, uncounted (#2113). And a ladder that
+// segments on and placed them there, uncounted (dev-2113). And a ladder that
 // restarts together, whose legs' arrivals then move apart, is the reference's
-// timeline on every leg whatever the arrival says (#2121). So the two
+// timeline on every leg whatever the arrival says (dev-2121). So the two
 // maps are the two hypotheses, and the unit is judged by which one puts it
 // with its reference. That reading is the order the units reached the stage
 // in, so it holds while the legs arrive less than half the map's move apart.
@@ -531,8 +531,8 @@ func (s *stage) offItsReference(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // lead the closed Interval measured of the leg over the reference
 // (abandonedLead). The differences cancel both snaps' residues and the mux's
 // steady skew, leaving the move the reference made against its own clock: one
-// whose timestamps stepped ahead moves its siblings behind (#2124), one that came
-// back late after an outage moves them ahead (#2121).
+// whose timestamps stepped ahead moves its siblings behind (dev-2124), one that came
+// back late after an outage moves them ahead (dev-2121).
 func (s *stage) aheadOfItsClock(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	lead, measured := s.abandonedLead[unit.TrackID]
 	own, reading := s.intervalDrift[s.reference]
@@ -545,7 +545,7 @@ func (s *stage) aheadOfItsClock(unit api.MediaUnit, trackGrid TrackGrid) bool {
 }
 
 // holdingReplay reports whether the run a track is holding began behind the
-// last unit that track placed — a timeline begun again (#269).
+// last unit that track placed — a timeline begun again (dev-269).
 func (s *stage) holdingReplay(track api.TrackID) bool {
 	head, holding := s.heldHead(track)
 	if !holding {
@@ -558,11 +558,11 @@ func (s *stage) holdingReplay(track api.TrackID) bool {
 // awaitsItsRestart reports whether an audio track's held run waits for the
 // verdict on a run the reference video holds from a random-access unit: an
 // encoder begun again, whose IDR breaks the anchor once its run corroborates
-// (#2496).
+// (dev-2496).
 //
 // Audio of a timeline begun again (holdingReplay) arriving ahead of that IDR
 // by more than its debounce corroborates while the reference still holds
-// nothing, and waits for that run to open (#2711) until its deadline: its
+// nothing, and waits for that run to open (dev-2711) until its deadline: its
 // first unit's arrival plus the lead the Interval in force measured of the
 // track over the reference (what breakAnchor keeps as abandonedLead) and one
 // video frame. A reference that arrived since that first unit without
@@ -592,7 +592,7 @@ func (s *stage) awaitsItsRestart(track api.TrackID, run *suspicion) bool {
 
 // holdingRestart reports whether the replay a video track is holding opened
 // on a GOP start and this unit is its next frame: an encoder begun again
-// (#755). Such a run stays held past the old timeline's last timestamp, so
+// (dev-755). Such a run stays held past the old timeline's last timestamp, so
 // classify decides it on Debounce units as it decides any other run. Released
 // on the anchor once a unit stepped forward, a restart fewer frames behind
 // what was placed than Debounce was placed on the anchor it abandoned (ffmpeg
@@ -614,7 +614,7 @@ func (s *stage) holdingRestart(unit api.MediaUnit) bool {
 
 // signalled reports whether a unit opens, or is the next frame of, a run its
 // encoder signalled a break at (api.MediaUnit.SignalledDiscontinuity) whose
-// step from the track's last placed unit is not one frame (#1062). Such a run
+// step from the track's last placed unit is not one frame (dev-1062). Such a run
 // stays held past the step arm, as holdingRestart's does, so classify decides
 // it on Debounce units and a corroborated one re-anchors through breakAnchor at
 // any step. A signalled unit that is the next frame is concealed as any flagged
@@ -651,13 +651,13 @@ func (s *stage) holdingSplice(track api.TrackID) bool {
 
 // spliceConcealed reports whether a signalled splice this track holds, which
 // may not break the anchor (canBreakAnchor), is concealed as it was before
-// #1062 rather than refused: no other video track holds a signalled run that
+// dev-1062 rather than refused: no other video track holds a signalled run that
 // could break it and place this one on the new anchor. It was written for a
 // ladder in one transport stream flagged on one leg alone, the other legs
 // stepped as far and concealed: refused, the flagged leg lost its whole
-// evidence buffer. Since #1124 the demuxer latches the PCR PID's indicator
+// evidence buffer. Since dev-1124 the demuxer latches the PCR PID's indicator
 // onto every declared track (ISO/IEC 13818-1 gives it its time-base meaning
-// there alone), so that ladder arrives flagged on every leg; and since #1073 a
+// there alone), so that ladder arrives flagged on every leg; and since dev-1073 a
 // leg left unflagged re-anchors on its misplaced IDRs whether or not this
 // conceals. The shape that still needs it is a rung on its own
 // transport stream stepping alone, its siblings on the anchor's timeline
@@ -668,7 +668,7 @@ func (s *stage) holdingSplice(track api.TrackID) bool {
 // act on a run without one, and a sibling's flag that lands later than Debounce
 // frames but before that IDR can still break the anchor for every leg.
 // Concealed, the splice costs every later position at the output until
-// something re-anchors (#1073), so it is the last answer, not the first.
+// something re-anchors (dev-1073), so it is the last answer, not the first.
 func (s *stage) spliceConcealed(track api.TrackID) bool {
 	run, holding := s.suspect[track]
 	if !s.holdingSplice(track) || !holding ||
@@ -693,7 +693,7 @@ type resumedUnit struct {
 // holdingTorn reports whether the run a track is holding was opened by the
 // first unit of a session that followed a lost one — a unit the anchor in
 // force had already failed to place, since a flagged unit that agrees with it
-// is placed (#471).
+// is placed (dev-471).
 func (s *stage) holdingTorn(track api.TrackID) bool {
 	head, holding := s.heldHead(track)
 	resumed, known := s.resumed[track]
@@ -701,7 +701,7 @@ func (s *stage) holdingTorn(track api.TrackID) bool {
 		head.ArrivalTS.Equal(resumed.arrival)
 }
 
-// screenHeld drops a held run's lone timestamp outlier (#822) by the rule a
+// screenHeld drops a held run's lone timestamp outlier (dev-822) by the rule a
 // release screens it on (outlier) once the unit after it shows it one, before
 // classify reads the run, so a restart whose debounce window carries one
 // corrupt timestamp still corroborates (classify stays a pure function of what
@@ -730,20 +730,20 @@ func (s *stage) screenHeld(run *suspicion) {
 		// joined a step back inside the tolerance: read whole, the run was
 		// Concealed off its video by the re-anchor's step. place discards a
 		// tail, and so does this, for a track whose skew the re-map then
-		// keeps (abandonedSkew): one with none is #1843's (#1845).
+		// keeps (abandonedSkew): one with none is dev-1843's (dev-1845).
 		s.discard(run.held[0])
 		run.held = slices.Delete(run.held, 0, 1)
 	case lostBefore(run.held, i, tolerance, s.lockedRate().tolerance()):
 		// Units lost in transit inside the debounce window leave one step of
 		// whole frames, and classify's equal steps read the restart Concealed
 		// onto the anchor it had left, past every deadline: 937 units late
-		// on an audio-only restart (#914). Nothing is there to drop, so the
+		// on an audio-only restart (dev-914). Nothing is there to drop, so the
 		// run is read from the unit after the loss, as from an outlier.
 		run.from = i
 	}
 }
 
-// lostBefore reports whether held unit i follows units lost in transit (#914):
+// lostBefore reports whether held unit i follows units lost in transit (dev-914):
 // the step into it continues the run (inside the tolerance, as continuous
 // reads one timeline) and is two or more whole steps of the one out of it, to
 // a timestamp quantum a step, and the step before it, where the run has one,
@@ -787,7 +787,7 @@ func (s *stage) dropHeld(run *suspicion, i int) {
 // per syncframe), so the bound stays a bound however short a step a corrupt
 // feed shows. Before it was derived, 256 units held 4.3 s of 60 fps video and
 // 5.5 s of 48 kHz AAC, and at d = 6 s a held run's first seconds were refused
-// (#804).
+// (dev-804).
 func (s *stage) suspectBound(track api.TrackID) int {
 	if s.options.MaxSuspect > 0 || !s.built {
 		return s.options.maxSuspect()
@@ -809,7 +809,7 @@ func (s *stage) suspectBound(track api.TrackID) int {
 // UnitRate is the most units a second a track carries: a video track's is the
 // grid's frame rate, and any other track's its timescale over 256 samples, the
 // shortest audio frame a door carries (E-AC-3 with one block per syncframe).
-// suspectBound and internal/channel's observation bound both read it (#2677).
+// suspectBound and internal/channel's observation bound both read it (dev-2677).
 // A video track on a grid with no frame rate also takes timescale/256, but
 // only the observation bound asks for that one: suspectBound returns
 // defaultMaxSuspect for it first.

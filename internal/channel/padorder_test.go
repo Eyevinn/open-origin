@@ -16,8 +16,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAPadAfterAReorderedTailOrdersAfterIt is #340: pad's picture order count
-// after a tail cut mid-reorder, for both codecs, on the seven cuts of #339's
+// TestAPadAfterAReorderedTailOrdersAfterIt is dev-340: pad's picture order count
+// after a tail cut mid-reorder, for both codecs, on the seven cuts of dev-339's
 // TestAReorderedTruncatedTailDecodesToTheBoundary.
 //
 // The GOP is libx264 -bf 3 with B-pyramid, I0 P4 B2 B1 B3 … P45 P49 B47 B46 B48.
@@ -50,7 +50,7 @@ func TestAPadAfterAReorderedTailOrdersAfterIt(t *testing.T) {
 	}{
 		{"after I alone", 1},
 		{"after I, P4", 2},
-		{"after I, P4, B2 (#340)", 3},
+		{"after I, P4, B2 (dev-340)", 3},
 		{"after a whole mini-GOP", 5},
 		{"all but the last B-frame", 49},
 		{"all but the last two B-frames", 48},
@@ -132,7 +132,7 @@ func TestAPadAfterAReorderedTailOrdersAfterIt(t *testing.T) {
 	}
 }
 
-// TestAnAVCPadHoldsThePictureShownLast is #342: which picture an AVC pad frame
+// TestAnAVCPadHoldsThePictureShownLast is dev-342: which picture an AVC pad frame
 // copies after a tail cut mid-reorder, and the frame_num it carries, on the seven
 // cuts above.
 //
@@ -187,7 +187,7 @@ func TestAnAVCPadHoldsThePictureShownLast(t *testing.T) {
 	}{
 		{"after I alone", 1},
 		{"after I, P4", 2},
-		{"after I, P4, B2 (#342)", 3},
+		{"after I, P4, B2 (dev-342)", 3},
 		{"after a whole mini-GOP", 5},
 		{"all but the last B-frame", 49},
 		{"all but the last two B-frames", 48},

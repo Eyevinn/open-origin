@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A concern file: FR2 of docs/contracts/assumptions.md (#1710), the half the
+// A concern file: FR2 of docs/contracts/assumptions.md (dev-1710), the half the
 // store cannot hold. The store accepts a write before a record, so the order
 // that makes a d of 0 safe lives here: internal/store's firstread_test.go holds
 // what a namespace with no recorded grid would cost.

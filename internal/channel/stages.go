@@ -43,7 +43,7 @@ var (
 
 	// The packager asks its MissingRecorder for this structurally, so a writer
 	// whose RecordResolved drifted would publish no ruling on a PDT channel, and
-	// its open spans would stop extending, with nothing failing (#1343).
+	// its open spans would stop extending, with nothing failing (dev-1343).
 	_ packager.ResolvedRecorder = (*output.Writer)(nil)
 
 	// fillReporter is this package's own narrow slice rather than another
@@ -100,16 +100,16 @@ type Options struct {
 
 	// Frontiers is the node's table of hls-program-date-time channels'
 	// clocks, which the delivery origin reads each one's presentation delay
-	// from (#1357). Nil records none.
+	// from (dev-1357). Nil records none.
 	Frontiers *Frontiers
 
 	// arrivals records the input clock each channel's ingest and sink share
 	// (inputclock.Arrivals), so a test reports a socket's queue into the one the
-	// built sink reads (#2367). Nil records none, and no node sets it.
+	// built sink reads (dev-2367). Nil records none, and no node sets it.
 	arrivals *arrivalsTable
 
 	// Schedules is the node's table of channel schedules, which /api/streams
-	// reads now/next and the schedule's age from (#1294). Nil builds each
+	// reads now/next and the schedule's age from (dev-1294). Nil builds each
 	// channel's schedule anew on every build.
 	Schedules *schedule.Schedules
 
@@ -137,7 +137,7 @@ type Options struct {
 
 	// LiveSchedule resolves a channel's schedule from the live configuration,
 	// read by its poll loop once per schedule.PollInterval, so an edit to it
-	// applies with no restart (config.LiveFields, #1423). A channel it does not
+	// applies with no restart (config.LiveFields, dev-1423). A channel it does not
 	// find keeps its schedule: a reapply that removed it is stopping it, and a
 	// schedule installed now would outlive the table's Forget. Nil keeps the
 	// schedule the channel was built with.
@@ -174,8 +174,8 @@ type Options struct {
 // a past filler position the origin regenerates after an edit — off the ring,
 // on a view node, from the durable log after a restart — is a different
 // picture from the one that went out live, under the same URL. That is decided
-// and documented (#561, the user guide's section 6.6), not keyed away here as
-// #499 keyed chunk duration.
+// and documented (dev-561, the user guide's section 6.6), not keyed away here as
+// dev-499 keyed chunk duration.
 type Slates struct {
 	// log is the node's logger, handed to every generator this table builds.
 	// internal/slate has exactly one thing to say — an HEVC Configuration whose
@@ -224,13 +224,13 @@ func (s *Slates) For(id api.ChannelID, cfg config.ChannelConfig) api.SlateGenera
 }
 
 // Forget drops a channel's generator, for a channel a reapply removed or no
-// longer admits (hub.Options.Forget, #785). Nothing regenerates with it after
+// longer admits (hub.Options.Forget, dev-785). Nothing regenerates with it after
 // that: the origin's slate lookup reads the snapshot the reapply has already
 // swapped, which no longer declares the channel. A channel that comes back is
 // built a new entry on its first sight, as For does for any channel.
 //
 // A channel that failed or stopped and stays configured is not forgotten here
-// (hub.Options.Release, #785, #970). It is still declared, so the origin's next
+// (hub.Options.Release, dev-785, dev-970). It is still declared, so the origin's next
 // regeneration of a filler position in its window calls For and rebuilds the
 // entry: forgetting it would free nothing for longer than that and would pay
 // the frame cache's encodes again. So the table holds at most one entry per
@@ -307,7 +307,7 @@ func (t *arrivalsTable) set(id api.ChannelID, arrivals *inputclock.Arrivals) {
 }
 
 // fillTargets is how many tracks one Configuration of a channel fills: each
-// declared track, and the I-frame track derived from each video one (#667).
+// declared track, and the I-frame track derived from each video one (dev-667).
 func fillTargets(cfg config.ChannelConfig) int {
 	targets := 0
 	for _, track := range declaredTracks(cfg) {
@@ -335,8 +335,8 @@ func Stages(o Options) hub.Stages {
 		if o.Health != nil {
 			// Opened on this Configuration's tracks and inputs, so a restart
 			// that dropped a rendition or an input forgets its series and a
-			// supervised rebuild of the same one keeps them all (#572); one that
-			// turned thumbnails off forgets their failure counts (#1140).
+			// supervised rebuild of the same one keeps them all (dev-572); one that
+			// turned thumbnails off forgets their failure counts (dev-1140).
 			var tracks []api.TrackID
 			for _, track := range declaredTracks(stage.Config) {
 				tracks = append(tracks, track.id)
@@ -346,7 +346,7 @@ func Stages(o Options) hub.Stages {
 			// reporter above: a door's refusals are the node's series
 			// (monitor.Health.DoorRefused says why), and a transport-stream
 			// input dropping a codec this build cannot package is the same fact
-			// the other two doors already count (#191). A nil *monitor.Health
+			// the other two doors already count (dev-191). A nil *monitor.Health
 			// would be a non-nil interface, which is what this branch avoids.
 			refusals = o.Health
 		}
@@ -372,13 +372,13 @@ func Stages(o Options) hub.Stages {
 
 		specs := inputs(stage.Config)
 		// What the ingest stamped on a session's first unit after a lost one,
-		// carried beside the media to the stage that judges it (#471).
+		// carried beside the media to the stage that judges it (dev-471).
 		resumptions := &ingest.Resumptions{}
 		// What an hls-pull input tells of its PDT, carried to the timeline the
-		// sink appends to (#1249).
+		// sink appends to (dev-1249).
 		pdt := &ingest.PDTFacts{}
 		// The clock an hls-program-date-time channel judges its positions on,
-		// read from its inputs' playlists (#1342); nil, the wall clock, on
+		// read from its inputs' playlists (dev-1342); nil, the wall clock, on
 		// every other channel.
 		var frontier *inputclock.Frontier
 		if stage.Config.AnchorSource == config.AnchorHLSProgramDateTime {
@@ -386,7 +386,7 @@ func Stages(o Options) hub.Stages {
 		}
 		o.Frontiers.set(stage.ID, frontier)
 		// The clock a push channel's positions fall due on while input waits
-		// in a socket's queue (#2265). Every channel has one and only datagram
+		// in a socket's queue (dev-2265). Every channel has one and only datagram
 		// sockets report into it; it is not a Frontier, so it moves no
 		// renderer and no presentation delay.
 		arrivals := inputclock.NewArrivals(stage.Config.Window.Duration(), stage.Config.SegmentDuration.Duration())
@@ -436,8 +436,8 @@ func Stages(o Options) hub.Stages {
 
 		// The channel's schedule, whose file only its poll loop reads: the sink asks
 		// it what is on air at every segment completion and is never the one left
-		// waiting on a slow or hung read (#1402). It follows the live
-		// configuration's source, which an edit moves with no restart (#1423).
+		// waiting on a slow or hung read (dev-1402). It follows the live
+		// configuration's source, which an edit moves with no restart (dev-1423).
 		plan := o.Schedules.Follow(stage.ID, stage.Config.Schedule)
 
 		sink := NewSink(SinkOptions{
@@ -480,15 +480,15 @@ func Stages(o Options) hub.Stages {
 			Arrivals:          arrivals,
 			Schedule:          plan,
 		})
-		// A resume over a volume catches up before it goes live (#2520), from where
+		// A resume over a volume catches up before it goes live (dev-2520), from where
 		// the sink decides here, at the build, before any follower joins. The clock
 		// held for it is the Frontier on the PDT anchor and Arrivals on the
-		// arrival-time one (#2520), where only an hls-pull follower joins a
+		// arrival-time one (dev-2520), where only an hls-pull follower joins a
 		// catch-up.
 		if frontier != nil || stage.Config.AnchorSource == config.AnchorArrivalTime {
 			if from, ok := sink.catchUpFrom(); ok {
 				// It ends on the configured tracks, waiting at most the channel's
-				// lossTimeout for one that has not joined (#2520).
+				// lossTimeout for one that has not joined (dev-2520).
 				resumeCatchUp(frontier, arrivals, from, trackNames(sink.options.Tracks),
 					sink.options.Filler.LossTimeout, sink.channelLog())
 			}
@@ -496,7 +496,7 @@ func Stages(o Options) hub.Stages {
 		if report != nil {
 			// What the pipeline discards from the sink's input once the sink
 			// has returned is the sink's edge: handed to it, never taken
-			// (#885).
+			// (dev-885).
 			stage.OnDiscard(func(unit api.MediaUnit) {
 				report.DroppedOn(monitor.EdgeSink, unit.TrackID, 1)
 			})
@@ -560,7 +560,7 @@ func DescribeInputs(cfg config.ChannelConfig) []hub.InputDescription {
 // it. It is a function rather than a line repeated at each call site because the
 // stages and the description of the same channel's inputs must not be able to
 // disagree: a description built from a different answer than the running source
-// is exactly the operator-facing defect #248 was.
+// is exactly the operator-facing defect dev-248 was.
 //
 // hls-program-date-time is the second such anchor (ADR-0015): a pulled
 // segment's position is its tfdt shifted by the playlist's PDT, numbered from
@@ -587,7 +587,7 @@ func segmentDurationFor(inherited bool, cfg config.ChannelConfig) time.Duration 
 // fillerThresholds is GEN-7's three durations as the detector states them.
 //
 // A translation and not a shared type, which is the whole of fillerPolicy's own
-// argument: the config plane validates and defaults these (#3) and this package
+// argument: the config plane validates and defaults these (dev-3) and this package
 // decides what to do about them, so a detector that imported the decoded shape
 // would make every test in loss_test.go construct a channel document to say "two
 // seconds".
@@ -620,7 +620,7 @@ func fillerThresholds(cfg config.Filler) fillerPolicy {
 // The specs are here for the same reason: the threshold a segment-granular input
 // needs is the sink's threshold, so the arbiter has to be told the same thing
 // about the same inputs or it would reach a loss verdict on a healthy encoder
-// that the channel's own filler did not believe (#175).
+// that the channel's own filler did not believe (dev-175).
 func redundancyFor(cfg config.ChannelConfig, specs []ingest.InputSpec) ingest.Redundancy {
 	policy := fillerThresholds(cfg.Filler).Policy
 	segment := cfg.SegmentDuration.Duration()
@@ -682,7 +682,7 @@ func declaredSize(resolution string) (width, height int) {
 // line nobody can see is a degrade nobody can diagnose.
 //
 // A colour that is not six hex digits behind a hash reaches this as black. The
-// loader has already refused it by name (#3), so this is the belt rather than the
+// loader has already refused it by name (dev-3), so this is the belt rather than the
 // rule — and a slate that renders black is a better answer to an impossible value
 // than one that refuses to render at all on a channel whose input has just died.
 func slateAppearance(a config.FillerAppearance, log *slog.Logger) slate.Options {
@@ -694,7 +694,7 @@ func slateAppearance(a config.FillerAppearance, log *slog.Logger) slate.Options 
 	if !a.Overlay {
 		// The schema defaults the field to true and the loader applies that
 		// default, so a false arriving here is an operator who turned the clock
-		// off — and until #13 it was a knob that validated and did nothing,
+		// off — and until dev-13 it was a knob that validated and did nothing,
 		// which is worse than one that does not exist: an operator who sees the
 		// clock anyway cannot tell a broken setting from a stale slate.
 		o.Overlay = slate.OverlayNone
@@ -756,7 +756,7 @@ func inputs(cfg config.ChannelConfig) []ingest.InputSpec {
 			// are built from one value and cannot disagree.
 			//
 			// It is the channel's anchor and not the input's transport, which is
-			// #248: a cmaf-ingest input on a channel that declared no
+			// dev-248: a cmaf-ingest input on a channel that declared no
 			// anchorSource is anchored from arrival like any other, and the
 			// operator surface said the opposite of its own timing stage.
 			InheritedTimeline: inheritedTimeline(cfg),
@@ -791,7 +791,7 @@ func pullSpec(input config.Input, cfg config.ChannelConfig) ingest.PullSpec {
 
 // playlistEntries is the most segments an hls-pull input's media playlist may
 // list: the channel's window over its d, plus the three of the live-edge rule
-// (#1248). While the source's d is unread it is the loader's floor,
+// (dev-1248). While the source's d is unread it is the loader's floor,
 // timing.MinSegmentDuration, the smallest d any channel can have, so the bound
 // never refuses what the read value would admit.
 func playlistEntries(cfg config.ChannelConfig) int {
@@ -835,7 +835,7 @@ func sourceTimescale(specs []ingest.InputSpec) int64 {
 // threshold is per channel: a group whose hot input is CMAF-Ingest and whose
 // standby is SRT has to tolerate the coarser of the two, because the coarser one
 // is what a healthy channel looks like whenever the arbiter is on it. Sizing it
-// to the finer input would put the channel back where #175 found it for half of
+// to the finer input would put the channel back where dev-175 found it for half of
 // its operating life.
 func segmentGranular(specs []ingest.InputSpec) bool {
 	for _, spec := range specs {
@@ -850,8 +850,8 @@ func segmentGranular(specs []ingest.InputSpec) bool {
 // (SinkOptions.Pulled). Not segmentGranular's any-input rule, which sizes a
 // tolerance whose safe direction is the coarser input: this one chooses a retry
 // and a sentence naming the cause, and the held units carry no input, so a pushed
-// leg of a mixed pair keeps "the feed carries no video" and fails at once (#2528;
-// #2531).
+// leg of a mixed pair keeps "the feed carries no video" and fails at once (dev-2528;
+// dev-2531).
 func pulled(specs []ingest.InputSpec) bool {
 	for _, spec := range specs {
 		if spec.Address.Transport != ingest.TransportHLSPull {
@@ -863,7 +863,7 @@ func pulled(specs []ingest.InputSpec) bool {
 
 // anyPulled is whether any input that will feed the stage is hls-pull
 // (SinkOptions.AnyPulled): pulled's every-input rule would leave a mixed
-// channel's resumed catch-up to the pushed bound (#2778).
+// channel's resumed catch-up to the pushed bound (dev-2778).
 func anyPulled(specs []ingest.InputSpec) bool {
 	for _, spec := range specs {
 		if spec.Address.Transport == ingest.TransportHLSPull {
@@ -908,7 +908,7 @@ func bindings(input config.Input) []demux.TrackBinding {
 
 // timingReference is the track the channel's sink hands its timing stage as the
 // reference video, from the same declaration (Stages builds the sink with
-// both), for the hls-pull door to measure each track's move against (#2356).
+// both), for the hls-pull door to measure each track's move against (dev-2356).
 func timingReference(cfg config.ChannelConfig) api.TrackID {
 	video, _ := referenceTracks(api.TrackID(cfg.ReferenceVideo()), declaredTracks(cfg))
 	return video
@@ -925,12 +925,12 @@ func timingReference(cfg config.ChannelConfig) api.TrackID {
 // internal/config's checkTrackNames refuses a name declared on two *active*
 // inputs and admits a standby redeclaring an active's name, refusing it where the
 // kind or a declared bandwidth, language, codec, resolution or channels differs
-// (#2736, #2740), so which input sorts first does not change those fields below.
+// (dev-2736, dev-2740), so which input sorts first does not change those fields below.
 // Its pid, rendition and reference mark may differ. Its input and address below
 // are its active's where one declares it, else the first input's, and every other
-// leg is a standby (#2754). The dedup is not a belt: for a channel with a
+// leg is a standby (dev-2754). The dedup is not a belt: for a channel with a
 // standby leg it is the only thing that stops the packager being handed one
-// track twice. #242 deleted it on the reading that the loader already refused
+// track twice. dev-242 deleted it on the reading that the loader already refused
 // every duplicate, and two redundancy lanes in the live suite failed with "track
 // stream0 is declared twice" while make check stayed green.
 func declaredTracks(cfg config.ChannelConfig) []trackSpec {
@@ -1070,14 +1070,14 @@ func classificationPolicy(cfg config.ChannelConfig) api.ClassificationPolicy {
 		// follower with the Configuration (PKG-1, HA-4).
 		InbandParamSets: cfg.Carriage == config.CarriageInband,
 		// One frame after a keyframe whose offset moved decides jump or jitter: the
-		// least that can tell them apart, and a hold of one frame (#1254). Written
+		// least that can tell them apart, and a hold of one frame (dev-1254). Written
 		// explicitly.
 		JudgeFrames: api.DerivedJudgeFrames,
 	}
 }
 
-// resumeCatchUp sets a resumed channel's catch-up on both its clocks (#2520),
-// and log, nil for none, is told of its end by the clock that holds it (#2665):
+// resumeCatchUp sets a resumed channel's catch-up on both its clocks (dev-2520),
+// and log, nil for none, is told of its end by the clock that holds it (dev-2665):
 // Arrivals, never joined on the PDT anchor, would tell a disarm there.
 func resumeCatchUp(frontier *inputclock.Frontier, arrivals *inputclock.Arrivals, from int64, tracks []api.TrackID,
 	loss time.Duration, log *slog.Logger) {
@@ -1103,7 +1103,7 @@ func resumeCatchUp(frontier *inputclock.Frontier, arrivals *inputclock.Arrivals,
 // line per segment is a log nobody reads — and it hid the fault that recurs
 // instead: thirty refusals over four ordinary recoveries produced two lines,
 // and an operator sent to the log by runbook A7 found no sense of scale there
-// (#79). So the first refusal on a track is announced at once, a refusal a
+// (dev-79). So the first refusal on a track is announced at once, a refusal a
 // minute or more after the track's last line is announced again, and every line
 // says how many refusals the silence before it covered and how many in all.
 func announceRefusals(report monitor.Reporter, log *slog.Logger, channel api.ChannelID,

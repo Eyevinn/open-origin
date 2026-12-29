@@ -39,7 +39,7 @@ import (
 )
 
 // A concern file: serve --takeover end to end against a running node (ADR-0017,
-// #2263, #2264): the sockets and anchors a taker takes, the seal and the answer,
+// dev-2263, dev-2264): the sockets and anchors a taker takes, the seal and the answer,
 // and each way a taker or a running node leaves a takeover. internal/ingest's
 // handoff_test.go holds the sequence's wire half under the same basename.
 
@@ -227,7 +227,7 @@ func sealOutcome(t *testing.T, taking *handoff.Taking) error {
 	}
 }
 
-// TestServeTakeoverTakesTheRunningNodesListenersAndAnchors is #2263's
+// TestServeTakeoverTakesTheRunningNodesListenersAndAnchors is dev-2263's
 // wiring: a running node answers on <segdir>/.state/handoff.sock with its
 // listeners and the anchor of each channel with an Interval open, and
 // serve --takeover's half installs the listeners for its bind to take.
@@ -299,7 +299,7 @@ func TestANodeWhoseHandoffPathIsTooLongStartsWithoutItAndRefusesTakeover(t *test
 	}
 }
 
-// TestASignalEndsATakeoverWhoseRunningNodeNeverAnswers is #2263: serve
+// TestASignalEndsATakeoverWhoseRunningNodeNeverAnswers is dev-2263: serve
 // --takeover connected to a hand-off socket that accepts and never writes ends
 // its wait at a SIGTERM, with one ERROR and an error that fails the exit,
 // rather than waiting for a SIGKILL.
@@ -485,7 +485,7 @@ func takerSockets() {
 	}
 }
 
-// TestATakeoverHandsHTTPToTheTakerOnlyOnceItAnswers is #2264 for the listeners:
+// TestATakeoverHandsHTTPToTheTakerOnlyOnceItAnswers is dev-2264 for the listeners:
 // the running node seals once both cut alike, keeps answering until the taker
 // answers, then stops accepting and exits, and only then does the taker's
 // takeOverWrites return for it to serve, so from then on every connection is
@@ -573,11 +573,11 @@ func unkeptRows(t *testing.T, log *timeline.InProcess) map[[2]int64]int {
 	return out
 }
 
-// TestARunningNodeMarksWhatItHoldsUnwrittenOnceTheTakerAnswered is #2576's
+// TestARunningNodeMarksWhatItHoldsUnwrittenOnceTheTakerAnswered is dev-2576's
 // first case at a takeover: a refused position the running node's ring still
 // holds is never let go, so it would reach no mark. Once the taker answered,
 // and before the drop and the 'E', the running node marks it through its held
-// log (#2576), and the taker adopts the mark at its release (#2576): the
+// log (dev-2576), and the taker adopts the mark at its release (dev-2576): the
 // taker's view and a later process's read it as a closed span the volume did
 // not keep. A takeover the seal refuses, or one taken back after the seal
 // because the taker went away before it answered, marks nothing, in the file or
@@ -674,12 +674,12 @@ func TestARunningNodeMarksWhatItHoldsUnwrittenOnceTheTakerAnswered(t *testing.T)
 }
 
 // TestATakerAnswersWithTheVolumesBytesWhereItCutUnlikeTheRunningNode is
-// #2489's wiring: before it answers, takeOverWrites has its ring give up a
+// dev-2489's wiring: before it answers, takeOverWrites has its ring give up a
 // position at or below the volume's newest committed one that it cut otherwise
 // than the running node, so it serves the volume's bytes there, and its log
 // write no concealment row for it; a position past the seal stays its own. Its
 // journal says which concealment rows it withdrew, in one INFO line, since it
-// logged them at append (#2491).
+// logged them at append (dev-2491).
 func TestATakerAnswersWithTheVolumesBytesWhereItCutUnlikeTheRunningNode(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	tier := newHeldTier()
@@ -733,7 +733,7 @@ func TestATakerAnswersWithTheVolumesBytesWhereItCutUnlikeTheRunningNode(t *testi
 	}
 	defer func() { _ = appender.Close() }()
 	// Its two rows ruling 0 missing, which the volume holds, and 3, which it
-	// does not (#2501).
+	// does not (dev-2501).
 	for _, from := range []int64{0, 0, 3, 3} {
 		if err := appender.Append(api.SegmentsMissing{ConfigID: ref.ConfigID, Track: ref.Track, From: from,
 			To: from + 1}); err != nil {
@@ -817,7 +817,7 @@ func TestATakerAnswersWithTheVolumesBytesWhereItCutUnlikeTheRunningNode(t *testi
 	}
 }
 
-// TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeWriting is #2264 and
+// TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeWriting is dev-2264 and
 // ADR-0017 rule (f): a taker that ends after the running node sealed and before
 // it answered leaves the running node serving, never having stopped, with its
 // writer terms taken back and its held writes written.
@@ -850,7 +850,7 @@ func TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeWriting(t *testing.T)
 	}
 }
 
-// TestTheRunningNodeLogsWhatItsGatePassedOnBeforeItSeals is what #2402's lane
+// TestTheRunningNodeLogsWhatItsGatePassedOnBeforeItSeals is what dev-2402's lane
 // reads: a takeover that seals has passed the same-cut gate on digests, so
 // the running node logs, before its seal line, each track the gate judged
 // with the position both cut alike and both sha256s. The seal line alone is
@@ -885,7 +885,7 @@ func TestTheRunningNodeLogsWhatItsGatePassedOnBeforeItSeals(t *testing.T) {
 	}
 }
 
-// TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout is #2331: a taker
+// TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout is dev-2331: a taker
 // alive but wedged after the seal (SIGSTOP, a debugger, swap) neither answers
 // nor closes its connection, and the running node waited for it for good. It
 // waits the drain timeout from the seal, then ends the takeover as for a gone
@@ -896,7 +896,7 @@ func TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout(t *testing.T) {
 	drain := time.Second // what the red run waits out, twice
 	cfg.Listeners.DrainTimeout = config.Duration(drain)
 	// The configured input is not the one carrying, so the gate has no track
-	// to compare and agrees at once (#2313).
+	// to compare and agrees at once (dev-2313).
 	health := monitor.NewHealth(timing.SystemClock{})
 	health.Open("news", []api.TrackID{newsTrack.Track}, []string{"in", "backup"}, false).InputActive("in", false)
 	tier := newHeldTier()
@@ -927,7 +927,7 @@ func TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout(t *testing.T) {
 	}
 }
 
-// TestARunningNodeStoppedBeforeTheAnswerWritesWhatItHeld is #2662 ("Release +
+// TestARunningNodeStoppedBeforeTheAnswerWritesWhatItHeld is dev-2662 ("Release +
 // WARN"): a running node stopped (SIGTERM, SIGINT) after it sealed and before
 // the taker answered returned with its writes still held, so the rows and Puts
 // its drain made after the seal never reached the volume, and nothing said so.
@@ -937,7 +937,7 @@ func TestATakerThatNeverAnswersTheSealIsEndedAtTheDrainTimeout(t *testing.T) {
 func TestARunningNodeStoppedBeforeTheAnswerWritesWhatItHeld(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	// The configured input is not the one carrying, so the gate has no track
-	// to compare and agrees at once (#2313).
+	// to compare and agrees at once (dev-2313).
 	health := monitor.NewHealth(timing.SystemClock{})
 	health.Open("news", []api.TrackID{newsTrack.Track}, []string{"in", "backup"}, false).InputActive("in", false)
 	path := filepath.Join(cfg.Node.SegDir, "timeline.db")
@@ -1010,7 +1010,7 @@ func TestARunningNodeStoppedBeforeTheAnswerWritesWhatItHeld(t *testing.T) {
 	}
 }
 
-// TestARunningNodeStoppedWhileItSealsNeverTellsTheTaker is #2662: a running
+// TestARunningNodeStoppedWhileItSealsNeverTellsTheTaker is dev-2662: a running
 // node stopped while its tier seals does not tell the taker it sealed, so the
 // taker takes no writer term, and its refusal names the stop, which the taker's
 // line carries.
@@ -1161,11 +1161,11 @@ func TestATakeoverOfANodeFedOverAConnectionSealsWithNoCutToCompare(t *testing.T)
 	}
 }
 
-// TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone is #2665: a taker
+// TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone is dev-2665: a taker
 // whose deferred SRT bind fails does not retry it, and its ERROR says it serves
 // on with no srt door. The port is held by a plain UDP socket, not a second
 // door: the door sets SO_REUSEADDR, which on Linux lets two doors share one
-// port, so only a holder without it refuses the bind on every platform (#2808).
+// port, so only a holder without it refuses the bind on every platform (dev-2808).
 func TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	tier := newHeldTier()
@@ -1217,16 +1217,16 @@ func TestATakerWhoseSRTDoorCannotBindSaysItServesOnWithNone(t *testing.T) {
 	}
 }
 
-// TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards is #2337: the taker
+// TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards is dev-2337: the taker
 // serves its doors only once it has caught up, so a position the running node
 // packaged of an eRTMP-fed track during the takeover, which the taker can
 // package only once its doors serve, held both until the drain timeout and
 // failed the channel. The taker catches up on forwarded tracks only: with
 // none, it has caught up once the node ends; a udp- or rtp-fed track still
-// holds it until it has packaged the node's newest position (#2364: an rtp
+// holds it until it has packaged the node's newest position (dev-2364: an rtp
 // input is forwarded as a udp one is), and so does an hls-pull-fed one once
 // its first read is applied: the taker pulls it itself, and the gate judges it
-// (#2402); before that read it is not gated.
+// (dev-2402); before that read it is not gated.
 func TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards(t *testing.T) {
 	const awaiting = ingest.TransportHLSPull + " awaiting its first read"
 	for _, transport := range []string{ingest.TransportERTMP, ingest.TransportUDP, ingest.TransportRTP,
@@ -1292,7 +1292,7 @@ func TestATakerCatchesUpOnlyOnTheTracksTheRunningNodeForwards(t *testing.T) {
 	}
 }
 
-// TestATakeoverOfAUDPActiveFailedOverToAnSRTStandbySeals is #2313: the gate
+// TestATakeoverOfAUDPActiveFailedOverToAnSRTStandbySeals is dev-2313: the gate
 // judges only the tracks the running node forwards when it runs. A channel
 // whose udp active failed over to an srt standby carrying the same track
 // forwards the taker nothing of it, so the taker cuts none and the gate has
@@ -1336,7 +1336,7 @@ func TestATakeoverOfAUDPActiveFailedOverToAnSRTStandbySeals(t *testing.T) {
 	}
 }
 
-// TestTheGateJudgesTheTracksItsStartForwarded is #2790: the gate judges the
+// TestTheGateJudgesTheTracksItsStartForwarded is dev-2790: the gate judges the
 // tracks the running node forwarded when it started (GateOn, once), and a
 // carrying input that changes while it waits changes none of them. Here the udp
 // active carries news at the gate's start and fails over to the srt standby
@@ -1384,14 +1384,14 @@ func TestTheGateJudgesTheTracksItsStartForwarded(t *testing.T) {
 	stillRuns(t, done)
 }
 
-// TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn is the bound of #2313: a
+// TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn is the bound of dev-2313: a
 // gate not agreed when its bound passes refuses the takeover with an ERROR, and
 // the running node serves on. Here the taker cuts nothing of a udp-fed track,
 // as of a udp input silent at the takeover; with no bound the running node
 // waited with no line, and the taker with it. The bound is the same cut's own,
-// from d, and not the drain timeout, which is shorter here (#2469): the refusal
+// from d, and not the drain timeout, which is shorter here (dev-2469): the refusal
 // comes no sooner and names the bound and its d. An hls-pull-fed track is
-// judged as well, though forwarded nothing (#2402): a taker that cuts none of
+// judged as well, though forwarded nothing (dev-2402): a taker that cuts none of
 // what the node pulls is refused, where sealing would leave the positions
 // between the two pulls a hole.
 func TestARunningNodeRefusesATakeoverItsGateNeverAgreesOn(t *testing.T) {
@@ -1460,13 +1460,13 @@ func refusedNeverAgreeing(t *testing.T, transport string) {
 	}
 }
 
-// TestASameCutBoundIsFivePositionsOfTheLargestForwardedD is #2469's
+// TestASameCutBoundIsFivePositionsOfTheLargestForwardedD is dev-2469's
 // derivation: five positions of the largest d among the channels whose tracks
 // the node forwards, or among all its channels when it forwards none; the
 // drain timeout is not read. With no d, no channel or none whose d is read yet
 // (an hls-pull channel before its first read), the drain timeout bounds the
-// wait for the taker's version alone (#2472). The refusal names where its
-// bound came from (#2472).
+// wait for the taker's version alone (dev-2472). The refusal names where its
+// bound came from (dev-2472).
 func TestASameCutBoundIsFivePositionsOfTheLargestForwardedD(t *testing.T) {
 	withD := func(ds map[api.ChannelID]time.Duration) *config.Config {
 		var ids []api.ChannelID
@@ -1500,7 +1500,7 @@ func TestASameCutBoundIsFivePositionsOfTheLargestForwardedD(t *testing.T) {
 		{withD(map[api.ChannelID]time.Duration{"pull": 0}), map[api.ChannelID][]api.TrackID{}, time.Second,
 			"the drain timeout of 1s (no channel has a segment duration yet, as an hls-pull channel has none " +
 				"before its first read: only the taker's version is waited for)"},
-		// #2475: a forwarded channel with no d yet (hls-pull and udp, before
+		// dev-2475: a forwarded channel with no d yet (hls-pull and udp, before
 		// the first read) beside a relay with one.
 		{withD(map[api.ChannelID]time.Duration{"news": 0, "trial": 3200 * time.Millisecond}),
 			map[api.ChannelID][]api.TrackID{"news": {newsTrack.Track}}, time.Second,
@@ -1515,11 +1515,11 @@ func TestASameCutBoundIsFivePositionsOfTheLargestForwardedD(t *testing.T) {
 	}
 }
 
-// TestAnEmptyNodeIsTakenOverWithNoCutButNotByAnotherVersion is PR #2472
-// (#2469): a node with no channel has no cut to share, so a taker of its
+// TestAnEmptyNodeIsTakenOverWithNoCutButNotByAnotherVersion is PR dev-2472
+// (dev-2469): a node with no channel has no cut to share, so a taker of its
 // version whose frame comes a few milliseconds after the hand-off is not
 // refused: the node seals. The version is still checked: a silent taker,
-// version 0, is refused at the drain timeout, as before #2469.
+// version 0, is refused at the drain timeout, as before dev-2469.
 func TestAnEmptyNodeIsTakenOverWithNoCutButNotByAnotherVersion(t *testing.T) {
 	takeOverEmpty := func(t *testing.T, cfg *config.Config, send []byte) (*heldTier, *lockedLog) {
 		t.Helper()
@@ -1563,18 +1563,18 @@ func TestAnEmptyNodeIsTakenOverWithNoCutButNotByAnotherVersion(t *testing.T) {
 	})
 }
 
-// TestTheGateJudgesOnlyTheChannelsTheNodeRuns is PR #2482: the gate is built
-// from the configuration, and must every track it names be cut alike (#2402), a
+// TestTheGateJudgesOnlyTheChannelsTheNodeRuns is PR dev-2482: the gate is built
+// from the configuration, and must every track it names be cut alike (dev-2402), a
 // configured channel the hub refused admission packages nothing on either
 // process and would hold every press until the same-cut bound refused it, where
 // base sealed. The node here really refuses one: its maxChannels is 1, so of
 // news and other, other is refused at_capacity. Its tracks are not gated, and
 // the press seals once news is cut alike. The other way round still refuses the
-// press at the bound (#2402): a declared track of a channel it runs that the
+// press at the bound (dev-2402): a declared track of a channel it runs that the
 // taker never cuts, and a whole channel it runs (maxChannels 2 here) that a
 // taker refusing it at its own capacity never cuts a position of, this node
 // having packaged none of it yet either. A channel the hub admitted that then
-// failed terminally packages nothing either, so is not gated (#2790): judged,
+// failed terminally packages nothing either, so is not gated (dev-2790): judged,
 // one failed udp channel would have had every press refused.
 func TestTheGateJudgesOnlyTheChannelsTheNodeRuns(t *testing.T) {
 	for _, tc := range []struct {
@@ -1659,7 +1659,7 @@ func TestTheGateJudgesOnlyTheChannelsTheNodeRuns(t *testing.T) {
 }
 
 // TestARunningNodeHandsOverWithoutFinishingAPositionItsClosedInputCannotEnd
-// is PR #2311: the running node's doors close at the answer, so a channel fed
+// is PR dev-2311: the running node's doors close at the answer, so a channel fed
 // through one can never reach the boundary a graceful stop asks for, and the
 // node, and with it the taker's doors, waited until the channel's fill reached
 // one: 4 s on the live cmaf-ingest takeover arm, where the encoder's retry
@@ -1741,10 +1741,10 @@ func (s slowTerm) TakeTermFrom(id api.ChannelID, from api.Term) error {
 	return s.heldTier.TakeTermFrom(id, from)
 }
 
-// TestASignalToTheTakerAfterTheSealLeavesTheRunningNodeWriting is PR #2311: a
+// TestASignalToTheTakerAfterTheSealLeavesTheRunningNodeWriting is PR dev-2311: a
 // SIGTERM to the taker after the running node sealed and before the taker
-// answered ends the takeover (#2277), so the taker never answers and exits
-// having written nothing (#2516), and the running node takes its writer terms
+// answered ends the takeover (dev-2277), so the taker never answers and exits
+// having written nothing (dev-2516), and the running node takes its writer terms
 // back and serves on. Answering would have taken both down: the running node
 // hands over on the answer and the taker drains on the signal.
 func TestASignalToTheTakerAfterTheSealLeavesTheRunningNodeWriting(t *testing.T) {
@@ -1809,7 +1809,7 @@ func TestASignalToTheTakerAfterTheSealLeavesTheRunningNodeWriting(t *testing.T) 
 // refusal before anything is handed over. The taker's takeOverWrites exits
 // having written nothing; the running node writes again and serves on. A
 // divergent cut's refusal names the track cut differently, on a udp-fed channel
-// and an hls-pull one alike (OUT-8, #2790).
+// and an hls-pull one alike (OUT-8, dev-2790).
 func TestARunningNodeRefusesATakeoverItCannotSealAlike(t *testing.T) {
 	for _, c := range []struct {
 		name         string
@@ -1835,7 +1835,7 @@ func TestARunningNodeRefusesATakeoverItCannotSealAlike(t *testing.T) {
 			// WaitCap is MaxInt64 under -timeout 0, and 2*MaxInt64 overflows.
 			cfg.Listeners.DrainTimeout = config.Duration(min(cfg.Listeners.DrainTimeout.Duration(), time.Hour))
 			drainTimeout := cfg.Listeners.DrainTimeout.Duration()
-			tier.bound = 2 * drainTimeout // the work's bound, above the floor (#2359)
+			tier.bound = 2 * drainTimeout // the work's bound, above the floor (dev-2359)
 			running, done := runningNode(t, cfg, tier)
 			addr := running.PublicAddr()
 			logger, logged := captureLog(t)
@@ -1964,7 +1964,7 @@ func aloneInAProcess(t *testing.T) bool {
 
 // warnings is how many WARN lines logs holds besides the short send buffer's,
 // which the host's net.core.wmem_max decides: Linux's default grants less
-// than one forwarded input asks (#2314).
+// than one forwarded input asks (dev-2314).
 func warnings(logs string) int {
 	return strings.Count(logs, "level=WARN") -
 		strings.Count(logs, `level=WARN msg="hand-off send buffer smaller than requested"`)
@@ -1972,7 +1972,7 @@ func warnings(logs string) int {
 
 // stoppedTaker is a process that connects to the running node's hand-off
 // socket and reads nothing from it, having sent its hand-off protocol version
-// as a taker does inside Takeover (#2348).
+// as a taker does inside Takeover (dev-2348).
 func stoppedTaker(t *testing.T, cfg *config.Config) *net.UnixConn {
 	t.Helper()
 	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: store.HandoffSocket(cfg.Node.SegDir), Net: "unix"})
@@ -1995,8 +1995,8 @@ func ended(t *testing.T, conn *net.UnixConn) {
 	}
 }
 
-// TestATakerThatStopsReadingBeforeTheGateAgreesIsTakenBackFrom is #2314 at the
-// node (PR #2335): a taker that reads nothing the running node forwards stalls
+// TestATakerThatStopsReadingBeforeTheGateAgreesIsTakenBackFrom is dev-2314 at the
+// node (PR dev-2335): a taker that reads nothing the running node forwards stalls
 // the hand-off connection before the gate agrees, and the running node takes
 // the takeover back with one WARN, never asking its tier to seal, and serves
 // on.
@@ -2035,7 +2035,7 @@ func TestATakerThatStopsReadingBeforeTheGateAgreesIsTakenBackFrom(t *testing.T) 
 	}
 }
 
-// TestATakeBackBeforeTheSealWarnsOnceThatTheTakerMarkedTheTimeline is #2686's
+// TestATakeBackBeforeTheSealWarnsOnceThatTheTakerMarkedTheTimeline is dev-2686's
 // pre-seal take-back: a taker whose Open failed marks the timeline file both
 // share (openTimeline) and goes away before the gate agrees. The running node
 // held nothing, so no Release reads the marker; its take-back says once that
@@ -2104,7 +2104,7 @@ func queuedOn(t *testing.T, conn *net.UnixConn, buffer []byte) int {
 // sendUntilStalled sends a datagram on sender, one at a time, until the
 // running node's hand-off connection to taker stalls. Each wait is on the
 // datagram queued on taker or on the stall (handoff.Stalls), never on a timed
-// silence, and gives up at WaitCap (#2386).
+// silence, and gives up at WaitCap (dev-2386).
 func sendUntilStalled(t *testing.T, sender *net.UDPConn, taker *net.UnixConn, buffer []byte) error {
 	t.Helper()
 	payload, before, last := nullPackets(), handoff.Stalls(), queuedOn(t, taker, buffer)
@@ -2125,8 +2125,8 @@ func sendUntilStalled(t *testing.T, sender *net.UDPConn, taker *net.UnixConn, bu
 	return fmt.Errorf("the hand-off connection took %d datagrams and never stalled", 1<<16)
 }
 
-// TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom is #2314's other
-// take-back at the node (PR #2335): the gate agreed, the taker stops reading
+// TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom is dev-2314's other
+// take-back at the node (PR dev-2335): the gate agreed, the taker stops reading
 // while the running node seals, so the hand-off connection stalls before 'S' is
 // sent. The node never tells the seal: it writes what it held with one WARN and
 // serves on.
@@ -2137,7 +2137,7 @@ func TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom(t *testing.T) {
 	cfg := handoffConfig(t, "news")
 	senders := udpBranches(t, 1)
 	// The configured input is not the one carrying, so the gate has no track
-	// to compare and agrees at once (#2313).
+	// to compare and agrees at once (dev-2313).
 	health := monitor.NewHealth(timing.SystemClock{})
 	health.Open("news", []api.TrackID{newsTrack.Track}, []string{"in", "backup"}, false).InputActive("in", false)
 	// Sealing, the node's udp reader forwards each datagram sent, one at a
@@ -2194,7 +2194,7 @@ func TestATakerThatStopsReadingWhileTheNodeSealsIsTakenBackFrom(t *testing.T) {
 }
 
 // TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits is
-// #2364, OUT-8's untakeable end at the node (#2314): the taker read the seal,
+// dev-2364, OUT-8's untakeable end at the node (dev-2314): the taker read the seal,
 // stopped reading what this node forwards, then answered. The node's End cannot
 // tell it the newest position it packaged, so the node logs one ERROR naming
 // the stalled taker and exits all the same.
@@ -2205,7 +2205,7 @@ func TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits(t *testin
 	cfg := handoffConfig(t, "news")
 	senders := udpBranches(t, 1)
 	// The configured input is not the one carrying, so the gate has no track
-	// to compare and agrees at once (#2313).
+	// to compare and agrees at once (dev-2313).
 	health := monitor.NewHealth(timing.SystemClock{})
 	health.Open("news", []api.TrackID{newsTrack.Track}, []string{"in", "backup"}, false).InputActive("in", false)
 	// Sealing, the taker reads the hand-off's header, which carries the
@@ -2254,7 +2254,7 @@ func TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits(t *testin
 		t.Fatalf("the running node's loop returned %v after the taker answered, want nil:\n%s", err, logs)
 	}
 	const untakeable = "answered but had not read what this node forwarded"
-	// The pause is told as it starts and as End ends it (#2665), and nothing else
+	// The pause is told as it starts and as End ends it (dev-2665), and nothing else
 	// warns.
 	const paused = `level=WARN msg="the process taking this node over stopped reading what this node forwards after the seal`
 	const ends = `level=WARN msg="this node's udp socket reads, paused since a stall after the seal, end here`
@@ -2268,7 +2268,7 @@ func TestATakerThatStopsReadingAfterItAnswersIsSaidOnceAndTheNodeExits(t *testin
 	ended(t, taker)
 }
 
-// TestAShortHandoffSendBufferIsSaidOnce is #2314 at the node (as #2266's udp
+// TestAShortHandoffSendBufferIsSaidOnce is dev-2314 at the node (as dev-2266's udp
 // line): a send buffer the kernel grants short of the ask is one WARN naming
 // net.core.wmem_max, however many takeovers try. Three forwarded sockets ask 12
 // MiB, past macOS's 8 MiB cap and a default Linux wmem_max.
@@ -2316,13 +2316,13 @@ func (w wedgedAfterTerm) TakeTermFrom(channel api.ChannelID, from api.Term) erro
 	return err
 }
 
-// TestATakerWhoseAnswerCameLateWritesNothingAndExits is #2347 (#2343) under
-// #2516: a taker whose answer reaches the running node after its drain timeout
+// TestATakerWhoseAnswerCameLateWritesNothingAndExits is dev-2347 (dev-2343) under
+// dev-2516: a taker whose answer reaches the running node after its drain timeout
 // finds the takeover taken back. Whether the running node's refusal reached it
 // or was kept behind a full connection, or the taker wedged after taking its
 // term so that the take-back came before its answer was sent, it exits with one
 // ERROR, and it wrote nothing: it writes only once the running node has
-// acknowledged its answer (#2516).
+// acknowledged its answer (dev-2516).
 func TestATakerWhoseAnswerCameLateWritesNothingAndExits(t *testing.T) {
 	for _, row := range []struct {
 		name            string
@@ -2442,9 +2442,9 @@ func (r *rateSeen) IngestRate(string, float64, float64, time.Time) {
 	r.once.Do(func() { close(r.seen) })
 }
 
-// TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets is PR #2349: a
+// TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets is PR dev-2349: a
 // running node that hands over but cannot write 'E' at once closes the
-// connection with neither 'E' nor a take-back (#2314). The taker that answered
+// connection with neither 'E' nor a take-back (dev-2314). The taker that answered
 // and finds every term still its own hands its queues, and its readers go on to
 // the sockets. Unhanded, they read nothing for the whole run.
 func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
@@ -2515,7 +2515,7 @@ func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
 		t.Errorf("want a taker the running node handed over to to say it writes from here on, and no ERROR:\n%s",
 			logs)
 	}
-	// A press that withdrew no concealment row has nothing to explain (#2491).
+	// A press that withdrew no concealment row has nothing to explain (dev-2491).
 	if strings.Contains(logs.String(), "withdrew the segment.concealed and segments.missing events") {
 		t.Errorf("a taker that withdrew no row logged that it did:\n%s", logs)
 	}
@@ -2554,7 +2554,7 @@ func TestATakerWhoseRunningNodeEndsWithoutAnEndReadsItsSockets(t *testing.T) {
 	}
 }
 
-// TestATakerResolvesItsPulledChannelBeforeTheSeal is #2402's ordering (T=1): the
+// TestATakerResolvesItsPulledChannelBeforeTheSeal is dev-2402's ordering (T=1): the
 // same-cut gate judges a pulled channel's tracks once the running node's first
 // read is applied, and seals only once the taker has cut them too, so a taker
 // must make its own first read, and the re-apply that starts the channel, while

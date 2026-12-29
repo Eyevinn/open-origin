@@ -16,13 +16,13 @@ import (
 )
 
 // The count for units the hub's pipeline drains after the sink has returned
-// (#885). This package's stage builder registers that count, and it lands on
+// (dev-885). This package's stage builder registers that count, and it lands on
 // open_origin_dropped_units_total's sink edge with each unit's own track, read back
 // off /metrics. The hub's balance test registers a count of its own; this file
 // checks the builder's registration, with a scripted source and sink around the
 // real builder.
 
-// TestWhatAPipelineDrainsAfterTheSinkReturnsIsCountedOnSink is #885's wiring:
+// TestWhatAPipelineDrainsAfterTheSinkReturnsIsCountedOnSink is dev-885's wiring:
 // the stages this package builds register the count the hub's pipeline calls
 // for each unit it drains from the sink's input once the sink has returned, and
 // that count lands on open_origin_dropped_units_total's sink edge with the unit's
@@ -101,7 +101,7 @@ func TestWhatAPipelineDrainsAfterTheSinkReturnsIsCountedOnSink(t *testing.T) {
 		series := fmt.Sprintf(`open_origin_dropped_units_total{channel="ch-a",edge="sink",track=%q} %d`, track, want)
 		if !strings.Contains(scraped, series+"\n") {
 			t.Errorf("want %s: the units the pipeline drained after the sink returned are not counted on "+
-				"the sink edge with their track (#885)\n%s", series, grepLines(scraped, `edge="sink"`))
+				"the sink edge with their track (dev-885)\n%s", series, grepLines(scraped, `edge="sink"`))
 		}
 	}
 }

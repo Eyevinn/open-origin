@@ -32,7 +32,7 @@ func (p *pdtSession) pulledAudio(n int64, body []byte) []int64 {
 }
 
 // TestTheFragmentsAfterASegmentsFirstKeepTheirTfdtSpacing is ADR-0015's
-// placement inside a segment (#1336): a segment of two fragments is placed by
+// placement inside a segment (dev-1336): a segment of two fragments is placed by
 // its first, and the second is moved by the same offset, so its units follow
 // the first's at their tfdt spacing rather than being placed on the segment's
 // PDT again. It is audio's: the door refuses a video fragment boundary off the
@@ -62,7 +62,7 @@ func TestTheFragmentsAfterASegmentsFirstKeepTheirTfdtSpacing(t *testing.T) {
 }
 
 // TestAudioWhosePDTIsPrintedEarlyDropsTheOneUnitItRepeats is ADR-0015's "Audio
-// PDT rounding drops frames" (#1336): a 44.1 kHz audio segment of 44118 ticks
+// PDT rounding drops frames" (dev-1336): a 44.1 kHz audio segment of 44118 ticks
 // ends 0.4 ms past the next one's PDT printed to the millisecond, so the next
 // segment, placed at its own PDT, begins 0.4 ms inside media the track already
 // offered. Its first unit is the repeat: dropped, counted on the hls-pull edge

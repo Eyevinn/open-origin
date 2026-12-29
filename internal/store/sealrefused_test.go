@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// TestASealPassesOverAPackTheQuotaRefused (#2685): a refused open pack does not
+// TestASealPassesOverAPackTheQuotaRefused (dev-2685): a refused open pack does not
 // fail the seal, so a full volume does not refuse a takeover. Its positions
 // were booked unwritten at the refusal and are still handed over for the
 // running node's last commit to mark.

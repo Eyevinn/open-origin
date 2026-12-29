@@ -16,7 +16,7 @@ import (
 // answers leaves the running node serving with no gap, and a channel the running
 // node forwards nothing of ends the takeover with a line (ADR-0017).
 
-// TestATakerGoneBeforeItAnswersLeavesTheRunningNodeServingWithNoGap is #2264's
+// TestATakerGoneBeforeItAnswersLeavesTheRunningNodeServingWithNoGap is dev-2264's
 // take-back with the taker alive until it is stopped: serve --takeover starts
 // beside the running node and is sent SIGTERM before it answers, once before
 // the running node sealed and once after. The running node never stopped
@@ -52,7 +52,7 @@ func TestATakerGoneBeforeItAnswersLeavesTheRunningNodeServingWithNoGap(t *testin
 func takeBack(t *testing.T, at, gone string) {
 	h := newHarness(t, "spill")
 	waitForLive(t, h, "v1080", "a-main")
-	h.expectsWarning(gone, "the lane stops the taker before it answers, so the running node runs on (#2264)")
+	h.expectsWarning(gone, "the lane stops the taker before it answers, so the running node runs on (dev-2264)")
 
 	before, playlist, err := mediaPositions(h, "v1080")
 	if err != nil || len(before) == 0 {
@@ -104,11 +104,11 @@ func takeBack(t *testing.T, at, gone string) {
 	requireCompleteAvailability(t, "spill v1080 across the take-back", positions, report, nil)
 	if gapped := gapNumbers(positions); len(gapped) != 0 {
 		t.Errorf("positions %v are gaps across the take-back; the running node read and packaged "+
-			"through it, so none is lost (#2264)\n%s", gapped, playlist)
+			"through it, so none is lost (dev-2264)\n%s", gapped, playlist)
 	}
 	if marks := strings.Count(playlist, "#EXT-X-DISCONTINUITY\n"); marks != 0 {
 		t.Errorf("the playlist lists %d EXT-X-DISCONTINUITY across the take-back; the running node's "+
-			"Interval never ended (#2264)\n%s", marks, playlist)
+			"Interval never ended (dev-2264)\n%s", marks, playlist)
 	}
 }
 
@@ -127,7 +127,7 @@ func awaitLine(p *Process, line string, timeout time.Duration) bool {
 	return false
 }
 
-// TestATakeoverOfAChannelItForwardsNothingOfEndsWithALine is #2313's lane: a
+// TestATakeoverOfAChannelItForwardsNothingOfEndsWithALine is dev-2313's lane: a
 // takeover of a node forwarding the taker nothing of a channel's tracks ends,
 // sealed or refused, with a line, where the same-cut gate used to wait on a cut
 // that never came, with none. In the first arm the udp active has failed over
@@ -143,7 +143,7 @@ func TestATakeoverOfAChannelItForwardsNothingOfEndsWithALine(t *testing.T) {
 		h := newHarness(t, "srt-standby")
 		waitForLive(t, h, "v1080", "a-main")
 		h.expectsWarning("the channel switched input",
-			"the lane stops the udp active, so the srt standby carries the channel (#2313)")
+			"the lane stops the udp active, so the srt standby carries the channel (dev-2313)")
 		h.expectsWarning("the input went away; rebinding", "a connection's sender stays with the running "+
 			"node until the taker answers, and the running node then closes its doors, ending the srt "+
 			"standby's connection (ADR-0017)")
@@ -179,14 +179,14 @@ func TestATakeoverOfAChannelItForwardsNothingOfEndsWithALine(t *testing.T) {
 				channelStates(string(body)), err
 		})
 		h.expectsDiscards("timing", "the lane silences the feed mid-stream, and the channel's stage is "+
-			"cancelled with media still held (#658)")
+			"cancelled with media still held (dev-658)")
 		h.expectsLifecycleFailure("ladder", "the refused taker's channel never sees its silent udp input "+
 			"within the first-input deadline, and the taker exits")
 		running := h.node
 		taker := startProcess(t, "open-origin", os.Getenv("OPEN_ORIGIN_BIN"), "serve", "--takeover", "-config", h.configPath)
 		h.retired = append(h.retired, taker)
 		// The taker cuts nothing of a silent input, so the gate never agrees: the
-		// drain timeout (30 s at the default) refuses the takeover (#2313).
+		// drain timeout (30 s at the default) refuses the takeover (dev-2313).
 		refused := "the takeover is refused before the seal; this node runs on"
 		h.WaitFor(45*time.Second, "the running node refusing the takeover", func() (bool, string, error) {
 			text := processText(running)

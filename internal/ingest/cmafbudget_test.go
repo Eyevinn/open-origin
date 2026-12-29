@@ -400,7 +400,7 @@ func TestTheBudgetReaderNeverDeliversPastTheBudget(t *testing.T) {
 		if !errors.As(err, &refused) || refused.reason != RefusedFragmentTooLarge {
 			t.Fatalf("err = %v, want a %s refusal", err, RefusedFragmentTooLarge)
 		}
-		// The budget in force, and not defaultFragmentBudget (#553).
+		// The budget in force, and not defaultFragmentBudget (dev-553).
 		if !strings.Contains(err.Error(), "the 10-byte budget") {
 			t.Errorf("the refusal %q does not name the 10-byte budget it was built with", err)
 		}

@@ -19,7 +19,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The invariant runner (#1676): every named shape, the oracle's draw and,
+// The invariant runner (dev-1676): every named shape, the oracle's draw and,
 // under `make test ORACLE_SHAPES=100000`, 100,000 shapes, each through the
 // oracle's stage one unit at a time, violated asked after every forward and
 // after the flush. A failure names the shape, the unit index and the
@@ -83,7 +83,7 @@ func judgeInvariants(tallies map[string]*timingshapes.Tally, f timingshapes.Feed
 	for _, id := range invariantKeys {
 		// E1's domain (a step back of more than a frame is outside it) is
 		// violated's own, read off what the stage emitted, so the production
-		// check and this runner judge one predicate (#1678).
+		// check and this runner judge one predicate (dev-1678).
 		tallies[id].Judge(f, timingshapes.Expected(f, id+suffix), first[id])
 	}
 }
@@ -143,7 +143,7 @@ func TestEveryInvariantHoldsAfterEveryUnitOfEachNamedShape(t *testing.T) {
 // TestEveryInvariantHoldsAfterEveryUnitOfTheOraclesDraw runs the oracle's
 // draw: its budget of shapes from every family, from the logged seed, then a
 // draw of the same size of the same-map lag family, the one that reaches
-// breakAnchor's same-map branch (#1767), drawn after so that every shape
+// breakAnchor's same-map branch (dev-1767), drawn after so that every shape
 // before it keeps its seed. It reports under Draw(shapes, seed) while it
 // judges twice shapes, so a class recorded for this runner at that draw covers
 // the drawn shapes and the same-map lag draw after them.
@@ -223,15 +223,15 @@ func inheritedUnits(f timingshapes.Feed) []api.MediaUnit {
 }
 
 // TestConservationHoldsWhenTheStageIsAbandonedMidShape is D2 at abandon
-// (#1677; the runner judges it at flush). Every named shape is stopped as a
+// (dev-1677; the runner judges it at flush). Every named shape is stopped as a
 // channel's context stops it, its send cancelled mid-unit, then abandon: at
 // the first unit after which each holding field holds anything, and at the
 // first units that release from each (a judged IDR decided, a held run
 // released by the unit continuing it), where the unit in hand was once lost.
 // Each stop leaves every holding field empty and every unit the stage took
-// emitted or counted (D1), and breaks no other invariant (#1763): what
+// emitted or counted (D1), and breaks no other invariant (dev-1763): what
 // violated says after abandon is a red the stage already held before it, and
-// one the shape's class declares (#1467's A1). The production check judges
+// one the shape's class declares (dev-1467's A1). The production check judges
 // the stopped stage once, at abandon, and counts what violated says there: a
 // stop's red is not left to the runner alone.
 func TestConservationHoldsWhenTheStageIsAbandonedMidShape(t *testing.T) {
@@ -289,7 +289,7 @@ func TestConservationHoldsWhenTheStageIsAbandonedMidShape(t *testing.T) {
 }
 
 // TestAStopIsJudgedOnceOnTheStateItStopsIn is where the production check runs
-// at a stop (#1763): once, after abandon, on every path the run loop stops by.
+// at a stop (dev-1763): once, after abandon, on every path the run loop stops by.
 // The context's stop and releaseLost's call abandon and nothing else; a
 // forward whose send a stop cancels is not judged, since abandon follows it;
 // and a stream's end is judged by the abandon flush ends in, not a second time
@@ -341,7 +341,7 @@ func TestAStopIsJudgedOnceOnTheStateItStopsIn(t *testing.T) {
 }
 
 // TestAStopThatCatchesThePacerBreaksNoInvariant is the production check's
-// view of a paced stage a stop catches mid-drain, before abandon runs (#1677;
+// view of a paced stage a stop catches mid-drain, before abandon runs (dev-1677;
 // TestANonDividingGOPIsRefused's B1 on a Linux gate run): every named shape,
 // paced to arrival, stopped at each of the first pacedStops units after which
 // the pacer holds anything. lastPlaced names a unit the pacer still holds or one that
@@ -398,9 +398,9 @@ func TestAStopThatCatchesThePacerBreaksNoInvariant(t *testing.T) {
 const pacedStops = 40
 
 // TestAUnitTheStageFaultsOnIsCounted is D1 where forward stops on a unit it
-// took and cannot keep (#1677): held at MaxHeld with no grid stated, the stage
+// took and cannot keep (dev-1677): held at MaxHeld with no grid stated, the stage
 // faults (ING-12), and the unit it faulted on is counted on StageEdge, as
-// abandon counts what it held (#658). The other such unit, one a stop finds
+// abandon counts what it held (dev-658). The other such unit, one a stop finds
 // while the pacer drains, is TestConservationHoldsWhenTheStageIsAbandonedMidShape's.
 func TestAUnitTheStageFaultsOnIsCounted(t *testing.T) {
 	t.Parallel()
@@ -492,7 +492,7 @@ const releasesPerField = 3
 // It drives the stage from this goroutine alone (newStage and forward, not
 // Stage), so the race detector has nothing to find in it, and under -race its
 // reflection over every seventh state was two thirds of the package's time,
-// past make race's timeout on a CI runner (#2170). make test still runs it.
+// past make race's timeout on a CI runner (dev-2170). make test still runs it.
 func TestViolatedWritesNothingAndReadsOnlyTheStage(t *testing.T) {
 	if raceDetector {
 		t.Skip("one goroutine: nothing for the race detector, and make test runs it")
@@ -533,9 +533,9 @@ func TestViolatedWritesNothingAndReadsOnlyTheStage(t *testing.T) {
 }
 
 // TestAReferenceIDRHeldWhereTheCountEndsCameAfterTheWait is A4's edge
-// (#1707): forward holds a unit before chooseAnchor reads it, and the count
+// (dev-1707): forward holds a unit before chooseAnchor reads it, and the count
 // ends the wait first, so the reference's IDR held where the count ends
-// (waitEnd, #1416; half of MaxHeld before it) is not waited for (#1390) and
+// (waitEnd, dev-1416; half of MaxHeld before it) is not waited for (dev-1390) and
 // the channel anchoring on the sibling breaks no invariant. The sibling's
 // frames alternate with audio until a reference IDR would be held there.
 func TestAReferenceIDRHeldWhereTheCountEndsCameAfterTheWait(t *testing.T) {
@@ -621,7 +621,7 @@ func TestAReferenceIDRHeldWhereTheCountEndsCameAfterTheWait(t *testing.T) {
 // dump is every field reachable from v, pointers followed and maps in key
 // order, as text: what TestViolatedWritesNothingAndReadsOnlyTheStage compares.
 // Scalars are appended with strconv, not fmt.Sprint: under -race, dump was
-// 97% of that test's time and fmt.Sprint nine tenths of dump (#2170).
+// 97% of that test's time and fmt.Sprint nine tenths of dump (dev-2170).
 func dump(v any) string {
 	seen := map[uintptr]bool{}
 	var walk func([]byte, reflect.Value) []byte

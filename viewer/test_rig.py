@@ -1,5 +1,5 @@
-"""rig.py's schedule, the title drawtext reads, the cue it writes, its port refusal (#1601) and the
-successor it follows after a press (#2399)."""
+"""rig.py's schedule, the title drawtext reads, the cue it writes, its port refusal (dev-1601) and the
+successor it follows after a press (dev-2399)."""
 import contextlib
 import http.server
 import io
@@ -73,7 +73,7 @@ class Cue(unittest.TestCase):
         self.assertIn('prometheus: url: "http://127.0.0.1:18593"', rig.cue("/run", prometheus=True))
 
     def test_the_viewer_is_given_the_public_listener_and_no_control_listener(self):
-        # #2394: the page reads /channels off the public listener, never control (MON-10).
+        # dev-2394: the page reads /channels off the public listener, never control (MON-10).
         argv = rig.viewer()
         self.assertEqual(argv[argv.index("--delivery") + 1], "http://127.0.0.1:18590")
         self.assertNotIn("--control", argv)
@@ -165,7 +165,7 @@ class Ports(unittest.TestCase):
     def test_a_closed_connection_in_time_wait_is_not_a_held_port(self):
         with socket.socket() as srv:
             srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            srv.bind(("0.0.0.0", 0))  # as refuse_held_ports checks (#1656)
+            srv.bind(("0.0.0.0", 0))  # as refuse_held_ports checks (dev-1656)
             srv.listen()
             port = srv.getsockname()[1]
             cli = socket.create_connection(("127.0.0.1", port))
@@ -176,14 +176,14 @@ class Ports(unittest.TestCase):
 
     def test_free_ports_pass(self):
         with socket.socket() as s:
-            s.bind(("0.0.0.0", 0))  # as refuse_held_ports checks: macOS gives loopback a port held on the LAN (#1656)
+            s.bind(("0.0.0.0", 0))  # as refuse_held_ports checks: macOS gives loopback a port held on the LAN (dev-1656)
             port = s.getsockname()[1]
         rig.refuse_held_ports({"control": port})
 
 
 class Press(unittest.TestCase):
-    """A press on the console's Restart (#2397): the old node exits 0 and a successor the rig did not
-    start serves on; the rig follows it by the pid /api/streams names (#2399)."""
+    """A press on the console's Restart (dev-2397): the old node exits 0 and a successor the rig did not
+    start serves on; the rig follows it by the pid /api/streams names (dev-2399)."""
 
     def serve(self, doc):
         """A stand-in for the node's control listener, answering /api/streams with doc()."""
@@ -235,7 +235,7 @@ class Press(unittest.TestCase):
         self.assertIsNotNone(node.poll())
         with self.assertRaises(ProcessLookupError):
             os.kill(successor, 0)
-        node.kill()  # gone already: no error, so the teardown's finally runs on (#2473)
+        node.kill()  # gone already: no error, so the teardown's finally runs on (dev-2473)
         self.assertIsNone(feed.poll())
         serving["pid"] = None  # no node answers now: the successor's exit is the node's
         with self.assertRaises(SystemExit) as e:
@@ -258,7 +258,7 @@ class Press(unittest.TestCase):
             node.terminate()
         node.wait(timeout=1)
         self.assertIsNone(node.poll())
-        self.assertTrue(node.left)  # the rig's closing line names it (#2473)
+        self.assertTrue(node.left)  # the rig's closing line names it (dev-2473)
         os.kill(stray, 0)  # still running
 
 

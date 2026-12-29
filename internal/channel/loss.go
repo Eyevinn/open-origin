@@ -67,7 +67,7 @@ import (
 // not: a SourceLost names its input (ingest.LostInput), and the sink latches
 // only that input's tracks, so the audio input of a video-plus-audio pair going
 // away fills audio and reports DEGRADED, exactly as the silence path does
-// (#349, sink.go's lostTracks).
+// (dev-349, sink.go's lostTracks).
 //
 // "Filled" there is this file's decision, and the decision is not yet the
 // channel's state. Everything below answers whether the channel should reach
@@ -82,7 +82,7 @@ import (
 // without being what publishes it.
 //
 // Both paths are reachable from a running channel, which they were not until
-// #14: internal/hub forks the source's event stream, so the sink's consume loop
+// dev-14: internal/hub forks the source's event stream, so the sink's consume loop
 // folds every api.SourceEvent in here before it evaluates (see sourceSaid). The
 // first path used to exist only in this file's tests, and the sentence above
 // used to describe an intention.
@@ -122,7 +122,7 @@ import (
 // serving media because a threshold elapsed. presence.go's argument against a
 // fifth channel state applies verbatim — the two sides of dead-versus-not-dead
 // page the same operator with the same response, and the alarm is what pages.
-// The metric carries it, and the sink decides what to do about it (GEN-4, #7).
+// The metric carries it, and the sink decides what to do about it (GEN-4, dev-7).
 // The log carries it too, because a gauge is a fact with no time attached and
 // the operator the alarm pages arrives at the log looking for one: see
 // declareDead.
@@ -139,7 +139,7 @@ import (
 //
 // Plain, rather than internal/config's Filler, because this package decides when
 // to reach for the generator and not how an operator spells it. The config plane
-// validates and defaults (#3) and the sink translates (#7); a detector that
+// validates and defaults (dev-3) and the sink translates (dev-7); a detector that
 // imported the decoded shape would make every test here construct a channel
 // document to say "two seconds".
 //
@@ -169,14 +169,14 @@ type fillerPolicy struct {
 
 	// Poll is how often the sink evaluates the detector, which is how far apart
 	// two tracks' releases have to be before a tick can land between them
-	// (#319, evaluate). Like Silence it is not the caller's to set: NewSink
+	// (dev-319, evaluate). Like Silence it is not the caller's to set: NewSink
 	// fills it in from its own deadline cadence.
 	Poll time.Duration
 
 	// SegmentGranular is the sink's own bit, copied in by NewSink. On such a
 	// channel a filled track's recovering run is broken by Down only once the
 	// gap reaches max(LossTimeout, Silence), the number its fill was entered
-	// at (#1299, evaluate).
+	// at (dev-1299, evaluate).
 	SegmentGranular bool
 }
 
@@ -295,8 +295,8 @@ func (d *lossDetector) observe(event api.SourceEvent, tracks ...api.TrackID) {
 // later of itself and the stamp. The debounce is not asked. It spaces the
 // verdict's transitions, and the fill a lapsed silence takes moves no verdict
 // (fillSkipped records no transition), so a silence inside the debounce of the
-// last transition is filled whether or not a tick found it down there (#2270,
-// #2300). fillSilence reads it between two ticks. The edge it advances is the
+// last transition is filled whether or not a tick found it down there (dev-2270,
+// dev-2300). fillSilence reads it between two ticks. The edge it advances is the
 // one saw advances it to next.
 func (d *lossDetector) lapsed(track api.TrackID, at time.Time, starved bool) bool {
 	d.core.Advance(at)
@@ -335,7 +335,7 @@ func (d *lossDetector) evaluate(now time.Time, starved map[api.TrackID]bool) fil
 		starve := starved[track]
 		// A filled track is always starved to presence, so Down broke its
 		// recovering run at the loss timeout, which a healthy delivery longer
-		// than it reaches every time: the fill never ended at k = 3 (#1299). On a
+		// than it reaches every time: the fill never ended at k = 3 (dev-1299). On a
 		// segment-granular channel Down is gated at max(LossTimeout, Silence)
 		// instead, so the run breaks at Silence, through Decide's own Quiet,
 		// whatever the loss timeout. The entry, and every access-unit channel,
@@ -376,11 +376,11 @@ func (d *lossDetector) evaluate(now time.Time, starved map[api.TrackID]bool) fil
 
 // releasingBy is whether a track still filled has a run of real media the
 // machine will believe by until, and while one has, a track released less than
-// a poll ago is still reported filled (#319).
+// a poll ago is still reported filled (dev-319).
 //
 // A feed's tracks start their runs a few frames apart — a muxer interleaves by
 // decode time, so a joining feed's audio reaches the node behind the video it
-// presents with (#314) — and each track's window is measured from its own first
+// presents with (dev-314) — and each track's window is measured from its own first
 // unit. The verdict is taken on the sink's poll, so a poll that landed between
 // the two windows closing released one track and kept the other, and the
 // channel read DEGRADED for that poll on a feed whose every track was carrying
@@ -467,7 +467,7 @@ func (d *lossDetector) declareDead(dead bool) {
 // a millisecond or so of wall clock. An observer subtracting the rendered
 // instants therefore finds the channel was declared dead *inside* its own
 // allowance, every time, by an amount that is far too small to see and far too
-// systematic to be jitter. That is #62, and `elapsed` is the answer to it: the
+// systematic to be jitter. That is dev-62, and `elapsed` is the answer to it: the
 // interval the node measured is a duration, and a duration is the only form of
 // it that survives being written down.
 //

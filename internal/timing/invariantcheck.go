@@ -2,7 +2,7 @@ package timing
 
 import "strings"
 
-// invariantCheck is violated's production call site (#1678): with
+// invariantCheck is violated's production call site (dev-1678): with
 // StageOptions.TimingInvariants on, the stage judges its own state after each
 // unit forward takes and once it stops (abandon, which flush ends in), as the
 // unit runner does, and reports what broke. Nothing else changes: a violation
@@ -11,13 +11,13 @@ import "strings"
 // (open_origin_output_identity_violations_total).
 //
 // A red invariant is re-evaluated on every unit, so a WARN per unit floods
-// (#1467's 92 lines in 4 s). The invariants are stated per anchor, so the
+// (dev-1467's 92 lines in 4 s). The invariants are stated per anchor, so the
 // anchor is the reset: one WARN per invariant per anchor, and the counter per
-// judgement. The reset is the anchor or its break generation (#1836), the
+// judgement. The reset is the anchor or its break generation (dev-1836), the
 // stage's view of an Interval: an Interval's identity is the sink's, stamped
 // after this stage (GridUnit.IntervalID), so one a Configuration change or a
 // key rotation opens without moving the anchor resets nothing here, and the
-// span before the first anchor counts as one (#1730).
+// span before the first anchor counts as one (dev-1730).
 type invariantCheck struct {
 	// watch is what left the stage since the last check (deliver appends to
 	// emitted), and the state at it.
@@ -25,7 +25,7 @@ type invariantCheck struct {
 
 	// warned is every invariant logged while the anchor on was in force.
 	on     Anchor
-	breaks int // s.breaks when warned was last reset: a value-equal re-anchor moves it, not on (#1836)
+	breaks int // s.breaks when warned was last reset: a value-equal re-anchor moves it, not on (dev-1836)
 	warned map[string]bool
 
 	// judge is violated; a test forces a violation through it.

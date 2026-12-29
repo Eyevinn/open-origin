@@ -11,7 +11,7 @@ import (
 )
 
 // GET /api/config/channels/{id} and /templates/{id}, the read the console's
-// editor makes (#1512): one member's own declaration and the tag to save it
+// editor makes (dev-1512): one member's own declaration and the tag to save it
 // against, so that what the editor holds is the body PUT takes back.
 
 // TestTheEditorReadsTheDocumentAndNotTheEffectiveRendering: the effective
@@ -99,7 +99,7 @@ func TestTheEditorsReadSaysWhyThereIsNothingToEdit(t *testing.T) {
 	}
 }
 
-// TestAMemberOfASplitSectionIsEditedWhereItIsDeclared is #1544 at the routes: a
+// TestAMemberOfASplitSectionIsEditedWhereItIsDeclared is dev-1544 at the routes: a
 // document that declares channels one per line loads and runs, so a member of any
 // of its fields reads and saves in place; only a member declared in two of them is
 // refused, 422, with the sentence that names the split.

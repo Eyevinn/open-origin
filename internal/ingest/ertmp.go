@@ -46,7 +46,7 @@ import (
 // **There is no server.** gortmplib v1.0.7 exports ServerConn over an
 // io.ReadWriter and nothing else: no listener, no accept loop, no place to hand
 // a *tls.Config. So the accept loop is ours (ertmpDoor.accept below), it is
-// what #155's output.IngestDoor.Accept takes, and RTMPS is free — the loop is
+// what dev-155's output.IngestDoor.Accept takes, and RTMPS is free — the loop is
 // handed a listener internal/output has already wrapped in the door's own #TLS
 // termination, and it cannot tell the difference.
 //
@@ -76,7 +76,7 @@ import (
 const TransportERTMP = "ertmp"
 
 // ERTMPIngestEdge is the open_origin_dropped_units_total edge this door counts on
-// (#827): the tail of a batch a stopping branch took off a publish and never
+// (dev-827): the tail of a batch a stopping branch took off a publish and never
 // forwarded. The branch's own edge is ingest-demux, which A10 pages on, and a
 // stop must never page. internal/monitor names it in its edge vocabulary from
 // here, so the string is spelled once.
@@ -108,7 +108,7 @@ const (
 	// What this door refuses under besides these is in refusals.go, since other
 	// doors refuse the same facts: a second publisher on a live routing key
 	// (RefusedRepublish), a publisher that went quiet (RefusedIdle), and the two
-	// codec reasons. This door used to break that arrangement (#180). It spelled
+	// codec reasons. This door used to break that arrangement (dev-180). It spelled
 	// a codec this build does not package "fourcc", after the field it happens to
 	// read it off, and a sequence header this build cannot turn into an init
 	// segment RefusedUnsupportedCodec, which is the *other* fact's label, so an
@@ -135,7 +135,7 @@ var errERTMPIdle = errors.New(
 // internal/paramsets parses it, on internal/demux's rule: the record is
 // attacker-influenced and reaches an SPS parser, a macroblock grid and the
 // MPD's @width. It is paramsets.MaxRecord, the most an avcC or hvcC can carry,
-// the bound a transport stream's parameter set is held to too (#2677).
+// the bound a transport stream's parameter set is held to too (dev-2677).
 const maxERTMPParamSet = paramsets.MaxRecord
 
 // fourCCName renders a FourCC as the four-character string the connect
@@ -219,7 +219,7 @@ type ertmpRouter struct {
 
 	// delivering, if set, runs at the top of deliver, before the lock, so a
 	// test can install a rotated key between the door's routeForKey and the
-	// handover (#1149). It is never set in this build.
+	// handover (dev-1149). It is never set in this build.
 	delivering func()
 }
 
@@ -237,7 +237,7 @@ type ertmpRoute struct {
 	router *ertmpRouter
 
 	// owner is the branch context that registered this route. A redial on the
-	// same context reuses it; a restarted channel's branch has a new one (#452).
+	// same context reuses it; a restarted channel's branch has a new one (dev-452).
 	owner context.Context
 
 	// republish is this input's policy for a second publisher on its routing
@@ -273,7 +273,7 @@ type ertmpRoute struct {
 // registered the entry reuses it, an entry whose owner has ended is taken
 // over, an entry whose owner is still live is refused, and cleanup removes only
 // its own entry. CMAF-Ingest is exempt from the first, because its route lives
-// for one session (#232). The takeover is for a restarted channel's branch, which arrives
+// for one session (dev-232). The takeover is for a restarted channel's branch, which arrives
 // with a new context and can arrive before its predecessor's withdraw has run:
 // the hub cancels the old run before starting the next, but a
 // context.AfterFunc runs on a goroutine of its own that nothing waits for. A
@@ -281,12 +281,12 @@ type ertmpRoute struct {
 // new branch takes it and is waiting at once, rather than being refused,
 // reporting a loss and redialling a second later; the predecessor's withdraw
 // then finds itself no longer current and hangs up only its own publishers
-// (#452 here, #495 on SRT). An entry whose owner is still live is two branches
+// (dev-452 here, dev-495 on SRT). An entry whose owner is still live is two branches
 // on one routing pair, which no document produces, and it is refused as SRT
 // refuses it: taking it would starve the incumbent silently. The refusal is safe
 // only while the hub never starts a source beside its predecessor's live run,
 // which internal/hub's TestASourceNeverStartsBesideItsPredecessorsLiveRun holds
-// (#791).
+// (dev-791).
 func (r *ertmpRouter) await(ctx context.Context, b *branch) (*ertmpRoute, error) {
 	id := ertmpRouteID{channel: b.options.Channel, input: b.input.Name}
 
@@ -356,7 +356,7 @@ var (
 // router's lock: CloseRotatedERTMP sweeps under that lock and cuts only the
 // publishes already held, so a key installed between the door's routeForKey and
 // here would else leave this one on the old key until it next disconnects
-// (#1149, #750). Under the lock, either keyed sees the new key or the
+// (dev-1149, dev-750). Under the lock, either keyed sees the new key or the
 // sweep comes after and cuts the publish.
 func (r *ertmpRouter) deliver(id ertmpRouteID, publisher *ertmpPublisher, keyed func() bool) error {
 	if r.delivering != nil {
@@ -386,7 +386,7 @@ func (r *ertmpRouter) deliver(id ertmpRouteID, publisher *ertmpPublisher, keyed 
 	// never taken, in which case it is the stale one and it goes now. It is
 	// hung up after the lock is released, as the incumbent is: a TLS close can
 	// wait out its write deadline, and an install's CloseRotatedERTMP must not
-	// wait on it (#751, #781).
+	// wait on it (dev-751, dev-781).
 	var stale *ertmpPublisher
 	select {
 	case stale = <-route.arrivals:
@@ -417,7 +417,7 @@ func (r *ertmpRouter) release(route *ertmpRoute, publisher *ertmpPublisher) {
 
 // RotatedERTMP is each of keys whose route's live publish was routed by a key
 // other than it: the publishes CloseRotatedERTMP ends once keys is installed
-// (#781). keys is a generation's table with each Digest filled, as the
+// (dev-781). keys is a generation's table with each Digest filled, as the
 // composition root installs it.
 func RotatedERTMP(keys []ERTMPKey) []ERTMPKey {
 	ertmpRoutes.mu.Lock()
@@ -433,13 +433,13 @@ func RotatedERTMP(keys []ERTMPKey) []ERTMPKey {
 
 // CloseRotatedERTMP hangs up every live publish on the node's door whose route
 // keys holds with a key other than the one it was routed by: a key rotated live
-// ends the sessions using the old one (#750). The encoder publishes
+// ends the sessions using the old one (dev-750). The encoder publishes
 // again with the new key. A publish whose key did not change is untouched, and
 // so is one whose route keys does not hold: that input was removed, and the
 // reconcile ends it.
 //
 // It does not block, because it runs inside a generation's install, before the
-// reconcile and outside its bound (#751): each route is released under the
+// reconcile and outside its bound (dev-751): each route is released under the
 // router's lock, so the next publish is not refused as a republish, and the
 // hang-ups, a TLS close among them, run each on a goroutine of its own.
 func CloseRotatedERTMP(keys []ERTMPKey) {
@@ -504,7 +504,7 @@ type ertmpPublisher struct {
 
 	// admittedWith is the CredentialDigest of the stream key this publish was
 	// routed by. A generation that installs another key for its route ends it
-	// (CloseRotatedERTMP, #781). Set before the handover and read under the
+	// (CloseRotatedERTMP, dev-781). Set before the handover and read under the
 	// router's mutex; it never leaves the process and is never logged.
 	admittedWith [sha256.Size]byte
 
@@ -530,7 +530,7 @@ type ertmpPublisher struct {
 }
 
 // armIdle replaces the handshake deadline with the door's idle one, at the
-// instant ertmpDoor.serve used to clear the deadline outright (#236).
+// instant ertmpDoor.serve used to clear the deadline outright (dev-236).
 //
 // The handshake deadline cannot stay — a session carrying it would die
 // readHeaderTimeout into a healthy publish — but clearing it left the connection
@@ -542,7 +542,7 @@ type ertmpPublisher struct {
 // The idle deadline is on reads and not on the connection, because writes here
 // are the door's own status messages and a peer that is not reading them is a
 // different fault from one that is not sending. That fault is write's, armed per
-// write (#285).
+// write (dev-285).
 func (p *ertmpPublisher) armIdle(idle, write time.Duration, reaped func()) {
 	_ = p.conn.SetDeadline(time.Time{})
 	p.idle, p.write, p.reaped = idle, write, reaped
@@ -660,7 +660,7 @@ func (b *ertmpBudget) Read(p []byte) (int, error) {
 // chose to send it would make a rejected publish cost the publisher its budget.
 //
 // Once the publish is handed over, each write is under the door's write deadline
-// (#285), and a write that reaches it says so rather than "i/o timeout".
+// (dev-285), and a write that reaches it says so rather than "i/o timeout".
 func (b *ertmpBudget) Write(p []byte) (int, error) {
 	publisher := b.publisher
 	if publisher.write > 0 {
@@ -692,8 +692,8 @@ func (p *ertmpPublisher) refuse(reason string) {
 // Digest is Key's CredentialDigest, and it is what the door compares: the
 // composition root computes it once, when it installs a generation's table
 // (ertmpKeyring.install), so a publish digests only the key it presents
-// (#777). The door never reads Key; it is here for the composition root, which
-// holds it for a route whose reference stops resolving (#648). A zero Digest
+// (dev-777). The door never reads Key; it is here for the composition root, which
+// holds it for a route whose reference stops resolving (dev-648). A zero Digest
 // matches no key.
 type ERTMPKey struct {
 	Channel api.ChannelID
@@ -707,14 +707,14 @@ type ERTMPKey struct {
 type ERTMPDoorOptions struct {
 	// Keys is every declared eRTMP input's routing pair, and it is a function
 	// rather than a slice because the composition root swaps the table once per
-	// applied generation (#456): a slice handed over at bind would leave a
+	// applied generation (dev-456): a slice handed over at bind would leave a
 	// channel added by SIGHUP or the control API refused as an unknown key
 	// until the process restarted. The function returns the last table
 	// installed and resolves nothing, so no publish reads a #SecretRef.
 	//
 	// It is consulted twice per publish: after the handshake and before the
 	// action is accepted, to route it, and again at the handover under the
-	// router's lock, where a key rotated in between refuses the publish (#1149).
+	// router's lock, where a key rotated in between refuses the publish (dev-1149).
 	// It must therefore not block, and must not take the router's lock. Nil,
 	// or a function returning nothing, is a door that accepts connections and
 	// refuses every publish — the honest answer for a node that declared a
@@ -725,7 +725,7 @@ type ERTMPDoorOptions struct {
 	Limits Limits
 
 	// IdleTimeout is how long an admitted publisher may deliver nothing before
-	// this door reaps its connection (listeners.rtmp.idleTimeout, #236). Zero
+	// this door reaps its connection (listeners.rtmp.idleTimeout, dev-236). Zero
 	// is no bound, which is the direction every other door bound takes and
 	// which restores the behaviour this door had before: a wedged publisher
 	// held its slot until its process died.
@@ -735,7 +735,7 @@ type ERTMPDoorOptions struct {
 	IdleTimeout time.Duration
 
 	// ReadHeaderTimeout bounds the whole of connect, publish and the routing
-	// decision (listeners.rtmp.readHeaderTimeout, #285). A peer that completes
+	// decision (listeners.rtmp.readHeaderTimeout, dev-285). A peer that completes
 	// the handshake and then says nothing holds a connection slot, and the slot is
 	// the memory bound the door limiter exists to protect. Zero is no bound; the
 	// loader refuses one.
@@ -783,7 +783,7 @@ type ERTMPDoorOptions struct {
 // The returned function is what output.IngestDoor.Accept takes: it is handed a
 // listener internal/output has already bound and already wrapped in the door's
 // TLS termination, it owns every connection it accepts, and it returns when
-// that listener closes (#155's AcceptLoop contract). The type is a bare
+// that listener closes (dev-155's AcceptLoop contract). The type is a bare
 // func(net.Listener) error rather than output.AcceptLoop because internal/output
 // imports internal/config which imports this package, so naming the type here
 // would close a cycle; cmd/open-origin does the conversion, which is where the
@@ -847,7 +847,7 @@ type ertmpDoor struct {
 	// serve in a built door.
 	handle func(net.Conn)
 
-	// said is the door's refusal lines under refusalLog's rule (#1153).
+	// said is the door's refusal lines under refusalLog's rule (dev-1153).
 	said *refusalLog
 }
 
@@ -900,7 +900,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 
 	server := &gortmplib.ServerConn{RW: publisher.budget()}
 	if err := server.Initialize(); err != nil {
-		// Counted by no reason; the line's total is its count (#1153).
+		// Counted by no reason; the line's total is its count (dev-1153).
 		d.said.warn(d.log, unrefusedHandshake, undeclaredRoute, "an rtmp handshake did not complete",
 			"peer", peer, "error", withoutDump(err))
 		return
@@ -912,7 +912,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	// on air.
 	if name := refusedInDeclaredList(server.FourCcList); name != "" {
 		d.refuse(RefusedUnsupportedCodec)
-		// Without the flashVer, which is a string the peer chose (#734, OPS-5).
+		// Without the flashVer, which is a string the peer chose (dev-734, OPS-5).
 		// The fourCC is one of refusedFourCCs, so it is this build's.
 		d.said.warn(d.log, RefusedUnsupportedCodec, undeclaredRoute,
 			"the rtmp door refused a publisher that declared a codec this build cannot carry",
@@ -921,7 +921,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	}
 
 	if err := server.AcceptConn(); err != nil {
-		// A URL that did not parse is logged without its text (OPS-5, #604):
+		// A URL that did not parse is logged without its text (OPS-5, dev-604):
 		// url.Parse quotes the tcUrl joined to the stream key, and a key with an
 		// invalid % escape is exactly what fails it.
 		var unparsed *url.Error
@@ -960,7 +960,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	app, key, err := splitPublishPath(server.URL.Path)
 	if err != nil {
 		d.refuse(RefusedRoute)
-		// Without the error, which quotes the path (OPS-5, #604): an encoder with
+		// Without the error, which quotes the path (OPS-5, dev-604): an encoder with
 		// no app sends its key as the only path element.
 		d.said.warn(d.log, RefusedRoute, undeclaredRoute,
 			"the rtmp door refused a publish whose path is not an app and a stream key",
@@ -988,8 +988,8 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 	// into a healthy publish. What takes its place is the door's own idle
 	// deadline, re-armed on every read, so that a publisher which freezes rather
 	// than disconnects is ended by this door instead of waiting out the
-	// channel's filler timeout while holding a connection slot (#236), and its
-	// write deadline, re-armed on every write (#285).
+	// channel's filler timeout while holding a connection slot (dev-236), and its
+	// write deadline, re-armed on every write (dev-285).
 	publisher.armIdle(d.idle, d.write, func() {
 		d.refuse(RefusedIdle)
 		d.said.warn(d.log, RefusedIdle, id.String(),
@@ -1022,7 +1022,7 @@ func (d *ertmpDoor) serve(conn net.Conn) {
 		"peer", peer, "app", app, "input", id.String(), "republish", publisher.republished)
 }
 
-// The reasons refusalLog keys this door's uncounted lines by (#1153): no
+// The reasons refusalLog keys this door's uncounted lines by (dev-1153): no
 // counter reason backs them, so they are not open_origin_ingest_refusals_total
 // labels, and a line's total is their count.
 const (
@@ -1034,7 +1034,7 @@ const (
 // undeclaredApp is what a log line says in place of an app no input declares.
 const undeclaredApp = "(not a declared app)"
 
-// declaredApp is the app as a log line may name it (OPS-5, #604): itself when
+// declaredApp is the app as a log line may name it (OPS-5, dev-604): itself when
 // an input declares it, and undeclaredApp otherwise. The app is everything
 // before the path's last element, so an encoder with its key pasted into the
 // URL and a stream name in the key field presents "live/KEY" as its app, and
@@ -1048,7 +1048,7 @@ func (d *ertmpDoor) declaredApp(app string) string {
 	return undeclaredApp
 }
 
-// withoutDump is a handshake error as a log line may carry it (OPS-5, #604).
+// withoutDump is a handshake error as a log line may carry it (OPS-5, dev-604).
 // gortmplib formats a connect it cannot use with %+v — "invalid connect
 // command: &{...}" — which dumps the whole command, the tcUrl and any key in
 // it included, so the text is cut at the first brace. Every other error it
@@ -1076,23 +1076,23 @@ func (d *ertmpDoor) refuse(reason string) {
 // first differing byte would let a peer on a low-latency path recover the key
 // one byte at a time. No test in this
 // repository can time that — constant time is a timing property and Go's
-// testing cannot see a nanosecond on a loaded machine (#65) — which is why make
+// testing cannot see a nanosecond on a loaded machine (dev-65) — which is why make
 // conventions names this function as well as internal/monitor/auth.go, and why
 // TestTheStreamKeyIsComparedOverItsDigest reads the call rather than timing it.
 //
-// The digests close the length oracle (#612, #777). ConstantTimeCompare
+// The digests close the length oracle (dev-612, dev-777). ConstantTimeCompare
 // returns at once on inputs of different lengths, so over
 // the raw keys the time a refusal took told a peer the configured key's length
 // to the byte. Two digests are always 32 bytes, as the CMAF-Ingest door's
 // credential and the control token are compared. Each configured key's digest
 // is computed once, when its generation's table is installed (ERTMPKey.Digest,
-// #777), so the one hashing a publish does is of the key it presents, whose
-// length the peer already knows; until #777 every configured key was hashed
+// dev-777), so the one hashing a publish does is of the key it presents, whose
+// length the peer already knows; until dev-777 every configured key was hashed
 // per publish, and a refusal's time said how many 64-byte blocks long they were.
 //
 // Every key on the door is compared, whatever its app, and the app is matched
 // inside the loop, after the comparison, rather than used to skip candidates
-// (#777). Comparing only the presented app's keys made a refusal on a declared
+// (dev-777). Comparing only the presented app's keys made a refusal on a declared
 // app cost one comparison per input on it and a refusal on an undeclared app
 // cost none, which told a peer without a key which apps are declared and how
 // many inputs each has. And every key is compared even after one matches: a
@@ -1266,7 +1266,7 @@ type ertmpProducer struct {
 // returns and replays it through a rewindable connection, so nothing is lost —
 // but the opening two seconds reach the branch in one burst, and an eRTMP
 // channel's anchor is therefore snapped about two seconds after the publisher
-// started. That is a property of this transport, not a defect, and #164's
+// started. That is a property of this transport, not a defect, and dev-164's
 // declared-rate check is where it matters.
 func newERTMPProducer(
 	ctx context.Context, b *branch, route *ertmpRoute, publisher *ertmpPublisher,
@@ -1277,7 +1277,7 @@ func newERTMPProducer(
 	// A publish that fails to start returns no producer for the caller to
 	// release, so the registration, the connection and the route's hold are all
 	// released here on every way out but the one that hands them over — a panic
-	// included (#453, #610). The branch's guard recovers a panic further up, so
+	// included (dev-453, dev-610). The branch's guard recovers a panic further up, so
 	// nothing on the caller's error path would run for one: the connection and
 	// its door slot stayed open, and under republish: "refuse" the route refused
 	// every reconnect as a republish of the dead publisher.
@@ -1307,7 +1307,7 @@ func newERTMPProducer(
 	if err := producer.bind(producer.reader.Tracks()); err != nil {
 		return nil, err
 	}
-	// The extended sequence header the library's reader drops (#167), read off
+	// The extended sequence header the library's reader drops (dev-167), read off
 	// the connection the reader reads through. It is installed after
 	// Initialize because that is the call that replaces Conn with the
 	// rewindable one, and after bind because the tap compares what it reads
@@ -1320,7 +1320,7 @@ func newERTMPProducer(
 }
 
 // ertmpSequenceTap is the local reader over the Enhanced RTMP extended video
-// tag, and it exists because gortmplib v1.0.7 does not dispatch one (#167).
+// tag, and it exists because gortmplib v1.0.7 does not dispatch one (dev-167).
 //
 // Reader.Read's switch names *message.Video, VideoExCodedFrames and
 // VideoExFramesX and nothing else, so a VideoExSequenceStart falls off the end
@@ -1343,7 +1343,7 @@ func newERTMPProducer(
 // is not an optimisation here: bind has already minted that epoch off the
 // track, and without the comparison one announcement would open two.
 //
-// The same holds for audio (#1144): OnDataMPEG4Audio calls back for access units
+// The same holds for audio (dev-1144): OnDataMPEG4Audio calls back for access units
 // only, so an AAC config, legacy or extended, is read here as well.
 type ertmpSequenceTap struct {
 	gortmplib.Conn
@@ -1541,7 +1541,7 @@ func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, na
 }
 
 // refuseSequenceHeader is the refusal a sequence header internal/paramsets
-// cannot use earns (#178).
+// cannot use earns (dev-178).
 //
 // It is a refusal of the *parameters* and not of the codec, which is why it is
 // counted under a different reason from the unpackaged-codec gate's and why its
@@ -1550,7 +1550,7 @@ func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, na
 // the reader's own words, so the cause travels into the line unwrapped.
 //
 // The reason is RefusedInitUnpackageable, which is the CMAF-Ingest door's label
-// for this same fact, and it was RefusedUnsupportedCodec until #180 — a label
+// for this same fact, and it was RefusedUnsupportedCodec until dev-180 — a label
 // that door spends on a codec it has no packager for at all. One fact, one
 // label, whichever door met it (MON-12).
 //
@@ -1560,8 +1560,8 @@ func (p *ertmpProducer) claim(held **gortmplib.Track, track *gortmplib.Track, na
 // — but publisher.refuse is the only path that moves
 // open_origin_ingest_refusals_total, so an operator whose encoder sent an
 // AudioSpecificConfig with no channel configuration saw the publish drop with no
-// counter and no line saying why. #177 made that refusal reachable by teaching
-// internal/paramsets to bound the config; #163's table found the accounting.
+// counter and no line saying why. dev-177 made that refusal reachable by teaching
+// internal/paramsets to bound the config; dev-163's table found the accounting.
 func (p *ertmpProducer) refuseSequenceHeader(fourCC, codec string, video bool, cause error) error {
 	p.publisher.refuse(RefusedInitUnpackageable)
 	kind := "audio"
@@ -1633,7 +1633,7 @@ func (p *ertmpProducer) Close() error {
 }
 
 // abandoned counts on ERTMPIngestEdge the tail of a batch Produce handed over
-// and a stopping branch never forwarded (#827). Produce empties the queue into
+// and a stopping branch never forwarded (dev-827). Produce empties the queue into
 // the batch, so Close has nothing left to count and each unit is counted once.
 func (p *ertmpProducer) abandoned(units []api.MediaUnit) {
 	p.branch.report.droppedUnits(ERTMPIngestEdge, units)
@@ -1670,7 +1670,7 @@ func (p *ertmpProducer) onVideo(pts, dts time.Duration, au [][]byte) {
 			"error", err)
 	}
 	// A new non-HDR SPS ends the HDR SEI in force before this unit's own SEI
-	// is read, so what the unit carries still joins the epoch (#557).
+	// is read, so what the unit carries still joins the epoch (dev-557).
 	p.hdr.renew(sets, p.videoSets)
 	if p.hdr.observe(p.videoCodec, au) || sets != nil {
 		p.openVideo(sets)
@@ -1771,7 +1771,7 @@ func (p *ertmpProducer) onAC3(pts time.Duration, frame []byte) {
 	}
 	// Every frame is compared, as the transport-stream parser does
 	// (es/ac3.go): a publisher that goes from 2.0 to 5.1 mid-publish changes
-	// the dac3 and so opens an epoch (#1144).
+	// the dac3 and so opens an epoch (dev-1144).
 	sets := &api.ParamSets{Codec: api.CodecAC3, Records: [][]byte{record}}
 	if sameParamSets(sets, p.audioEpoch) {
 		sets = nil

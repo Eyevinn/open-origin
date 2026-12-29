@@ -12,14 +12,14 @@ import (
 )
 
 // alikeLine is the running node's line for each track its same-cut gate passed
-// on (cmd/open-origin's hand-off, #2402): the position both processes cut alike
+// on (cmd/open-origin's hand-off, dev-2402): the position both processes cut alike
 // and the sha256 of each one's bytes.
 var alikeLine = regexp.MustCompile(`msg="the same-cut gate passed on this track: the taker cut a position ` +
 	`as this node did" channel=(\S+) track=(\S+) position=(\d+) sha256=([0-9a-f]{64}) taker_sha256=([0-9a-f]{64})`)
 
 // withdrewLeader is the taker's line at Release naming a segments.missing span
 // it withdrew on the leading rendition's track (cmd/open-origin's logWithdrawn,
-// #2501).
+// dev-2501).
 var withdrewLeader = regexp.MustCompile(`missing_withdrawn="?\[[^\]]*ladder/\d+/v2000/\d+-\d+`)
 
 // requireGatePassedOnDigests fails t unless the takeover handed over on a
@@ -59,7 +59,7 @@ func requireGatePassedOnDigests(t *testing.T, running, taker, channel string, tr
 	}
 }
 
-// TestAnHLSPullChannelRidesThroughATakeover is #2402's lane (design A): a
+// TestAnHLSPullChannelRidesThroughATakeover is dev-2402's lane (design A): a
 // takeover of a node whose one channel pulls an origin, on the PDT anchor and
 // on arrival time. The taker pulls the origin itself from its live edge,
 // forwarded nothing; the same-cut gate judges the pull's tracks, so the press
@@ -72,14 +72,14 @@ func requireGatePassedOnDigests(t *testing.T, running, taker, channel string, tr
 // last and the taker's first were a hole.
 //
 // On both anchors the origin lists v2000's next segment one segment before its
-// video siblings' (-lead-rendition, #2510). On arrival time the taker joins
-// v2000 a segment ahead of them: #2501's condition. The taker rules the
+// video siblings' (-lead-rendition, dev-2510). On arrival time the taker joins
+// v2000 a segment ahead of them: dev-2501's condition. The taker rules the
 // position v2000 skips missing, the running node completes it, and the taker
-// withdraws the span at Release (#2505); unwithdrawn, it is a gap across the
+// withdraws the span at Release (dev-2505); unwithdrawn, it is a gap across the
 // press, and the lane requires the withdrawal's line there. On the PDT anchor the
 // siblings listed a segment behind once went to filler on both nodes at
 // different instants, and the running node refused the takeover, the taker
-// having cut no position alike within 10 s (#2515: presence's relative clause,
+// having cut no position alike within 10 s (dev-2515: presence's relative clause,
 // which that anchor no longer applies).
 func TestAnHLSPullChannelRidesThroughATakeover(t *testing.T) {
 	t.Parallel()
@@ -115,7 +115,7 @@ func TestAnHLSPullChannelRidesThroughATakeover(t *testing.T) {
 			}
 
 			running := h.node
-			h.takeOverNode() // fatal on a refused takeover (#2333)
+			h.takeOverNode() // fatal on a refused takeover (dev-2333)
 			requireGatePassedOnDigests(t, processText(running), processText(h.node), "ladder", tracks)
 			waitForLiveChannel(t, h, "ladder", tracks...)
 
@@ -146,16 +146,16 @@ func TestAnHLSPullChannelRidesThroughATakeover(t *testing.T) {
 				})
 				if len(gapped) != 0 {
 					t.Errorf("%s: positions %v are gaps across the takeover; the gate sealed only once the "+
-						"taker's pull cut a position alike, so none is lost (#2402)\n%s", track, gapped, playlist)
+						"taker's pull cut a position alike, so none is lost (dev-2402)\n%s", track, gapped, playlist)
 				}
 				if marks := strings.Count(playlist, "#EXT-X-DISCONTINUITY\n"); marks != 0 {
-					t.Errorf("%s: the playlist lists %d EXT-X-DISCONTINUITY across the takeover (#2402)\n%s",
+					t.Errorf("%s: the playlist lists %d EXT-X-DISCONTINUITY across the takeover (dev-2402)\n%s",
 						track, marks, playlist)
 				}
 			}
 			if anchor == "arrival-time" && !withdrewLeader.MatchString(processText(h.node)) {
 				t.Errorf("the taker withdrew no segments.missing span on v2000 at Release: the press did not "+
-					"reach #2501's condition, or the span stayed (#2505)\n%s", processText(h.node))
+					"reach dev-2501's condition, or the span stayed (dev-2505)\n%s", processText(h.node))
 			}
 		})
 	}

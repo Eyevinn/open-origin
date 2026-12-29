@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// Concern: where node.timingInvariants is on (#1678): in every live lane's
+// Concern: where node.timingInvariants is on (dev-1678): in every live lane's
 // template, and nowhere a release or the demo reads, the default included.
 
 // TestTimingInvariantsAreOnInTheLanesAndOffInReleaseAndTheDemo reads each

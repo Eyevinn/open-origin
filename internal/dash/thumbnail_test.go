@@ -12,7 +12,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The thumbnail tests (#483). The fixtures' grid is 2 s, so k is 5 and a sheet
+// The thumbnail tests (dev-483). The fixtures' grid is 2 s, so k is 5 and a sheet
 // is 15 positions, 30 s, 7200000 ticks of 240000; renderEpoch is grid position
 // 893352600, sheet 59556840's first.
 //
@@ -192,7 +192,7 @@ func TestARetiredPeriodsSheetsStateTheNominalRate(t *testing.T) {
 
 // --- fixtures -------------------------------------------------------------
 
-// withThumbnails is a 1080p channel with the thumbnail track #481 derives from
+// withThumbnails is a 1080p channel with the thumbnail track dev-481 derives from
 // it, which carries its parent's parameter sets.
 func withThumbnails(at time.Time) api.ManifestInput {
 	in := input(at)

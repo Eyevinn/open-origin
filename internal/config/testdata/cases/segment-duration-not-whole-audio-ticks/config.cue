@@ -1,5 +1,5 @@
 // A segmentDuration of whole frames that no audio track can end a segment on,
-// refused (#744). At 30000/1001 a frame is 8008 of 240000's ticks and a 48000
+// refused (dev-744). At 30000/1001 a frame is 8008 of 240000's ticks and a 48000
 // tick is 5 of them, so a segment of n frames is whole at the audio timescale
 // only when n is a multiple of five. 2.1021 s is 63 frames — whole-frames passes
 // it — and 504504 ticks, which leaves 4 over a multiple of 5.

@@ -60,7 +60,7 @@ import (
 // arithmetic, and it is per input rather than per channel: it is paid once by a
 // single-input channel and three times by a ladder.
 //
-// A door-based transport (#156, #157, #158) adds nothing here. A listener's
+// A door-based transport (dev-156, dev-157, dev-158) adds nothing here. A listener's
 // accept loop belongs to the node and not to a branch, so a branch that reads a
 // connection somebody else accepted still costs these four.
 //
@@ -106,7 +106,7 @@ type InputSpec struct {
 	// from.
 	//
 	// It is the channel's anchor rather than this input's transport, which is
-	// the whole of #248: the two are different questions, and the transport
+	// the whole of dev-248: the two are different questions, and the transport
 	// answered the wrong one on every cmaf-ingest input of a channel that
 	// declared no anchor — the default one.
 	//
@@ -146,7 +146,7 @@ type CompositeOptions struct {
 
 	// Refusals receives the one fact a transport-stream input shares with the
 	// doors that answer a connection: a codec this build does not package
-	// (#191). It is the node-level counter and not Report, because
+	// (dev-191). It is the node-level counter and not Report, because
 	// open_origin_ingest_refusals_total is a door's series rather than a
 	// channel's — the reason monitor.Health carries DoorRefused and
 	// monitor.Reporter does not.
@@ -214,7 +214,7 @@ type CompositeOptions struct {
 	DeadlineBackstop int64
 
 	// Resumptions is told about every unit a datagram session stamped as the
-	// first of its track after a lost session (#471), so the timing stage can
+	// first of its track after a lost session (dev-471), so the timing stage can
 	// tell that stamp from every other discontinuity. Nil tells nothing.
 	Resumptions *Resumptions
 
@@ -222,13 +222,13 @@ type CompositeOptions struct {
 	Pull PullOptions
 
 	// Frontier is the clock an hls-program-date-time channel judges its
-	// positions on, read from its inputs' playlists (#1342): their followers
+	// positions on, read from its inputs' playlists (dev-1342): their followers
 	// record into it, and the redundancy arbiter judges its legs' silence on it.
 	// Nil, every other channel's, is the wall clock.
 	Frontier *inputclock.Frontier
 
 	// Arrivals is the clock a push channel judges its positions on while
-	// input waits in a socket's queue (#2265): its datagram sockets report
+	// input waits in a socket's queue (dev-2265): its datagram sockets report
 	// into it. Nil reads the wall clock.
 	Arrivals *inputclock.Arrivals
 }
@@ -261,7 +261,7 @@ const eventBuffer = 64
 // process; this is not one.
 //
 // It is also what holds a streaming door's source to its BytesPerSecond across
-// reconnects (#793). A connection starts with a full bucket, so a source the
+// reconnects (dev-793). A connection starts with a full bucket, so a source the
 // door cuts on its rate earns one burst per reconnect, and the streaming doors'
 // burst is one second (Limits.Burst): a redial no shorter than that keeps the
 // loop at its average (1.05x on Enhanced RTMP, 1.02x on SRT, measured), and a
@@ -397,7 +397,7 @@ func Composite(o CompositeOptions) func(context.Context) (<-chan api.MediaUnit, 
 
 // branches is o as each input's branch is built with on one start: its own
 // PDT view (withPDTOf), and one track moves the start's branches all share, so a
-// track reads against the reference whichever input carries each (#2356).
+// track reads against the reference whichever input carries each (dev-2356).
 func (o CompositeOptions) branches(arbitrating *atomic.Pointer[arbiter]) []CompositeOptions {
 	moves := &trackMoves{}
 	branches := make([]CompositeOptions, len(o.Inputs))
@@ -411,14 +411,14 @@ func (o CompositeOptions) branches(arbitrating *atomic.Pointer[arbiter]) []Compo
 // withPDTOf is o as one input's branch is built with: its PDT is the input's
 // view of the channel's facts, which passes a fact on only while the input
 // carries the channel, so a hot standby's PDT step or missing PDT, for media
-// the channel never carried, is discarded as its units are (#1307, #1249).
+// the channel never carried, is discarded as its units are (dev-1307, dev-1249).
 // Before the arbiter is built, and on a channel with no standby, every input
 // not declared a standby carries it.
 //
 // Its Frontier is the input's view of the channel's on the same terms: a
 // standby's origin, which may stand at another lag, never sets the clock the
-// carried media is judged on (#1342). So is its Arrivals: a standby's queue
-// never holds the channel's clock back (#2265).
+// carried media is judged on (dev-1342). So is its Arrivals: a standby's queue
+// never holds the channel's clock back (dev-2265).
 func (o CompositeOptions) withPDTOf(input InputSpec, arbitrating *atomic.Pointer[arbiter]) CompositeOptions {
 	carrying := func() bool {
 		if decide := arbitrating.Load(); decide != nil {
@@ -461,7 +461,7 @@ type leg struct {
 //
 // On a redundant pair a leg's Lost, Connected and Reconnected go to the arbiter
 // and no further: the pair speaks to the channel with one voice, the arbiter's
-// switch and its own Lost and Reconnected (arbiter.voice, #1723). Relayed, a
+// switch and its own Lost and Reconnected (arbiter.voice, dev-1723). Relayed, a
 // standby's flap latched the channel's tracks and filled them while the active
 // still carried.
 func relayEvents(l leg, events chan<- api.SourceEvent, decide *arbiter) {
@@ -572,11 +572,11 @@ type branch struct {
 	reportedUnsupported int
 
 	// reportedContinuityDrops is how many of the session's continuity-break
-	// drops have already reached the edge counter (#2279).
+	// drops have already reached the edge counter (dev-2279).
 	reportedContinuityDrops int
 
 	// reportedTearDrops is how many of the session's arrival-gap drops have
-	// already reached the edge counter (#2286).
+	// already reached the edge counter (dev-2286).
 	reportedTearDrops int
 
 	// reportedService is the instant of the last SDT forwarded, so a table
@@ -677,7 +677,7 @@ func (b *branch) Describe() api.SourceInfo {
 		// declared no anchorSource is anchored from arrival like any other, and
 		// its timing stage has InheritedTimeline false. Answering from the
 		// transport said the opposite of the stage on every such channel, which
-		// is the default one, and it cost #233 an investigation (#248).
+		// is the default one, and it cost dev-233 an investigation (dev-248).
 		//
 		// It is still answered from a declaration and not from anything the
 		// wire said, which is the invariant the transport reading was there to
@@ -702,7 +702,7 @@ func (b *branch) Describe() api.SourceInfo {
 // more than one teardown, and a second release of a socket is a second failure
 // on a path that is already stopping. merge's panic path does not close a
 // branch: it ends the branch's session (endSession), because the branch's
-// context is live (#1989).
+// context is live (dev-1989).
 //
 // It returns without waiting. A Close that blocked until the read loop returned
 // would deadlock against a caller that is also the receiver: the receive is
@@ -721,7 +721,7 @@ func (b *branch) Close() error {
 // with the declared input it belongs to beside it.
 //
 // It is for logs. Which input a closed socket belonged to is the event's Input
-// field, which LostInput reads (#349, #510): an IngestSource outside this
+// field, which LostInput reads (dev-349, dev-510): an IngestSource outside this
 // package can set a field, and it could never construct this type.
 type InputLost struct {
 	// Input is the declared input's name, InputSpec.Name.
@@ -862,7 +862,7 @@ func (b *branch) wait(ctx context.Context, d time.Duration) bool {
 
 // endSession ends the session run is in, so that run reports cause as a
 // SourceLost and rebinds, as it does for a session that failed. It is merge's
-// door for a panic contained on this branch's trunk-edge forwarder (#1989): the
+// door for a panic contained on this branch's trunk-edge forwarder (dev-1989): the
 // branch's context is live, so the chain must not end (SH2), and the session that
 // fed the unit is the one thing that is over. A rebind builds a fresh producer
 // and demuxer, so the parameter-set epoch the lost unit carried is announced
@@ -939,7 +939,7 @@ func (b *branch) produce(ctx context.Context, open session) error {
 }
 
 // tailCounter is the optional half of a session or producer that counts the
-// tail of a batch a cancelled forward abandoned (#766).
+// tail of a batch a cancelled forward abandoned (dev-766).
 //
 // The batch has already left the transport's buffer, so its Close cannot see
 // it, and the branch cannot count it either: its own edge is ingest-demux,
@@ -976,10 +976,10 @@ func doorEdge(transport string) string {
 }
 
 // TSIngestEdge is the open_origin_dropped_units_total edge the transport-stream
-// doors (UDP, RTP and SRT, which share tsSession) count on (#827): the tail of a
+// doors (UDP, RTP and SRT, which share tsSession) count on (dev-827): the tail of a
 // batch a stopping branch demuxed and never forwarded, counted per track, and,
 // under track="", a UDP or RTP datagram from an address the input's
-// allowSources does not name (#826). It is not ingest-demux, which A10 pages
+// allowSources does not name (dev-826). It is not ingest-demux, which A10 pages
 // on, because a stop must never page and ingest-demux is demux faults only.
 // internal/monitor names it in its edge vocabulary from here, so the string is
 // spelled once.
@@ -991,7 +991,7 @@ const TSIngestEdge = "ts-ingest"
 //
 // A branch that has bound before is dialling because that session was lost
 // (run emits SourceLost before every rebind), so this one owes each declared
-// track a discontinuity on its first unit (#471).
+// track a discontinuity on its first unit (dev-471).
 func (b *branch) tsSession(reader datagramReader) (session, error) {
 	demuxer, err := demux.New(demux.Options{
 		Input:  b.input.Name,
@@ -1014,7 +1014,7 @@ func (b *branch) tsSession(reader datagramReader) (session, error) {
 }
 
 // abandoned counts on TSIngestEdge the tail of a batch one datagram demuxed
-// into and a stopping branch never forwarded (#827). The batch is the branch's
+// into and a stopping branch never forwarded (dev-827). The batch is the branch's
 // alone: the reader and the demuxer have let it go, so close counts nothing
 // and each unit is counted once.
 func (s *tsSession) abandoned(units []api.MediaUnit) {
@@ -1056,9 +1056,9 @@ func (b *branch) demuxDatagram(
 
 // reportDrops counts, on this branch's edge, the frames the demux dropped
 // since the last call, and says so in one WARN per datagram that dropped any.
-// It reports two causes: a continuity break (#2279), where a lost
+// It reports two causes: a continuity break (dev-2279), where a lost
 // transport packet is loss on this edge whether or not a sequence number above
-// it saw the gap, and an arrival gap (#2286), where this input went silent for
+// it saw the gap, and an arrival gap (dev-2286), where this input went silent for
 // longer than a healthy one can. The demux drops the frame it tore rather than
 // package it corrupt, so that frame is the unit.
 //
@@ -1097,12 +1097,12 @@ type unsupportedCodecCounter interface {
 }
 
 // reportUnsupportedCodecs counts, on this input's transport, every elementary
-// stream the demux dropped for a codec this build does not package (#191).
+// stream the demux dropped for a codec this build does not package (dev-191).
 //
 // It is the same pull off the session reportFormatChanges is, and it is where
 // the translation from a track-level fact to a door-level one happens: the
 // demux knows it dropped a track, this package knows the track arrived on a
-// door, and #180's vocabulary already has the word for what was dropped —
+// door, and dev-180's vocabulary already has the word for what was dropped —
 // RefusedUnsupportedCodec means "a codec this build does not package" at every
 // door that counts. Before this, it meant that at two of the four and was a log
 // line at the other two, so a flat counter could not be told apart from a route
@@ -1133,7 +1133,7 @@ func (b *branch) reportUnsupportedCodecs(source unsupportedCodecCounter) {
 //
 // The demux's EIT present/following readout (Session.Programmes) is not read:
 // a channel's now/next comes from its planned schedule (internal/schedule,
-// MON-5 as amended for #1291).
+// MON-5 as amended for dev-1291).
 type serviceInformationSource interface {
 	ServiceInfo() (demux.ServiceInfo, bool)
 }
@@ -1205,7 +1205,7 @@ func (b *branch) emit(event api.SourceEvent) {
 // One claimed unit is not forwarded, and it is a duplicate rather than a loss:
 // a leg that has just taken the channel over on the trunk's clock skips its
 // units that carry a DTS the trunk already carried on that track, until its
-// first that does not (continuity, #763). That instant's media is on the trunk
+// first that does not (continuity, dev-763). That instant's media is on the trunk
 // already, from the other leg, so nothing downstream is short of it and the
 // timeline has no hole for it. It is counted on no series — on this one it would
 // read as a forbidden drop for the redundancy working, for the reason the next
@@ -1234,7 +1234,7 @@ func (b *branch) emit(event api.SourceEvent) {
 // switch by TestAStandbysDiscardedUnitsAreNeverCountedOnTheTrunk. The one
 // exception is media and not the redundancy working: what a leg held that the
 // trunk carried nothing for, and its takeover does not forward, is counted on
-// the leg's door edge (continuity, #920).
+// the leg's door edge (continuity, dev-920).
 //
 // Queue depth is a measurement, and on an unbuffered handoff it is the number of
 // forwarders currently blocked waiting for the sink to take a unit. That is the
@@ -1273,7 +1273,7 @@ func merge(
 				// logs it with its stack and rebinds, the door a panic in its own
 				// session leaves by (run). That costs a redialDelay of media
 				// per panic, and a reporter that panics on every unit becomes
-				// a once-a-second SourceLost (#1989).
+				// a once-a-second SourceLost (dev-1989).
 				// A unit can reach the forwarder just before its session ends of
 				// itself, so the panic can find no session to end: it is logged
 				// here, because no SourceLost will carry it.
@@ -1345,10 +1345,10 @@ type legForwarder struct {
 	// A demuxer announces an epoch once, on the unit where it begins, so the
 	// channel would otherwise never hear it again: a standby's sets are
 	// discarded with the unit that carried them, and a channel that came up on
-	// its standby (#554's cold start) could not open a Configuration; a leg
+	// its standby (dev-554's cold start) could not open a Configuration; a leg
 	// that stalled with its socket up resumes on the same session, so after a
 	// switch back its media would go on being described by the other leg's
-	// sets (#605). Every time the leg regains the channel, the first unit it
+	// sets (dev-605). Every time the leg regains the channel, the first unit it
 	// forwards per track carries the track's epoch, the way the timing stage
 	// carries the epoch of a unit it drops; a restated epoch the channel
 	// already holds is absorbed.
@@ -1358,7 +1358,7 @@ type legForwarder struct {
 	// carrying is whether this leg's last unit was claimed, and repeats is, per
 	// track it continues on the trunk's clock since it took the channel over,
 	// the DTS the trunk already carried: the leg's units carrying one are
-	// skipped until the first that does not (continuity, #763). reconfigures
+	// skipped until the first that does not (continuity, dev-763). reconfigures
 	// is whether that takeover changes the Configuration, which then opens on
 	// a video track's random-access unit whatever its DTS, so skipping that
 	// track ends there.
@@ -1416,9 +1416,9 @@ func (f *legForwarder) claim(unit *api.MediaUnit) (
 	// not a connection setup. Nothing is counted here — see merge's doc
 	// comment. The sets are owed both ways the channel can have stopped
 	// hearing this leg: a discarded unit, and a switch away from it
-	// with no unit in between (#651). The whole unit and not its arrival
+	// with no unit in between (dev-651). The whole unit and not its arrival
 	// alone, because a switch-back is made on the returning leg's video
-	// random-access unit (reassess's opener, #825).
+	// random-access unit (reassess's opener, dev-825).
 	claimed, regained, back := f.decide.saw(f.name, *unit)
 	if !claimed || regained {
 		if f.owed == nil {
@@ -1429,7 +1429,7 @@ func (f *legForwarder) claim(unit *api.MediaUnit) (
 		}
 	}
 	if !claimed {
-		// Held rather than counted: still a discard (#763).
+		// Held rather than counted: still a discard (dev-763).
 		f.cont.held(f.name, *unit)
 		f.carrying = false
 		return nil, nil, nil, false
@@ -1439,7 +1439,7 @@ func (f *legForwarder) claim(unit *api.MediaUnit) (
 		// clock it continues by DTS: what it held past the trunk goes
 		// first, and its repeats are skipped below. What it held that
 		// the trunk carried nothing for and does not go is counted on
-		// the leg's door, as send counts its drop (#920, #887).
+		// the leg's door, as send counts its drop (dev-920, dev-887).
 		replay, dropped, f.repeats, f.reconfigures, recurred = f.cont.takeOver(
 			f.name, *unit, back, f.decide.video[f.name], f.announced)
 		for i := range replay {
@@ -1491,7 +1491,7 @@ func (f *legForwarder) send(unit api.MediaUnit) {
 		// Drain rather than return: the source owns its channel and closes
 		// it, and abandoning the receive would leave it blocked on a send
 		// nobody takes. The unit held here is dropped, so the leg's door
-		// counts it, as it counts a cancelled batch's tail (#766, #827, #887);
+		// counts it, as it counts a cancelled batch's tail (dev-766, dev-827, dev-887);
 		// what claim recorded is left as is, as the merge it serves ends with
 		// this context.
 		f.to.droppedUnits(f.door, []api.MediaUnit{unit})

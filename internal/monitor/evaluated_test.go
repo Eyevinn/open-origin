@@ -11,7 +11,7 @@ import (
 )
 
 // GET /api/config/{channels,templates}/{id}/evaluated, the editor's "Evaluates
-// to — as the node runs it now" rows (#1547, #1550's visual spec §10): each
+// to — as the node runs it now" rows (dev-1547, dev-1550's visual spec §10): each
 // field of a member declared as an expression, the text declared, and the value
 // the effective configuration holds at its path.
 
@@ -79,7 +79,7 @@ func TestTheEditorReadsWhatEachExpressionEvaluatesTo(t *testing.T) {
 }
 
 // A reload that lands between the declared read and the generation check
-// answers 503 with the text below (#1558). The window is not reachable by call
+// answers 503 with the text below (dev-1558). The window is not reachable by call
 // order: Declared has returned and released the transaction's lock before the
 // handler reads the store again. So the transaction is pointed at a second
 // store, one generation behind the handler's: the two reads then see different

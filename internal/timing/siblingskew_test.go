@@ -9,13 +9,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: a sibling leg skewed early at an anchor (#1938): its IDR, presented
+// Concern: a sibling leg skewed early at an anchor (dev-1938): its IDR, presented
 // up to half a frame before the reference's, opens the position the anchor
 // opens, at stream start and at a re-anchor, as the cut rule opens one
 // mid-anchor ("the stage owns it", at the same tolerance).
 
 // TestASiblingIDRSkewedEarlyOpensThePositionAnAnchorOpens: the two shapes
-// #1938 was found on (ORACLE_SEED=7), each with its sibling's skew under half
+// dev-1938 was found on (ORACLE_SEED=7), each with its sibling's skew under half
 // a frame, lose no sibling position: neither the stream start's nor the
 // re-anchor's opens on the leg's second frame.
 func TestASiblingIDRSkewedEarlyOpensThePositionAnAnchorOpens(t *testing.T) {

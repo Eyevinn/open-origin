@@ -63,7 +63,7 @@ type Options struct {
 	Colour Colour
 
 	// Overlay is the legend burnt over the picture: the label and the elapsed
-	// clock, or nothing at all. The zero value is OverlayClock (GEN-1, #13).
+	// clock, or nothing at all. The zero value is OverlayClock (GEN-1, dev-13).
 	Overlay Overlay
 
 	// Logger is where the one thing this package has to say goes: an HEVC
@@ -130,7 +130,7 @@ type Generator struct {
 
 	mu sync.Mutex
 	// backends is the frame cache, bounded at limit, and an overflow evicts
-	// the entry used least recently rather than the whole map (#569).
+	// the entry used least recently rather than the whole map (dev-569).
 	//
 	// The working set is a channel's fill targets, not one entry: one generator
 	// serves the whole channel (internal/channel's Slates), a whole-input
@@ -138,7 +138,7 @@ type Generator struct {
 	// filler — I-frame tracks included — through the same instance. That is
 	// Options.Targets, 2V+A, and twice that while a reconfiguration's retired
 	// Configuration is still regenerated beside the live one, so limit is
-	// 2·Targets. It was a fixed 64 (#667), and nothing caps a ladder at the
+	// 2·Targets. It was a fixed 64 (dev-667), and nothing caps a ladder at the
 	// size 64 was chosen for: a working set that cycles through more entries
 	// than an LRU holds misses on every call, a re-parse and a re-encoded
 	// P-skip run per track per segment under mu.
@@ -212,7 +212,7 @@ func (g *Generator) Supports(target api.SlateTarget) bool {
 		// bool, so the caller that asked has nothing to say beyond "no filler",
 		// and the operator sees a DEGRADED track and a run of EXT-X-GAP with
 		// nothing naming the cause -- which for the common HEVC case is one bit
-		// in one picture parameter set, and is fixable at the encoder (#111).
+		// in one picture parameter set, and is fixable at the encoder (dev-111).
 		//
 		// A Configuration asks once per track when it opens, so this is one
 		// line per track per reconfiguration and not one per position.

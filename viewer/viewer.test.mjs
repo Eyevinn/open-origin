@@ -1,6 +1,6 @@
 // viewer.mjs: the URLs each button plays, where it starts, and which programme
-// rows are greyed out (#1504). Rows are shaped as GET /channels/{ch}/programmes
-// answers them (#1503): id, title, from, to, state, playable.
+// rows are greyed out (dev-1504). Rows are shaped as GET /channels/{ch}/programmes
+// answers them (dev-1503): id, title, from, to, state, playable.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -201,7 +201,7 @@ test('stop tears each engine down, and a missing engine says so and hands back n
   }
 });
 
-// #1552: the guide, its timeline and addresses, and the bar under the player.
+// dev-1552: the guide, its timeline and addresses, and the bar under the player.
 const MIN = 60 * 1000;
 const at = (iso) => Date.parse(iso);
 const guide = [
@@ -324,7 +324,7 @@ test('the page reloads every channel when the guide is due', () => {
   assert.match(page, /clearTimeout\(reload\);/);
 });
 
-// #1628: a reload that fails (a node restarting, serve.py's
+// dev-1628: a reload that fails (a node restarting, serve.py's
 // 502, a list answering 404 or 502, render throwing) must ask again, or the
 // guide stops turning until the viewer reloads the page. This runs the page's
 // own loadProgrammes and refresh against stubs and reads the delay each arms.
@@ -344,7 +344,7 @@ async function runRefresh(answer, render) {
 }
 const json = (body) => ({ ok: true, json: async () => body });
 
-// #2394: the page lists channels from the public listener's GET /channels, a
+// dev-2394: the page lists channels from the public listener's GET /channels, a
 // bare list (OUT-13), and asks the control listener nothing, so a node with a
 // control token lists its channels to it.
 test('the channel list is the public /channels, a bare list', async () => {
@@ -400,7 +400,7 @@ test('the retry holds only while the channel was writing up to the turn, and nev
   assert.equal(due([{ id: 'svt1', programme: {} }], { svt1: beforeRow }, at('2026-11-02T10:30:01Z')), 29 * MIN + 59000);
 });
 
-test('a LIVE channel with no airing row for the programme on now is asked about again, whatever is recorded (#1634)', () => {
+test('a LIVE channel with no airing row for the programme on now is asked about again, whatever is recorded (dev-1634)', () => {
   const live = { ...turned, state: 'LIVE' };
   const at1 = at('2026-11-02T10:30:01Z');
   const stopped = [{ ...guide[0] }, { ...guide[2], from: '2026-11-02T11:00:00Z', to: '2026-11-02T11:30:00Z' }];
@@ -452,7 +452,7 @@ test('autoplay tries with sound, and on NotAllowedError mutes and plays again', 
   assert.match(page, /video\.addEventListener\('volumechange', \(\) => \{ if \(!video\.muted\) pageMuted = false; \}\);/);
 });
 
-// #1580: dash.js refreshes a dynamic MPD only once it has seen the element's
+// dev-1580: dash.js refreshes a dynamic MPD only once it has seen the element's
 // play event. A page play() in the task that calls initialize comes before
 // dash.js listens, so it never refreshed timeline.mpd and stalled ~4 s in.
 test('dash.js starts the element itself, the page plays only the others, and a refusal plays muted once', () => {
@@ -472,7 +472,7 @@ test('dash.js starts the element itself, the page plays only the others, and a r
   s.handlers['dash.PLAYBACK_NOT_ALLOWED']();
   assert.deepEqual(s.calls, [['page.refused'], ['dash.play']], 'a muted play refused again is not retried');
   // An element the viewer muted is left alone, so the page
-  // never takes the viewer's own mute for one of its own (#1552).
+  // never takes the viewer's own mute for one of its own (dev-1552).
   const own = stubs();
   attach('dash', dashLive, 'live', own.lib);
   own.video.muted = true;
@@ -532,7 +532,7 @@ test('a recorded programme shows its position and when it aired', () => {
   assert.deepEqual(bar.action, { label: 'Go live' });
 });
 
-// #1579: scrub previews from the channel's image track, read from the node's own
+// dev-1579: scrub previews from the channel's image track, read from the node's own
 // bytes: internal/hls's image playlist goldens.
 const golden = (name) => readFileSync(new URL(`../internal/hls/testdata/TestTheImagePlaylistsAreAGolden/${name}`, import.meta.url), 'utf8');
 const thumbsURL = '/channels/svt1/hls/v1080-thumbs.m3u8';
@@ -673,7 +673,7 @@ test('the page previews the image track on the bar, seeks a programme on release
   assert.match(page, /const at = pressed && scrubbing\(e\);\n\s*pressed = false;/);
 });
 
-// #1579: ← Guide is the address with no route, and render tears the
+// dev-1579: ← Guide is the address with no route, and render tears the
 // player down there exactly as play does before a new document.
 test('← Guide goes to the guide, which stops what plays and tears its engine down', () => {
   const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
@@ -690,7 +690,7 @@ test('← Guide goes to the guide, which stops what plays and tears its engine d
   }
 });
 
-// The other routes before ← Guide (#1579): each new document goes
+// The other routes before ← Guide (dev-1579): each new document goes
 // through play, which tears the last engine down first, and a guide reload on a
 // watch page plays nothing new, so ← Guide always finds one engine to stop.
 test('every route to a new document stops the engine it replaces', () => {
@@ -715,7 +715,7 @@ test('the bar and a release count from the document\'s own 0, not the row\'s fro
   const news = guide[1]; // 10:00-10:30
   const late = at('2026-11-02T10:01:03Z'); // the channel joined 63 s after from
   assert.deepEqual(scrub(news, 0.5, at('2026-11-02T11:00:00Z'), late), { at: at('2026-11-02T10:15:00Z'), offset: 900 - 63 });
-  // An off-grid from (#1577 F3): the document's 0 is the start of from's position, here 1 s before it at d = 2 s.
+  // An off-grid from (dev-1577 F3): the document's 0 is the start of from's position, here 1 s before it at d = 2 s.
   const offGrid = { ...news, from: '2026-11-02T10:00:01Z' };
   assert.deepEqual(scrub(offGrid, 0, at('2026-11-02T11:00:00Z'), at(from)), { at: at('2026-11-02T10:00:01Z'), offset: 1 });
   const bar = nowBar({ mode: 'startover', row: news }, guide, at('2026-11-02T10:20:00Z'), 837, late);
@@ -779,7 +779,7 @@ test('a level filter hides lines, never the newest ones behind old ones', () => 
   assert.equal(stale.children.length, 0, 'a pane the toggle has not rebuilt yet may be empty: no throw');
 });
 
-// #2395: the harness drive.mjs --page viewer polls, in test/player's snapshot shape.
+// dev-2395: the harness drive.mjs --page viewer polls, in test/player's snapshot shape.
 test('attach counts a load\'s fatal errors, fragment requests and whether its first document was live', () => {
   let s = stubs(), count = counters();
   attach('hlsjs', live, 'live', { ...s.lib, count });
@@ -833,7 +833,7 @@ test('the harness snapshot is the chosen engine\'s under test/player\'s name, th
 test('the page always defines the harness, starts its probes only on ?harness and counts each load afresh', () => {
   const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
   assert.match(page, /\nconst probe = new URLSearchParams\(location\.search\)\.has\('harness'\) \? startProbe\(video\) : \(\) => \(\{\}\);\nwindow\.openOriginHarness = \{\n\s*snapshot: \(\) => \(\{ \.\.\.harnessSnapshot\(engineSelect\.value, engineLib, video, count, probe\(\)\)/);
-  // The probe and the first-playing rule are test/player's probe.mjs (#2420), tested there.
+  // The probe and the first-playing rule are test/player's probe.mjs (dev-2420), tested there.
   assert.match(page, /\nimport \{ notePlaying, startProbe \} from '\.\/probe\.mjs';\n/);
   assert.equal((page.match(/startProbe\(/g) || []).length, 1, 'one call, no copy');
   assert.match(page, /\n {4}if \(name === 'playing'\) notePlaying\(count, video\);\n/);

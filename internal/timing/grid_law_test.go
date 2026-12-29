@@ -10,7 +10,7 @@ import (
 
 // FuzzAGridPositionSurvivesTheRoundTripThroughItsInstant searches the law
 // TestAGridPositionSurvivesTheRoundTripThroughAnInstant states at three hand-picked
-// instants (#1090, law 1): the instant InstantOfSegment names for position N is
+// instants (dev-1090, law 1): the instant InstantOfSegment names for position N is
 // one SegmentAt puts back in N. A DASH Period@start and an HLS
 // EXT-X-PROGRAM-DATE-TIME are that instant, and a client does SegmentAt's
 // arithmetic against it, so a residue between the two puts a manifest's stated
@@ -27,7 +27,7 @@ import (
 // to N-1. This target found such a d within ten executions while it was written
 // (83 frames at 24000/1001 and 137 at 24000/952, the committed seeds; 50 frames
 // at 24 fps is the same case), and NewGrid now refuses every d that is not a multiple of three ticks
-// (#1239), so the law holds on every grid it returns. The frame rate, the
+// (dev-1239), so the law holds on every grid it returns. The frame rate, the
 // segment's frame count, the origin and N are drawn. N is folded into the span a
 // time.Duration can state, which is every instant the conversions are defined
 // over.
@@ -41,7 +41,7 @@ func FuzzAGridPositionSurvivesTheRoundTripThroughItsInstant(f *testing.F) {
 		{60000, 1001, 60, -1, 1_000_000_007},         // one position before an odd origin
 		{24000, 1001, 48, math.MaxInt64, -1},         // N folded from the int64 extremes
 		{50, 1, 100, math.MinInt64, 123_456_789_012}, // before the origin
-		{24, 1, 50, 1, 0},                            // 2.083334 s typed at 24 fps (#1239)
+		{24, 1, 50, 1, 0},                            // 2.083334 s typed at 24 fps (dev-1239)
 	} {
 		f.Add(seed.num, seed.den, seed.frames, seed.seg, seed.origin)
 	}

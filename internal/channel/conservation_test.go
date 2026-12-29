@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The conservation balance (#729, #764): every unit that enters a channel
+// The conservation balance (dev-729, dev-764): every unit that enters a channel
 // either reaches a published segment or is dropped on purpose and counted on
 // open_origin_dropped_units_total under the edge of the stage that dropped it.
 //
@@ -295,8 +295,8 @@ func TestEveryFedUnitIsPublishedOrCounted(t *testing.T) {
 		_ = run.stop()
 		c.balance(run)
 		// The balance holds whichever edge counts a drop, so the edge is read
-		// on its own (#1167 C4): the undescribed track's units are the sink's
-		// (sink.go's absent branch, #764), every one of them, as the runbook's
+		// on its own (dev-1167 C4): the undescribed track's units are the sink's
+		// (sink.go's absent branch, dev-764), every one of them, as the runbook's
 		// A28 reading of edge="sink" says.
 		fedAbsent := 0
 		for tag := range c.fed {
@@ -345,13 +345,13 @@ func TestEveryFedUnitIsPublishedOrCounted(t *testing.T) {
 		{"restart after outage", func() []api.MediaUnit { return restartAfterOutage(sinkEpoch, 100, 50, reconfAudioStep) }, false},
 		// An encoder down for 0.2 s inside a position: the new run's anchor snaps
 		// down to the cell its IDR arrived in, so its first audio decodes behind
-		// the old run's held frame and the packager drops it (#264, #765).
+		// the old run's held frame and the packager drops it (dev-264, dev-765).
 		{"quick restart inside a position", func() []api.MediaUnit { return restartAfterOutage(sinkEpoch, 105, 5, 0) }, false},
 		{"burst then restart, paced", func() []api.MediaUnit {
 			return burstThenRestart(sinkEpoch, burstRestart, burstFactor)
 		}, true},
 		// Unpaced, the resumed units reach the packager for positions already
-		// settled, and it refuses each there (#869).
+		// settled, and it refuses each there (dev-869).
 		{"burst then restart, unpaced", func() []api.MediaUnit {
 			return burstThenRestart(sinkEpoch, burstRestart, burstFactor)
 		}, false},

@@ -87,7 +87,7 @@ func TestASilentChannelIsNotFailedBeforeItsGrace(t *testing.T) {
 	// The verdict is judged once each poll is over rather than after a fixed
 	// wait, which is what stops the assertion passing for the harness's reason:
 	// a sink that had not yet reached the poll would not have failed the channel
-	// either (#20).
+	// either (dev-20).
 	for range 4 {
 		clock.Advance(time.Second)
 		if !awaitPoll(t, clock, drained) {
@@ -145,7 +145,7 @@ func TestTheDegradedPolicyStillRejectsAChannelWithNoInputAtAll(t *testing.T) {
 // The buffered channel's length is the readable form of "has it finished".
 //
 // The barrier between an advance and the verdict it expects from it is
-// awaitPoll's, not a sleep, for the reason #20 spells out: a duration chosen
+// awaitPoll's, not a sleep, for the reason dev-20 spells out: a duration chosen
 // against an untraced build is a guess, and the fact wanted here — the poll is
 // over — is observable.
 func waitForVerdict(t *testing.T, clock *timing.ScriptedClock, drained <-chan error, budget time.Duration) {

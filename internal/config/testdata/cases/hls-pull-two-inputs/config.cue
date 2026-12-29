@@ -1,6 +1,6 @@
 // A channel takes at most one hls-pull input: failover across two pulled
 // origins is out of scope (ADR-0015, ING-13), so an active and a standby
-// that are both pulled are refused at load (#1379).
+// that are both pulled are refused at load (dev-1379).
 channels: news: {
 	frameRate:       "25"
 	segmentDuration: "3.2s"

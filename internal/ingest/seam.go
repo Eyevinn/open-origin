@@ -132,7 +132,7 @@ type tsSession struct {
 	demux  *demux.Session
 
 	// torn is every declared track whose first unit in this session is still
-	// owed a discontinuity, because the session follows a lost one (#471). The
+	// owed a discontinuity, because the session follows a lost one (dev-471). The
 	// demux session is built fresh per bind, so its first packet "is not a gap"
 	// and the silence between two connections reaches the timing stage as
 	// nothing at all: a source that came back late with its timeline intact
@@ -168,10 +168,10 @@ func (s *tsSession) produce(ctx context.Context, units *[]api.MediaUnit) error {
 }
 
 // Resumptions carries, beside the media and not in it, which discontinuities
-// a datagram session stamped on its first unit after a lost one (#471).
+// a datagram session stamped on its first unit after a lost one (dev-471).
 //
 // The flag on api.MediaUnit has several sources — a continuity-counter break,
-// a signalled PCR discontinuity, an arrival gap inside one session (#252) — and
+// a signalled PCR discontinuity, an arrival gap inside one session (dev-252) — and
 // only this one is judged on the anchor to the end of the run it opens: a
 // burst-delivered feed with a torn datagram, or a receiver catching up after a
 // stall, must not re-anchor for a flag. The type that would carry the

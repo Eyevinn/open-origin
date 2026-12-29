@@ -256,7 +256,7 @@ func TestATCPDoorsAcceptLoopIsHandedTheBoundListener(t *testing.T) {
 }
 
 // TestTheContributionDoorsCloseAfterTheChannelPhase is the drain's placement,
-// and both halves of it are assertions a reordering fails (NFR-13, SM3, #1724).
+// and both halves of it are assertions a reordering fails (NFR-13, SM3, dev-1724).
 //
 // After the channel phase: a door closed with delivery, or earlier, would cut
 // the feed the position each channel is still writing is made from. A new
@@ -364,7 +364,7 @@ func TestAContributionSessionStillOpenDoesNotSpendDeliverysDeadline(t *testing.T
 	}
 	// The session is held open until the test is over, so a door that waited
 	// for it would spend the deadline: the two checks above, which are orders,
-	// not an elapsed time on the wall clock (#1826).
+	// not an elapsed time on the wall clock (dev-1826).
 
 	if err := listeners.CloseIngest(); err != nil {
 		t.Errorf("CloseIngest = %v with a contribution session still open, want nil", err)

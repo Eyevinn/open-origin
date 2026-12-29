@@ -14,11 +14,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The schedule route (#1550): the planned entries that overlap [from, to),
+// The schedule route (dev-1550): the planned entries that overlap [from, to),
 // whole, over an XMLTV file with a gap in it, over one with an entry nested
-// inside another (#1559) and over the hourly default; nothing for a file never
+// inside another (dev-1559) and over the hourly default; nothing for a file never
 // read; and the refusals the events route makes, its 12 h bound among them
-// (#1534). The ch-a golden is the body the console's timeline draws its future
+// (dev-1534). The ch-a golden is the body the console's timeline draws its future
 // half from.
 
 func scheduleHandler(t *testing.T) http.Handler {
@@ -32,7 +32,7 @@ func scheduleHandler(t *testing.T) http.Handler {
 			xmltvEntry{"Natt", minutes(13 * 60), minutes(14 * 60)}),
 		"ch-b": "",
 		"ch-c": fmt.Sprintf(`xmltv: {file: %q, channel: "epg", refresh: "5m"}`, filepath.Join(t.TempDir(), "none.xml")),
-		// The overlaps of #1554 and #1559: a trailer sharing the film's start,
+		// The overlaps of dev-1554 and dev-1559: a trailer sharing the film's start,
 		// and a programme nested inside the film.
 		"ch-d": xmltvSchedule(t, "15m",
 			xmltvEntry{"Film", minutes(0), minutes(120)},
@@ -104,8 +104,8 @@ func TestTheScheduleRouteAnswersThePlannedEntriesOverlappingTheSpan(t *testing.T
 		// A file never read good is no planned schedule.
 		{"a file never read", scheduleTarget(2, 0, h(12)), []string{}},
 		// Every entry the feed plans in the span, a nested one beside the one it
-		// sits in (#1559); of two with one start, the first in the file is kept
-		// (#1422).
+		// sits in (dev-1559); of two with one start, the first in the file is kept
+		// (dev-1422).
 		{"a nested entry, from before both", scheduleTarget(3, h(-0.5), h(11.5)), []string{"Film 0–120", "Inner 30–40"}},
 		{"a nested entry, from inside it", scheduleTarget(3, h(35.0/60), h(2)), []string{"Film 0–120", "Inner 30–40"}},
 		{"a nested entry, from past it", scheduleTarget(3, h(0.75), h(2)), []string{"Film 0–120"}},

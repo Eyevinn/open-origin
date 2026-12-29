@@ -91,7 +91,7 @@ type StageOptions struct {
 }
 
 // OnDiscard registers fn to count each unit the pipeline discards from the
-// sink's input once the sink has returned (Pipeline.WatchDiscards, #885). It is
+// sink's input once the sink has returned (Pipeline.WatchDiscards, dev-885). It is
 // the builder's to call because the builder holds the channel's reporter and
 // the hub cannot: monitor imports this package.
 func (o StageOptions) OnDiscard(fn func(api.MediaUnit)) {
@@ -141,7 +141,7 @@ type ChannelOptions struct {
 
 	// onEnd is called once supervise has returned, so the channel is failed or
 	// stopped and its pipeline has ended, before Stop's wait for it ends. The
-	// hub sets it (Hub.channelEnded, #785).
+	// hub sets it (Hub.channelEnded, dev-785).
 	onEnd func(*Channel)
 }
 
@@ -168,7 +168,7 @@ type Channel struct {
 	mu sync.Mutex
 	// cfg is under the mutex because Update replaces it while State reads it,
 	// and while runOnce reads it to build each chain, a supervised rebuild's
-	// included (#574). A running stage does not read it: everything it needed
+	// included (dev-574). A running stage does not read it: everything it needed
 	// was resolved at construction, which is exactly why only the fields in
 	// config.LiveFields may arrive through Update.
 	cfg           config.ChannelConfig
@@ -258,7 +258,7 @@ func newChannel(o ChannelOptions) *Channel {
 
 // Start starts the channel's supervisor, returns once the first pipeline is
 // wired, and reports true. It reports false and starts nothing for a rejected
-// channel, and for one whose Stop has already run (#619).
+// channel, and for one whose Stop has already run (dev-619).
 //
 // It waits for the wiring rather than returning immediately, for two reasons: a
 // channel reported running before its stages exist is a lie /readyz would repeat
@@ -277,7 +277,7 @@ func (c *Channel) Start(ctx context.Context) bool {
 	if c.stopping {
 		// Stopped before it started: a Stop that landed between the hub's put
 		// and this call found the channel admitted and never started, and marked
-		// it stopped with nothing to drain (#619). Checked under the lock stop
+		// it stopped with nothing to drain (dev-619). Checked under the lock stop
 		// reads cancel under, so either stop sees this channel started and
 		// drains it, or this sees the stop and starts nothing.
 		c.mu.Unlock()
@@ -315,7 +315,7 @@ func (c *Channel) Start(ctx context.Context) bool {
 // The two requests are in that order deliberately. Cancelling is what this used
 // to do first, and it stops the source in the same breath as the sink — so the
 // position the sink was writing could never be completed, whatever the drain
-// spent its deadline on (#45 measured it: concealed 1 ms after the readiness
+// spent its deadline on (dev-45 measured it: concealed 1 ms after the readiness
 // flip). Asking first is what lets a channel finish its in-flight segment, which
 // is NFR-13's own sentence; cancelling second is what bounds it, and is exactly
 // the stop that was there before for a channel that cannot reach a boundary.
@@ -363,7 +363,7 @@ func (c *Channel) stop(ctx context.Context, atBoundary bool, cause error) error 
 	}
 	if cancel == nil {
 		// Admitted and never started, so there is nothing to drain. stopping is
-		// already set, so a Start that comes after this starts nothing (#619).
+		// already set, so a Start that comes after this starts nothing (dev-619).
 		c.enter(LifecycleStopped, "")
 		return nil
 	}
@@ -480,7 +480,7 @@ func (c *Channel) observe(event api.SourceEvent) {
 // A stop that has been asked holds the channel the same way short of a terminal
 // lifecycle: a graceful stop leaves the context live, so the supervisor can
 // still be wiring a chain or entering a backoff, and its "running" or
-// "restarting" would overwrite "stopping" for the length of the drain (#1721).
+// "restarting" would overwrite "stopping" for the length of the drain (dev-1721).
 func (c *Channel) enter(lifecycle Lifecycle, reason string) {
 	c.mu.Lock()
 	if c.terminal || (c.stopping && !isTerminal(lifecycle) && lifecycle != lifecycleStopping) {

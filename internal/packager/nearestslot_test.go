@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the cut rule's nearest-slot placement (#1254): a keyframe that
+// Concern: the cut rule's nearest-slot placement (dev-1254): a keyframe that
 // opens off its boundary still starts a segment at d*N, and in-flight audio is
 // packaged in the position the judged jump gives it.
 
@@ -40,7 +40,7 @@ func cutRuleFeed(shift func(k int) int64, lost [2]int) []api.MediaUnit {
 }
 
 // TestAPositionAKeyframeOpensOffItsBoundaryStillStartsAtDN is the cut rule's
-// packager half (#1254, #1257), through the real stage. An IDR up to half a
+// packager half (dev-1254, dev-1257), through the real stage. An IDR up to half a
 // frame off its boundary, early or late, opens that boundary's position, and
 // the packager moves the position by the IDR's offset: tfdt = d·N and the first
 // picture at d·N (TIME-3). Placed as it was, a late IDR's position had tfdt =
@@ -173,7 +173,7 @@ func TestAPositionAKeyframeOpensOffItsBoundaryStillStartsAtDN(t *testing.T) {
 }
 
 // TestAJudgedJumpsInFlightAudioIsPackagedInItsPosition is the packager half of
-// a judged jump (#1254): a transport stream muxes its audio behind its video,
+// a judged jump (dev-1254): a transport stream muxes its audio behind its video,
 // so a judged jump on a video IDR finds the closed Interval's audio for the
 // position before it still in flight. The stage carries that audio on the
 // anchor the jump replaced, and the packager takes it into the position it was

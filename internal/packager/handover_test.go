@@ -8,14 +8,14 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #859 at the packager: a track whose first unit opens a position past the
+// dev-859 at the packager: a track whose first unit opens a position past the
 // handover has the positions between recorded missing before that position
 // opens, under short, pad, splice and a declined splice. The first unit is a
 // non-sync one, so under splice the position it opens is opened by loseHead
 // itself, past the jump-over in push. internal/channel's handovercell_test.go
 // proves the same rule through the documents and the origin.
 
-// TestThePositionsBeforeATracksFirstUnitPastTheHandoverAreMissing is #859 at
+// TestThePositionsBeforeATracksFirstUnitPastTheHandoverAreMissing is dev-859 at
 // the packager. Both renderers list every track of a Configuration from its
 // handover, so a track whose first unit opens a later position owes a ruling on
 // the positions between: they are recorded missing before that position opens.

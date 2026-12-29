@@ -23,8 +23,8 @@ import (
 // The Enhanced RTMP floor this package reads against, asserted at compile time
 // and then measured, on internal/slate/hi265floor_test.go's model.
 //
-// gortmplib v1.0.2 and mediacommon v2.9.4 entered go.mod for #157, and the RTMP
-// door (#157) rests on four library facts that no signature expresses:
+// gortmplib v1.0.2 and mediacommon v2.9.4 entered go.mod for dev-157, and the RTMP
+// door (dev-157) rests on four library facts that no signature expresses:
 //
 //   - The connect command's codec list is reachable *before* the connection is
 //     accepted, which is the only place "refused at connect, not on air" is
@@ -399,12 +399,12 @@ func ertmpSliceNAL(fill byte) []byte { return append([]byte{0x41}, bytes.Repeat(
 // extended path can be driven at all: gortmplib's own Writer announces an AVC
 // track at track zero as a legacy FLV sequence header, and an HEVC one as a
 // VideoExSequenceStart. So an hvc1 publish is the fixture door onto the FourCC
-// path (#167).
+// path (dev-167).
 //
 // Both triples are real captures rather than plausible sets, for the reason
 // ertmpTestSPS gives: internal/demux/testdata's capture-hevc.ts (Main) and
 // capture-hevc-hdr10.ts (Main 10), both 640x360, so a change between them is a
-// **profile** change and not a resolution one — the shape #167 names that a
+// **profile** change and not a resolution one — the shape dev-167 names that a
 // picture-size assertion could not tell from a stuck epoch.
 var (
 	ertmpTestHEVCVPS = []byte{
@@ -522,7 +522,7 @@ type ertmpFeed struct {
 	ac3   []byte
 
 	// From frame audioChangeAt the audio changes: the AC-3 syncframe becomes
-	// ac3Change, or an AAC config message announces aacChange (#1144).
+	// ac3Change, or an AAC config message announces aacChange (dev-1144).
 	audioChangeAt int
 	ac3Change     []byte
 	aacChange     *mpeg4audio.AudioSpecificConfig
@@ -675,7 +675,7 @@ func (c *ertmpOneMessageConn) Write(_ message.Message) error  { return nil }
 var _ gortmplib.Conn = (*ertmpOneMessageConn)(nil)
 
 // TestTheReadersDispatchDropsAnExtendedSequenceStart is the fifth library fact,
-// and the one ertmpSequenceTap exists for (#167).
+// and the one ertmpSequenceTap exists for (dev-167).
 //
 // Reader.Read's switch names *message.Video, VideoExCodedFrames and
 // VideoExFramesX, so those three reach a track's callback — and on a reader
@@ -697,7 +697,7 @@ func TestTheReadersDispatchDropsAnExtendedSequenceStart(t *testing.T) {
 	}
 
 	if dispatched(&message.VideoExSequenceStart{FourCC: message.FourCCHEVC}) {
-		t.Error("gortmplib now dispatches a VideoExSequenceStart; ertmpSequenceTap can be removed (#167)")
+		t.Error("gortmplib now dispatches a VideoExSequenceStart; ertmpSequenceTap can be removed (dev-167)")
 	}
 	// The control: the two extended messages that *are* dispatched, so the
 	// assertion above is about this message and not about the fixture.

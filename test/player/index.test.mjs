@@ -12,7 +12,7 @@ function lift(re) {
   return m[0];
 }
 
-// Both players are probed by probe.mjs (#2420), and where each first played
+// Both players are probed by probe.mjs (dev-2420), and where each first played
 // from is its rule.
 test("the page takes its probe and its first-playing rule from probe.mjs", () => {
   assert.match(page, /\n<script type="module">\nimport \{ notePlaying, startProbe \} from '\.\/probe\.mjs';\n/);
@@ -25,14 +25,14 @@ test("the page takes its probe and its first-playing rule from probe.mjs", () =>
 // dash.js's liveCatchup runs only in low-latency mode unless the page turns it
 // on: without it a stall adds to the player's delay for good. At
 // 0.95–1.05×, since its default ±0.5 drained a push channel's buffer and stalled it. Off on a
-// programme (#1532): liveCatchup seeks a player more than 12 s behind back to the live edge,
+// programme (dev-1532): liveCatchup seeks a player more than 12 s behind back to the live edge,
 // which is where a start-over viewer is not.
 test("the dash.js player turns liveCatchup on, gently, except on a programme", () => {
   const settings = lift(/^ {2}player\.updateSettings\(\{ streaming: .*\);$/m);
   assert.match(settings, /liveCatchup: \{ enabled: !programme, playbackRate: \{ min: -0\.05, max: 0\.05 \} \}/);
 });
 
-// A programme is the page's programme= (#1505): both players load the
+// A programme is the page's programme= (dev-1505): both players load the
 // programme's documents and start at its start, whatever their default.
 test("programme= loads a programme's documents from its start", () => {
   const documents = lift(/^const documents = .*;$/m);
@@ -42,7 +42,7 @@ test("programme= loads a programme's documents from its start", () => {
   assert.match(lift(/^ {2}hls\.loadSource\(.*\);$/m), /`\$\{documents\}\/hls\/index\.m3u8`/);
 });
 
-// The players fetch the delivery origin straight (#2750): no document is a path on this page's own origin.
+// The players fetch the delivery origin straight (dev-2750): no document is a path on this page's own origin.
 test("the page reads the origin= it is given, the node's default public listener when absent", () => {
   assert.match(lift(/^const origin = .*;$/m), /params\.get\('origin'\) \|\| 'http:\/\/127\.0\.0\.1:8081'/);
   assert.equal(page.match(/`\/channels\//g).length, 2, "every /channels/ path in the page is the documents line's");

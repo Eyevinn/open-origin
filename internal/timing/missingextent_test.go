@@ -7,7 +7,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Enumerating a missing span bounded by what a caller can use. Since #721 a
+// Enumerating a missing span bounded by what a caller can use. Since dev-721 a
 // predecessor's tail runs to its successor's handover however late that came, so
 // a SegmentsMissing row can span a million positions. MissingSegments returns
 // only the positions inside the window and below the live edge, and IsMissing
@@ -15,7 +15,7 @@ import (
 // filler asks it.
 
 // TestMissingSegmentsEnumeratesOnlyTheListableRun: a recorded span's extent is
-// a fact of the log, and since #721 a predecessor's tail runs to its
+// a fact of the log, and since dev-721 a predecessor's tail runs to its
 // successor's handover however late that came. A span of a million positions —
 // a restart three weeks later at d = 2 s — under a one-minute window is thirty
 // positions a document can list, and the answer holds exactly those: nothing
@@ -68,7 +68,7 @@ func TestIsMissingAnswersOnePositionWithoutAWindow(t *testing.T) {
 	}
 }
 
-// TestALoneUnkeptRowIsReadAtItsOwnExtent is #2664: an unkept span is written
+// TestALoneUnkeptRowIsReadAtItsOwnExtent is dev-2664: an unkept span is written
 // closed, as two identical rows, so a lone row is one whose second append was
 // refused (a closed log, a moved term) and not a span still open. Every
 // renderer reads it at its own [From, To), and the media produced after it is

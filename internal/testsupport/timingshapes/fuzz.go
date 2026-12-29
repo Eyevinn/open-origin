@@ -17,25 +17,25 @@ var Rates = []api.Rational{
 }
 
 // Families are the fuzzed families, each a kind of input the cut rule names.
-// Fuzz also draws AnchorJitter, which law 1b alone draws (#1793), and
+// Fuzz also draws AnchorJitter, which law 1b alone draws (dev-1793), and
 // FollowerJitter, which law 1c alone draws, so that no other law's draw moves.
 var Families = []string{"jitter", "step", "hole", "ladder", "lead"}
 
 // AnchorJitter is the jitter family's IDRs alone with the anchoring IDR,
-// frame 0, jittered too (#1793).
+// frame 0, jittered too (dev-1793).
 const AnchorJitter = "anchor"
 
 // FollowerJitter is frame 1, or frames 1 and 2, jittered after an anchoring
-// IDR on its slot, every other frame on the lattice (#1793).
+// IDR on its slot, every other frame on the lattice (dev-1793).
 const FollowerJitter = "follower"
 
 // SameMapLag is a return late by more than the tolerance onto the map in
 // force: the invariant runner alone draws it, after the oracle's draw, so that
-// no drawn shape's seed moves (#1767).
+// no drawn shape's seed moves (dev-1767).
 const SameMapLag = "same-map lag"
 
-// Fuzz draws one shape of the family from r, the rate declared (#1256): an undeclared rate is
-// #1467's shape, reached on Named's shapes alone, so no fuzzed shape reaches rate detection.
+// Fuzz draws one shape of the family from r, the rate declared (dev-1256): an undeclared rate is
+// dev-1467's shape, reached on Named's shapes alone, so no fuzzed shape reaches rate detection.
 // The ranges are the bounded check's families widened along every axis the bound leaves out
 // (formal/SKILL.md "Not covered"): other rates, GOPs and d, the grid phase, a millisecond
 // clock, ladders whose legs step apart or together in every arrival order, and audio arriving
@@ -66,7 +66,7 @@ const SameMapLag = "same-map lag"
 //     instant in a random order.
 //   - lead: video and audio, the audio arriving up to three seconds ahead of or
 //     behind its video (AudioLead); past a segment and a half ahead or half a
-//     segment behind is #1109's accepted limit, outside the contract (Outside).
+//     segment behind is dev-1109's accepted limit, outside the contract (Outside).
 //   - same-map lag (SameMapLag): every track missing from GOP 4 or later to
 //     GOP 6, the decode step across the hole longer than DriftTolerance, and
 //     returning on its timeline lag later than it left, frame 0 arriving
@@ -80,10 +80,10 @@ const SameMapLag = "same-map lag"
 //     bound kept two milliseconds clear, twice a 1 kHz clock's tick, so that
 //     no stamp's rounding crosses one.
 //   - reorder: half of every family's shapes sent in decode order with two
-//     B-frames (Reorder, #1625), the ladder's double-rate leg, the steps and
+//     B-frames (Reorder, dev-1625), the ladder's double-rate leg, the steps and
 //     the inherited vector's stalls with them. A step mid-GOP sends a reordered
 //     GOP's B-frames back a position, which the stage refuses, but for a
-//     double-rate leg's step back (#2019), and FuzzInherited draws the reorder
+//     double-rate leg's step back (dev-2019), and FuzzInherited draws the reorder
 //     again on its own steps, which open a segment. Restart is Named's alone,
 //     and no named restart is reordered.
 func Fuzz(r *rand.Rand, family string) Feed {

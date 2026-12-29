@@ -12,7 +12,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is the start-up sweep's recovery pass (#2261): a pack a crash left
+// This file is the start-up sweep's recovery pass (dev-2261): a pack a crash left
 // with no footer keeps every whole segment behind its marker, is cut after the
 // last one and committed, and a FLXPACK2 pack, which has no markers, still reads
 // when it committed and recovers nothing when it did not.

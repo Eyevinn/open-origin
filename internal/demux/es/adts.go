@@ -155,7 +155,7 @@ func validateADTS(header adtsHeader) error {
 		// channels was copied into the AudioSpecificConfig, differed from the
 		// announced one, and opened an epoch — a Configuration for a 5.1 track
 		// nobody fed and the slate cannot fill. The consequence arrived later and
-		// somewhere else, as a WARN about a missing silence frame (#148, ING-12).
+		// somewhere else, as a WARN about a missing silence frame (dev-148, ING-12).
 		return fmt.Errorf("es: an AAC channel_configuration of %d is neither mono nor stereo, which are the only two this build packages and the only two its slate can fill",
 			header.channels)
 	}

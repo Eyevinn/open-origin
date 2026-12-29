@@ -10,10 +10,10 @@ import (
 	"testing"
 )
 
-// #826 (#732): a unicast UDP or RTP input with allowSources drops a
+// dev-826 (dev-732): a unicast UDP or RTP input with allowSources drops a
 // datagram from any other address at the read. Without it, a second sender on
 // the port put the channel on slate, cut its own picture into it, or left it
-// down (#737) — measured live, 2026-10-06.
+// down (dev-737) — measured live, 2026-10-06.
 //
 // The input binds every interface and names 127.0.0.1, where the harness's
 // relay forwards the real encoder from. The injector sends from a second
@@ -21,7 +21,7 @@ import (
 // own reaching the window would be a format change on the channel's tracks.
 // The window carries only the real sender's picture when, across the
 // injection and one position after it, the injector's datagrams were counted
-// on the door's edge, ts-ingest under track="" (#827: ingest-demux is demux
+// on the door's edge, ts-ingest under track="" (dev-827: ingest-demux is demux
 // faults only, and the sweep holds it at zero), and nothing else moved: no
 // format change, no filled
 // position, no re-anchor, no channel restart, and every advertised position

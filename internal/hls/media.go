@@ -50,7 +50,7 @@ import (
 //
 // The I-frame playlist (PKG-12) declares it too, though its tags alone need
 // only 5 — EXT-X-MAP in an I-frames-only playlist is a version-5 pair — because
-// EXT-X-TARGETDURATION means something different below 6 (#607). From version 6
+// EXT-X-TARGETDURATION means something different below 6 (dev-607). From version 6
 // on it is the longest segment rounded to the nearest second, which is what
 // targetDuration states; in version 5 and earlier it is the longest segment
 // with no rounding (draft-pantos-hls-rfc8216bis since -11), so at d = 2.002s an
@@ -96,7 +96,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 
 	// A live window's runs are on the grid in force (listable's one-grid rule),
 	// so every figure below is stated on in.Grid. A programme keeps every grid
-	// its [From, To) spans (#1501), so each run's boundaries are stated on its
+	// its [From, To) spans (dev-1501), so each run's boundaries are stated on its
 	// own grid and the target is the largest d listed. If d rises while a
 	// programme airs, the target rises with it once: an accepted deviation from
 	// RFC 8216 §6.2.1.
@@ -124,7 +124,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// has no complete segment yet, and a live playlist with EXT-X-MAP and no
 	// segment is one players do not reload: Safari's native engine fails it with
 	// MEDIA_ERR_DECODE and hls.js 1.5.20 raises levelEmptyError, fatal once it
-	// lasts ~1.5 s (#338). So that instant is api.ErrNothingListed, on which the
+	// lasts ~1.5 s (dev-338). So that instant is api.ErrNothingListed, on which the
 	// origin holds the request until there is a segment to list, and answers 404
 	// past its bound (internal/output's holdManifest).
 	playlist, err := m3u8.NewMediaPlaylist(count, count)
@@ -141,7 +141,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// where its successor's begin (see configuration.go). It has to be set before
 	// the first append: the library numbers appended segments from it. A
 	// programme across a d change is the one exception: its numbering counts on
-	// through the handover (#1501), so past it a media sequence number is not the
+	// through the handover (dev-1501), so past it a media sequence number is not the
 	// grid position, alike on every rendition.
 	playlist.SeqNo = uint64(seq)
 
@@ -155,7 +155,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// d is per Configuration, so this holds only while d does. An operator edit
 	// of segmentDuration that moves the rounded figure changes the tag at the
 	// handover, in either direction, beside EXT-X-MEDIA-SEQUENCE's jump: that is
-	// the documented limit of #538, and the user guide's section 5 says to make the
+	// the documented limit of dev-538, and the user guide's section 5 says to make the
 	// change in a maintenance window.
 	target := uint(0)
 	for _, run := range runs {
@@ -172,7 +172,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// playlist takes one more rule from RFC 8216 §4.3.2.5: there the tag is also
 	// supplied on the first segment after each EXT-X-DISCONTINUITY, because none
 	// of those segments begins with its init (internal/iframe) — so a re-anchor,
-	// which keeps the Configuration and its init, restates it (#1025).
+	// which keeps the Configuration and its init, restates it (dev-1025).
 	inForce := initURI(runs[0].span.ConfigID, runs[0].init)
 	playlist.SetDefaultMap(inForce, 0, 0)
 	iframesOnly := parent != ref.Track
@@ -191,10 +191,10 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 			// position the packager completed short under GEN-8's short policy
 			// that is less than the grid says: a quarter second advertised as
 			// 2.000 is a player buffering the quarter second and starving
-			// (#70). The row on the timeline carries the shortfall, so the
+			// (dev-70). The row on the timeline carries the shortfall, so the
 			// figure is stated from there — never from the bytes (ARC-3). Pad
 			// and splice stay nominal: the tail is covered, since one whose
-			// generator returned nothing for it is recorded short (#1412),
+			// generator returned nothing for it is recorded short (dev-1412),
 			// and a head the position opened late on is not told apart from
 			// the tail by the row, so a padded or spliced position that opened
 			// late is listed at nominal and is short by its head. A shortfall
@@ -206,7 +206,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 				extinf = nominal - short
 			}
 			// A programme's position holding an off-grid To is served trimmed
-			// at To (#1577), so it is listed for what it presents.
+			// at To (dev-1577), so it is listed for what it presents.
 			if to := in.Window.To; !to.IsZero() && timing.InstantOfSegment(run.span.Grid, seg+1).After(to) {
 				extinf = min(extinf, to.Sub(timing.InstantOfSegment(run.span.Grid, seg)).Seconds())
 			}
@@ -286,10 +286,10 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 	// A programme's playlist is an EVENT playlist, the start-over one, and it
 	// closes by appending EXT-X-ENDLIST once it has ended and is wholly
 	// accounted for: RFC 8216 §6.2.1 lets a server add ENDLIST between reloads
-	// and no other tag, so it is never retyped VOD (#1501). RebaseToZero changes
+	// and no other tag, so it is never retyped VOD (dev-1501). RebaseToZero changes
 	// nothing here: a playlist carries no presentation offset, and
 	// EXT-X-PROGRAM-DATE-TIME stays as the one wall-clock link the viewer has
-	// (#1501).
+	// (dev-1501).
 	if !in.Window.To.IsZero() {
 		playlist.MediaType = m3u8.EVENT
 		if closed(in, runs, chain, ref.Track) {
@@ -299,7 +299,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 
 	// The version the tags need, floored at the one whose EXT-X-TARGETDURATION
 	// rounding targetDuration states: an I-frame playlist's tags alone need
-	// only 5 (mediaPlaylistVersion, #607).
+	// only 5 (mediaPlaylistVersion, dev-607).
 	playlist.SetVersion(max(minVersion(playlist), mediaPlaylistVersion))
 	return []byte(playlist.String()), contentType, nil
 }
@@ -308,7 +308,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 // view instant, and the run listed last reaches the last position below To, packaged or
 // ruled missing. Until it does the document stays the open start-over playlist, because a
 // playlist carrying ENDLIST is not reloaded and one closed in the packaging lag after To
-// would stay a segment short for the player that got it (#1501). The newest run is the
+// would stay a segment short for the player that got it (dev-1501). The newest run is the
 // only one PackagedThrough trims, and one it trimmed to nothing is not listed, so a run
 // listed last that stops short of To, whichever Configuration it is, is that same "not
 // yet".
@@ -317,7 +317,7 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 // own, so it counts as packaged only once the in-force watermark (track's) is
 // at or past the in-force handover: a retired writer stops at the handover, so
 // the new grid's first position packaged is the first fact that the old run is
-// finished (#1502). An unclaimed watermark keeps PackagedThrough's meaning:
+// finished (dev-1502). An unclaimed watermark keeps PackagedThrough's meaning:
 // nobody is claiming.
 func closed(in api.ManifestInput, runs []mediaRun, chain []timing.ConfigSpan, track api.TrackID) bool {
 	if in.Window.To.IsZero() || in.Window.To.After(viewInstant(in)) {
@@ -391,13 +391,13 @@ type mediaRun struct {
 // has no late segments left for the grace to protect (internal/packager's
 // closeMissingSpan) — up to the cell it closed in, and from its last completion
 // to the handover by the successor that opened there (internal/channel's
-// retiredTail, #721). The per-track evidence keyed by track alone — the
+// retiredTail, dev-721). The per-track evidence keyed by track alone — the
 // watermark, RetainedFrom — describes the Configuration the projection landed on
 // and nobody else, so it is spent on that one alone; the floors keyed by
 // Configuration are each span's own, spent as the next paragraph says.
 //
 // The retention floor is a different rule from the watermark beside it: each
-// Configuration's own floor (api.ManifestInput.RetainedFromByConfig, #723) is
+// Configuration's own floor (api.ManifestInput.RetainedFromByConfig, dev-723) is
 // spent on the oldest run actually listed, whichever Configuration that is, and
 // on no other. A floor raises the bottom of a run; applied to the newest of two
 // runs it would leave a hole in the middle of the document, and a media playlist
@@ -415,7 +415,7 @@ type mediaRun struct {
 // 404 until the older Configuration leaves the window.
 //
 // The sequence number is the first position listed. With nothing listed at all
-// there is no playlist to number (#338): mediaRuns returns no run, and
+// there is no playlist to number (dev-338): mediaRuns returns no run, and
 // renderMedia answers api.ErrNothingListed.
 //
 // track and judged are the same name for every track an operator declared, and
@@ -491,7 +491,7 @@ func mediaRuns(
 //     of the Interval before it, which is a re-anchor (TIME-8). A
 //     Configuration's opening Interval is not one of these, and nothing else
 //     ends an Interval — a key rotation is contiguous. An in-process resume
-//     opens a new Interval (#1076), and is one of these only when the feed did
+//     opens a new Interval (dev-1076), and is one of these only when the feed did
 //     not run on through the restart on the same map (timing.SameMap): a resume
 //     that kept the map is no break in the timeline, as a mid-run return on its
 //     old anchor is none.
@@ -510,7 +510,7 @@ func mediaRuns(
 //
 // Each boundary is a position on its own Configuration's grid, and it is
 // restated on the grid of the positions it is compared with, which listable
-// holds to the one the document is in force on (#533). A re-anchor on a retired
+// holds to the one the document is in force on (dev-533). A re-anchor on a retired
 // grid compared as a raw number with the live grid's first position would be
 // counted, or not, by the ratio of the two d's rather than by the instant it
 // happened at.
@@ -590,7 +590,7 @@ func soleTrack(in api.ManifestInput, lock api.TimingLock) (api.InitRef, error) {
 }
 
 // targetDuration is EXT-X-TARGETDURATION in whole seconds. The rounding is
-// timing.TargetDuration's, shared with the loader's window bound (#523).
+// timing.TargetDuration's, shared with the loader's window bound (dev-523).
 func targetDuration(grid api.GridConfig) uint {
 	return uint(timing.TargetDuration(timing.SegmentDuration(grid)) / time.Second)
 }

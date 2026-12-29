@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestTwoInputsCanBindOnePort is ING-3's SO_REUSEPORT (#282): a second listen
+// TestTwoInputsCanBindOnePort is ING-3's SO_REUSEPORT (dev-282): a second listen
 // on a port the first already holds binds rather than failing.
 //
 // The option is also read back off the socket, because the second bind alone

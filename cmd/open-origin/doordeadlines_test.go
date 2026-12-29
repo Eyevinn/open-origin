@@ -14,7 +14,7 @@ import (
 // deadline their options carry. Each value differs from its default, which the
 // test checks against doorDefaultsDocument rather than trusting this comment.
 // cmafIngest's readTimeout is "0s" because a non-zero one beside a non-zero
-// sourceIdleTimeout is refused at load (#1152).
+// sourceIdleTimeout is refused at load (dev-1152).
 const doorDeadlinesDocument = `listeners: {
 	srt: {port: 6000, readHeaderTimeout: "11s", readTimeout: "31s", idleTimeout: "6s"}
 	rtmp: {port: 1935, readHeaderTimeout: "12s", writeTimeout: "7s", idleTimeout: "9s"}
@@ -53,7 +53,7 @@ func doorDeadlines(t *testing.T, document string) map[string]time.Duration {
 		"listeners.rtmp.idleTimeout":             rtmp.IdleTimeout,
 		"listeners.cmafIngest.sourceIdleTimeout": cmaf.SourceIdleTimeout,
 	}
-	// The SRT door's readTimeout is an override with no default (#2677 row
+	// The SRT door's readTimeout is an override with no default (dev-2677 row
 	// 11): absent, it is absent here too, and each route takes its channel's
 	// lossTimeout.
 	if srt.ReadTimeout != nil {
@@ -62,7 +62,7 @@ func doorDeadlines(t *testing.T, document string) map[string]time.Duration {
 	return deadlines
 }
 
-// TestADocumentsDoorDeadlinesReachTheDoors is #1166: each door deadline is a
+// TestADocumentsDoorDeadlinesReachTheDoors is dev-1166: each door deadline is a
 // copy from the document into the door's options in serve.go, and no door
 // says what it was given, so a copy that dropped one left the door on the
 // library's or the door's own default with nothing failing. An SRT door that

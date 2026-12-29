@@ -9,12 +9,12 @@ import (
 	"testing"
 )
 
-// The canary every door's conformance table uses (#734, OPS-5), and the check
-// that a table has a row for every refusal reason its door counts under (#841).
+// The canary every door's conformance table uses (dev-734, OPS-5), and the check
+// that a table has a row for every refusal reason its door counts under (dev-841).
 // The tables themselves are ertmpcanary_test.go, srtcanary_test.go and
 // cmafcanary_test.go.
 
-// The canary conformance tests (#734, OPS-5): one per door, each a table over
+// The canary conformance tests (dev-734, OPS-5): one per door, each a table over
 // every refusal reason that door declares, with this string in every field a
 // peer controls. A door may name what the node's document declares and nothing
 // else a peer chose, so the canary reaching a log line, an error or a status is
@@ -31,7 +31,7 @@ const ingestCanary = "CNRYd05a8d02a5"
 func assertNoCanary(t *testing.T, where, text string) {
 	t.Helper()
 	if strings.Contains(text, ingestCanary) {
-		t.Errorf("%s carries the peer's canary %q; a door names only what the document declares (OPS-5, #734):\n%s",
+		t.Errorf("%s carries the peer's canary %q; a door names only what the document declares (OPS-5, dev-734):\n%s",
 			where, ingestCanary, text)
 	}
 }
@@ -57,7 +57,7 @@ func assertEveryReasonHasARow(t *testing.T, file string, covered map[string]bool
 	}
 	// And every reason any non-test file counts under this door's transport,
 	// which is how composite.go counts srt/unsupported-codec without srt.go
-	// naming it (#841).
+	// naming it (dev-841).
 	for name := range refusedNamesCountedFor(t, doorTransportOf[file]) {
 		names[name] = true
 	}
@@ -113,7 +113,7 @@ var transportStreamTransports = map[string]bool{"TransportSRT": true, "Transport
 
 // refusedNamesCountedFor is every Refused* constant a DoorRefused call in any
 // non-test file of this package counts under transport, whichever file the call
-// is in (#841). A first argument that is a Transport* constant names its door;
+// is in (dev-841). A first argument that is a Transport* constant names its door;
 // one that is a value read off an input's address (.Transport) may name any
 // transport-stream door. A reason that is a variable is the per-file scan's.
 func refusedNamesCountedFor(t *testing.T, transport string) map[string]bool {

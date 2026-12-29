@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// What a concealing release may and may not count (#727).
+// What a concealing release may and may not count (dev-727).
 
 // TestACoherentStretchThatDidNotCorroborateIsNotCounted: a run of units that
 // continue one another but not the last unit placed, held and then concealed

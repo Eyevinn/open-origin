@@ -152,7 +152,7 @@ type hostileLane struct {
 }
 
 // hostileCanary is the string every lane carries in what its peer controls
-// (#734, OPS-5). A door names only what the document declares, so it must never
+// (dev-734, OPS-5). A door names only what the document declares, so it must never
 // reach node.log: an encoder carries a credential in a streamid, a request path
 // or a stream key, and a door that logged the peer's string would log that.
 const hostileCanary = "CNRYd05a8d02a5"
@@ -176,7 +176,7 @@ func TestTenThousandMalformedStreamIDsNeverReachTheSRTChannel(t *testing.T) {
 		},
 		reasons: []string{"streamid", "channel", "input", "transport", "stopped"},
 		// The door logs a reason's first refusal on each route and then at
-		// most a line a minute (ingest's refusalLog, #1153), and the counter
+		// most a line a minute (ingest's refusalLog, dev-1153), and the counter
 		// carries the rest, so ten thousand connects are a handful of lines.
 		warnings: []string{
 			"an srt connection was refused",
@@ -241,7 +241,7 @@ func TestTenThousandOversizePostsNeverReachTheCMAFIngestChannel(t *testing.T) {
 			// The door's own two clocks, permitted rather than expected: ten
 			// thousand hostile posts can starve the real feed for long enough
 			// to trip the idle bound, and the rebind that follows opens the
-			// window #232 named. Neither is this lane's subject.
+			// window dev-232 named. Neither is this lane's subject.
 			"idle", "rebinding",
 		},
 		warnings: []string{"a cmaf-ingest request was refused"},
@@ -442,7 +442,7 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 	}
 
 	// And no line the node wrote carries a string the hostile peer chose
-	// (#734, OPS-5).
+	// (dev-734, OPS-5).
 	if strings.Contains(processText(h.node), hostileCanary) {
 		t.Errorf("node.log carries the hostile peer's canary %q: a door logged a string the document "+
 			"does not declare (OPS-5); evidence in %s", hostileCanary, dir)
@@ -479,7 +479,7 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 	// Never displaced: the channel read LIVE, and never FILLER or STOPPED, at
 	// every one of the three instants this lane reads. The latter two mean the
 	// legitimate feed stopped arriving, which is what an admitted source
-	// displacing it would look like; LIVE is the assertion #175 gave back — see
+	// displacing it would look like; LIVE is the assertion dev-175 gave back — see
 	// admissionEvidence for what it was weakened to and why.
 	instants := []struct {
 		when  string
@@ -513,14 +513,14 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 	// channel ever published, which is the reading those three cannot take.
 	//
 	// A channel that oscillates LIVE ↔ DEGRADED at the poll cadence reads LIVE
-	// at almost every instant anybody samples — #185 measured the eRTMP door
+	// at almost every instant anybody samples — dev-185 measured the eRTMP door
 	// spending 974 ms of every second in LIVE while writing two timeline rows a
 	// second — so the assertion above passes on a door whose steady state is a
-	// flap, twice over in #163 and once more here. The timeline is where a flap
+	// flap, twice over in dev-163 and once more here. The timeline is where a flap
 	// cannot hide: one `state.change` is the channel going LIVE and every row
 	// after it is a change nothing in this lane asked for. Both defects this
-	// lane's own history turned up were this shape (#175 on the CMAF-Ingest
-	// door, #185 on the eRTMP one), and neither was caught by a sampled state.
+	// lane's own history turned up were this shape (dev-175 on the CMAF-Ingest
+	// door, dev-185 on the eRTMP one), and neither was caught by a sampled state.
 	if rows := strings.Count(processText(h.node), "type=state.change"); rows != 1 {
 		t.Errorf("the channel published %d state.change rows over %s, want 1 — the one that "+
 			"opened it LIVE. A door whose state changes while it is fed legitimately "+
@@ -542,12 +542,12 @@ func runHostileLane(t *testing.T, lane hostileLane) {
 
 	// Four: the refusal counter advanced by the connect count. Equality and not
 	// "at least", because a door that refused twice per connect would be
-	// double-counting and that is exactly what #158's own limiter fix was
+	// double-counting and that is exactly what dev-158's own limiter fix was
 	// about.
 	if advanced := refusalTotal(after) - refusalsBefore; int(advanced) != int(refused.Load()) {
 		t.Errorf("open_origin_ingest_refusals_total advanced by %.0f and %d connects were refused at "+
 			"the door; a door that refused twice per connect would be double-counting, which is "+
-			"what one of #158's own fixes was about; evidence in %s",
+			"what one of dev-158's own fixes was about; evidence in %s",
 			advanced, refused.Load(), dir)
 	}
 	// And every one of them landed under this door's transport label and one of
@@ -723,7 +723,7 @@ func publishTo(t *testing.T, raw string) hostileOutcome {
 // door's per-fragment budget to a path under the lane's publishing point.
 //
 // The door refuses it at that box's header, before its payload is read: a
-// request's declared Content-Length is not compared with the budget (#553),
+// request's declared Content-Length is not compared with the budget (dev-553),
 // because the budget is per fragment and a request may carry many.
 func postOversizeFragment(t *testing.T, h *Harness) hostileOutcome {
 	t.Helper()
@@ -742,7 +742,7 @@ func postOversizeFragment(t *testing.T, h *Harness) hostileOutcome {
 	// routing gate before the budget was ever consulted, which would make this
 	// a lane about paths. The object name and the query are the peer's, and
 	// carry the canary on every POST: whichever refusal this door logs must not
-	// quote it (#734).
+	// quote it (dev-734).
 	url := fmt.Sprintf("http://127.0.0.1:%d/live/ladder/stream0/%s%s.cmfv?token=%s",
 		h.ports.CMAFIngest, hostileCanary, randomToken(8), hostileCanary)
 	request, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
@@ -807,7 +807,7 @@ type admissionEvidence struct {
 	// rather than the hostile load's doing, so the assertion stood down to what
 	// could still be read: the legitimate publisher was never *displaced*.
 	//
-	// #175 is what it was. A CMAF-Ingest track arrives a whole segment at a
+	// dev-175 is what it was. A CMAF-Ingest track arrives a whole segment at a
 	// time, and neither of presence.go's two clauses had ever been shown that
 	// delivery shape — the silence threshold sits below d by construction and
 	// missingLag is two, which is exactly what one delivery in flight ahead of a
@@ -816,7 +816,7 @@ type admissionEvidence struct {
 	// LIVE again.
 	//
 	// **It is no longer the lane's only reading of the channel's state, and
-	// #185 is why.** A sampled LIVE cannot see a flap: the eRTMP door spent
+	// dev-185 is why.** A sampled LIVE cannot see a flap: the eRTMP door spent
 	// 974 ms of every second LIVE while changing state twice a second, so this
 	// field read 1 on a channel nobody should have called healthy. The lane now
 	// also counts the `state.change` rows the channel wrote, which is the
@@ -841,13 +841,13 @@ type admissionEvidence struct {
 	// **It is empty on two of the three doors, and that is a fact about the
 	// meter rather than about this lane.** The ingest families are the arrival
 	// meter's, and an access-unit producer has no datagrams to count — so an
-	// eRTMP publish and a CMAF-Ingest POST publish no rate reading at all (#158
+	// eRTMP publish and a CMAF-Ingest POST publish no rate reading at all (dev-158
 	// recorded this). On those two doors this reading is vacuous and the three
 	// below are what carry the claim; the lane logs which was which so a reader
 	// is not left assuming all four spoke.
 	//
 	// `/api/streams`' own inputs block used to be absent with it and no longer
-	// is: #166 built that block from the channel's *declared* inputs rather
+	// is: dev-166 built that block from the channel's *declared* inputs rather
 	// than from the readings, so an input with no meter is listed with its
 	// transport and routing key and simply carries no rate. This series is
 	// still the meter's, which is why the sentence above still holds here.

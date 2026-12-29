@@ -10,10 +10,10 @@ import (
 // contribution doors and the control credential in cmd/open-origin's serve. A
 // reload or a control transaction that changes one of those fields validates,
 // applies the rest of the document and answers with a plan, and the listener
-// goes on running with what it bound (#494). RestartRequired is how the node
+// goes on running with what it bound (dev-494). RestartRequired is how the node
 // says so instead of reporting a change it did not make.
 //
-// logging and node are read at startup the same way (#532): serve builds the
+// logging and node are read at startup the same way (dev-532): serve builds the
 // logger's handler and time zone once, and opens the spill tier once, on the
 // directory and quota the node started with.
 
@@ -30,11 +30,11 @@ var reloadedFields = map[string]bool{
 	"listeners.drainTimeout": true,
 
 	// The eRTMP keyring resolves the fallback key for every generation, beside
-	// each input's own (#456, cmd/open-origin's ertmpKeys).
+	// each input's own (dev-456, cmd/open-origin's ertmpKeys).
 	"listeners.rtmp.streamKeyRef": true,
 
 	// The logger's level is a slog.LevelVar, and every generation's install
-	// sets it (#532, cmd/open-origin's resolveGeneration).
+	// sets it (dev-532, cmd/open-origin's resolveGeneration).
 	"logging.level": true,
 
 	// Admission: every reconcile weighs every channel, changed or not, against
@@ -57,16 +57,16 @@ var reloadedFields = map[string]bool{
 // readLive is the sections of Config RestartRequired does not walk, each with
 // what answers for it. Every other exported section is walked, one added
 // tomorrow included, so a section nobody classified is reported as taking effect
-// on restart (#773), the direction reloadedFields takes inside a section.
+// on restart (dev-773), the direction reloadedFields takes inside a section.
 var readLive = map[string]string{
 	// Moved by every generation's install (cmd/open-origin's resolveGeneration,
-	// previewLimits, #534).
+	// previewLimits, dev-534).
 	"preview": "cmd/open-origin's resolveGeneration",
 	// Read per request off the current snapshot (internal/monitor's /readyz and
 	// /api/streams, MON-14).
 	"readiness": "internal/monitor's /readyz",
 	// Read per request off the current generation (internal/monitor's series
-	// route, #1510), so an operator repoints trends without a restart.
+	// route, dev-1510), so an operator repoints trends without a restart.
 	"prometheus": "internal/monitor's series route",
 	// A channel is compared by ChannelConfig.Hash and RestartHash, per channel
 	// (internal/hub's plan), and a template is already applied to the channels.

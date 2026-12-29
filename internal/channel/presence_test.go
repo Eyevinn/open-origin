@@ -17,7 +17,7 @@ import (
 // through the same path real media used to.
 //
 // They drive the tracker directly rather than through a running sink. The
-// switch that makes the units real is #7; what is assertable here is the word
+// switch that makes the units real is dev-7; what is assertable here is the word
 // the channel publishes, and that is presence's alone either way.
 
 // fillProbe is a presence tracker over two tracks with a scripted clock and a
@@ -58,7 +58,7 @@ func (p *fillProbe) saw(tracks ...api.TrackID) {
 // On the sink's own cadence and not in one jump, because the absolute clause
 // reads the polls and not only the clock: a track delivered to since the
 // previous poll is producing whatever its arrival stamps say (presence.delivered,
-// #185), so a probe that advanced a whole segment and polled once would be
+// dev-185), so a probe that advanced a whole segment and polled once would be
 // asking the first poll after a delivery for a verdict the sink asks the second
 // one for.
 func (p *fillProbe) starve() {
@@ -158,7 +158,7 @@ func TestAFilledTrackStaysMissingWhileSlateFlows(t *testing.T) {
 		}
 	}
 
-	// The detector ends the fill, which is #7's cue and the last thing that has
+	// The detector ends the fill, which is dev-7's cue and the last thing that has
 	// to happen for the channel to read live again.
 	probe.clock.Advance(pollStep)
 	probe.saw("v1", "a1")
@@ -221,7 +221,7 @@ func TestTheChannelStateSurvivesAClockThatNeverAdvances(t *testing.T) {
 	}
 }
 
-// TestAMissedDeadlineIsAnsweredByACompletedSegmentAndNotByAUnit is #372. A UDP
+// TestAMissedDeadlineIsAnsweredByACompletedSegmentAndNotByAUnit is dev-372. A UDP
 // link cut for 500 ms in every second, with the boundary IDR landing in the
 // closed half, loses the head of every video position: the packager drops every
 // unit of such a position inside Push, without an error, so units keep reaching

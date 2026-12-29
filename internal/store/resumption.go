@@ -22,7 +22,7 @@ import (
 // nowhere else to read it from: internal/timeline's log lives in the process, so
 // a restarted node projects an empty log and every restart is a mint. The whole
 // of the previous window then sits under a ConfigID no manifest mentions again
-// (#116).
+// (dev-116).
 //
 // So this file persists the one event that answers the comparison: the latest
 // api.ConfigurationOpened for the channel, beside its namespaces at
@@ -35,7 +35,7 @@ import (
 // **The guard is as durable as the hazard, and no more**, which is the sentence
 // HighestConfigID's own doc comment ends on. Without segdir there is no record
 // and no bytes to resume. With the timeline's database under segdir (HA-1,
-// #2259) the projection answers for itself, and the record is read only when the
+// dev-2259) the projection answers for itself, and the record is read only when the
 // log holds no Configuration for the channel: a segdir written before the
 // database, a database that would not open or was set aside after a failed
 // write, or a channel the log has never seen. It is still written on every open, so such a start has it. The record
@@ -44,7 +44,7 @@ import (
 // It is deliberately *not* an index of what is on the volume, and it does not
 // need to be one. This record answers which namespace the run continues in; the
 // positions under that namespace answer for themselves, because every committed
-// pack carries its own index and CommittedPositions reads it (#119). Those are
+// pack carries its own index and CommittedPositions reads it (dev-119). Those are
 // two different questions with two different durable answers, and keeping them
 // apart is what lets a record that is missing or corrupt cost one resumption
 // rather than a window advertised over media nobody can name.

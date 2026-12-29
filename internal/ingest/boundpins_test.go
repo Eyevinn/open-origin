@@ -15,7 +15,7 @@ var testBackstop = packager.DeadlineBackstop(60*time.Second, 2*time.Second)
 
 // TestTheVisibleIngestBoundsAreTheirDerivedValues pins the CMAF-Ingest and
 // door-limiter bounds a publisher or operator meets against the literal each
-// gives (#2672, #2677), so a moved derivation is a red row rather than
+// gives (dev-2672, dev-2677), so a moved derivation is a red row rather than
 // a changed refusal nobody saw.
 func TestTheVisibleIngestBoundsAreTheirDerivedValues(t *testing.T) {
 	// too-many-samples: the reader's fragment ceiling at E-AC-3's 187.5 units
@@ -27,7 +27,7 @@ func TestTheVisibleIngestBoundsAreTheirDerivedValues(t *testing.T) {
 		{8 * time.Second, 1500},  // a CMAF-Ingest door at the default sourceIdleTimeout
 		{12 * time.Second, 2250}, // one raised for 12 s fragments
 		{21 * time.Second, 3937}, // the last whole second under the cap
-		{22 * time.Second, 4096}, // capped from about 21.8 s (#2731)
+		{22 * time.Second, 4096}, // capped from about 21.8 s (dev-2731)
 		{time.Hour, 4096},        // not 675000, past what a moof can declare
 		{0, 4096},                // hls-pull, and a door with sourceIdleTimeout "0s"
 	} {
@@ -56,7 +56,7 @@ func TestTheVisibleIngestBoundsAreTheirDerivedValues(t *testing.T) {
 	}
 
 	// attempts and bytes: the attempt and byte-budget tables refuse an untracked
-	// source past this. Not derived: the derivation #2677 tried refused a second
+	// source past this. Not derived: the derivation dev-2677 tried refused a second
 	// source inside the minute on a door of one connection (doorlimits_test.go).
 	if maxTrackedSources != 4096 {
 		t.Errorf("maxTrackedSources is %d, want 4096", maxTrackedSources)
@@ -93,13 +93,13 @@ func TestTheWallclockBoundFollowsTheChannelsBackstop(t *testing.T) {
 
 // TestTheRatifiedBoundsAreTheValuesTheDocumentsState pins four bounds an operator
 // or publisher can see to the literal each document states, so that moving one
-// fails here and not only in a test that builds its input from the symbol (#2672).
+// fails here and not only in a test that builds its input from the symbol (dev-2672).
 // The right-hand column is written out, never computed from the constant: a pin
 // that read its own symbol would agree with any value.
 //
 // The bounds are ratified as they are (docs/contracts/constants.md).
 // maxSamplesPerFragment, maxWallclockPositions, maxTrackedSources and
-// MaxArrivalSilence are not here: #2677 derives them, and a literal pinned now
+// MaxArrivalSilence are not here: dev-2677 derives them, and a literal pinned now
 // would be undone there.
 func TestTheRatifiedBoundsAreTheValuesTheDocumentsState(t *testing.T) {
 	for _, pin := range []struct {

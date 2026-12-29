@@ -14,11 +14,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A channel awaiting its first playlist read, at admission (#1248).
+// A channel awaiting its first playlist read, at admission (dev-1248).
 // cmd/open-origin's firstread_test.go (same basename) proves how the node
 // applies that read across loads.
 
-// TestAChannelAwaitingItsFirstReadIsHeldOutAndNeverBuiltWithAZeroD is #1248's
+// TestAChannelAwaitingItsFirstReadIsHeldOutAndNeverBuiltWithAZeroD is dev-1248's
 // proof that no reader of d sees 0 at runtime.
 //
 // An hls-program-date-time channel with no segmentDuration written has d = 0
@@ -29,12 +29,12 @@ import (
 // built for it, the channels beside it run, and once the read is applied the
 // next reconcile starts it.
 //
-// ch-q is the same hold-out for a channel whose d is pinned (#1248): its first
+// ch-q is the same hold-out for a channel whose d is pinned (dev-1248): its first
 // read decides which declared tracks are built, so it waits too, though its
 // digest could be taken.
 //
 // The hold-out is every hls-pull channel's ordinary start, so it is logged at
-// INFO, not WARN (#1248).
+// INFO, not WARN (dev-1248).
 func TestAChannelAwaitingItsFirstReadIsHeldOutAndNeverBuiltWithAZeroD(t *testing.T) {
 	baseline := goroutineBaseline(t)
 

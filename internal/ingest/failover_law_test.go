@@ -9,20 +9,20 @@ import (
 
 // FuzzAFailoverOnOneClockCarriesEveryInstantOnce searches the law
 // TestAFailoverOnOneClockCarriesEveryInstantOnceInOrder holds over a hand matrix
-// of leads -1 to +2 (#1090, law 5): whichever side of the switch each leg's unit
+// of leads -1 to +2 (dev-1090, law 5): whichever side of the switch each leg's unit
 // was decided on, the trunk carries every instant of the encoder's output once,
 // in order, and each unit's PTS is its own.
 //
 // lead is the standby's lead in units, -3 to +3; codeOrder is the loss reported
-// between the two legs' units of the switch's step (#466's race) rather than
+// between the two legs' units of the switch's step (dev-466's race) rather than
 // after both; bFrames presents out of decode order. The encoder's timeline runs
 // from start, and restarts to base at each content index restarts names that
 // lies more than a window and a lead from the switch, on either side: a restart
-// inside the window is #979's accepted risk and not this law. The active has
+// inside the window is dev-979's accepted risk and not this law. The active has
 // carried more than the lead's next unit before the switch's step, so the
 // standby holds its copy of the trunk's last unit even when the loss lands in
 // code order and the active's unit of that step is never carried: a standby
-// that never held one discards what it held and counts it (#920), which is also
+// that never held one discards what it held and counts it (dev-920), which is also
 // not this law. The corpus under testdata/fuzz is the search's first three
 // failing inputs, a lead of three in code order one unit short of that copy.
 func FuzzAFailoverOnOneClockCarriesEveryInstantOnce(f *testing.F) {

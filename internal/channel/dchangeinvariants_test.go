@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is the grid's invariant test (#720, #760): a
+// This file is the grid's invariant test (dev-720, dev-760): a
 // black-box check of every document a channel serves across a
 // segmentDuration (d) change. A grid position is a bare integer, and every
 // defect the grid area has had came from a quantity on one Configuration's grid
@@ -29,7 +29,7 @@ import (
 // internal/live's reload lane holds a running node to as well, so the two
 // cannot disagree about what a violation is. I4 is this file's: a successor
 // anchors near its restart and lists its own segments within three of its d
-// (#559), which needs the log a view renders from.
+// (dev-559), which needs the log a view renders from.
 //
 // The sink runs on a scripted clock frozen through each run, so the rig writes
 // nothing past a run's stop. The checks are bounded to what a writer covered:
@@ -52,10 +52,10 @@ type dchangeStep struct {
 // control that mints a Configuration by changing the track set.
 //
 // Each cell states, per handover, whether it leaves the retired Configuration a
-// tail (#721): positions its closed Period implies that nobody wrote. The first
+// tail (dev-721): positions its closed Period implies that nobody wrote. The first
 // run stops at 6.026 s with v720 complete through 6 s, so a slow restart always
 // leaves one, and a quick one leaves one only where the successor's grid has no
-// boundary at 6 s and #611 pushes it past the predecessor's last position (2 s
+// boundary at 6 s and dev-611 pushes it past the predecessor's last position (2 s
 // to 4 s). The other quick cells anchor their successor at 6 s, in the cell the
 // predecessor closed in, and have no tail to reach.
 func TestEveryAdvertisedURLHoldsAcrossASegmentDurationChange(t *testing.T) {
@@ -116,7 +116,7 @@ func TestEveryAdvertisedURLHoldsAcrossASegmentDurationChange(t *testing.T) {
 }
 
 // TestEveryAdvertisedURLHoldsOverAnUndersizedQuotaAcrossAReconfiguration is the
-// refusing-quota variant (#723): a spill tier whose quota is below what the
+// refusing-quota variant (dev-723): a spill tier whose quota is below what the
 // window needs refuses packs, so each namespace's own retention floor rises
 // above the window's bottom, and a retired Configuration must not list what its
 // own namespace let go. Written position by position through output.Writer, so
@@ -159,7 +159,7 @@ func TestEveryAdvertisedURLHoldsOverAnUndersizedQuotaAcrossAReconfiguration(t *t
 }
 
 // TestEveryAdvertisedURLHoldsAcrossASpillRestartAndASegmentDurationChange is
-// the spill-plus-restart variant (#602's class): a node with a spill tier
+// the spill-plus-restart variant (dev-602's class): a node with a spill tier
 // restarts over the packs its first run committed, resumes that Configuration
 // from the volume, and is then reloaded onto 4 s. The resumed Configuration's
 // kept packs are unlinked once its window passes them, and the floor that
@@ -387,7 +387,7 @@ func (v *invariantViewer) fail(invariant string, at time.Time, format string, ar
 
 // finish states how many violations each invariant had beyond the ones shown,
 // and that every successor was checked at all. tails is every Configuration the
-// run retires and whether its handover leaves it a tail (#721), so a run that
+// run retires and whether its handover leaves it a tail (dev-721), so a run that
 // stops reaching the case it exists for fails rather than checking less: each
 // retired Configuration is listed and read after its successor opened, and the
 // closed-Period sweep reads its tail where it has one and none where it has
@@ -402,7 +402,7 @@ func (v *invariantViewer) finish(tails map[api.ConfigID]bool) {
 		switch read := v.checker.Tail[uint64(config)]; {
 		case tailed && read == 0:
 			v.t.Errorf("Configuration %d's handover is meant to leave it a tail, and the closed-Period sweep read "+
-				"none: the rig no longer reaches #721's case", config)
+				"none: the rig no longer reaches dev-721's case", config)
 		case !tailed && read > 0:
 			v.t.Errorf("the closed-Period sweep read %d positions of a tail Configuration %d is stated to have none "+
 				"of; restate the cell", read, config)

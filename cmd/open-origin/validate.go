@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// runValidate runs the configuration loader on one file and exits (#2586):
+// runValidate runs the configuration loader on one file and exits (dev-2586):
 // exitOK when serve's loader would accept it, exitFailure with the loader's
 // refusal when not. It is the loader only: it resolves no secret, reads no
 // schedule, binds no listener and touches no segdir, so it says what a start

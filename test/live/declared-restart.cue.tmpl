@@ -4,7 +4,7 @@
 // encoder restart. It pairs with
 // TestAnEncoderRestartOnADeclaredChannelPadsWhatTheDecoderCanRead.
 //
-// The declaration is the one #360's rig ran and every value in it is chosen so
+// The declaration is the one dev-360's rig ran and every value in it is chosen so
 // that libx264's parameter sets are *absorbed* rather than adopted: 640x360 at
 // 25 fps is Baseline level 3.0 for both hi264 and `-preset ultrafast`, and
 // neither writes a colour description, so the two sets describe the same init
@@ -12,7 +12,7 @@
 // That is the whole scenario. The two SPSs still code a slice header
 // differently — pic_order_cnt_type 0 with a 4-bit lsb against libx264's type 2
 // — so a pad coded against the init's SPS rather than the one the stream
-// carries does not parse, and before #371 both players died on it.
+// carries does not parse, and before dev-371 both players died on it.
 //
 // One mono AAC track, matching the harness's sine, so the audio half is
 // absorbed with no boundary of its own.

@@ -24,7 +24,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #781 (#750): a key rotated live ends the
+// This file is dev-781 (dev-750): a key rotated live ends the
 // sessions admitted with the old one.
 //
 // The operator's remedy for a leaked contribution key is the runbook's: rewrite
@@ -45,7 +45,7 @@ import (
 
 // rotationBound is how long the old-key session's writes may go on succeeding
 // once the generation that rotated its key has been applied. The close is
-// asynchronous (it must not block the install, #751), so the bound is the
+// asynchronous (it must not block the install, dev-751), so the bound is the
 // close's own latency and a peer's noticing it, on loopback.
 const rotationBound = 3 * time.Second
 
@@ -174,7 +174,7 @@ func TestAnERTMPStreamKeyRotatedLiveEndsThePublishAdmittedWithTheOldKey(t *testi
 			t.Parallel()
 			// The arrival's index keeps the two parallel subtests' apps apart: the
 			// eRTMP router is the process's, and a darwin clock read in the same
-			// microsecond would give both the one route (#2308).
+			// microsecond would give both the one route (dev-2308).
 			app := fmt.Sprintf("rotrtmp%d%d", i, time.Now().UnixNano())
 			steady := app + "steady"
 			keyFile := writeStreamKeyFile(t, oldKey)

@@ -4,7 +4,7 @@ import (
 	"testing"
 )
 
-// TestAPTSFlippedBackwardsIsImplausibleAndNotAReanchorsDiscard is #657. One
+// TestAPTSFlippedBackwardsIsImplausibleAndNotAReanchorsDiscard is dev-657. One
 // unit's PTS has bit 32 flipped and its DTS is intact, so its step is one
 // frame and anomalous lets it through to place. Flipped forward it lands
 // thirteen hours ahead of its arrival and the plausibility clamp refuses it,

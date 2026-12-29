@@ -51,7 +51,7 @@ func (r Route) Target() string {
 // carry the matching half too, whether or not anything called it:
 // monitor.ControlPlane forwarded Match and Find for this assertion alone, and
 // its own comment said so. Asking for what is used moves that cost off the
-// production types (#242).
+// production types (dev-242).
 type tree interface {
 	Routes() []chi.Route
 	Middlewares() chi.Middlewares

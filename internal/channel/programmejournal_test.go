@@ -10,11 +10,11 @@ import (
 
 // A concern file: a node restart in the standalone profile reads back an
 // empty log, so the Programmes the channel aired before it are listed again
-// only because the volume's programme journal replays them (DEMUX-12, #2221).
+// only because the volume's programme journal replays them (DEMUX-12, dev-2221).
 // programme_test.go asserts the other half, that a log which outlived the run
 // gets no second row.
 
-// TestANodeRestartListsTheProgrammeThatAiredBeforeIt (#2221): a channel over a
+// TestANodeRestartListsTheProgrammeThatAiredBeforeIt (dev-2221): a channel over a
 // segdir records a Programme, stops, and a new process opens it on the same
 // directory with a fresh timeline and store, inside the next Programme and
 // inside the window. The earlier Programme is on the new log once, read back

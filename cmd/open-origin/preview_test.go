@@ -19,12 +19,12 @@ import (
 )
 
 // TestThePreviewBlockBoundsTheNodesDecoder is MON-4's three knobs, from a loaded
-// document to what newPreviewer's decoder answers (#287). Each arm moves one of
+// document to what newPreviewer's decoder answers (dev-287). Each arm moves one of
 // them off its default (10s, 2s, 8912896) and reads the consequence, so a copy
 // replaced by its default fails the arm that moved it.
 //
 // The deadline arm steps the decoder's clock by 1ms while a 1920x1088 decode
-// runs (decodeOnTheClock): the decoder's deadline is on that clock (#1433), so
+// runs (decodeOnTheClock): the decoder's deadline is on that clock (dev-1433), so
 // under deadline: "1ms" it fires and under the default 2s it does not.
 func TestThePreviewBlockBoundsTheNodesDecoder(t *testing.T) {
 	for _, arm := range []struct {
@@ -125,7 +125,7 @@ func previewTestIDR(t *testing.T, width, height int) (records [][]byte, payload 
 
 // decodeOnTheClock asks decoder for channel's JPEG and, once the decode has armed
 // its deadline on clock, steps clock by step and returns the answer. The deadline
-// is on the decoder's injected clock (#1433), so a deadline no longer than step
+// is on the decoder's injected clock (dev-1433), so a deadline no longer than step
 // fires while the decode runs, and a longer one lets the decode answer. The step
 // follows the arming by the poll's millisecond, and the 1920x1088 decodes these
 // tests ask for take 71 ms (internal/preview/budget.go).

@@ -263,7 +263,7 @@ func renderRepresentation(
 		// mdhd declares and its tfdt counts in. Video counts in the Configuration's
 		// timescale by definition (TIME-2); audio counts in timing.AudioTimescale,
 		// which is what the packager writes for every audio track whatever its
-		// sample rate (#660). The sample rate is @audioSamplingRate, not this.
+		// sample rate (dev-660). The sample rate is @audioSamplingRate, not this.
 		trackTimescale = span.Grid.Timescale
 	)
 

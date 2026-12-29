@@ -1,14 +1,14 @@
-// edit.js is config editing in the console (operator console FR-7, #1512), as
-// the channel page's drawer (#1550's visual spec §10): one channel's
+// edit.js is config editing in the console (operator console FR-7, dev-1512), as
+// the channel page's drawer (dev-1550's visual spec §10): one channel's
 // declaration and the template it names, each in a textarea holding the
 // operator's own CUE, saved through MON-9's transaction, with the value each
-// field written as an expression evaluates to under it (#1547).
+// field written as an expression evaluates to under it (dev-1547).
 //
 // It reads GET /api/config/channels/{id} and /templates/{id}, the document's
 // own text with the ETag to save it against, and never GET /api/config's
 // effective rendering: that has the template and every default merged in, and
 // saving it back would sever the channel from its template (lead decision on
-// #1512). Save is PUT with If-Match; it validates the whole document and is
+// dev-1512). Save is PUT with If-Match; it validates the whole document and is
 // refused whole, so there is no separate validate button. Delete is DELETE
 // with If-Match, behind a confirm. A refusal shows the transaction's own
 // reason and per-field errors and never rewrites the textarea, so it costs
@@ -18,7 +18,7 @@
 // into the other one and not saved yet.
 //
 // The evaluated values come from GET /api/config/{section}/{id}/evaluated
-// (#1553), read with the members and again after a save, never while the
+// (dev-1553), read with the members and again after a save, never while the
 // operator types. The text a save sends stays the declared source.
 //
 // channel.js mounts it into the drawer and calls the function it returns when
@@ -133,7 +133,7 @@ export function editor(member) {
 // text is not a literal, the value the node runs it with (JSON text) and the
 // expression it is written as. A member declared whole as an expression is one
 // field with an empty path whose value is the whole effective member, defaults
-// included (#1553): it is folded, indented, under the expression.
+// included (dev-1553): it is folded, indented, under the expression.
 export function evaluations(answer) {
   if (!answer) return '';
   if (answer.error) return `<p class="muted">The evaluated values could not be read: ${escape(answer.error)}</p>`;
@@ -171,7 +171,7 @@ export function outcome(result) {
 }
 
 // held is the banner every view carries (app.js): the running generation's
-// warnings and the fields only a restart applies (#671, #775), from
+// warnings and the fields only a restart applies (dev-671, dev-775), from
 // GET /api/config, until a generation applied without any replaces them.
 export function held(config) {
   const rows = findings(config.warnings, config.takes_effect_on_restart);
@@ -198,7 +198,7 @@ const key = (member) => `${member.section}/${member.id}`;
 // differs from what the node answered for it (members, as drawn; values, each
 // textarea's value by the same index), keyed by section and id. A successful
 // save moves every member's tag, so the editor reads them all again, and that
-// must not cost the operator an edit they have not saved yet (#1512 review).
+// must not cost the operator an edit they have not saved yet (dev-1512 review).
 // The text it keeps is saved against the new tag.
 export function unsaved(members, values, saved) {
   return new Map(members.flatMap((member, index) => index !== saved && member.text !== undefined &&

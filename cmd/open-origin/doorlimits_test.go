@@ -35,7 +35,7 @@ func TestDoorLimitsCarriesEveryDeclaredBound(t *testing.T) {
 	}
 
 	// ingest.Limits has one field that is not a declared bound: the burst,
-	// which the composition root sizes from the whole document (#455).
+	// which the composition root sizes from the whole document (dev-455).
 	bounds := reflect.TypeOf(got).NumField() - 1
 	if fields := reflect.TypeOf(declared).NumField(); fields != bounds {
 		t.Errorf("config.DoorLimits has %d bounds and ingest.Limits has %d: a bound with no "+

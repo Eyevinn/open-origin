@@ -3,7 +3,7 @@
 package live
 
 // Concern file: the harness's own sweep, which owes the next run an empty
-// machine (#1940). Six feeders once outlived the runs that started them for two
+// machine (dev-1940). Six feeders once outlived the runs that started them for two
 // days and loaded every timing gate beside them.
 
 import (
@@ -31,7 +31,7 @@ const sweepHelperPIDFile = "LIVE_SWEEP_HELPER_PIDFILE"
 // has to hold is the issue's: the feeder does not outlive the run, and the
 // helper's stderr names the sweep that stopped it. The last two arms end the
 // binary with no code of its own left to run, so only the watchdog can stop the
-// feeder there (#2155).
+// feeder there (dev-2155).
 func TestAFeederDoesNotOutliveTheRunThatStartedItHoweverTheRunEnds(t *testing.T) {
 	if pidFile := os.Getenv(sweepHelperPIDFile); pidFile != "" {
 		standIn := startProcess(t, "stand-in feeder", "sleep", "3600")
@@ -143,7 +143,7 @@ func TestAFeederDoesNotOutliveTheRunThatStartedItHoweverTheRunEnds(t *testing.T)
 // A process that exits on its own, as the drain probe and buildThePoster's go
 // build do, is never passed to stopProcess. Its PID is free once it is reaped,
 // so a sweep or the watchdog still holding it would signal whatever group
-// takes that number next (#2155).
+// takes that number next (dev-2155).
 func TestAProcessThatExitsOnItsOwnIsNoLongerTracked(t *testing.T) {
 	t.Parallel()
 	p := startProcess(t, "a process that exits on its own", "true")

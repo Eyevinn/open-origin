@@ -20,13 +20,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The udp reader through a takeover, over real sockets (ADR-0017, #2263, #2264):
+// The udp reader through a takeover, over real sockets (ADR-0017, dev-2263, dev-2264):
 // a socket passed and read by one process at a time, and what the reader does
 // while its taker stalls, goes away or is refused. The hand-off's own sequence
 // is held by its package's handoff_test.go, and the same through serve by
 // cmd/open-origin's.
 
-// TestADatagramSocketPassedIsReadOnceByTheOldReaderThenTheNew (#2263): an
+// TestADatagramSocketPassedIsReadOnceByTheOldReaderThenTheNew (dev-2263): an
 // input's socket and the channel's anchor cross the hand-off socket; listen in
 // the new process takes the passed socket rather than binding; and with one
 // reader at a time (ADR-0017 rule (e)), every datagram is read exactly once,
@@ -188,7 +188,7 @@ func waitFor(t *testing.T, ch <-chan struct{}, what string) {
 }
 
 // TestOneProcessReadsEachSocketThroughATakeover is one reader at a time at the
-// read, under ADR-0017 rule (b) (#2264): the running node goes on reading after
+// read, under ADR-0017 rule (b) (dev-2264): the running node goes on reading after
 // it passed its sockets and forwards every datagram it reads; the taker reads
 // only those, in order, until the running node stopped reading (End), and the
 // socket after them. So one process reads the socket at a time, and every
@@ -274,7 +274,7 @@ func TestOneProcessReadsEachSocketThroughATakeover(t *testing.T) {
 }
 
 // TestAReadBlockedOnAnEmptySocketWaitsOnceTheRunningNodeEnds holds a read that
-// was already waiting for a datagram when End stopped the reads (#2264): the
+// was already waiting for a datagram when End stopped the reads (dev-2264): the
 // deadline that wakes it is the takeover's and not a fault of the socket, so the
 // read waits. One returned as an error is a lost input, which its branch would
 // redial, on a socket the taker reads.
@@ -364,7 +364,7 @@ func TestARefusedTakerNeverReadsItsSocket(t *testing.T) {
 	}
 }
 
-// TestATakerThatStopsReadingHasTheTakeoverTakenBack (#2314): with the taker's
+// TestATakerThatStopsReadingHasTheTakeoverTakenBack (dev-2314): with the taker's
 // reads stopped, the running node's udp reader reads on, forwarding what it can
 // and never waiting; the first frame the hand-off connection cannot take at
 // once ends the forwarding and decides the gate against the takeover, and the
@@ -482,7 +482,7 @@ func stallAfterTheSeal(t *testing.T, h *handoff.Handoff, running *datagramSocket
 	return read
 }
 
-// The lines a stall after the seal tells (#2665): as the reads pause, and as
+// The lines a stall after the seal tells (dev-2665): as the reads pause, and as
 // they end or resume.
 const (
 	pausedLine  = `level=WARN msg="the process taking this node over stopped reading what this node forwards after the seal`
@@ -500,7 +500,7 @@ func pauseLogged(h *handoff.Handoff) *safeBuffer {
 }
 
 // TestAStallBetweenTheSealAndTheAnswerPausesTheReadsUntilTheTakerAnswers
-// (#2314): on a stall between 'S' and 'A' the running node stops reading and
+// (dev-2314): on a stall between 'S' and 'A' the running node stops reading and
 // keeps the connection open, so what arrives waits in the socket's own buffer;
 // once the taker answers and reads, End sends what the node read and could not
 // send ahead of its 'E', and the taker has every datagram the node read, the
@@ -626,8 +626,8 @@ func TestATakerGoneBetweenTheSealAndTheAnswerResumesTheReads(t *testing.T) {
 	}
 }
 
-// TestATakerResumedAfterTheTakeBackReadsNoSocket is #2347 (R2-1 of the
-// #2343): a taker wedged past the drain timeout after the seal has a full
+// TestATakerResumedAfterTheTakeBackReadsNoSocket is dev-2347 (R2-1 of the
+// dev-2343): a taker wedged past the drain timeout after the seal has a full
 // connection, so the running node's refusal is kept and never sent, and its
 // take-back closes the connection. The resumed taker reads 'S' and the end;
 // that is no hand-over, since the running node may have taken its terms back,

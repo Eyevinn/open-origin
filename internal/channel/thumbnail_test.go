@@ -31,7 +31,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The thumbnail stage's rules (#481). The assembly is driven through handle,
+// The thumbnail stage's rules (dev-481). The assembly is driven through handle,
 // one position at a time and on the test's goroutine, so "not before" and
 // "exactly once" are statements about a sequence rather than about a race; the
 // queue is driven through tap with the stage's own goroutine running; and the
@@ -301,8 +301,8 @@ func TestASheetIsWrittenOnceWhenItsLastTilesPositionIsPackaged(t *testing.T) {
 // costs that tile and one count under its reason, and the sheet is still
 // written. That no media is touched is structural: the stage writes only its
 // own track, after deliver has pushed. Each of preview's reasons is its own
-// row, since A22 pages on a tile's panic by reason="panic" (#996) and a budget
-// refusal is not a malformed IDR (#1004).
+// row, since A22 pages on a tile's panic by reason="panic" (dev-996) and a budget
+// refusal is not a malformed IDR (dev-1004).
 func TestAFailedDecodeIsOneBlankTileCountedOnce(t *testing.T) {
 	t.Parallel()
 	for _, failed := range []preview.Reason{
@@ -338,7 +338,7 @@ func TestAFailedDecodeIsOneBlankTileCountedOnce(t *testing.T) {
 	}
 }
 
-// TestAnAnamorphicTrackIsTiledAtItsDisplayAspect is #1160 at the stage: a PAL
+// TestAnAnamorphicTrackIsTiledAtItsDisplayAspect is dev-1160 at the stage: a PAL
 // 16:9 tile track (720x576, 16:11 samples) composes 320x176 tiles, the size
 // internal/hls and internal/dash advertise for the same parameter sets, and a
 // decoded picture is scaled straight to that slot rather than to its pixel
@@ -370,7 +370,7 @@ func TestAnAnamorphicTrackIsTiledAtItsDisplayAspect(t *testing.T) {
 	}
 }
 
-// TestATilesDecodeIsAskedUnderItsSinksChannel is #1604's stage half: the
+// TestATilesDecodeIsAskedUnderItsSinksChannel is dev-1604's stage half: the
 // decoder's permit is per channel, so a stage that asked under any id but its
 // sink's would share a permit with other channels' tiles and none with its own
 // channel's /preview.jpg.
@@ -400,7 +400,7 @@ func TestATilesDecodeIsAskedUnderItsSinksChannel(t *testing.T) {
 	}
 }
 
-// TestATilesDecodePanicIsLoggedOnce is #1139's tile half: a tile whose decode
+// TestATilesDecodePanicIsLoggedOnce is dev-1139's tile half: a tile whose decode
 // panics writes one ERROR line naming the channel, the codec, the tile's
 // position and the recovered value, and a tile refused for any other reason
 // writes none. The stage is the one the sink builds, so the channel is the
@@ -546,7 +546,7 @@ func TestAJumpWritesNoSheetTheWindowHasPassed(t *testing.T) {
 	}
 }
 
-// TestAJumpWritesEverySheetTheLiveWindowLists is #1142: window is a live field,
+// TestAJumpWritesEverySheetTheLiveWindowLists is dev-1142: window is a live field,
 // so a stage built at a 60 s window whose channel is then raised to 300 s
 // floors a jump at the 300 s window the renderers list sheets across
 // (timing.SheetsIn over the run the window holds), not at the 60 s one, which
@@ -680,7 +680,7 @@ func TestATilePositionThatDoesNotOpenOnAnIDRIsCounted(t *testing.T) {
 // channel without thumbnails declares none and reports nothing; and one whose
 // video is AV1 declares none, says so in one line, and still reports every
 // reason at zero; so does one whose tile track's picture the decode budget
-// refuses (#1158).
+// refuses (dev-1158).
 func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 	t.Parallel()
 	avc := func(width, height int) api.ParamSets {
@@ -697,7 +697,7 @@ func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 	}
 	// A tile track past the budget's side bound, and a node whose pixel budget
 	// is one sample short of the ladder's smallest rendition: every decode of
-	// either is refused, so neither opens a sheet of blanks (#1158).
+	// either is refused, so neither opens a sheet of blanks (dev-1158).
 	tall := map[api.TrackID]api.ParamSets{"v1080": avc(640, 32760), "v540": avc(320, 32760)}
 	decoder := func(maxPixels int) *preview.Decoder {
 		o := builtinPreview(t, preview.NewCells())
@@ -767,7 +767,7 @@ func TestAThumbnailTrackIsDeclaredOnlyWhereThereIsAPictureToTile(t *testing.T) {
 }
 
 // TestAnImageTrackHasNoSampleEntryToDescribe is describeTrack's answer for a
-// thumbnail track (#481): refused, because an image track's init is
+// thumbnail track (dev-481): refused, because an image track's init is
 // thumbnailInit's and carries no CMAF bytes, where borrowing its parent would
 // build a video init nobody serves.
 func TestAnImageTrackHasNoSampleEntryToDescribe(t *testing.T) {
@@ -878,7 +878,7 @@ func sheetsOfAGracefulStop(t *testing.T) []int64 {
 // leaves no key with media and no sheet, because the close writes the sheet
 // whose key it delivered. A crash that loses that sheet does, and the floor
 // then moves above it: the earlier sheets go unlisted, never 404 (accepted, for
-// #486). A key with no sheet below the newest held one floors the same way,
+// dev-486). A key with no sheet below the newest held one floors the same way,
 // since the stage never writes below that sheet.
 func TestARestartResumesTheImageTracksWatermark(t *testing.T) {
 	t.Parallel()
@@ -990,7 +990,7 @@ func TestAStageClosedAfterAKeyPositionWritesItsSheet(t *testing.T) {
 // TestAStageClosedMidSheetKeepsTheTilesItDecoded is that close with tiles in
 // it: a close while the decode of a sheet's last tile holds the permit writes
 // that sheet from the two tiles already decoded, as pictures, and the third
-// blank, so the last sheet of a Configuration is not written all black (#1004).
+// blank, so the last sheet of a Configuration is not written all black (dev-1004).
 func TestAStageClosedMidSheetKeepsTheTilesItDecoded(t *testing.T) {
 	t.Parallel()
 	decoder := &greyDecoder{block: make(chan struct{}), blockFrom: 10, entered: make(chan struct{})}
@@ -1029,7 +1029,7 @@ func TestAStageClosedMidSheetKeepsTheTilesItDecoded(t *testing.T) {
 // TestAResumedImageWatermarkIsTheSeedOrAHeldSheet is the resume's other row: a
 // channel that ran without thumbnails and restarts with them resumes its
 // Configuration over a volume holding media and no sheet. The window reaches
-// back to the media (#119), and the image track's watermark must name the
+// back to the media (dev-119), and the image track's watermark must name the
 // writer's seed, adoptedFrom − 1, or a sheet the store holds, or both renderers
 // would list sheets that were never written. Here the media ends before the
 // downtime's key at 610, which the stage writes blank, so the watermark is that
@@ -1085,7 +1085,7 @@ func TestAResumedImageWatermarkIsTheSeedOrAHeldSheet(t *testing.T) {
 // origin: a run without thumbnails, sealed, and a restart 46 s on with them,
 // run until its tiles cross a sheet's key. Every sheet a document addresses is
 // then fetched: the image track lists the sheets it holds and none it does not
-// (#481), on both DASH documents and the HLS image playlist. Where the first
+// (dev-481), on both DASH documents and the HLS image playlist. Where the first
 // run's media covers a sheet's key, that sheet is under the resume's hole and
 // unlisted; where only the downtime does, the stage writes it blank and lists
 // it.
@@ -1290,7 +1290,7 @@ func TestAFilledSheetIsTheSlateItDeliveredAndIsArchived(t *testing.T) {
 	t.Parallel()
 	segments, spill := spillingStore(t, t.TempDir())
 	generator := &slateByPosition{SlateGenerator: slate.New(slate.Options{}), idrs: map[api.TrackID]map[int64][]byte{}}
-	// The decode deadline on a clock nothing steps (#1433): on the wall clock a
+	// The decode deadline on a clock nothing steps (dev-1433): on the wall clock a
 	// loaded race run let a tile's decode overrun the 2 s budget, and the sheet
 	// was composed without it.
 	options := builtinPreview(t, preview.NewCells())

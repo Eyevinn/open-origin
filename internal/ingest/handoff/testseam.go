@@ -10,7 +10,7 @@ import (
 
 // Stalls is how many hand-off connections have stalled in this process (send),
 // so that a test waits on the stall rather than infers it from a timed silence
-// (#2386).
+// (dev-2386).
 func Stalls() int64 { return stalls.Load() }
 
 // StallForwarding stalls the hand-off this process forwards to as a frame its
@@ -18,7 +18,7 @@ func Stalls() int64 { return stalls.Load() }
 // ends, the same-cut gate is decided against the takeover unless it is decided
 // already, and every later send, the seal's included, returns ErrTakerStalled.
 // It reports whether there was such a hand-off, not yet sealed, to stall: a
-// stall at the seal with no flood and no wait (#2717).
+// stall at the seal with no flood and no wait (dev-2717).
 func StallForwarding() bool {
 	h := forwardingTo.Load()
 	if h == nil {

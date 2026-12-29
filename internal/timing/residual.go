@@ -7,20 +7,20 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The input's shape, reported and never acted on (#1254, #1259): each placed
+// The input's shape, reported and never acted on (dev-1254, dev-1259): each placed
 // video frame's residual against the grid's frame lattice, the frame-to-frame
 // noise those residuals carry, and the judged jumps that noise would have
 // absorbed. Nothing here moves a position, a judgement or an Interval; it says,
 // before any position is lost, how close a track's input runs to the half frame
 // the cut rule can tell jitter from a jump by.
 //
-// Video tracks only (#1259): the lattice is the video frame grid, and no source
+// Video tracks only (dev-1259): the lattice is the video frame grid, and no source
 // gives an audio track one. An audio series pinned at 0 would read as clean
 // whatever the audio did; A/V is open_origin_av_drift_seconds.
 
 // noiseWeight is the EWMA weight of the noise estimator, 1/256: about ten seconds
 // of frames at 25 fps. With it σ measured 0 on a clean feed, 0.38 ms on OBS 59.94
-// and 0.036 ms on the camera (#1254, #1259).
+// and 0.036 ms on the camera (dev-1254, dev-1259).
 const noiseWeight = 256
 
 // noise is one video track's estimator state: its last residual and the running
@@ -59,7 +59,7 @@ func (g Grid) halfFrame() (time.Duration, bool) {
 
 // observeResidual reports a placed video frame's residual and its track's noise,
 // and states the noise alarm when 3σ first reaches half a frame and when it falls
-// back (#1259: a WARN, as the cadence change is, and no series of its own).
+// back (dev-1259: a WARN, as the cadence change is, and no series of its own).
 // gridTime is the frame's presentation on the grid, in trackGrid's timescale.
 func (s *stage) observeResidual(track api.TrackID, trackGrid TrackGrid, gridTime int64) {
 	if !s.options.Tracks[track].Video {

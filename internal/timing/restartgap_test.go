@@ -10,14 +10,14 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// --- #233: a source that returns with its timeline restarted ---------------
+// --- dev-233: a source that returns with its timeline restarted ---------------
 //
-// These are the unit-level reproduction of #233. They are *investigation*
+// These are the unit-level reproduction of dev-233. They are *investigation*
 // tests: they record what the stage does today, including the part of it that
 // is the defect, so that a fix has something to move.
 //
 // **What the issue got wrong, and the reason to read the fixture carefully.**
-// #233 reads the loss as belonging to the inherited-timeline path, because
+// dev-233 reads the loss as belonging to the inherited-timeline path, because
 // api.SourceInfo.TimelineInherited was true on the input. That field is set
 // from the transport name alone (internal/ingest/composite.go), and the lane
 // that produced the reading declares no anchorSource — so the channel is on
@@ -159,7 +159,7 @@ func (f restartFixture) run(t *testing.T) issue233Outcome {
 			out.worstFromEdge = from
 		}
 	}
-	// Both series: the clamp's and refuse's own (#233). A repair that moved
+	// Both series: the clamp's and refuse's own (dev-233). A repair that moved
 	// the loss from one counter to the other would have repaired nothing, and
 	// a test reading one of them could not say so.
 	for _, refused := range append(report.implausible, report.unanchorable...) {
@@ -173,7 +173,7 @@ func (f restartFixture) run(t *testing.T) issue233Outcome {
 }
 
 // TestAnEncoderThatRestartsBothTracksTogetherIsReanchoredAtAnyOutage is the
-// control, and it is what refutes #233's own reading of the threshold: a
+// control, and it is what refutes dev-233's own reading of the threshold: a
 // restart the two tracks make together costs nothing at ten seconds and
 // nothing at ninety. The video half breaks the anchor and breakAnchor releases
 // the audio half against the new one.
@@ -192,7 +192,7 @@ func TestAnEncoderThatRestartsBothTracksTogetherIsReanchoredAtAnyOutage(t *testi
 	}
 }
 
-// TestAnEncoderThatRestartsInsideTheSnapMarginIsReanchored is #253: an encoder
+// TestAnEncoderThatRestartsInsideTheSnapMarginIsReanchored is dev-253: an encoder
 // restarted a couple of seconds into its run replays the timeline it started
 // on, so its units map through the anchor in force to where the run began —
 // behind their own arrival by the run's length plus the snap. The margin
@@ -200,7 +200,7 @@ func TestAnEncoderThatRestartsBothTracksTogetherIsReanchoredAtAnyOutage(t *testi
 // from zero, and a run shorter than that fits inside it: nothing re-anchored,
 // the replay was placed on the old anchor, and the packager either refused it
 // for a position already settled or appended it into the open one. The step
-// is measured from the offset this Interval started with, as #233 made the
+// is measured from the offset this Interval started with, as dev-233 made the
 // forward half, so what the tolerance bounds is the step the track took.
 func TestAnEncoderThatRestartsInsideTheSnapMarginIsReanchored(t *testing.T) {
 	t.Parallel()
@@ -218,7 +218,7 @@ func TestAnEncoderThatRestartsInsideTheSnapMarginIsReanchored(t *testing.T) {
 	}
 }
 
-// TestAnEncoderRestartedInsideTheToleranceIsReanchored is #269: an encoder
+// TestAnEncoderRestartedInsideTheToleranceIsReanchored is dev-269: an encoder
 // restarted less than DriftTolerance into its run replays the timestamps it
 // began on, so its units step back by less than the tolerance — a step the
 // step arm read as a continuation, which let the replay past the anchor check
@@ -261,7 +261,7 @@ func TestAnEncoderRestartedInsideTheToleranceIsReanchored(t *testing.T) {
 	}
 }
 
-// TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored is #755: an
+// TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored is dev-755: an
 // encoder restarted a few frames behind the last unit placed, as ffmpeg 9
 // is when the live scenario starts it 0.5 s behind its reported out_time: the
 // node had received 0.37 s less than that, so the step back was 0.13 s, three
@@ -305,7 +305,7 @@ func TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored(t *testing.T) {
 // (developer-guide §8.16). The restart's cadence begins on its first IDR, so
 // unless the outage ends on a whole number of GOPs, its IDRs miss their
 // positions' boundaries, and the channel re-anchors at the first IDR of the
-// first position that opened off a sync unit (#1073, #1077): one Interval.
+// first position that opened off a sync unit (dev-1073, dev-1077): one Interval.
 // Before those two it continued on the old anchor, and every later video
 // position opened on the previous GOP's last frames and was lost at the
 // packager. Every unit is placed either way.
@@ -402,18 +402,18 @@ func TestARepeatedIDRIsNotARestart(t *testing.T) {
 	}
 }
 
-// TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas (#955): a span of frames
+// TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas (dev-955): a span of frames
 // shorter than a GOP delivered again, as one burst, beginning on an IDR and
 // ending at the last unit placed, with the original timeline carrying on after
 // it. By its decode times it is an encoder restarted that many frames behind
 // with no outage, the shape
 // TestAnEncoderRestartedAFewFramesBehindItsRunIsReanchored re-anchors: each unit
 // of the span is its predecessor's next frame, and so is the first original
-// after it, so holdingRestart (#755) holds it as a restart and it may open an
+// after it, so holdingRestart (dev-755) holds it as a restart and it may open an
 // Interval. What it must not do is move or lose the original timeline: the new
 // anchor snaps to the same grid boundary the old one placed the IDR on, so
 // every original unit is placed, at the grid time it had, and nothing is
-// refused. The span's own units are handed on again, as without #755.
+// refused. The span's own units are handed on again, as without dev-755.
 func TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas(t *testing.T) {
 	t.Parallel()
 	const at = 1500 // a GOP start: skewedVideoUnits' GOP is 50
@@ -475,7 +475,7 @@ func TestARedeliveredSpanKeepsEveryOriginalUnitWhereItWas(t *testing.T) {
 	}
 }
 
-// TestAnAudioTrackThatReturnsAloneKeepsItsMediaWithNoVideoAtAll is #233's
+// TestAnAudioTrackThatReturnsAloneKeepsItsMediaWithNoVideoAtAll is dev-233's
 // outcome after the gate came off, and it is the case that cost the most.
 //
 // The track's timeline restarts from zero while the channel's video is gone
@@ -562,7 +562,7 @@ func TestAReturningTrackNeverReachesThePlausibilityClamp(t *testing.T) {
 	}
 }
 
-// jumpFixture is the other half of #233's seam, and the one the live lane
+// jumpFixture is the other half of dev-233's seam, and the one the live lane
 // caught on its second run: both tracks keep running, and the audio track
 // alone steps its own timeline — a reconnecting feeder that skipped the
 // fragment its last request died in (test/cmafposter's feeder.run does exactly
@@ -582,7 +582,7 @@ type jumpFixture struct {
 	// choose the Interval's *snap residue*: ADR-0002 snaps the anchor down to
 	// the grid boundary containing the first IDR's arrival, so how far behind
 	// their own arrivals this Interval's units sit is decided by where in a
-	// segment the channel happened to start. It is the accident #233's forward
+	// segment the channel happened to start. It is the accident dev-233's forward
 	// margin used to hand a step as extra headroom.
 	originOffset time.Duration
 }
@@ -656,7 +656,7 @@ func (f jumpFixture) run(t *testing.T) (video, audio int, worstAV time.Duration)
 // as maxTrackAnchorAVSkew: no map more than max(20 ms, half a frame) off the
 // audio, 20 ms at these fixtures' 25 fps (law 5, the user guide's "Input
 // requirements"). Compared by the constant's name, widening the constant
-// widened every row with it (#1478).
+// widened every row with it (dev-1478).
 const lipSyncBound = 20 * time.Millisecond
 
 // worstAVOffset is the furthest the audio track was ever placed from where the
@@ -708,7 +708,7 @@ func worstAVOffset(t *testing.T, placed []GridUnit) time.Duration {
 	return worst
 }
 
-// TestOneFragmentOfForwardStepOnTheAudioTrackAloneIsAbsorbed is #233's
+// TestOneFragmentOfForwardStepOnTheAudioTrackAloneIsAbsorbed is dev-233's
 // regression gate, and it is the test that inverted.
 //
 // Before the repair, the *same* step cost zero on the track ADR-0002 can
@@ -720,7 +720,7 @@ func worstAVOffset(t *testing.T, placed []GridUnit) time.Duration {
 //
 // Two seconds is one fragment of this grid, and it is over the margin for a
 // reason worth naming: anomalous gives a unit *ahead* of its own arrival the
-// tolerance alone and no segment with it (#198, #186), so the forward margin
+// tolerance alone and no segment with it (dev-198, dev-186), so the forward margin
 // on this channel is DriftTolerance — 1 s — and one skipped fragment clears it.
 //
 // **The headroom is not exactly 1 s, and that is why this is intermittent.**
@@ -805,7 +805,7 @@ func TestTheSecondAnchorNeedsNoVideoToBeCorrect(t *testing.T) {
 // is the half that has nothing to do with audio.
 //
 // anomalous gives a unit ahead of its own arrival the tolerance alone and no
-// segment with it (#198, #186). Measured from zero that is not one rule but a
+// segment with it (dev-198, dev-186). Measured from zero that is not one rule but a
 // family of them: ADR-0002 snaps an anchor *down*, so the Interval starts up to
 // a whole d behind its own arrivals, and a forward step has to spend that
 // residue before it reaches the margin. The same one-and-a-half-second step was
@@ -993,9 +993,9 @@ func TestAChannelReanchorUnderARepairedTrackRepairsItAgain(t *testing.T) {
 		"all %d of its units %v from the video", placed, worstAV)
 }
 
-// TestOnlyAMapABreakSetIsMarkedAsAnIntervals is #1956: GridUnit.OnInterval,
+// TestOnlyAMapABreakSetIsMarkedAsAnIntervals is dev-1956: GridUnit.OnInterval,
 // the mark the packager reads to tell a re-anchor's seam inside a position from
-// a track's own re-map (#1632), is true on a map a break set and on nothing
+// a track's own re-map (dev-1632), is true on a map a break set and on nothing
 // else. The ordering above places on all three kinds: the channel's first map,
 // set by no break; the map the video's restart breaks it onto; and the audio's
 // own re-map, before the break and again after it. A unit a later break
@@ -1026,7 +1026,7 @@ func TestOnlyAMapABreakSetIsMarkedAsAnIntervals(t *testing.T) {
 	t.Logf("%d units on a map a break set marked, %d on a track's re-map after it not", onBreak, remapped)
 }
 
-// TestAReturnOntoABreaksMapAfterAnOwnOverrideIsNotMarked is #1963: the audio
+// TestAReturnOntoABreaksMapAfterAnOwnOverrideIsNotMarked is dev-1963: the audio
 // rides the break's map A_1, leaves it for an own override, and returns onto
 // A_1. The return opens no Interval, as a return onto A_0 opens none, so its
 // units are unmarked until the next break; the audio's units on A_1 before the
@@ -1065,7 +1065,7 @@ func TestAReturnOntoABreaksMapAfterAnOwnOverrideIsNotMarked(t *testing.T) {
 	t.Logf("%d units on the break's map marked, %d on the override and %d back on the map not", before, own, back)
 }
 
-// TestABreaksBoundaryOwedPastAFollowIsMarked is #1963's other side (2157 r1):
+// TestABreaksBoundaryOwedPastAFollowIsMarked is dev-1963's other side (2157 r1):
 // the video steps 500 ms inside the drift tolerance with the audio unstepped,
 // so after the stall's break the audio's first units follow on its own map and
 // still owe the break's Boundary. The unit that pays it opens the audio's
@@ -1123,8 +1123,8 @@ func TestABreaksBoundaryOwedPastAFollowIsMarked(t *testing.T) {
 // first, set by no break, every later one a break's, and any other a track's
 // own re-map. It returns the first and the set a break set. Maps are told
 // apart by value, so it does not apply to a break onto a map equal in value to
-// the first (#1821), where it wants false on units the stage rightly marks, nor
-// to a track's return onto a break's map after its own override (#1963), where
+// the first (dev-1821), where it wants false on units the stage rightly marks, nor
+// to a track's return onto a break's map after its own override (dev-1963), where
 // it wants true on units the stage rightly leaves unmarked.
 func markedByBreak(t *testing.T, out []GridUnit, reference api.TrackID) (first Anchor, broken map[Anchor]bool) {
 	t.Helper()
@@ -1157,10 +1157,10 @@ func markedByBreak(t *testing.T, out []GridUnit, reference api.TrackID) (first A
 }
 
 // TestARepairedTrackIsRestoredToTheReferenceLegsOffsetWhereASiblingSortsFirst
-// is #1455: the same ordering on a ladder whose reference, v720, does not sort
+// is dev-1455: the same ordering on a ladder whose reference, v720, does not sort
 // first by name. After the channel re-anchor the audio track has no reading of
 // its own, so it takes the offset the Interval gave a video leg, and only
-// ReferenceVideo holds the map (#1262, decision O1). v1080 sorts first and its
+// ReferenceVideo holds the map (dev-1262, decision O1). v1080 sorts first and its
 // units arrive 100 ms after the reference's, so adopting its offset puts the
 // audio 100 ms off the reference, past the 20 ms bound.
 func TestARepairedTrackIsRestoredToTheReferenceLegsOffsetWhereASiblingSortsFirst(t *testing.T) {
@@ -1224,7 +1224,7 @@ func TestARepairedTrackIsRepairedAgainWhenItsVideoIsGone(t *testing.T) {
 //
 // Every fixture above stamps each sample with its own arrival, which is what an
 // MPEG-2 transport stream gives and what makes drift a flat line. That is why
-// they could not see #233's repair mis-phasing itself: it compared a reading
+// they could not see dev-233's repair mis-phasing itself: it compared a reading
 // taken at one phase of that sawtooth with one taken at another.
 type perFragmentArrival struct {
 	stepAt, by, total time.Duration
@@ -1318,19 +1318,19 @@ func TestTheRepairCostsNoAlignmentWhenArrivalIsStampedPerFragment(t *testing.T) 
 	if repaired != quiet {
 		t.Errorf("the repair moved the A/V reading from %v to %v; a track put back on its own "+
 			"offset has not moved relative to anything, and a difference here is the repair "+
-			"mis-phasing itself against a sawtooth (#233)", quiet, repaired)
+			"mis-phasing itself against a sawtooth (dev-233)", quiet, repaired)
 	}
 	t.Logf("a one-fragment step cost nothing and left the A/V reading at the control's %v", repaired)
 }
 
-// --- #73's second route, found by a lane that only fails sometimes ----------
+// --- dev-73's second route, found by a lane that only fails sometimes ----------
 
 // periodicOutage is the shape the hysteresis lane feeds a channel: a free
 // running encoder the node hears for two seconds in every eight, because a tap
 // is cut for six and restored for two, three times over.
 //
 // The surviving random-access points are therefore exactly one period apart,
-// every cycle, by construction — which is #73 exactly: "a 6 s off / 2 s on
+// every cycle, by construction — which is dev-73 exactly: "a 6 s off / 2 s on
 // relay put the surviving IDRs 8 s apart, twice, and locked that as an 8 s
 // GOP", and GOPDividesSegment then fails the channel permanently against a 2 s
 // grid.
@@ -1338,7 +1338,7 @@ type periodicOutage struct {
 	on, off, gop, run time.Duration
 
 	// flagged says the demux reported the transport break on the first unit
-	// after each gap, which is what #73's original fix relies on.
+	// after each gap, which is what dev-73's original fix relies on.
 	flagged bool
 }
 
@@ -1380,7 +1380,7 @@ func (f periodicOutage) cadence(t *testing.T) (gop time.Duration, steps int) {
 // TestAPeriodicOutageNeverLocksItsOwnPeriodAsTheCadence is the regression test
 // for an outage whose breaks the demux does not flag.
 //
-// #73's fix is `torn`, set from the demux's discontinuity flag — and over
+// dev-73's fix is `torn`, set from the demux's discontinuity flag — and over
 // MPEG-2 transport stream that flag comes from a **four-bit** continuity
 // counter. A cut that loses a multiple of sixteen payload packets on a PID
 // advances the counter exactly as an unbroken stream would, so the break is
@@ -1394,7 +1394,7 @@ func (f periodicOutage) cadence(t *testing.T) (gop time.Duration, steps int) {
 // and why it was attributed to whichever change happened to be under test.
 //
 // The unflagged half of this test fails before the fix and is the whole point of
-// it; the flagged half pins #73's original defence so that neither can be
+// it; the flagged half pins dev-73's original defence so that neither can be
 // removed believing the other covers it.
 func TestAPeriodicOutageNeverLocksItsOwnPeriodAsTheCadence(t *testing.T) {
 	t.Parallel()
@@ -1404,7 +1404,7 @@ func TestAPeriodicOutageNeverLocksItsOwnPeriodAsTheCadence(t *testing.T) {
 		gop, steps := f.cadence(t)
 		if gop != 0 {
 			t.Errorf("a %s-on %s-off relay with the break flagged=%t locked a %s cadence over %d "+
-				"steps; the period of an outage is not an encoder's GOP (#73)",
+				"steps; the period of an outage is not an encoder's GOP (dev-73)",
 				f.on, f.off, flagged, gop, steps)
 		}
 	}
@@ -1425,7 +1425,7 @@ func TestAnUninterruptedFeedStillLocksItsCadence(t *testing.T) {
 	}
 }
 
-// restartAfterAnOutage is #2496's feed: an encoder that stops for gap and
+// restartAfterAnOutage is dev-2496's feed: an encoder that stops for gap and
 // starts again with both timelines begun again where its first run began, as
 // ffmpeg does, its video arriving behind its audio of the same instant: by
 // before in the first run, by after in the second.
@@ -1456,14 +1456,14 @@ func restartAfterAnOutage(gap, before, after time.Duration) []api.MediaUnit {
 }
 
 // TestAnEncoderRestartedAfterAnOutageKeepsItsAudioWholeInEachPosition is
-// #2496: an encoder stops past the loss, and its audio's debounce corroborates
+// dev-2496: an encoder stops past the loss, and its audio's debounce corroborates
 // the restart while its video still holds the run its IDR opened. The audio
-// took a map of its own at once (#233), on the closed Interval's offset, and
+// took a map of its own at once (dev-233), on the closed Interval's offset, and
 // the video's break moved it to the new anchor a moment later, so its next unit
 // stepped inside the position by the difference of the two Intervals' snaps:
 // on the live HEVC filler lane 5696 ticks where the feed stepped 1024, which
 // the packager read as a hole and ended the position at (lostFrames), 85
-// units of a-main dropped. A step back is the overlap it drops instead (#264).
+// units of a-main dropped. A step back is the overlap it drops instead (dev-264).
 // The audio waits for its video's verdict and is placed on the break's map, so
 // every unit that continues its predecessor in the feed continues it on the
 // grid.
@@ -1471,14 +1471,14 @@ func restartAfterAnOutage(gap, before, after time.Duration) []api.MediaUnit {
 // Swept over the restart's arrival phase in d, at 37 ms, and over video
 // arriving with its audio and up to 100 ms behind it, inside the 149 ms the
 // audio's debounce takes to corroborate (its eighth unit, seven AAC frames on).
-// Audio further ahead of its video is #2711's, below.
+// Audio further ahead of its video is dev-2711's, below.
 func TestAnEncoderRestartedAfterAnOutageKeepsItsAudioWholeInEachPosition(t *testing.T) {
 	t.Parallel()
 	audioWholeInEachPosition(t, 0, 40*time.Millisecond, 100*time.Millisecond)
 }
 
 // TestAnEncoderRestartedWithItsAudioFarAheadKeepsItWholeInEachPosition is
-// #2711: the same restart with its audio 200 to 500 ms ahead of its video, as
+// dev-2711: the same restart with its audio 200 to 500 ms ahead of its video, as
 // it was before the outage. That audio's run corroborates before its video's
 // run opens, so it took a map of its own on the closed Interval's offset, and
 // the break moved it a moment later, by the two snaps' difference inside a
@@ -1490,9 +1490,9 @@ func TestAnEncoderRestartedWithItsAudioFarAheadKeepsItWholeInEachPosition(t *tes
 }
 
 // TestARestartedAudioFurtherAheadThanItsMeasuredLeadTakesItsOwnMap is the
-// bound on #2711's wait: audio that comes back further ahead of its video than
+// bound on dev-2711's wait: audio that comes back further ahead of its video than
 // the closed Interval measured, 500 ms where it was 200 ms, waits that lead and
-// a frame, then takes a map of its own as before (#233) and is placed before
+// a frame, then takes a map of its own as before (dev-233) and is placed before
 // its video's run arrives, rather than waiting for a video that may not come.
 func TestARestartedAudioFurtherAheadThanItsMeasuredLeadTakesItsOwnMap(t *testing.T) {
 	t.Parallel()

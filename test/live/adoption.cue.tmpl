@@ -8,7 +8,7 @@
 // A mid-stream format change cannot be produced by one ffmpeg process, so this
 // is not a convenience — it is the only way the lane's subject exists at all.
 // A restarted encoder would be the easy way to produce the init-defining half
-// and is what that lane did until #172: a restart breaks the anchor, and a
+// and is what that lane did until dev-172: a restart breaks the anchor, and a
 // Configuration opened on a fresh anchor is the one shape that never carried
 // the defect.
 // See test/tsfeed/README.md for the recorded encode commands and for what the
@@ -21,7 +21,7 @@
 // same channel with the policy set, and the two lanes read the same document.
 //
 // The window is 20 s, and it was 60 s between the first out-of-band run and
-// #172. A Configuration that inherits its anchor — which is every one a splice
+// dev-172. A Configuration that inherits its anchor — which is every one a splice
 // into a continuous feed mints — used to hand over one position after the
 // *channel* started rather than where its own content begins, so at 20 s the
 // retired Configuration's handover had already left `Window.From` by the time

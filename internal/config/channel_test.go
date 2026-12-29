@@ -239,7 +239,7 @@ func distinctInput() Input {
 			Port:         5002,
 			Interface:    "en0",
 			AllowSources: []string{"10.0.0.1"},
-			// The contribution transports' leaves (#449), each away from its default.
+			// The contribution transports' leaves (dev-449), each away from its default.
 			// The transport is still rtp, which no loader would accept beside them;
 			// the hash is not the loader, and every leaf has to be visible to it at
 			// once.
@@ -266,7 +266,7 @@ func distinctInput() Input {
 
 // fillerLeaves is every leaf of a Filler under the name the hash test varies it
 // by: its document name, under "appearance." for a FillerAppearance field. It is
-// read off the structs, as inputLeaves is, so it cannot fall behind them (#773).
+// read off the structs, as inputLeaves is, so it cannot fall behind them (dev-773).
 func fillerLeaves() []string {
 	jsonName := func(f reflect.StructField) string {
 		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
@@ -365,7 +365,7 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 		"tracks[0].channels":   func(i *Input) { i.Tracks[0].Channels = 2 },
 		"an added track":       func(i *Input) { i.Tracks = append(i.Tracks, Track{Name: "a", Kind: "audio", Bandwidth: 1}) },
 
-		// The contribution transports' leaves (#449). A reference is varied as a
+		// The contribution transports' leaves (dev-449). A reference is varied as a
 		// reference: another name, the other kind under the same name, and none.
 		"address.mode":                  func(i *Input) { i.Address.Mode = "listener" },
 		"address.latency":               func(i *Input) { i.Address.Latency = Duration(400 * time.Millisecond) },
@@ -385,17 +385,17 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 		"address.allowHosts":   func(i *Input) { i.Address.AllowHosts = []string{"cdn.example"} },
 		"tracks[0].rendition":  func(i *Input) { i.Tracks[0].Rendition = "1080" },
 
-		// The declared reference video (#1664): setting it is a new
+		// The declared reference video (dev-1664): setting it is a new
 		// Configuration, so reconcile has to see it.
 		"tracks[0].reference": func(i *Input) { i.Tracks[0].Reference = true },
 
-		// The input's own leaf beside its address and tracks (#617): an active
+		// The input's own leaf beside its address and tracks (dev-617): an active
 		// turned standby is a different channel.
 		"role": func(i *Input) { i.Role = InputActive },
 	}
 
 	// The list above is written by hand, so it is held against the structs it
-	// lists (#617): every field of Input, of its Address and of its Track has a
+	// lists (dev-617): every field of Input, of its Address and of its Track has a
 	// variation under its document name, or this fails naming the one without.
 	// A field added to any of them is a field this test has to be taught to
 	// vary, and then the loop below proves Hash folds it in.
@@ -420,7 +420,7 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 			// And the restart half, which is the plan's other comparison: an
 			// input leaf is captured when the branch is built, so an edit that
 			// moved Hash and not RestartHash would be planned as an update and
-			// never reach the running input (#449).
+			// never reach the running input (dev-449).
 			if mutated.RestartHash() == baseline.RestartHash() {
 				t.Errorf("changing %s did not move RestartHash;\n"+
 					"reconcile would plan it as an update and the running input would keep the old value", leaf)
@@ -436,7 +436,7 @@ func TestTheConfigHashCoversEveryInputLeaf(t *testing.T) {
 }
 
 // TestTheConfigHashFoldsASecretsReferenceAndNotItsValue is OPS-5's side of
-// #449. The hash is in /api/config and the ETag, so a hash over a resolved
+// dev-449. The hash is in /api/config and the ETag, so a hash over a resolved
 // secret would hand every reader of either a digest of the key. The reference
 // is what an operator edits; a value rotated behind it is picked up by the
 // per-generation resolve, not by a restart.
@@ -479,7 +479,7 @@ templates: {
 	}
 }
 
-// TestPeriodPolicyIsAVocabularyTheEffectiveDocumentShows (#1063): periodPolicy
+// TestPeriodPolicyIsAVocabularyTheEffectiveDocumentShows (dev-1063): periodPolicy
 // is "configuration" unless written, "interval" when written, and any other
 // value is refused by the schema. The effective document /api/config serves
 // states the value in force either way, and the field is live.
@@ -547,7 +547,7 @@ func TestTheConfigHashCoversEveryScheduleLeaf(t *testing.T) {
 	}
 }
 
-// TestAScheduleEditIsAnUpdateAndNotARestart (#1423): adding a schedule, moving
+// TestAScheduleEditIsAnUpdateAndNotARestart (dev-1423): adding a schedule, moving
 // any of its leaves, and removing it each move Hash, so reconcile sees the
 // edit and hands the channel the new configuration, and none moves
 // RestartHash, so the channel is not restarted for it.
@@ -580,7 +580,7 @@ func TestAScheduleEditIsAnUpdateAndNotARestart(t *testing.T) {
 
 // A channel's schedule.xmltv loads with its three leaves, and each one is
 // required: left out, the refusal names it. A relative file, a refresh that is
-// not positive and a block naming no source are refused too (#1292).
+// not positive and a block naming no source are refused too (dev-1292).
 func TestAScheduleLoadsAndEachOfItsLeavesIsRequired(t *testing.T) {
 	leaves := []string{`file: "/var/lib/open-origin/epg/svt1.xml"`, `channel: "svt1.svt.se"`, `refresh: "5m"`}
 	document := func(fields []string) string {

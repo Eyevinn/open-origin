@@ -21,7 +21,7 @@ import (
 // The SDT is what MON-5's service and provider names are read from. The EIT is
 // parsed and kept, but nothing reads it: a channel's now/next comes from its
 // planned schedule (internal/schedule), and in-band EIT is not a schedule source;
-// its decoding here is kept, unread (#1291, #1294).
+// its decoding here is kept, unread (dev-1291, dev-1294).
 //
 // Nothing here decides how old is too old. The instant each fact was observed
 // travels with it and the SDT's staleness rule belongs to the surface that
@@ -149,7 +149,7 @@ func (s *Session) feedEIT(payload []byte, start bool, at time.Time) error {
 		// A schedule table (0x50 to 0x6F) shares this PID on every DVB
 		// multiplex. It is a table nobody asked for, not a malformed one, so
 		// it is skipped rather than returned as an unusable packet, which
-		// would count it as an ingest-demux drop and a WARN (#953).
+		// would count it as an ingest-demux drop and a WARN (dev-953).
 		if len(section) > 0 && section[0] >= 0x50 && section[0] <= 0x6F {
 			continue
 		}

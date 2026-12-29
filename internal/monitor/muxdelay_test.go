@@ -11,7 +11,7 @@ import (
 )
 
 // TestTheMuxDelayIsAHistogramPerInputOnTheDecisionsBuckets is MON-17's export
-// (#1662): one histogram per channel and input, on buckets of 0.05 s steps
+// (dev-1662): one histogram per channel and input, on buckets of 0.05 s steps
 // from 0.1 to 2 s. The samples are the committed capture's shape, an IDR at
 // 0.70 s and the frame behind it at 0.62 s, and one past the last bound, which
 // only +Inf counts.

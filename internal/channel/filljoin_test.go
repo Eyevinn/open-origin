@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #603: which filler.opened row names each track of a span, and
+// This file is dev-603: which filler.opened row names each track of a span, and
 // whether a node holding none of the span can regenerate every position a
 // track was filled at.
 //
@@ -58,7 +58,7 @@ func TestATrackJoiningAnOpenSpanIsNamedFromItsOwnFirstFill(t *testing.T) {
 		}
 	}
 	if joined == 0 {
-		t.Fatalf("audio joined an open span in none of the phases; the sweep cannot see #603")
+		t.Fatalf("audio joined an open span in none of the phases; the sweep cannot see dev-603")
 	}
 }
 

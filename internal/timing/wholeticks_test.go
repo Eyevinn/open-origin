@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The segment duration d against the audio timescale (#744): a d that holds whole
+// The segment duration d against the audio timescale (dev-744): a d that holds whole
 // frames at a broadcast rate is not always a whole number of ticks at
 // AudioTimescale. The sweep counts which d are lost at each rate and checks that
 // every d a refusal offers instead is accepted when typed back; the second test
@@ -17,7 +17,7 @@ import (
 // loader prints. internal/channel's audiotimescale_test.go shows the same
 // refusals as a channel's failure reason.
 
-// TestASegmentOfWholeFramesIsNotAlwaysWholeAtTheAudioTimescale is #744's sweep:
+// TestASegmentOfWholeFramesIsNotAlwaysWholeAtTheAudioTimescale is dev-744's sweep:
 // every d in [1 s, 12 s] that an operator can write and that holds whole frames,
 // at every broadcast rate, judged at AudioTimescale. Only the two 1001-rates whose
 // frame is not a multiple of five ticks lose any — 88 of 110 at 30000/1001 and 176
@@ -82,7 +82,7 @@ func TestASegmentOfWholeFramesIsNotAlwaysWholeAtTheAudioTimescale(t *testing.T) 
 }
 
 // TestAGridRefusedForItsSegmentDurationSaysSo is the mark the channel's failure
-// reason reads (#744): both of the grid's refusals of d — whole frames at NewGrid,
+// reason reads (dev-744): both of the grid's refusals of d — whole frames at NewGrid,
 // whole ticks at a track's timescale — match ErrSegmentMisfit, and the words are
 // the ones the loader prints.
 func TestAGridRefusedForItsSegmentDurationSaysSo(t *testing.T) {

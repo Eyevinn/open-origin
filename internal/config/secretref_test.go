@@ -9,7 +9,7 @@ import (
 // Every #SecretRef position refuses a credential pasted into it without quoting
 // it back, in all three shapes a paste takes: the bare literal where the
 // reference goes, and the value written as the variable name or as the path
-// (#507). The last two fail the branch's pattern rather than the disjunction,
+// (dev-507). The last two fail the branch's pattern rather than the disjunction,
 // and CUE's own report of a pattern failure quotes the value, so it is the
 // loader's rewrite and not the schema that keeps the credential out of a message
 // that is logged and returned by /api/config/validate and the PUT (OPS-5).
@@ -137,7 +137,7 @@ channels: c: inputs: main: {
 	const numericSecret = "98765432109876"
 	// A passphrase with " and " in it is split there by CUE's own
 	// "conflicting values A and B", which no reading of the message can undo:
-	// the redaction is by position, and these are why (#613).
+	// the redaction is by position, and these are why (dev-613).
 	const andSecret = "s3cr3t and more"
 	shapes := []struct {
 		name  string
@@ -149,7 +149,7 @@ channels: c: inputs: main: {
 		{"a value pasted as the path", `{file: "` + secret + `"}`, "is not an absolute path"},
 		// A numeric credential, a stream key or a PIN, pasted without quotes is
 		// not a string, so CUE reports it as a conflict with the pattern rather
-		// than as a string out of its bound, and quotes it all the same (#613).
+		// than as a string out of its bound, and quotes it all the same (dev-613).
 		{"a bare number", numericSecret, "a secret must be given by reference"},
 		{"a number pasted as the variable name", `{env: ` + numericSecret + `}`, "is not an environment variable name"},
 		{"a number pasted as the path", `{file: ` + numericSecret + `}`, "is not an absolute path"},
@@ -181,7 +181,7 @@ channels: c: inputs: main: {
 }
 
 // TestAReportThatQuotesNoValueIsNotRedacted is the other half of the redaction
-// (#613): at a #SecretRef position, CUE's "field not allowed" and "incomplete
+// (dev-613): at a #SecretRef position, CUE's "field not allowed" and "incomplete
 // value" quote no value of the operator's, and replacing them with the
 // literal-secret refusal would say something false: that a misspelt branch, a
 // reference left out, or a reference naming both branches was a literal.
@@ -218,7 +218,7 @@ func TestAReportThatQuotesNoValueIsNotRedacted(t *testing.T) {
 }
 
 // TestAFailedSecretRefIsRedactedByItsShapeWhereverItIs is the fallback beside
-// the position walk (#613): a value that failed exactly #SecretRef's two
+// the position walk (dev-613): a value that failed exactly #SecretRef's two
 // branches is refused without being quoted even at a path the walk did not
 // find, which is how the loader recognised a literal before the walk existed.
 func TestAFailedSecretRefIsRedactedByItsShapeWhereverItIs(t *testing.T) {
@@ -232,7 +232,7 @@ func TestAFailedSecretRefIsRedactedByItsShapeWhereverItIs(t *testing.T) {
 	}
 }
 
-// TestAnUnquotedSecretBrokenAcrossTokensIsNeverEchoed is #670. A paste written
+// TestAnUnquotedSecretBrokenAcrossTokensIsNeverEchoed is dev-670. A paste written
 // without quotes, whose own punctuation ends a CUE value, is not a value at a
 // #SecretRef position any more: it breaks the document's syntax, and the
 // parser quoted the token after the break, or it leaves its tail beside the

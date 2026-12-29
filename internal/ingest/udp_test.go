@@ -19,7 +19,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #282: the join, and the per-packet sync check, each asserted where it is
+// dev-282: the join, and the per-packet sync check, each asserted where it is
 // made.
 
 // recordedJoin is one call a join made on its socket.
@@ -178,9 +178,9 @@ func nullPacket() []byte {
 }
 
 // TestAUnicastInputDropsAndCountsADatagramFromASourceItsAllowlistDoesNotName is
-// #826 per transport, through the transport's own dial: a datagram from an
+// dev-826 per transport, through the transport's own dial: a datagram from an
 // address allowSources does not name is counted on the ts-ingest door edge,
-// never on ingest-demux, which is demux faults only (#827), and never handed to
+// never on ingest-demux, which is demux faults only (dev-827), and never handed to
 // the demuxer, and one from a named address is, whatever port the entry
 // carries, because the comparison is on the address.
 //
@@ -274,14 +274,14 @@ func TestAUnicastInputDropsAndCountsADatagramFromASourceItsAllowlistDoesNotName(
 					// The read goroutine has returned, so the meter is ours to read.
 					if got := meteredDatagrams(reader); got != 0 {
 						t.Errorf("the arrival meter counted %d datagrams from an unlisted source, want none: "+
-							"the filter must sit ahead of the meter (#797)", got)
+							"the filter must sit ahead of the meter (dev-797)", got)
 					}
 				}
 				if got := recorder.dropped(TSIngestEdge); got != wantDrops {
 					t.Errorf("ts-ingest counted %d drops, want %d", got, wantDrops)
 				}
 				if got := recorder.dropped("ingest-demux"); got != 0 {
-					t.Errorf("ingest-demux counted %d drops, want none: it is demux faults only (#827)", got)
+					t.Errorf("ingest-demux counted %d drops, want none: it is demux faults only (dev-827)", got)
 				}
 			})
 		}
@@ -301,7 +301,7 @@ func meteredDatagrams(reader datagramReader) int {
 }
 
 // TestAMulticastInputDropsAUnicastDatagramFromASourceItsAllowlistDoesNotName is
-// #826's multicast half. A multicast input binds the group's port on every
+// dev-826's multicast half. A multicast input binds the group's port on every
 // interface before it joins (listen), so a unicast datagram sent to any of the
 // host's addresses on that port reaches the socket past the kernel's
 // source-specific join. The read compares it with the same list.
@@ -378,14 +378,14 @@ func TestAMulticastInputDropsAUnicastDatagramFromASourceItsAllowlistDoesNotName(
 				t.Errorf("ts-ingest counted %d drops, want %d", got, wantDrops)
 			}
 			if got := recorder.dropped("ingest-demux"); got != 0 {
-				t.Errorf("ingest-demux counted %d drops, want none: it is demux faults only (#827)", got)
+				t.Errorf("ingest-demux counted %d drops, want none: it is demux faults only (dev-827)", got)
 			}
 		})
 	}
 }
 
 // TestBindingAUDPInputReportsTheBufferTheKernelGrantedItsSocket is ING-16's wiring
-// (#2365): srtbuffer_test.go proves reportReceiveBuffer, and this proves
+// (dev-2365): srtbuffer_test.go proves reportReceiveBuffer, and this proves
 // dialSocket calls it, so the gauge's source is the socket's own read-back. The
 // grant differs by OS (Linux doubles the request, darwin caps it), so the test
 // asks for the kind, a non-zero grant equal to what the bound socket reads back,
@@ -421,7 +421,7 @@ func TestBindingAUDPInputReportsTheBufferTheKernelGrantedItsSocket(t *testing.T)
 // grantReceiveBufferShort makes listen's ask record each size asked and ask
 // the kernel for 64 KiB instead, under any host's cap, so a bound socket is
 // granted less than sockbuf.UDP on every host and not only on one whose cap
-// is under 4 MiB, as a stock Linux rmem_max is (#2787). It swaps a package
+// is under 4 MiB, as a stock Linux rmem_max is (dev-2787). It swaps a package
 // variable, so a test that calls it does not run in parallel.
 func grantReceiveBufferShort(t *testing.T) *[]int {
 	t.Helper()
@@ -434,7 +434,7 @@ func grantReceiveBufferShort(t *testing.T) *[]int {
 	return asked
 }
 
-// TestAUDPInputAsksForFourMiBAtBind is ING-16's ask (#2787): binding a udp
+// TestAUDPInputAsksForFourMiBAtBind is ING-16's ask (dev-2787): binding a udp
 // input, which an rtp input binds through too, asks for a 4 MiB receive
 // buffer, and the grant it then reports is what the socket reads back, short
 // or not. The ask is the requirement's number, so it is asserted as one.
@@ -465,7 +465,7 @@ func TestAUDPInputAsksForFourMiBAtBind(t *testing.T) {
 }
 
 // TestAUDPInputReportsTheBufferOfASocketItInherited is ING-16's inherited half
-// (#2787): an input that takes the socket a takeover passed it, rather than
+// (dev-2787): an input that takes the socket a takeover passed it, rather than
 // binding one, reports that socket's read-back.
 func TestAUDPInputReportsTheBufferOfASocketItInherited(t *testing.T) {
 	t.Parallel()
@@ -505,10 +505,10 @@ func TestAUDPInputReportsTheBufferOfASocketItInherited(t *testing.T) {
 	}
 }
 
-// TestASocketsQueueFloorOnlyMovesForward (#2268): the reader and the channel's
+// TestASocketsQueueFloorOnlyMovesForward (dev-2268): the reader and the channel's
 // tick both move a socket's since, and an older stamp landing after a newer
 // empty-queue instant must not hold the clock back further than either says
-// (#2265).
+// (dev-2265).
 func TestASocketsQueueFloorOnlyMovesForward(t *testing.T) {
 	t.Parallel()
 	var s datagramSocket

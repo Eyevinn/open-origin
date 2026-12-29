@@ -17,14 +17,14 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
-// The HLS bridge's lanes (#1244): test/cmafposter -source hls pulling the
-// poster's own HLS origin (-serve hls, #1243) into a cmaf-ingest-tfdt channel,
+// The HLS bridge's lanes (dev-1244): test/cmafposter -source hls pulling the
+// poster's own HLS origin (-serve hls, dev-1243) into a cmaf-ingest-tfdt channel,
 // each segment's tfdt moved onto its EXT-X-PROGRAM-DATE-TIME.
 //
 // One origin process for everything a lane compares. The origin lays its
 // timeline from a base it takes at start, and the fixture's 4.0107 s audio loop
 // does not divide that base's 8 s grid, so two origins started in different 8 s
-// buckets serve different audio bytes for the same position (#1252). Two
+// buckets serve different audio bytes for the same position (dev-1252). Two
 // bridges reading one origin is two pullers in place of one poster.
 
 // bridgeTracks binds the template's two declared tracks to one video and one
@@ -63,7 +63,7 @@ func startHLSOriginProcess(t *testing.T, extra ...string) (string, *Process) {
 	return "", nil
 }
 
-// TestAnHLSBridgeFeedsAnInheritedTimelineChannel is #1244: a cmaf-ingest-tfdt
+// TestAnHLSBridgeFeedsAnInheritedTimelineChannel is dev-1244: a cmaf-ingest-tfdt
 // channel fed by the bridge goes LIVE, and the position it publishes a
 // segment's media at is the segment's PDT over d.
 //
@@ -185,7 +185,7 @@ func sampleSizes(t *testing.T, body []byte) string {
 	return "[" + strings.Join(sizes[1:], " ") + "]"
 }
 
-// TestTwoHLSBridgesFeedTwoNodesByteIdenticalSegments is #1244: two bridges,
+// TestTwoHLSBridgesFeedTwoNodesByteIdenticalSegments is dev-1244: two bridges,
 // each pulling the one origin on its own into its own node, and the nodes
 // publish byte-identical segments for every position both hold.
 //

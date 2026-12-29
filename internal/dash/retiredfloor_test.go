@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A retired Configuration's own retention floor in the MPDs (#723): where it
+// A retired Configuration's own retention floor in the MPDs (dev-723): where it
 // is spent on a Period's S runs, and where the depth starts once the oldest
 // Period's namespace holds nothing. A floor is spent only from the oldest
 // Period up to the first one it leaves anything in, so no Period leaves the
@@ -38,10 +38,10 @@ func threeConfigurations(at time.Time) api.ManifestInput {
 
 var periodID = regexp.MustCompile(`<Period id="(cfg-\d+)"`)
 
-// TestARetiredPeriodsFloorIsSpentOnlyWhereNoPeriodIsLeftOutOfTheMiddle (#723):
+// TestARetiredPeriodsFloorIsSpentOnlyWhereNoPeriodIsLeftOutOfTheMiddle (dev-723):
 // a Configuration's own retention floor raises the bottom of its own run, and a
 // floor above a Period's whole run empties its S runs, which takes the Period
-// out of timeline.mpd (#316's gate). For the oldest Period that is the document
+// out of timeline.mpd (dev-316's gate). For the oldest Period that is the document
 // rolling forward; for one between two others it is a Period removed from the
 // middle of a dynamic MPD, which DASH does not allow and manifest.mpd would not
 // do. So a retired Period's own floor is spent only from the oldest Period up to
@@ -90,7 +90,7 @@ func TestARetiredPeriodsFloorIsSpentOnlyWhereNoPeriodIsLeftOutOfTheMiddle(t *tes
 	}
 }
 
-// TestTheDepthStartsAtTheOldestPeriodItsNamespaceStillHolds (#723): the depth
+// TestTheDepthStartsAtTheOldestPeriodItsNamespaceStillHolds (dev-723): the depth
 // is trimmed on the oldest Period's own floor, and a Period whose own floor has
 // passed its bound holds nothing, so the depth is the next Period's, measured
 // from that Period's own floor.

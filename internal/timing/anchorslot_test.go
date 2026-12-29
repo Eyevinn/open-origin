@@ -11,27 +11,27 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the anchoring slot (#1793): a jittered anchoring IDR maps the channel on
+// Concern: the anchoring slot (dev-1793): a jittered anchoring IDR maps the channel on
 // frame 0's lattice slot rather than on its own stamp, the slot holds at every
 // broadcast rate and against its followers, and the wait for the slot gives up
 // at MaxHeld and keeps the stamp.
 
 // TestAJitteredAnchoringIDRMapsTheChannelOnItsLatticeSlot: the map is frame 0's
-// grid slot (#1793). An anchoring IDR jittered alone by a quarter frame either
+// grid slot (dev-1793). An anchoring IDR jittered alone by a quarter frame either
 // way, every other frame on the lattice, opens no Interval, keeps its first
 // position, and puts the published anchor on its slot rather than on its own
 // stamp.
 func TestAJitteredAnchoringIDRMapsTheChannelOnItsLatticeSlot(t *testing.T) {
 	ran := 0
 	for _, f := range timingshapes.Named() {
-		if !strings.HasPrefix(f.Name, "#1793 ") {
+		if !strings.HasPrefix(f.Name, "dev-1793 ") {
 			continue
 		}
 		ran++
 		t.Run(f.Name, func(t *testing.T) { onItsSlot(t, f) })
 	}
 	if ran != 2 {
-		t.Fatalf("ran %d #1793 shapes, want 2", ran)
+		t.Fatalf("ran %d dev-1793 shapes, want 2", ran)
 	}
 }
 
@@ -39,7 +39,7 @@ func TestAJitteredAnchoringIDRMapsTheChannelOnItsLatticeSlot(t *testing.T) {
 // slot is taken at every broadcast rate, the two whose frame is no whole
 // number of 90 kHz ticks among them, and no frame after an anchoring IDR on
 // its slot moves it: a run of them jittered alike that ends inside the
-// anchoring position says nothing of where the IDR sits (#1793), on the 50 fps
+// anchoring position says nothing of where the IDR sits (dev-1793), on the 50 fps
 // grid too. A jittered IDR alone waits for the frames that name its slot until
 // the first of its two caps: d = 2 s ends the anchoring position first below
 // 50 fps, and the rate window (maxRateSteps) first from 50 fps.
@@ -88,7 +88,7 @@ func TestTheAnchoringSlotHoldsAtEveryBroadcastRateAndAgainstItsFollowers(t *test
 	}
 }
 
-// onItsSlot runs f and holds it to the slot rule (#1793): no Interval, no position
+// onItsSlot runs f and holds it to the slot rule (dev-1793): no Interval, no position
 // lost, and the anchor on frame 0's slot, to the tick a frame that is no
 // whole number of ticks rounds to.
 func onItsSlot(t *testing.T, f timingshapes.Feed) oracleRun {
@@ -118,10 +118,10 @@ func onItsSlot(t *testing.T, f timingshapes.Feed) oracleRun {
 }
 
 // TestTheSlotWaitGivesUpAtMaxHeldAndKeepsTheStamp: held units count every
-// track, so a wide ladder, or one whose reference leg arrives late (#1390),
+// track, so a wide ladder, or one whose reference leg arrives late (dev-1390),
 // holds MaxHeld before its jittered anchoring IDR's frames name the slot. The
 // stage then gives the wait up and maps the channel on the IDR's own stamp,
-// opening the one Interval it opened before #1793, rather than stopping a
+// opening the one Interval it opened before dev-1793, rather than stopping a
 // channel whose feed states its grid.
 func TestTheSlotWaitGivesUpAtMaxHeldAndKeepsTheStamp(t *testing.T) {
 	feed := func(legs ...timingshapes.Leg) timingshapes.Feed {

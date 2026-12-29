@@ -98,7 +98,7 @@ package schema
 // to it below, is read when the listener binds, which a node does once: a
 // reload or a control transaction that changes one applies the rest of the
 // document, logs a WARN naming the field as "takes effect on restart", and
-// lists it under the answer's takes_effect_on_restart (#494). The same holds
+// lists it under the answer's takes_effect_on_restart (dev-494). The same holds
 // for #Auth's fields above. The exceptions are drainTimeout and
 // #RTMPListener's streamKeyRef, which every applied generation reads again.
 #Listener: {
@@ -121,7 +121,7 @@ package schema
 	readHeaderTimeout: #Duration
 
 	// readTimeout bounds the whole request read. It is optional here only so
-	// the SRT door can leave it unwritten (#2677): the public and control
+	// the SRT door can leave it unwritten (dev-2677): the public and control
 	// listeners take it from defaults.cue, and the other doors default it.
 	readTimeout?: #Duration
 
@@ -269,8 +269,8 @@ package schema
 //     each door below defaults them rather than here: on the SRT and RTMP doors
 //     idleTimeout is a clock on a peer that has stopped sending, and five
 //     seconds is the right answer for that and the wrong one for an HTTP
-//     connection between requests (#236); on the CMAF-Ingest door readTimeout
-//     would cut a healthy chunked POST, so it defaults to "0s" there (#286), and
+//     connection between requests (dev-236); on the CMAF-Ingest door readTimeout
+//     would cut a healthy chunked POST, so it defaults to "0s" there (dev-286), and
 //     on the RTMP door it is "0s" for the reason the second bullet gives.
 //     A default written here and narrowed there would be two defaults unifying
 //     to none, which CUE reports as an incomplete value on a field the operator
@@ -280,7 +280,7 @@ package schema
 //     reuse of one vocabulary: an operator who has learnt what readTimeout
 //     means on the origin has learnt what it means on a door. The mapping is
 //     the closest knob each transport has, and a timeout with no such knob is
-//     refused at load rather than carried (#285):
+//     refused at load rather than carried (dev-285):
 //
 //	                     SRT                          RTMP
 //	readHeaderTimeout    the wait for the first       connect, publish and the
@@ -324,7 +324,7 @@ package schema
 // what a bound would have refused before they set it.
 //
 // The bounds are read when the door binds, like the rest of #Listener's fields:
-// a changed one takes effect on restart (#494).
+// a changed one takes effect on restart (dev-494).
 #DoorLimits: {
 	// connections is how many connections this door holds at once. It is the
 	// bound that protects memory: each connection costs a demux session or a
@@ -336,7 +336,7 @@ package schema
 	// of TLS — a source that reconnects in a loop costs far more than one that
 	// stays connected.
 	//
-	// On the CMAF-Ingest door the loader refuses 1 (#514): that door takes one
+	// On the CMAF-Ingest door the loader refuses 1 (dev-514): that door takes one
 	// request per track, and tracks whose first requests arrive together are
 	// each charged, so a bound of 1 refuses the second track of every source.
 	attemptsPerMinute: int & >=0 | *0
@@ -344,18 +344,18 @@ package schema
 	// bytesPerSecond is how fast one source may deliver on average, measured
 	// before the demux: a connection on SRT and RTMP, and on CMAF-Ingest every
 	// request from one peer address to one publishing point with the accepted
-	// credential, which share one budget (#492). It is the bound that protects
+	// credential, which share one budget (dev-492). It is the bound that protects
 	// the parser: a source whose average exceeds it is either misconfigured or
 	// hostile, and either way the cost lands on this node's CPU. On CMAF-Ingest
 	// a source may deliver as much at once as the rate earns in the longest
 	// segmentDuration any channel declares, and never less than one second's
 	// worth, so an encoder that POSTs a whole segment at line rate is not
 	// refused; the node sizes that from the document and re-sizes it on every
-	// reload, and there is no field for it (#455). The streaming doors, SRT and
+	// reload, and there is no field for it (dev-455). The streaming doors, SRT and
 	// RTMP, allow one second's worth at once. The rate itself is read at bind
-	// and takes effect on restart (#494); only that burst follows a reload.
+	// and takes effect on restart (dev-494); only that burst follows a reload.
 	//
-	// Size it per door against the encoder's peak rate (#794). A source over its
+	// Size it per door against the encoder's peak rate (dev-794). A source over its
 	// bucket is cut, not slowed, and a TCP door (RTMP, CMAF-Ingest) receives a
 	// network pause's backlog at once. As a multiple k of the peak: on RTMP
 	// k ≥ 1 + the longest pause to ride out, in seconds; on CMAF-Ingest
@@ -386,16 +386,16 @@ package schema
 	// accepts a door without one only where it binds loopback, or where every
 	// listener-mode input routed through it declares a passphraseRef of its
 	// own — #CMAFIngestListener's rule for auth "none", on the same Loopback
-	// (#509, MON-10). A closed contribution VLAN wants the second: a key per
+	// (dev-509, MON-10). A closed contribution VLAN wants the second: a key per
 	// input, and none on the door.
 	//
 	// The door applies it once, at bind, so a changed reference takes effect on
-	// restart (#494). It is also read for every generation a reload, a
+	// restart (dev-494). It is also read for every generation a reload, a
 	// transaction or a dry run brings. One that cannot be read or is outside
 	// 10 to 79 bytes refuses a generation that adds or changes it, as it would
-	// refuse a start (#608), and is a warning on one that leaves it as it was
-	// (#648). The per-input keys are resolved again for every applied
-	// generation (#450).
+	// refuse a start (dev-608), and is a warning on one that leaves it as it was
+	// (dev-648). The per-input keys are resolved again for every applied
+	// generation (dev-450).
 	passphraseRef?: #SecretRef
 
 	// latency is the door's TSBPD delay: how long the receiver holds a packet
@@ -413,10 +413,10 @@ package schema
 	// and everything arriving here takes this one, which is why the loader
 	// refuses a latency written on a listener-mode input: gosrt negotiates a
 	// connection's delay from the listener's own config, and its accept path
-	// has no per-connection setting (#285). 120 ms is the protocol's own
+	// has no per-connection setting (dev-285). 120 ms is the protocol's own
 	// default, and the loader bounds it positive for the reason
 	// #Address.latency gives. It is the listener's config and is set at bind,
-	// so a changed value takes effect on restart (#494).
+	// so a changed value takes effect on restart (dev-494).
 	latency: #Duration | *"120ms"
 
 	// readTimeout is how long an admitted connection may go without delivering
@@ -427,7 +427,7 @@ package schema
 	// indefinitely. This is the clock that ends that one.
 	//
 	// It has no default, because the bound it wants is the channel's and not
-	// the door's (#2677): absent, each connection takes the lossTimeout of the
+	// the door's (dev-2677): absent, each connection takes the lossTimeout of the
 	// channel its streamid routes it to, handed over at routing, so a stalled
 	// capture is cut when its channel declares the input lost. Written, it
 	// overrides that for every route on the door, and "0s" switches it off.
@@ -437,7 +437,7 @@ package schema
 	// peer that has sent nothing at all — not a payload, not a keepalive —
 	// before it drops the connection. That is a peer whose process has frozen or
 	// whose path has gone, and the default is gosrt's own five seconds, which is
-	// the number the RTMP door's idleTimeout deliberately matches (#236). The
+	// the number the RTMP door's idleTimeout deliberately matches (dev-236). The
 	// loader bounds it positive: gosrt arms it as a timer with no check, so
 	// "0s" would drop every connection the instant it was made.
 	idleTimeout: #Duration | *"5s"
@@ -458,23 +458,23 @@ package schema
 	// #Address.streamKeyRef, which is the finer-grained answer and the one a
 	// multi-tenant node wants. Unlike the rest of this door it is resolved
 	// again for every applied generation, so a reload applies a changed one
-	// (#456).
+	// (dev-456).
 	//
 	// Every input that takes this key holds the routing pair (its app, this
 	// key), and the door routes a publish to the first input holding it. So
 	// two inputs on it need an app each: two that share one, across channels
-	// or as a channel's active and standby, are refused (#733). Give each its
+	// or as a channel's active and standby, are refused (dev-733). Give each its
 	// own app or its own streamKeyRef.
 	streamKeyRef?: #SecretRef
 
-	// readTimeout is "0s" and the loader refuses any other value (#285). A TCP
+	// readTimeout is "0s" and the loader refuses any other value (dev-285). A TCP
 	// connection has one read deadline, and idleTimeout below is it — re-armed
 	// on every read — so a second value would either never fire or silently
 	// replace the one an operator tunes.
 	readTimeout: #Duration | *"0s"
 
 	// idleTimeout is how long an admitted publisher may deliver nothing before
-	// this door closes its connection (#236). It is the clock the other two
+	// this door closes its connection (dev-236). It is the clock the other two
 	// doors get from somewhere else — SRT from its own protocol, CMAF-Ingest
 	// from the request this door has no equivalent of — and until it existed
 	// this one had none at all: a publisher frozen on a full disk or a stalled
@@ -514,7 +514,7 @@ package schema
 // on the delivery origin — with the one exception writeTimeout already
 // documents: a long-running POST is read over the length of the stream, so
 // readTimeout on this door bounds a connection an encoder intends to hold open
-// for hours, and on this door it defaults to "0s" (#286).
+// for hours, and on this door it defaults to "0s" (dev-286).
 //
 // **Three of this door's timeouts sound alike and none of them is the other,
 // so they are set out together once.** The first two are http.Server's and are
@@ -523,8 +523,8 @@ package schema
 //	readTimeout        one request, measured from the instant it starts. On
 //	                   this door a healthy chunked POST lasts as long as the
 //	                   programme, so a positive value cuts a healthy encoder on
-//	                   a timer (#237). It defaults to "0s"; a positive value
-//	                   beside sourceIdleTimeout is refused (#1152).
+//	                   a timer (dev-237). It defaults to "0s"; a positive value
+//	                   beside sourceIdleTimeout is refused (dev-1152).
 //	idleTimeout        the gap between two requests on a kept-alive connection,
 //	                   which is what a per-fragment encoder has between its
 //	                   objects. It closes a connection nobody is using; it says
@@ -538,13 +538,13 @@ package schema
 	#IngestDoor...
 
 	// readTimeout is "0s" for the reason set out above: any positive value
-	// cuts a healthy chunked POST on a timer (#237, #286).
+	// cuts a healthy chunked POST on a timer (dev-237, dev-286).
 	readTimeout: #Duration | *"0s"
 
 	// sourceIdleTimeout is how long a track of a bound input may deliver
 	// nothing before this door counts it idle; the input is reported gone when
 	// every track is, and one idle track under a live one is left to the
-	// channel's filler.lossTimeout alone (#1271). "0s" leaves the door with no
+	// channel's filler.lossTimeout alone (dev-1271). "0s" leaves the door with no
 	// clock of its own, and the channel's filler.lossTimeout is then the only
 	// one.
 	//
@@ -552,7 +552,7 @@ package schema
 	// makes it the one clock both POST shapes are under: a chunked encoder goes
 	// quiet inside an open request, and a per-fragment encoder — Interface 1
 	// §6.2 item 3's own shape, and what ffmpeg's dash muxer sends — goes quiet
-	// between two of them, with no open request to time out. Until #235 only
+	// between two of them, with no open request to time out. Until dev-235 only
 	// the first of those was ever noticed, so the normative shape's outage ran
 	// the whole written-down lossTimeout out: measured 10.5 s against a 10 s
 	// timeout, which is what connectionless UDP does.
@@ -570,7 +570,7 @@ package schema
 	// your encoder produces; never set it below one.
 	//
 	// The door reads it at bind, so a changed value takes effect on restart
-	// (#494).
+	// (dev-494).
 	sourceIdleTimeout: #Duration | *"8s"
 
 	auth: #IngestAuth
@@ -579,7 +579,7 @@ package schema
 	// requests, which is what it means on the delivery origin and on the
 	// control listener. It is defaulted here rather than on #IngestDoor only
 	// because the RTMP door needed a different number for a different fact
-	// (#236); the value is unchanged.
+	// (dev-236); the value is unchanged.
 	idleTimeout: #Duration | *"120s"
 }
 
@@ -591,10 +591,10 @@ package schema
 // the control listener — a door on a closed network — and it is admitted on the
 // same condition: the loader refuses it unless this door's host is a loopback
 // address or "localhost". The empty host binds every interface, and any other
-// name is not resolved, so neither proves a closed network (#364, MON-10).
+// name is not resolved, so neither proves a closed network (dev-364, MON-10).
 //
 // The credential is door-wide, so the door is single-tenant: any encoder that
-// holds it may post to every channel's publishing point on the door (#558).
+// holds it may post to every channel's publishing point on the door (dev-558).
 #IngestAuth: {
 	// mode is "none", "bearer" or "basic".
 	mode: *"none" | "bearer" | "basic"
@@ -604,6 +604,6 @@ package schema
 	// the value (OPS-5), and it is one field rather than two because the two
 	// modes are exclusive and a second field would be a second thing to leave
 	// half-set. It is resolved once, at bind, and mode is read there too, so a
-	// change to either takes effect on restart (#494).
+	// change to either takes effect on restart (dev-494).
 	credentialRef?: #SecretRef
 }

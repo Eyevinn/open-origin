@@ -9,15 +9,15 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A unit lost in transit early in a restart (#914): the restart of
-// restartoutlier_test.go (#822) with one unit of the restarted run deleted
+// A unit lost in transit early in a restart (dev-914): the restart of
+// restartoutlier_test.go (dev-822) with one unit of the restarted run deleted
 // instead of corrupted, at each of its first 13 units, on the audio with and
 // without video and on the video. The loss used to leave a two-frame step that
 // concealed the run onto its old anchor. Every unit must now be on time, and a
 // lost video unit opens the Interval on the control's IDR, as many frames later
 // as the run had held.
 
-// TestAUnitLostEarlyInARestartLeavesItsReanchor is #914: the restart of
+// TestAUnitLostEarlyInARestartLeavesItsReanchor is dev-914: the restart of
 // TestALoneOutlierInARestartsDebounceWindowLeavesItsReanchor, with one unit of
 // the restarted run lost in transit instead of corrupted, at each of its first
 // 13 units, on the audio with and without the video and on the video. Inside
@@ -26,7 +26,7 @@ import (
 // without video the old anchor placed the audio past its deadline for good,
 // 937 units late, and with it 8 or 9 units late, the video re-anchoring two seconds later. The
 // run is now read from the unit after the loss, and every unit is on time. A
-// lost video unit costs when, as #822's outlier does: the Interval opens on the
+// lost video unit costs when, as dev-822's outlier does: the Interval opens on the
 // control's IDR, as many frames after the control's as the run had held, the
 // lost one included.
 func TestAUnitLostEarlyInARestartLeavesItsReanchor(t *testing.T) {

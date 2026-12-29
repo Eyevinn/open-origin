@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #1285 is granular_test.go's #175 on a delivery that carries more than one of
+// dev-1285 is granular_test.go's dev-175 on a delivery that carries more than one of
 // the channel's segments. An hls-pull source's segment is its EXTINF, and on a
 // channel that pinned d below it, or left d at arrival-time's 2 s, one delivery
 // is k = ceil(EXTINF / d) grid positions: a healthy pulled track is silent for
@@ -46,7 +46,7 @@ func TestASegmentGranularInputIsNotCalledSilentBetweenDeliveriesOfSeveralSegment
 }
 
 // TestTheSilenceThresholdWidensByTheSegmentsOnePulledDeliveryCarries pins the
-// user's d/2 + 2·k·d (2026-10-22, on #1285) on the rows the decision named, and
+// user's d/2 + 2·k·d (2026-10-22, on dev-1285) on the rows the decision named, and
 // that k = 1, the CMAF-Ingest door and every input that is not segment-granular
 // keep what they had.
 func TestTheSilenceThresholdWidensByTheSegmentsOnePulledDeliveryCarries(t *testing.T) {
@@ -85,7 +85,7 @@ func TestTheSinksSilenceIsSizedByThePulledSourcesSegment(t *testing.T) {
 // TestTheArbitersSilenceIsSizedByThePulledSourcesSegment is the same number on
 // its second consumer, from the field the first read writes: an hls-pull
 // channel on arrival-time, d written as 2 s (unwritten it would be the
-// source's, #2362), whose source lists 6 s segments.
+// source's, dev-2362), whose source lists 6 s segments.
 func TestTheArbitersSilenceIsSizedByThePulledSourcesSegment(t *testing.T) {
 	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`
@@ -182,8 +182,8 @@ channels: news: {
 	}
 }
 
-// TestAFillAfterMissingSegmentsEndsAtSeveralSegmentsPerDelivery is #1248's
-// missing-segment finding at k = 3 (#1290; #1299): a filled track is always
+// TestAFillAfterMissingSegmentsEndsAtSeveralSegmentsPerDelivery is dev-1248's
+// missing-segment finding at k = 3 (dev-1290; dev-1299): a filled track is always
 // starved, so its recovering run was broken by the 4 s loss timeout, every healthy
 // 6 s gap broke it and the fill never ended. The run now breaks at Silence (13 s),
 // the threshold the fill was entered at. Two deliveries are dropped, because one (a

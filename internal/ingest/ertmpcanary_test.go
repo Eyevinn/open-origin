@@ -19,7 +19,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// The eRTMP door's canary conformance table (#734, OPS-5, #604): no refusal
+// The eRTMP door's canary conformance table (dev-734, OPS-5, dev-604): no refusal
 // writes an app, tcUrl, flashVer or stream key the document does not declare.
 // The commands are spoken by hand so a row can choose every string a peer
 // chooses. The canary and the every-reason check are canary_test.go's.
@@ -83,11 +83,11 @@ func (c ertmpCommands) send(t *testing.T, addr net.Addr) {
 }
 
 // TestNoERTMPRefusalWritesAStringItDoesNotDeclare is the eRTMP door's canary
-// conformance table (#734, OPS-5).
+// conformance table (dev-734, OPS-5).
 //
 // The stream key is the credential, and an encoder puts it in the app as
 // readily as in the key field; the tcUrl and the flashVer are the connect's
-// other strings. #604 made each refusal name the app only when an input
+// other strings. dev-604 made each refusal name the app only when an input
 // declares it and never quote the path, and this table is what holds that for
 // every reason the door refuses under, its limiter's included.
 //

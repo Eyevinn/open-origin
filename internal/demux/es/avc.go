@@ -184,7 +184,7 @@ func (p *AVC) epoch(sps, pps [][]byte, mastering, light []byte) (*api.ParamSets,
 	// bounds the same field upstream, so it is now this package's own refusal
 	// rather than the only one; sps.go says why that is worth keeping. Ahead of
 	// withdrawnHDR and not only of the parse below, because that reads a changed
-	// SPS through mp4ff too (#652). The access unit's own sets are the ones to
+	// SPS through mp4ff too (dev-652). The access unit's own sets are the ones to
 	// bound: a carried-forward one was bounded when it arrived.
 	for _, record := range sps {
 		if err := checkSPSBounds(record); err != nil {
@@ -252,7 +252,7 @@ func hdrSEI(codec api.CodecID, nalu, mastering, light []byte) ([]byte, []byte) {
 // withdrawnHDR reports whether the HDR records in force stop carrying forward:
 // the access unit carried a sequence parameter set that differs from the one in
 // force, and next — the epoch it forms — names neither PQ nor HLG
-// (paramsets.HDRTransfer, #557). An encoder that switches from HDR10 to SDR
+// (paramsets.HDRTransfer, dev-557). An encoder that switches from HDR10 to SDR
 // sends a new SPS and no SEI 137 or 144, and the absence is the only sign it
 // gives; without this the SDR init would keep the old mdcv and clli beside an
 // SDR colr, and a display that honours them tone-maps SDR as HDR10.
@@ -267,7 +267,7 @@ func withdrawnHDR(sps, inForce [][]byte, next api.ParamSets) bool {
 
 // hdrTransfer is paramsets.HDRTransfer, held in a variable so a test can see
 // what reaches it: an SPS mp4ff parses there must already be inside this
-// package's own bound (#652).
+// package's own bound (dev-652).
 var hdrTransfer = paramsets.HDRTransfer
 
 // hdrRecords appends whichever of the two HDR records an epoch has, in the one
@@ -284,7 +284,7 @@ func hdrRecords(records [][]byte, mastering, light []byte) [][]byte {
 
 // boundRecords refuses the first parameter set longer than paramsets.MaxRecord,
 // the most an avcC or hvcC can carry, which eRTMP holds a record to as well
-// (#2677). The NAL bound is a slice's and far above it.
+// (dev-2677). The NAL bound is a slice's and far above it.
 func boundRecords(kinds ...[][]byte) error {
 	for _, records := range kinds {
 		for _, record := range records {

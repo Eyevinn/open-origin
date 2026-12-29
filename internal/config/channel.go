@@ -38,7 +38,7 @@ type ChannelConfig struct {
 	Template string `json:"template,omitempty"`
 
 	// FirstRead says the composition root has applied the first read of this
-	// channel's hls-pull inputs (ADR-0015, #1248): the source's segment
+	// channel's hls-pull inputs (ADR-0015, dev-1248): the source's segment
 	// duration where the document left it to the source, and the declared
 	// tracks the cap and the AUDIO groups leave out dropped from Inputs. It is
 	// never the document's: Load leaves it false, and a channel with an
@@ -50,7 +50,7 @@ type ChannelConfig struct {
 	// found (the EXTINF of its selected video renditions), set beside FirstRead
 	// and never the document's. It sizes the silence threshold of a source
 	// whose segments are longer than d: d/2 + 2·k·d with k = ceil(EXTINF / d)
-	// (ADR-0015, #1285). Zero on every channel without an hls-pull input.
+	// (ADR-0015, dev-1285). Zero on every channel without an hls-pull input.
 	SourceSegmentDuration Duration `json:"-"`
 
 	// HeartbeatInterval is the cadence the channel's source reports liveness at.
@@ -81,7 +81,7 @@ type ChannelConfig struct {
 	Window Duration `json:"window"`
 
 	// HLSWindow is how much of Window the HLS media and I-frame playlists list,
-	// or zero for the default EffectiveHLSWindow derives (#1018).
+	// or zero for the default EffectiveHLSWindow derives (dev-1018).
 	HLSWindow Duration `json:"hlsWindow,omitempty"`
 
 	// PresentationDelay is the DASH documents' @suggestedPresentationDelay, or
@@ -302,7 +302,7 @@ type Address struct {
 // a cycle, which limits.go's header and redundancy.go both state from the other
 // side. The way out this tree has taken once is a leaf both sides import —
 // internal/loss.Policy — and it was weighed for these three vocabularies and
-// declined (#256): one package and one import edge buys the removal of one
+// declined (dev-256): one package and one import edge buys the removal of one
 // constant per family, which does not pay while the families are this small.
 // Reconsider it at the fourth.
 //
@@ -350,7 +350,7 @@ type Track struct {
 	Rendition string `json:"rendition,omitempty"`
 
 	// Reference marks the video track whose IDR alone opens an Interval (TIME-8,
-	// #1664). Unset on every track, the reference is the first video track the
+	// dev-1664). Unset on every track, the reference is the first video track the
 	// channel declares, its inputs in name order. The loader refuses it on more
 	// than one track name and on an audio track.
 	Reference bool `json:"reference,omitempty"`
@@ -422,7 +422,7 @@ func ColdStartCodecs() map[string][]string {
 //
 // It parses rather than validates: the schema's pattern has already refused
 // anything but a ratio of positive digit strings, so a value that does not parse
-// here either overflows int64, which checkFrameRate refuses (#1738), or came from
+// here either overflows int64, which checkFrameRate refuses (dev-1738), or came from
 // a document that did not pass through Load — the case the second return is for.
 //
 // It is a method on the document because two packages need the same number out of
@@ -579,7 +579,7 @@ var SupportedAnchorSources = []string{AnchorArrivalTime, AnchorCMAFIngestTfdt, A
 
 // SegmentDurationUnresolved reports whether this channel's d is still the
 // source's to state: the hls-program-date-time anchor, or arrival-time with an
-// hls-pull input (#2362), with no segmentDuration written, before the first
+// hls-pull input (dev-2362), with no segmentDuration written, before the first
 // playlist read (ADR-0015). The schema gives d no default there, so it decodes
 // as zero; a written zero is refused at load.
 //
@@ -607,7 +607,7 @@ func (c ChannelConfig) pulled() bool {
 // AwaitingFirstRead reports whether this channel has an hls-pull input whose
 // first read has not been applied yet. Until it has, the channel's d may be
 // unresolved and its track set is the declared one, not the selected one, so
-// admission holds it out before taking its digest (#1248).
+// admission holds it out before taking its digest (dev-1248).
 func (c ChannelConfig) AwaitingFirstRead() bool {
 	return !c.FirstRead && c.pulled()
 }
@@ -615,7 +615,7 @@ func (c ChannelConfig) AwaitingFirstRead() bool {
 // CheckSelection is the loader's track-name rule run on a channel whose first
 // read has dropped the tracks its caps leave out: a standby left with part of
 // its actives' video set is refused by name, as Load refuses that shape written
-// by hand (#1248).
+// by hand (dev-1248).
 func (c ChannelConfig) CheckSelection(id string) error {
 	if fields := checkTrackNames(c, "channels."+id+"."); len(fields) > 0 {
 		return &Error{Fields: fields}
@@ -695,7 +695,7 @@ func (c ChannelConfig) Hash() string {
 // their one consumer each, internal/output's HLS window and DASH delay lookups, does too,
 // periodPolicy because its one consumer, the writer, reads it as each Interval opens, and schedule
 // because the channel's poll loop reads it at each poll and /api/streams per request
-// (internal/schedule's Followed; #1423 that an EPG edit interrupts no media).
+// (internal/schedule's Followed; dev-1423 that an EPG edit interrupts no media).
 //
 // **The name is not MediaHash**, and that is the point rather than a
 // preference. The question this answers is "does this edit need the pipeline
@@ -713,7 +713,7 @@ func (c ChannelConfig) RestartHash() string {
 }
 
 // DefaultHLSWindowSegments is the number of segments an HLS media playlist lists
-// when hlsWindow is unset (#1018), in the shape of MediaLive's "Num segments"
+// when hlsWindow is unset (dev-1018), in the shape of MediaLive's "Num segments"
 // beside "Keep segments".
 const DefaultHLSWindowSegments = 15
 
@@ -804,7 +804,7 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		_, _ = fmt.Fprintf(digest, "thumbnails=%t\n", c.Thumbnails)
 	}
 	// The same for schedule: a channel on the hourly default keeps its hash. It
-	// is a live field (#1423), folded here rather than in the block above so
+	// is a live field (dev-1423), folded here rather than in the block above so
 	// that Hash keeps the value it had before it was one.
 	if includeLive && c.Schedule != nil {
 		_, _ = fmt.Fprintf(digest, "schedule=%s\n", c.Schedule.leaf())
@@ -818,7 +818,7 @@ func (c ChannelConfig) hash(includeLive bool) string {
 		_, _ = fmt.Fprintf(digest, "input=%s role=%s transport=%s host=%s port=%d interface=%s sources=%v\n",
 			name, input.Role, input.Address.Transport, input.Address.Host, input.Address.Port,
 			input.Address.Interface, input.Address.AllowSources)
-		// The contribution transports' leaves (#449). A reference is folded as the
+		// The contribution transports' leaves (dev-449). A reference is folded as the
 		// reference and never as what it resolves to: this hash is in /api/config
 		// and the ETag, and a secret leaves the process in no form (OPS-5). A value
 		// rotated behind an unchanged reference is the per-generation resolve's to
@@ -847,7 +847,7 @@ func (c ChannelConfig) hash(includeLive bool) string {
 				_, _ = fmt.Fprintf(digest, "    rendition=%q\n", track.Rendition)
 			}
 			// Folded only when set, so a channel that declares no reference
-			// keeps the hash it had before the field existed (#1664).
+			// keeps the hash it had before the field existed (dev-1664).
 			if track.Reference {
 				_, _ = fmt.Fprintf(digest, "    reference\n")
 			}

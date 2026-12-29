@@ -19,7 +19,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASocketTheKernelDoesNotStampIsNamedOncePerInput (#2265): an input whose
+// TestASocketTheKernelDoesNotStampIsNamedOncePerInput (dev-2265): an input whose
 // kernel refuses SO_TIMESTAMP logs one WARN saying its position deadline falls
 // back to the read instant, once per input however often it redials, and a
 // stamped socket logs nothing. The refused socket is one bound without the
@@ -71,7 +71,7 @@ func TestASocketTheKernelDoesNotStampIsNamedOncePerInput(t *testing.T) {
 	}
 }
 
-// TestAnUnstampedDatagramArrivesAtItsRead is the arrival stamp's fallback (#2787):
+// TestAnUnstampedDatagramArrivesAtItsRead is the arrival stamp's fallback (dev-2787):
 // where the kernel refuses SO_TIMESTAMP a datagram's age is taken from the
 // read instant, so its arrival is the injected clock's reading at the read and
 // not earlier. The refused socket is one bound without the option, as above.
@@ -109,7 +109,7 @@ func TestAnUnstampedDatagramArrivesAtItsRead(t *testing.T) {
 }
 
 // TestADatagramSocketHoldsItsChannelsClockAtItsQueuesOldestArrival is the
-// socket's half of #2265 on a real loopback socket: datagrams left in the
+// socket's half of dev-2265 on a real loopback socket: datagrams left in the
 // queue hold the channel's Arrivals at least as far back as they have waited,
 // a read datagram's kernel stamp and not its read is what the rest are counted
 // from, and an emptied queue, a silent sender's, gives the wall clock back.
@@ -118,10 +118,10 @@ func TestAnUnstampedDatagramArrivesAtItsRead(t *testing.T) {
 // not a wait for something to happen. The age is a wall-clock difference (the
 // stamps have no monotonic reading), so the bounds it is held to are read from
 // the wall clock too: a monotonic bound drifts from it by any step or slew of
-// the wall clock (#2298).
+// the wall clock (dev-2298).
 func TestADatagramSocketHoldsItsChannelsClockAtItsQueuesOldestArrival(t *testing.T) {
 	const held = 200 * time.Millisecond
-	grantReceiveBufferShort(t) // as a stock Linux rmem_max grants, on every host (#2787)
+	grantReceiveBufferShort(t) // as a stock Linux rmem_max grants, on every host (dev-2787)
 	wall := func() time.Time { return time.Now().Round(0) }
 	arrivals := inputclock.NewArrivals(60*time.Second, 2*time.Second)
 	b := &branch{
@@ -230,19 +230,19 @@ func awaitArrivalStamps(ctx context.Context, t *testing.T, socket *datagramSocke
 	}
 }
 
-// TestAReaderStallIsNotReadAsAnInputGap is #2290 on a real loopback socket: a
+// TestAReaderStallIsNotReadAsAnInputGap is dev-2290 on a real loopback socket: a
 // reader that stalls for twice the demux's silence bound with the feed's rest
 // queued drops no frame and logs no arrival-gap WARN, since the arrival is the
 // kernel's stamp and not the read's. The control is a sender that goes silent
 // for the same time at the same datagram, which still tears, counts and WARNs
-// as #2286 has it.
+// as dev-2286 has it.
 //
 // The stall is real time because the kernel's stamps are: a scripted clock's
 // advance is not a datagram's wait in the queue. Only the tail is queued across
-// it, small enough for a default Linux receive buffer (#2266).
+// it, small enough for a default Linux receive buffer (dev-2266).
 //
 // A wall clock stepped forward by the same time while one datagram waits reads
-// that datagram's wait the step longer (#2290). Its arrival is still not handed
+// that datagram's wait the step longer (dev-2290). Its arrival is still not handed
 // out before the one read ahead of it, in any case: no ArrivalTS steps back.
 // The step is the socket's wall clock moved for that one read.
 func TestAReaderStallIsNotReadAsAnInputGap(t *testing.T) {

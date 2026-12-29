@@ -21,7 +21,7 @@ type pressed struct {
 func (p *pressed) Restart() error        { p.asked++; return p.err }
 func (p *pressed) Last() *RestartOutcome { return p.last }
 
-// The console's Restart (#2397): POST /api/node/restart presses once per
+// The console's Restart (dev-2397): POST /api/node/restart presses once per
 // request and only for a JSON body, which no cross-site form or no-cors fetch
 // can send to a control port on localhost. A started successor answers 202, a
 // node that cannot be taken over 409 with its reason, a successor that could
@@ -63,7 +63,7 @@ func TestARestartIsPressedOnceAndOnlyWithAJSONBody(t *testing.T) {
 
 // /api/streams carries the serving process's pid and start time, and the last
 // press's outcome with a refusal's reason, absent before the first press
-// (#2397).
+// (dev-2397).
 func TestStreamsCarriesThePidStartAndLastRestart(t *testing.T) {
 	press := &pressed{}
 	handler, _ := control(t, config.Load, nil, func(o *Options) { o.Restart = press })

@@ -27,10 +27,10 @@ func (b boundTier) SealBound(floor time.Duration) (time.Duration, time.Duration,
 	return max(floor, b.perPack*time.Duration(b.packs)), b.perPack, b.packs
 }
 
-// TestATakeoverSealSaysWhereItsBoundCameFrom is #2359's seal line on a
-// takeover that sealed (#2442): the INFO line before the seal is sent says the
+// TestATakeoverSealSaysWhereItsBoundCameFrom is dev-2359's seal line on a
+// takeover that sealed (dev-2442): the INFO line before the seal is sent says the
 // bound and the commit cost, the packs and the drain timeout it came from.
-// The bound is the drain timeout when the packs cost less (#2462): the
+// The bound is the drain timeout when the packs cost less (dev-2462): the
 // takeover passes its drain timeout to SealBound as the floor.
 func TestATakeoverSealSaysWhereItsBoundCameFrom(t *testing.T) {
 	for _, c := range []struct {
@@ -44,7 +44,7 @@ func TestATakeoverSealSaysWhereItsBoundCameFrom(t *testing.T) {
 			cfg := handoffConfig(t, "news")
 			cfg.Listeners.DrainTimeout = config.Duration(time.Second)
 			// The configured input is not the one carrying, so the gate has no track
-			// to compare and agrees at once (#2313).
+			// to compare and agrees at once (dev-2313).
 			health := monitor.NewHealth(timing.SystemClock{})
 			health.Open("news", []api.TrackID{newsTrack.Track}, []string{"in", "backup"}, false).InputActive("in", false)
 			listeners, served := bindAnswering(t, cfg, "running")

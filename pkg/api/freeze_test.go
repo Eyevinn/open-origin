@@ -98,7 +98,7 @@ func TestTheFreezeRuleRejectsEachWayOfBreakingIt(t *testing.T) {
 // TestTheFrozenSignaturesArePinned is the half of the freeze the markers above
 // cannot hold: that a frozen type's shape does not move. A doc comment that
 // says "frozen" survives an added, removed or retyped field, and a changed
-// method set, of the type it sits on — #422's probe added a field to SlateSpan
+// method set, of the type it sits on — dev-422's probe added a field to SlateSpan
 // and every gate passed. So the shape itself is rendered from the source and
 // compared with a committed pin: every field with its type and tag, every
 // interface method with its signature, and every method declared on the type.

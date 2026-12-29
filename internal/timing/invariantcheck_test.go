@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the state invariants' production call site (#1678,
+// Concern: the state invariants' production call site (dev-1678,
 // invariantcheck.go): off, nothing is judged and no series exists; on, a
 // broken invariant counts once per unit and logs once per Interval.
 
@@ -127,7 +127,7 @@ func TestABrokenInvariantCountsOncePerUnitAndWarnsOncePerInterval(t *testing.T) 
 // the invariant's ID and " inherited": on each shape, the stage built as the
 // oracle builds it (the option on) counts exactly the invariants the runner
 // finds broken, a clause as its invariant, and only where the expected-red
-// list holds the shape in a class for that invariant (#1730: E1 outside its
+// list holds the shape in a class for that invariant (dev-1730: E1 outside its
 // domain).
 func TestTheProductionCheckCountsWhatTheRunnerJudges(t *testing.T) {
 	t.Parallel()
@@ -210,7 +210,7 @@ func checked(t *testing.T, f timingshapes.Feed) *recordingReporter {
 }
 
 // TestE1JudgesATrackAgainOnceItsDecodeTimePassesTheNewest is E1's domain per
-// unit (#1730): a unit decoding behind its track's newest is outside it, and
+// unit (dev-1730): a unit decoding behind its track's newest is outside it, and
 // the track's later units, ahead again, are inside it. A position going back
 // while the decode time rises, after a back-step on the same anchor, is E1
 // broken.
@@ -249,7 +249,7 @@ func TestE1JudgesATrackAgainOnceItsDecodeTimePassesTheNewest(t *testing.T) {
 
 // TestAPacerTailAStreamsEndDiscardsBreaksNoInvariant is a paced stage whose
 // feed ends in a burst, so the pacer still holds a tail when the stream ends
-// and flush discards it on the timing edge (#1680's replays): lastPlaced names
+// and flush discards it on the timing edge (dev-1680's replays): lastPlaced names
 // a unit that was placed and then discarded, which breaks nothing, in the
 // production check or the runner.
 func TestAPacerTailAStreamsEndDiscardsBreaksNoInvariant(t *testing.T) {
@@ -292,7 +292,7 @@ func TestAPacerTailAStreamsEndDiscardsBreaksNoInvariant(t *testing.T) {
 }
 
 // TestAValueEqualReAnchorWarnsAgain holds the reset to the break generation, not
-// the anchor's value alone (#1836): an encoder replaying the same IDR re-anchors
+// the anchor's value alone (dev-1836): an encoder replaying the same IDR re-anchors
 // to an equal value (s.breaks moves, s.anchor does not), and the invariant it
 // breaks again is logged once more, once per generation and not per unit.
 func TestAValueEqualReAnchorWarnsAgain(t *testing.T) {

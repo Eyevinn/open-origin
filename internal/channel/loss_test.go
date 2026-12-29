@@ -22,7 +22,7 @@ import (
 // detector's clock-driven clauses are gated on presence's verdict, and a stub
 // would let this file believe in a verdict presence would never have produced.
 // What is not here is the sink — the switch that makes filler actually play is
-// #7, and this file stops at the decision.
+// dev-7, and this file stops at the decision.
 
 // lossRun is a presence tracker and a loss detector wired the way the sink will
 // wire them, driven by hand.
@@ -61,7 +61,7 @@ func newLossRun(t *testing.T, policy fillerPolicy, tracks ...trackSpec) *lossRun
 	report := &recordingStates{clk: clock}
 	silence := sinkSegment - pollStep
 	// The detector is handed presence's threshold the way the sink hands it
-	// (NewSink), rather than the policy spelling one of its own (#71).
+	// (NewSink), rather than the policy spelling one of its own (dev-71).
 	policy.Silence = silence
 	run := &lossRun{
 		t:        t,
@@ -388,7 +388,7 @@ func TestRecoverySustainedPastTheWindowEndsTheFill(t *testing.T) {
 	}
 }
 
-// TestAUnitStampedBeforeTheOutageDoesNotStartTheRecovery is #72. A demux that
+// TestAUnitStampedBeforeTheOutageDoesNotStartTheRecovery is dev-72. A demux that
 // resumes after an outage first completes the frame it was holding when the
 // input died, and stamps it with that frame's pre-outage arrival (deliberately:
 // a buffered unit dates from when it arrived). That stamp is a true arrival and
@@ -437,7 +437,7 @@ func TestAUnitStampedBeforeTheOutageDoesNotStartTheRecovery(t *testing.T) {
 	}
 }
 
-// TestAReturnShorterThanTheWindowFollowedBySilenceDoesNotEndTheFill is #71, at
+// TestAReturnShorterThanTheWindowFollowedBySilenceDoesNotEndTheFill is dev-71, at
 // the defaults, which is where the hole is: the window is one second longer
 // than the loss timeout, so a return that outlives that second and then dies
 // reaches the window before its own silence reaches the timeout, and the fill
@@ -692,7 +692,7 @@ func TestOnlyAWhollyFilledChannelCanRunOutOfFillerTime(t *testing.T) {
 // configuration, and the choice it forces. A zero threshold read as "no
 // tolerance" would fill every track in the gap between two units, which is every
 // gap; switched off, the channel still reacts to a socket that closes and simply
-// stops guessing from silence. The schema rejects the value (#3), so this only
+// stops guessing from silence. The schema rejects the value (dev-3), so this only
 // documents which way a detector handed one anyway falls.
 func TestANonPositiveLossTimeoutLeavesOnlyTheTransport(t *testing.T) {
 	t.Parallel()
@@ -748,7 +748,7 @@ func TestTheDetectorNeverFillsATrackPresenceCallsHealthy(t *testing.T) {
 	}
 }
 
-// TestAUnitHeldAcrossALaterCutDoesNotStartTheRecoveryEither is #72's second
+// TestAUnitHeldAcrossALaterCutDoesNotStartTheRecoveryEither is dev-72's second
 // face, found by the live arm under a full-suite load. On a 6 s off / 2 s on
 // schedule the frame the demux was holding when the *second* cut fell is
 // stamped inside the first return — after the fill's transition, so a guard on

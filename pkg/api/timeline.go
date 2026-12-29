@@ -313,7 +313,7 @@ type ClassificationPolicy struct {
 
 	// JudgeFrames is how many frames after a video keyframe whose offset from
 	// its track's lattice moved decide whether the move is a jump, which opens
-	// an Interval on that keyframe, or jitter on it alone (#1254). Derived as 1,
+	// an Interval on that keyframe, or jitter on it alone (dev-1254). Derived as 1,
 	// not operator-facing; 1 to the frames left in the GOP, and 0 is refused. A
 	// Configuration logged before the field existed carries 0, which
 	// TimingLockAt adopts as 1.
@@ -581,18 +581,18 @@ type IntervalOpened struct {
 	// the Interval's own offset, which a gap in a continuing feed is judged
 	// against. A restart keeps the Anchor exactly when its first IDR sits
 	// within the drift tolerance of this, or of the IntervalDriftMeasured the
-	// Interval recorded since (OUT-8, #2260). Nil on a row written
+	// Interval recorded since (OUT-8, dev-2260). Nil on a row written
 	// before the field existed, or where the anchor was set on no IDR's
 	// arrival; a restart then derives its anchor afresh.
 	Drift *int64 `json:"drift,omitempty"`
 }
 
 // IntervalDriftMeasured records an open Interval's drift read again: a feed
-// that came back late on the same map (#1421) kept the Interval and its anchor,
+// that came back late on the same map (dev-1421) kept the Interval and its anchor,
 // and the node judges its gaps from the drift it read on the return, not the
 // one IntervalOpened recorded. A restart is judged against the latest of the
 // two for the Interval, so it keeps the anchor exactly when a live gap would
-// (OUT-8, #2260).
+// (OUT-8, dev-2260).
 //
 // It is its own row, and not a new Interval, because nothing the documents draw
 // moved: the anchor, the positions and the Period are the ones the Interval
@@ -740,9 +740,9 @@ type FillerClosed struct {
 
 	// Tracks is the tracks this row takes back off the generator while the
 	// span stays open for the others: a track whose ingest returned while
-	// another is still lost (#664). To is the position after the last one the
+	// another is still lost (dev-664). To is the position after the last one the
 	// generator wrote for them in this span, or the span's start for a track a
-	// row named that the generator never wrote for (#692). A view regenerates
+	// row named that the generator never wrote for (dev-692). A view regenerates
 	// none of their positions from it, so a read of their real media that
 	// misses the store is a 404 rather than slate. A track that is lost again joins the open span by a
 	// further FillerOpened, as any joining track does. Empty is the span
@@ -863,9 +863,9 @@ func (e StateChange) isTimelineEvent() {}
 // An unkept span (Unkept) is the other kind: positions the track produced and
 // the volume did not keep, recorded closed, as two identical rows, when the RAM
 // ring lets them go, or at the process's last commit for those its ring still
-// holds: the drain's seal, or a takeover once the taker answered (#2576). While
+// holds: the drain's seal, or a takeover once the taker answered (dev-2576). While
 // the volume refuses every pack that is two rows per track per partition, the
-// one exception to the budget above (#2523).
+// one exception to the budget above (dev-2523).
 //
 // Stability: frozen
 //
@@ -888,8 +888,8 @@ type SegmentsMissing struct {
 
 	// Unkept says the track produced these positions and the volume did not keep
 	// them: it refused them or never wrote them, and the RAM ring served them
-	// until it let them go, which is when the span is recorded, closed (#2523),
-	// or until the process's last commit, when its ring still held them (#2576).
+	// until it let them go, which is when the span is recorded, closed (dev-2523),
+	// or until the process's last commit, when its ring still held them (dev-2576).
 	// It is false for a span the packager could not produce.
 	Unkept bool `json:"unkept,omitempty"`
 }
@@ -924,7 +924,7 @@ func (e SegmentsMissing) isTimelineEvent() {}
 // segment's duration (RFC 8216 §4.3.2.1), so a media playlist lists a position
 // concealed short at its nominal duration minus Shortfall rather than at the
 // grid's figure, which advertised a quarter second of media as 2 s and starved
-// every player (#70); pad and splice leave the position full length and change
+// every player (dev-70); pad and splice leave the position full length and change
 // nothing, and a pad or splice whose generator returned nothing for the tail is
 // recorded as short (Policy). DASH's $Number$ template carries no per-segment
 // duration and stays nominal, which is legal for a short segment.
@@ -957,7 +957,7 @@ type SegmentConcealed struct {
 	// Shortfall is how much of the position the real media did not cover: the
 	// tail it stopped before, and the head it opened late on, together. The
 	// row is appended once the archive has accepted the completion, so it never
-	// describes bytes the origin does not serve (#70).
+	// describes bytes the origin does not serve (dev-70).
 	Shortfall time.Duration `json:"shortfall"`
 
 	// Concealed is when the position was completed.
@@ -978,7 +978,7 @@ func (e SegmentConcealed) isTimelineEvent() {}
 // in media-sequence order, by more than the PDT text's printed resolution. Step
 // is a whole number of segment durations where it is within that resolution of
 // one, and the amount measured otherwise. The row tells and moves nothing: every
-// segment is placed by its own PDT, and no state decides a position (#1314);
+// segment is placed by its own PDT, and no state decides a position (dev-1314);
 // the previous offset is kept only to tell a step. So a forward step leaves
 // Step's worth of positions to the filler and a backward one drops the media
 // for positions already offered.

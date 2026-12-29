@@ -167,8 +167,8 @@ func TestTheMeasuredPeakIsASegmentsWeightOverTheDurationTheManifestStates(t *tes
 	}
 }
 
-// TestADerivedTracksBitrateIsMeasuredLikeAnyOthers checks the hypothesis #145's
-// bandwidth regression (Issue #145's cold-start under-declaration) invited: that
+// TestADerivedTracksBitrateIsMeasuredLikeAnyOthers checks the hypothesis dev-145's
+// bandwidth regression (Issue dev-145's cold-start under-declaration) invited: that
 // PKG-12's derived track, like the SLI, the missing recorder and the concealment
 // row, has its bitrate withheld too, so MeasuredPeak never carries an entry for
 // it and internal/hls's bandwidthOf falls back to the nominal forever.
@@ -284,7 +284,7 @@ func TestASegmentThatCarriedNoBytesIsNotAMeasurement(t *testing.T) {
 // TestTheAverageHoldsAcrossADaysWeight folds a day of a broadcast-rate track,
 // about half a terabit. The sum fits an int64 for millennia, but the sum times
 // time.Second does not: it wrapped past 9.22 Gbit, 26 minutes into a 5.9 Mb/s
-// track, and AVERAGE-BANDWIDTH froze or fell towards zero from there (#1058).
+// track, and AVERAGE-BANDWIDTH froze or fell towards zero from there (dev-1058).
 func TestTheAverageHoldsAcrossADaysWeight(t *testing.T) {
 	const d = 3200 * time.Millisecond // svt1.cue's grid
 	const rate = 5_900_000

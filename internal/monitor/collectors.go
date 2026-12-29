@@ -83,7 +83,7 @@ func (c *channelCollector) Collect(out chan<- prometheus.Metric) {
 	}
 }
 
-// The reason values open_origin_units_unanchorable_total is emitted under (#1640).
+// The reason values open_origin_units_unanchorable_total is emitted under (dev-1640).
 const (
 	unanchorableOffMap     = "off-map"
 	unanchorableGOPOffGrid = "gop-off-grid"
@@ -140,7 +140,7 @@ func (c *nodeCollector) Collect(out chan<- prometheus.Metric) {
 	// node is, but while Snapshot shows a running leftover's record in place
 	// of a record that never started: the gauge then counts the leftover's
 	// weight and the gate the record's, which differ when a restart changed
-	// the weight (hub.Hub.Snapshot, #2663).
+	// the weight (hub.Hub.Snapshot, dev-2663).
 	_, used := hub.Occupancy(c.channels.Snapshot())
 	cfg, _ := c.configs.Current()
 
@@ -153,7 +153,7 @@ func (c *nodeCollector) Collect(out chan<- prometheus.Metric) {
 	out <- prometheus.MustNewConstMetric(c.unitsBudget, prometheus.GaugeValue, float64(cfg.Node.MaxUnits))
 }
 
-// scheduleCollector exports each channel's schedule age (MON-5, #1294): how long
+// scheduleCollector exports each channel's schedule age (MON-5, dev-1294): how long
 // ago its planned schedule was last read good, asked of the same table and on
 // the same clock /api/streams' programme block is. It is generated on scrape for
 // the reason the per-channel series above are, over the channels the hub runs and
@@ -651,7 +651,7 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		// Every declared edge, always. "Nothing has been dropped below the merge"
 		// is the claim NFR-3 makes, and a series that appeared only once something
 		// had been dropped could not be alerted on.
-		// A stage edge's series is one per declared track (#768), and a
+		// A stage edge's series is one per declared track (dev-768), and a
 		// transport edge's is one, under track="".
 		for _, edge := range AllEdges() {
 			for track, count := range channel.dropped[edge] {
@@ -781,7 +781,7 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 		for input, granted := range channel.udpBuffer {
 			out <- prometheus.MustNewConstMetric(c.udpBuffer, prometheus.GaugeValue, float64(granted), name, input)
 		}
-		// Read here, at the scrape (#1663's decision). SRTConnection swaps a
+		// Read here, at the scrape (dev-1663's decision). SRTConnection swaps a
 		// read under the write lock this read lock excludes, and a read that
 		// outlives its connection's close still answers.
 		for input, reading := range channel.srt {
@@ -841,7 +841,7 @@ func (c *healthCollector) Collect(out chan<- prometheus.Metric) {
 }
 
 // sumOf is a per-Configuration gauge's one exported figure: the sum over the
-// track's namespaces (#786).
+// track's namespaces (dev-786).
 func sumOf[K comparable](values map[K]int64) (total int64) {
 	for _, value := range values {
 		total += value

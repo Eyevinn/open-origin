@@ -27,9 +27,9 @@ import (
 // option — the consumer sees the end, and recovers with WatchRecordsFrom: the
 // records from the position it had read up to, plus a fresh watch, which is the
 // same path it takes after a reconnect. QueryChannel cannot be that recovery: it
-// reads one channel, without scopes, in event-time order (#1686).
+// reads one channel, without scopes, in event-time order (dev-1686).
 //
-// The sink also floors an Interval row's stamp at its Configuration's (#1093), so
+// The sink also floors an Interval row's stamp at its Configuration's (dev-1093), so
 // no appender can write one, after its Configuration, that sorts ahead of it and
 // fails api.TimingLockAt. A row appended before its ConfigurationOpened passes
 // through unseen. A Postgres adapter's append must apply the same floor: the
@@ -46,7 +46,7 @@ var ErrSessionClosed = errors.New("timeline: the append session is closed")
 // watcherBuffer is how many events a watcher may fall behind by before it is
 // disconnected. It is generous relative to a steady event rate — a few rows per
 // channel per day (ADR-0004) — but a burst reaches it: one resume appended about
-// 65 rows at once (#1686). So a disconnect does not mean the consumer stopped
+// 65 rows at once (dev-1686). So a disconnect does not mean the consumer stopped
 // reading, only that it was behind for a burst, and it recovers with
 // WatchRecordsFrom (see the header comment).
 const watcherBuffer = 64
@@ -95,7 +95,7 @@ type InProcess struct {
 
 	// resolved is the resolved-through checkpoint, keyed as produced is: the
 	// newest position the packager ruled on, on an hls-program-date-time
-	// channel alone (#1343). See packaged.go.
+	// channel alone (dev-1343). See packaged.go.
 	resolved map[packagedKey]int64
 
 	// bitrates is the measured segment bitrate per {channel, Configuration,
@@ -121,7 +121,7 @@ type InProcess struct {
 	// heldFrom is the index in records of the first row the hold kept: every row
 	// appended while it is On is held, in order. through is the indices of held
 	// rows WriteUnkept has already written to the file, which Release does not
-	// write again (#2576).
+	// write again (dev-2576).
 	heldFrom int
 	through  map[int]bool
 
@@ -131,7 +131,7 @@ type InProcess struct {
 	withdrawn map[int]bool
 	// withdrawnSpans is each segments.missing span Release withdrew, with the
 	// indices of its rows, and fromVolume the release's answer, which judges a
-	// later row of one of them (closeWithdrawnSpan, #2501).
+	// later row of one of them (closeWithdrawnSpan, dev-2501).
 	withdrawnSpans map[missingSpan][]int
 	fromVolume     func(api.TrackRef, int64) bool
 }
@@ -310,7 +310,7 @@ func (t *InProcess) append(scope api.WriteScope, event api.TimelineEvent) error 
 	case held.Dropped:
 		// The file is another process's now, and so are the rows: one this
 		// node writes for its last position, as it stops, would only be
-		// printed here (#2389).
+		// printed here (dev-2389).
 		return nil
 	case held.On:
 		t.held.Keep(len(t.records))
@@ -340,7 +340,7 @@ type configKey struct {
 }
 
 // floored raises an Interval row's stamp to its Configuration's opening, as
-// output.Writer.StartInterval does (#222): the stamp only orders the log, and a row
+// output.Writer.StartInterval does (dev-222): the stamp only orders the log, and a row
 // sorted ahead of its Configuration fails api.TimingLockAt. Other rows keep their
 // stamps, which are their content, and so does a row whose Configuration is unseen.
 // It also records each ConfigurationOpened. The caller holds t.mu.

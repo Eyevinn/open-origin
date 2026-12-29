@@ -81,13 +81,13 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	video, audio, iframes, thumbnail := renditions(in)
 	if !in.Window.To.IsZero() {
 		// A programme's ladder names no I-frame or image stream: the image playlist
-		// never closes (image.go), and both are skipped for a programme view (#1500,
-		// #1501).
+		// never closes (image.go), and both are skipped for a programme view (dev-1500,
+		// dev-1501).
 		iframes, thumbnail = nil, nil
 	}
 
 	// The ladder is served once every rendition a player starts on lists a
-	// segment, and is api.ErrNothingListed until then (#338): a multivariant
+	// segment, and is api.ErrNothingListed until then (dev-338): a multivariant
 	// playlist that sends a client to a media playlist with nothing in it is a
 	// ladder it cannot start on, and the "not yet" — which the origin answers by
 	// holding the request — belongs on the document the client asks for first. The I-frame variants do not hold it,
@@ -107,7 +107,7 @@ func renderMultivariant(in api.ManifestInput) ([]byte, string, error) {
 	if !in.Window.To.IsZero() {
 		// A programme's renditions are described by the newest Configuration
 		// overlapping it, whose inits internal/output hands this renderer, so
-		// FRAME-RATE and the nominal BANDWIDTH come from its grid too (#1503). Set
+		// FRAME-RATE and the nominal BANDWIDTH come from its grid too (dev-1503). Set
 		// after the hold above, which projects the chain from the grid in force.
 		spans := overlapping(in, configurations(in, lock, viewInstant(in)))
 		in.Grid = spans[len(spans)-1].Grid
@@ -348,7 +348,7 @@ func appendIFrameVariant(playlist *m3u8.MasterPlaylist, in api.ManifestInput, re
 // transfer is a wide-gamut SDR stream, and it is SDR here.
 //
 // Nothing consults Colour.Present, and that is deliberate rather than an
-// oversight of the trap #104 recorded: paramsets.VideoColour already substitutes
+// oversight of the trap dev-104 recorded: paramsets.VideoColour already substitutes
 // the standard's inferred 2 for the 0 mp4ff leaves behind a clear
 // colour_description_present_flag, and 2 is neither 16 nor 18, so a stream that
 // described no colour lands on SDR through the same branch as one that described

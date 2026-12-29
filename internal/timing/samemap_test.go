@@ -7,7 +7,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// SameMap is the one question both renderers ask of a later Interval (#1076):
+// SameMap is the one question both renderers ask of a later Interval (dev-1076):
 // did its anchor move the PTS→grid map of the Interval before it? An anchor
 // restated along its own map (PushPast, PullBackTo, or simply a later point
 // on it) is the same map. One that moved by a single tick or a single

@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// An edit whose stop did not finish is still answered (#771, #751), at
+// An edit whose stop did not finish is still answered (dev-771, dev-751), at
 // the transaction level: a DELETE through a real http.Server whose writeTimeout
 // equals drainTimeout gets a plan naming the unfinished stop, not an EOF.
 // internal/hub's leftover_test.go (same basename) proves the hub-level half: a
@@ -40,13 +40,13 @@ listeners: {
 }
 `
 
-// TestAnEditWhoseStopDidNotFinishIsAnswered is #771, the transaction-level probe
-// of #751 inverted: a DELETE of a channel whose stage cannot hear its
+// TestAnEditWhoseStopDidNotFinishIsAnswered is dev-771, the transaction-level probe
+// of dev-751 inverted: a DELETE of a channel whose stage cannot hear its
 // stop, through a real http.Server whose writeTimeout equals drainTimeout.
 //
 // The reconcile spends its whole drainTimeout on that stop before the
 // transaction has an answer, and the server's write deadline ran from when the
-// request was read. Before #771 the server closed the connection first: the
+// request was read. Before dev-771 the server closed the connection first: the
 // client read EOF while the audit line said applied, 200. Now the route moves
 // its deadline past the reconcile, and the answer's plan names the stop that did
 // not finish, as do the audit line and the "channels reconciled" line.

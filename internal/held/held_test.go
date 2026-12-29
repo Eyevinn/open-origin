@@ -6,7 +6,7 @@ import (
 )
 
 // TestAHoldKeepsInOrderAndADropSticks walks the three states a takeover's hold
-// runs (#2264, #2387): Release answers what was kept, in order, and turns it
+// runs (dev-2264, dev-2387): Release answers what was kept, in order, and turns it
 // off; Drop discards and sticks, so neither a later Hold nor a Release undoes
 // it, and a Release after it answers nothing.
 func TestAHoldKeepsInOrderAndADropSticks(t *testing.T) {

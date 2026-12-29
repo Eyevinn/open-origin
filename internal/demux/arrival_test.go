@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The TS door's ArrivalTS rule (DS1, #1711), which UDP, RTP and SRT share
+// The TS door's ArrivalTS rule (DS1, dev-1711), which UDP, RTP and SRT share
 // through this demuxer: a frame is stamped with the arrival of the packet that
 // opened it, not of a packet that continued it and not of the next frame's first
 // packet, which is the one that closes it. The timing stage anchors on this

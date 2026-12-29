@@ -38,7 +38,7 @@ var srtDoorEpoch = time.Date(2026, 9, 15, 12, 0, 0, 0, time.UTC)
 // kernel's ephemeral range: the SRT door and the UDP inputs it names bind UDP,
 // and the kernel keeps the two namespaces apart.
 //
-// Below the range is what closes the window #858 left (#968). A number the
+// Below the range is what closes the window dev-858 left (dev-968). A number the
 // kernel handed out for port 0 is one it can hand to the next socket that
 // binds port 0, in any process, between this helper closing its probe and the
 // door binding the number: a live lane's node, or a parallel test. The kernel
@@ -134,8 +134,8 @@ func TestAFreePortIsNotOneAnotherSocketHoldsOverUDP(t *testing.T) {
 	}
 }
 
-// TestAFreePortIsNoNumberAPortZeroBindCanBeHanded is #858's remaining window
-// (#968): between freePort's probe closing and the door binding, any socket
+// TestAFreePortIsNoNumberAPortZeroBindCanBeHanded is dev-858's remaining window
+// (dev-968): between freePort's probe closing and the door binding, any socket
 // that binds port 0 is handed a number from the ephemeral range, so a number
 // from that range can be taken from under the door. freePort's numbers lie
 // below the range, and two calls never return the same one.
@@ -203,7 +203,7 @@ func TestTheSRTDoorBindsItsOwnSocketAndNeitherOfTheNodesListeners(t *testing.T) 
 	}
 	// Served the way serve.go serves it, once srtDoor has returned. A door
 	// nobody serves answers no handshake, and the dial at the end would then
-	// fail by timing out: the answer an unbound port gives (#383).
+	// fail by timing out: the answer an unbound port gives (dev-383).
 	served := make(chan error, 1)
 	go func() { served <- door.Serve() }()
 	t.Cleanup(func() {
@@ -386,7 +386,7 @@ func TestEverySRTInputsPassphraseIsResolvedOnceAtBindAndKeyedByItsRoute(t *testi
 	}
 }
 
-// TestTheDoorsLatencyIsWhateverTheDocumentSays is #201: the one number an SRT
+// TestTheDoorsLatencyIsWhateverTheDocumentSays is dev-201: the one number an SRT
 // deployment is tuned by was readable by NewSRTDoor and writable by no
 // document, so every listener-mode contribution ran on the library's default.
 //

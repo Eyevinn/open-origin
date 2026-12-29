@@ -19,7 +19,7 @@ import (
 // Sink.matches finds nothing observed for it — but one it added is visited only
 // by the track-set compare. Resuming here would put a rendition into a
 // namespace a player already holds, with no Period or discontinuity in front of
-// it, and with nothing red (#1169).
+// it, and with nothing red (dev-1169).
 func TestARestartThatAddsATrackOpensANewConfiguration(t *testing.T) {
 	t.Parallel()
 	segments := store.NewMemory(store.Options{})

@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// These are #532. logging.level is applied by every generation's install, so a
+// These are dev-532. logging.level is applied by every generation's install, so a
 // reload or a transaction that sets it changes what the node's logger writes
 // from then on, and is not named as taking effect on restart. logging.handler,
 // logging.utc, node.segdir and node.segdirQuota are read once, when serve

@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// A refused play logs the app and never the stream name (#504, OPS-5).
+// A refused play logs the app and never the stream name (dev-504, OPS-5).
 //
 // The shape is an encoder pointed at the door in play mode with its publish
 // URL, so the name it plays is the stream key. gortmplib's own player cannot
@@ -42,7 +42,7 @@ func TestARefusedPlayLogsTheAppAndNeverTheStreamKey(t *testing.T) {
 }
 
 // A publish whose path is not an app and a stream key is refused without the
-// path (#604, OPS-5). An encoder set to rtmp://host:1935 with no app sends its
+// path (dev-604, OPS-5). An encoder set to rtmp://host:1935 with no app sends its
 // key as the only path element, and splitPublishPath's error quotes the path.
 func TestARefusedPublishPathNeverLogsTheStreamKey(t *testing.T) {
 	const secret = "sk-path-7d1e04b9"
@@ -64,7 +64,7 @@ func TestARefusedPublishPathNeverLogsTheStreamKey(t *testing.T) {
 }
 
 // A publish whose URL does not parse is not accepted, and the line that says so
-// carries none of the URL (#604, OPS-5): url.Parse's error quotes the tcUrl and
+// carries none of the URL (dev-604, OPS-5): url.Parse's error quotes the tcUrl and
 // the key, and a key with an invalid % escape is what makes it fail.
 func TestAnUnparseablePublishURLNeverLogsTheStreamKey(t *testing.T) {
 	const secret = "sk-escape-3a8f%zz"
@@ -84,7 +84,7 @@ func TestAnUnparseablePublishURLNeverLogsTheStreamKey(t *testing.T) {
 	}
 }
 
-// A connect the library cannot use is logged without the command (#604,
+// A connect the library cannot use is logged without the command (dev-604,
 // OPS-5). gortmplib's error for a connect with no app field formats the whole
 // command with %+v, and the tcUrl in it carries a key an encoder pasted into
 // the URL.
@@ -113,7 +113,7 @@ func TestAMalformedConnectNeverLogsTheStreamKey(t *testing.T) {
 	}
 }
 
-// An app no input declares is not named (#604, OPS-5). An encoder with its key
+// An app no input declares is not named (dev-604, OPS-5). An encoder with its key
 // pasted into the URL and a stream name in the key field presents the app
 // "live/KEY", and both refusals that name the app would have logged it.
 func TestAnUndeclaredAppIsNeverLoggedByValue(t *testing.T) {

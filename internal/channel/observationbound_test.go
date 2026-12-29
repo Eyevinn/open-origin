@@ -23,7 +23,7 @@ import (
 )
 
 // TestTheObservationBoundIsDerivedFromTheStartGraceAndTheTracksRates pins
-// maxObservationUnits at four settings of its source (#2677): the declared tracks'
+// maxObservationUnits at four settings of its source (dev-2677): the declared tracks'
 // unit rates summed, one 50 fps video and one audio track at 48 kHz over 256 samples,
 // 237.5 a second, over the start grace and one segment more, (5 + 1)·d, and on a
 // channel with an hls-pull input over its window W too. A pushed channel's bound does
@@ -89,10 +89,10 @@ func TestTheObservationBoundIsDerivedFromTheStartGraceAndTheTracksRates(t *testi
 	}
 }
 
-// TestAResumedPulledChannelWithSeparateAudioStartsOnItsCatchUp (PR #2778,
-// #2677): a channel pulling one video rendition and one separate audio
+// TestAResumedPulledChannelWithSeparateAudioStartsOnItsCatchUp (PR dev-2778,
+// dev-2677): a channel pulling one video rendition and one separate audio
 // rendition is sealed on a segdir, stays down for `down` segments, and resumes.
-// Its catch-up (#2520) is fetched back to back, its units stamped at their
+// Its catch-up (dev-2520) is fetched back to back, its units stamped at their
 // fetches' ends, and its audio joins after its video, so against a fast origin
 // the sink holds the catch-up's video, min(down, W/d) segments of it, before
 // any grace fires. How fast is the origin's: this one serves the resumed run's

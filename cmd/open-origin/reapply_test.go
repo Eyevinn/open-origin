@@ -27,8 +27,8 @@ import (
 )
 
 // This file is about supervision.reapply's two debts to the control plane: the
-// line that hands it the document a reload just re-opened (#143), and the lock
-// that keeps a reload from running beside one of its transactions (#451).
+// line that hands it the document a reload just re-opened (dev-143), and the lock
+// that keeps a reload from running beside one of its transactions (dev-451).
 //
 // It is tested here, at the composition root, because that is where the wire
 // is. internal/monitor can prove that adopting a document works and that a
@@ -36,10 +36,10 @@ import (
 // actually adopts one, because config.OpenDocument is called here and the
 // precedence chain it is called over is this package's knowledge (ADR-0011).
 //
-// The node these tests build starts with no channels on purpose. What the #143
+// The node these tests build starts with no channels on purpose. What the dev-143
 // tests are about is the document, and a hub with nothing to converge is the
 // smallest thing the reapply will run against — the same reason drain_test.go's
-// fixtures have none. The #451 test adds one, because what it is about is which
+// fixtures have none. The dev-451 test adds one, because what it is about is which
 // generation the hub converges on.
 const reapplyDocument = `// The operator's own document.
 templates: {
@@ -59,7 +59,7 @@ listeners: {
 // the composition root: an edit made behind the node's back, the SIGHUP the
 // refusal tells the operator to send, and the transaction that must then commit.
 //
-// Before #143 the reapply moved the generation and left the control plane
+// Before dev-143 the reapply moved the generation and left the control plane
 // holding the document it opened at startup and the bytes that file had then,
 // so this node answered 409 to every transaction for the rest of its life — and
 // the refusal that said so named SIGHUP as the remedy.
@@ -135,7 +135,7 @@ func TestAReloadThatDoesNotLoadAdoptsNothing(t *testing.T) {
 	}
 }
 
-// TestAFirstReadReappliesTheHeldChainNotTheFile is #1248 at
+// TestAFirstReadReappliesTheHeldChainNotTheFile is dev-1248 at
 // supervision.reapplyHeld, what a resolved first read calls under the control
 // plane's lock (serve's reads.start): it applies the chain the running
 // generation was loaded from, so an edit of the file nobody has applied does not
@@ -163,7 +163,7 @@ func TestAFirstReadReappliesTheHeldChainNotTheFile(t *testing.T) {
 	}
 }
 
-// TestASIGHUPDuringATakeoverAppliesNothing is #2684's signal half: the taker
+// TestASIGHUPDuringATakeoverAppliesNothing is dev-2684's signal half: the taker
 // runs the configuration it loaded at its start, so a SIGHUP this node applied
 // during a takeover was undone at the hand-over. While a taker is on the
 // hand-off socket the reload applies nothing and says so in a WARN, and once the
@@ -193,7 +193,7 @@ func TestASIGHUPDuringATakeoverAppliesNothing(t *testing.T) {
 	}
 }
 
-// TestASIGHUPReloadIsSerialisedWithAControlTransaction is #451: a reload and a
+// TestASIGHUPReloadIsSerialisedWithAControlTransaction is dev-451: a reload and a
 // transaction arriving together must leave the hub on the generation
 // /api/config reports.
 //
@@ -352,7 +352,7 @@ func (l *lockedLog) String() string {
 }
 
 // reapplyRig is what a test may change about a reapplyNode. Its zero value is
-// the node the #143 tests were written against.
+// the node the dev-143 tests were written against.
 type reapplyRig struct {
 	// document replaces reapplyDocument.
 	document string
@@ -363,28 +363,28 @@ type reapplyRig struct {
 
 	// srt binds the document's listeners.srt through srtDoor and serves it, as
 	// serve does, and wires the keyring srtDoor returns into both the reload and
-	// the control plane's Resolve (#450). The settings it installs are the
+	// the control plane's Resolve (dev-450). The settings it installs are the
 	// package's, so they are put back when the test ends.
 	srt bool
 
 	// rtmp builds the document's listeners.rtmp engine through ertmpAccept and
 	// serves it on a loopback listener of the rig's own, and wires the keyring
-	// it returns into the same resolve (#456).
+	// it returns into the same resolve (dev-456).
 	rtmp bool
 
 	// burst sizes the doors' byte-budget burst from the fixture document, as
-	// serve does, and wires it into the same resolve (#455). The node's burst
+	// serve does, and wires it into the same resolve (dev-455). The node's burst
 	// is reapplyNode.burst.
 	burst bool
 
 	// logger builds the node's logger through newLogger from the fixture
 	// document, as serve does, and wires the level it returns into the same
-	// resolve (#532). Without it the log is a text handler at info.
+	// resolve (dev-532). Without it the log is a text handler at info.
 	logger bool
 
 	// preview builds the node's preview decoder through newPreviewer from the
 	// fixture document, as serve does, on a scripted clock of its own so a test
-	// can step its cadence, and wires it into the same resolve (#534).
+	// can step its cadence, and wires it into the same resolve (dev-534).
 	preview bool
 
 	// stages replaces idleStages as the channels' topology.
@@ -490,7 +490,7 @@ func newReapplyNode(t *testing.T, rig reapplyRig) *reapplyNode {
 	}
 
 	// One of each, shared by the control plane and the supervision loop, as
-	// serve shares them (#573, #577).
+	// serve shares them (dev-573, dev-577).
 	readiness := &monitor.Readiness{}
 	shutdown := newShutdownDeadline()
 	control := monitor.NewControlHandler(monitor.Options{
@@ -586,7 +586,7 @@ func (n *reapplyNode) file(t *testing.T) []byte {
 	return document
 }
 
-// TestAnInputBehindADoorTheNodeDidNotBindIsRefused is #776's live half: a node
+// TestAnInputBehindADoorTheNodeDidNotBindIsRefused is dev-776's live half: a node
 // started without listeners.rtmp takes a generation that adds the door and an
 // eRTMP input behind it. The door block is restart-only, so the generation
 // declares a door the node has not opened, and Load, which judges the document

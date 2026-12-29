@@ -44,7 +44,7 @@ func declaredFormatTracks() []trackSpec {
 }
 
 // declaring is the sink declaration these tests run under: the filler policy and
-// the generator #7 already needs, plus the format that makes this channel one
+// the generator dev-7 already needs, plus the format that makes this channel one
 // that may open a Configuration before its first ingest.
 func declaring(o *SinkOptions) {
 	filled(o)
@@ -118,7 +118,7 @@ func startDeclared(t *testing.T) *starvedRun {
 // exists. And both documents render over what it wrote, with no EXT-X-GAP and
 // every position they advertise answering 200 — which is the only form of
 // "conformant" a unit test can hold, and the form the conformance oracles in
-// #11 then run against the same bytes.
+// dev-11 then run against the same bytes.
 func TestADeclaringChannelIsOnAirWithinTenSecondsOfStart(t *testing.T) {
 	t.Parallel()
 	const deadline = 10 * time.Second
@@ -194,7 +194,7 @@ func TestADeclaringChannelIsOnAirWithinTenSecondsOfStart(t *testing.T) {
 		}
 		// What the playlist advertises, and not what the store happens to hold:
 		// the two came apart on a real node, and it was the advertised set that
-		// carried a position nothing had written (#23).
+		// carried a position nothing had written (dev-23).
 		for seg := range advertisedGapModes(string(playlist)) {
 			fetch(t, origin, "/channels/ch-a/1/"+string(track)+"/"+decimal(seg)+".m4s")
 		}
@@ -481,7 +481,7 @@ func TestAChannelThatDeclaredNothingStillFailsByName(t *testing.T) {
 //
 // A cold-started channel advertised its very first position and answered 404
 // for it, on both tracks together and still three seconds later, so it was
-// never a live-edge race (#23). What it was is the two ends of one run
+// never a live-edge race (dev-23). What it was is the two ends of one run
 // disagreeing: both documents floor a Configuration's run at its handover, and
 // the watermark it seeds there says so, while the fill took over at the
 // position the *clock* was in — so however much of the handover position had
@@ -510,7 +510,7 @@ func TestAColdStartedChannelServesEveryPositionItAdvertisedFromTheFirstRow(t *te
 
 			// Every position each track has ever named, and the poll it was
 			// first named at. Polling begins before the channel has opened a
-			// Configuration at all, which is where #23's reproduction began.
+			// Configuration at all, which is where dev-23's reproduction began.
 			advertised := map[api.TrackID]map[int64]bool{}
 			for _, track := range []api.TrackID{"v720", "a-main"} {
 				advertised[track] = map[int64]bool{}
@@ -559,7 +559,7 @@ func TestAColdStartedChannelServesEveryPositionItAdvertisedFromTheFirstRow(t *te
 	}
 }
 
-// TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises is #231, which
+// TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises is dev-231, which
 // is the test above one Configuration boundary later and was reached by the
 // same kind of probe.
 //
@@ -622,7 +622,7 @@ func TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises(t *testing.T) 
 	// The adopted Configuration is still FILLER for the hysteresis the cold
 	// start's fill carries across the join, but its media is flowing, so no span
 	// opens for it: that outage already has one, under the Configuration it ran
-	// under. The live cold-start lane read a second, empty span here (#279).
+	// under. The live cold-start lane read a second, empty span here (dev-279).
 	opened, closed := fillerSpans(t, run)
 	for i := range min(len(opened), len(closed)) {
 		if opened[i].ConfigID == 2 && closed[i].To.Equal(opened[i].From) {
@@ -655,7 +655,7 @@ func TestTheJoinToAnAdoptedEncoderServesEveryPositionItAdvertises(t *testing.T) 
 	}
 }
 
-// TestAJoinWhoseAudioArrivesAfterItsVideoIsStillOneSpan is #314: the test
+// TestAJoinWhoseAudioArrivesAfterItsVideoIsStillOneSpan is dev-314: the test
 // above, with a tick landing between the joining encoder's first video unit and
 // its first audio unit.
 //
@@ -793,7 +793,7 @@ func TestAJoinThatBringsNoAudioIsFilledFromItsHandover(t *testing.T) {
 // later, still inside it; a second and a half in puts it past.
 //
 // The sink reads that start off the clock when its loop first asks for a
-// ticker, so the clock waits for that before it moves (#1775): a step taken
+// ticker, so the clock waits for that before it moves (dev-1775): a step taken
 // first is a start one pollStep later than the one this test names.
 func TestAHandoverNothingIsArrivingOnIsFilledOnTheFirstTick(t *testing.T) {
 	t.Parallel()
@@ -989,7 +989,7 @@ func audioOnlyFeed(t *testing.T, at time.Time) []api.MediaUnit {
 	return units
 }
 
-// TestAColdStartedChannelFedNoVideoFailsByNameRatherThanStopping is #75, found
+// TestAColdStartedChannelFedNoVideoFailsByNameRatherThanStopping is dev-75, found
 // by hand: a declaring channel on air on slate, whose video leg is still being
 // patched through when its audio leg starts producing.
 //

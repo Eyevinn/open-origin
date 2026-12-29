@@ -44,8 +44,8 @@ func TestATransportStreamInputCountsItsTimestampsAt90kHz(t *testing.T) {
 // it is why the eRTMP lane runs at 25 fps and not at 29.97 — at 1000 ticks a
 // second a 30000/1001 publisher's steps alternate 33 and 34 ms, so observeRate's
 // two-consecutive-equal-steps rule is structurally never satisfied. The tolerant
-// fit that does reach such a feed is #160's and the 29.97 fps assertion over
-// this door is #164's; neither is claimed here.
+// fit that does reach such a feed is dev-160's and the 29.97 fps assertion over
+// this door is dev-164's; neither is claimed here.
 func TestAnEnhancedRTMPInputCountsInMillisecondsAndLocks25fpsExactly(t *testing.T) {
 	if got := SourceTimescale(TransportERTMP); got != ERTMPTimescale {
 		t.Fatalf("SourceTimescale(%q) = %d, want %d", TransportERTMP, got, ERTMPTimescale)

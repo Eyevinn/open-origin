@@ -6,18 +6,18 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// This file is #212 over internal/monitor, the last of the four packages the
+// This file is dev-212 over internal/monitor, the last of the four packages the
 // issue named.
 //
 // It reaches nothing through the `Options` suffix: this package declares
-// `monitor.Options` and never builds one — the composition root does, and #188
+// `monitor.Options` and never builds one — the composition root does, and dev-188
 // guards it there. Everything below is `AlsoWired`, and the reason it is worth
 // having is the three collectors. A collector's fields are its dependencies
 // *and* its `prometheus.NewDesc` handles, and a dropped Desc is a metric that is
 // simply absent from /metrics: the only thing in `make check` that would notice
 // is `TestEveryAlertExpressionNamesAMetricTheRegistryExports`, and only if an
 // alert rule happens to name that series. A series with no rule over it — which
-// is most of them, by design — goes missing in silence. That is #188's class
+// is most of them, by design — goes missing in silence. That is dev-188's class
 // exactly, in the one package where the symptom is an empty dashboard rather
 // than a broken pipeline.
 //
@@ -25,7 +25,7 @@ import (
 // `serviceBlock` and `programmeBlock` set every field; `nodeClockCollector`
 // leaves two, and both are the sample window it fills at scrape time.
 //
-// `writableDocument` is in alsoWired under #215's per-literal keys, for
+// `writableDocument` is in alsoWired under dev-215's per-literal keys, for
 // internal/output's `boundServer` reason: this package builds it at four sites,
 // a document at two of them and a refusal at the other two, and the type's own
 // invariant is that a node with a document has no refusal and a node with a
@@ -94,7 +94,7 @@ var deliberatelyZero = map[string]string{
 		"and replacing the document is a reload's job (Reload).",
 }
 
-// TestTheCollectorsWireEveryFieldOfEveryOptionStructTheyBuild is #212 over
+// TestTheCollectorsWireEveryFieldOfEveryOptionStructTheyBuild is dev-212 over
 // internal/monitor.
 func TestTheCollectorsWireEveryFieldOfEveryOptionStructTheyBuild(t *testing.T) {
 	testsupport.Wiring{

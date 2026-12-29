@@ -209,7 +209,7 @@ func TestTheStormLimitCountsRestartsInsideTheWindow(t *testing.T) {
 }
 
 // TestTheDocumentsRestartPolicyIsTheOneTheTrackerRuns is node.restart's four
-// durations, from a loaded document to the delays and the storm point (#287).
+// durations, from a loaded document to the delays and the storm point (dev-287).
 // Each is off its default (1s, 60s, 5m, 10m) and one step below reads it: the
 // first delay is base, the third is cap, a two-minute run resets the count under
 // a one-minute stableFor (at 5m it is the storm), and a failure six minutes on
@@ -246,7 +246,7 @@ func TestTheDocumentsRestartPolicyIsTheOneTheTrackerRuns(t *testing.T) {
 // so a Reconcile that changes it hands the new policy to the channel it
 // restarts and leaves the old one with the channel it leaves running. A
 // node.restart edit alone leaves every channel unchanged, since the plan
-// compares ChannelConfigs, so ch-b's heartbeatInterval moves with it (#1171).
+// compares ChannelConfigs, so ch-b's heartbeatInterval moves with it (dev-1171).
 // Both policies are off the defaults, and every field differs between them.
 func TestAReloadsRestartPolicyReachesOnlyTheChannelsItRebuilds(t *testing.T) {
 	const before = `node: restart: {base: "2s", factor: 3, cap: "20s", stableFor: "2m", maxIn: 4, window: "7m"}

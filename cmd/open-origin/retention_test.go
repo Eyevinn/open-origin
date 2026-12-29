@@ -25,7 +25,7 @@ const retentionDocument = `channels: {
 }
 `
 
-// TestADocumentsWindowReachesRetentionAndTheLiveWindow is #1166: window is
+// TestADocumentsWindowReachesRetentionAndTheLiveWindow is dev-1166: window is
 // copied from the document into what the store keeps resident
 // (channelRetention, which sizes the spill tier's eviction) and into what the
 // origin and the thumbnail stage read as the channel's live window

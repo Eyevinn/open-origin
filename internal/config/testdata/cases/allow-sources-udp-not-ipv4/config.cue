@@ -1,6 +1,6 @@
 // A udp or rtp input binds an IPv4 socket (internal/ingest's listen), so every
 // datagram it reads arrives from an IPv4 address, and the read compares each
-// with the allowlist (#826). An IPv6 entry, zoned or not, would match no sender
+// with the allowlist (dev-826). An IPv6 entry, zoned or not, would match no sender
 // and drop the encoder it was written for; refused here by entry instead, on a
 // unicast input and on a multicast group alike. An IPv4-mapped IPv6 address is
 // the IPv4 address it maps, and loads.

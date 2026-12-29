@@ -45,7 +45,7 @@ func (s refusingSession) AppendChunk(track api.TrackID, seg int64, chunk []byte)
 }
 
 // TestAStoreRefusalMovesTheChannelsRefusedCounter is A7's trigger end to end
-// inside a channel (#984): the archive refuses a track's span, and
+// inside a channel (dev-984): the archive refuses a track's span, and
 // open_origin_segments_refused_total{channel,track} moves for that track and no
 // other.
 //

@@ -21,7 +21,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern file: NS NFR-2 (#424), "a TLS handshake failure never touches a
+// Concern file: NS NFR-2 (dev-424), "a TLS handshake failure never touches a
 // running channel", asserted beside a channel that is running. tls_test.go
 // drives the same refusals at a listener with no channel behind it, which proves
 // the refusal and nothing about what it leaves alone.

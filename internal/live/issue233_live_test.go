@@ -10,14 +10,14 @@ import (
 	"time"
 )
 
-// #233's two lanes: a source that comes back with its own timeline restarted.
+// dev-233's two lanes: a source that comes back with its own timeline restarted.
 //
 // They began as recording lanes during the investigation (2026-09-21)
 // and assert the repair now. What they measured before it is written
 // into each one, because the numbers are what say the repair is a repair.
 
 // TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength is the bisect
-// #233 asked for, and it came back negative — which is the claim.
+// dev-233 asked for, and it came back negative — which is the claim.
 //
 // A CMAF-Ingest encoder that is stopped and started again, restarting its own
 // timeline from zero (test/cmafposter on a fresh start, and any encoder that
@@ -40,15 +40,15 @@ func TestIssue233APlainEncoderRestartIsAbsorbedAtEveryOutageLength(t *testing.T)
 				"returns can open on an IDR inside the position the old one left open; never measured moving here, "+
 				"so no bound has been held against a run")
 			// Bounded here, and required after the return where the fill wrote
-			// a position the return owns (#913, #2744), as on the matrix lanes.
+			// a position the return owns (dev-913, dev-2744), as on the matrix lanes.
 			returnsReason := "the encoder restarts after the gap into positions the fill wrote over it: 153 to 194 " +
 				"units in the run that first counted it"
 			r.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
 			r.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the restart after the gap begins a "+
-				"timeline of its own, which the lane asserts and every gap of the four archived runs (#1674) shows")
+				"timeline of its own, which the lane asserts and every gap of the four archived runs (dev-1674) shows")
 			r.expectsReanchorDiscards(boundedByEvents, "the restart after the gap is re-anchored, and the units of the new session that no "+
 				"Interval can place, ahead of its first IDR or below its boundary, are discarded: 8 to 46 "+
-				"units a gap in the run that first counted it (#645)")
+				"units a gap in the run that first counted it (dev-645)")
 			r.startFeed(feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			waitForPublishedHLSPlaylists(t, r.Harness)
@@ -165,10 +165,10 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 	r.expectsFillerReturnDiscards(requiredAtEvents, "the audio track returns alone into positions the fill wrote: 143 to 171 units in the run "+
 		"that first counted it")
 	r.expectsDiscards("sink", "the audio track's return alone has measured past two positions: 207 units "+
-		"against 188 for one return (#889)")
+		"against 188 for one return (dev-889)")
 	r.expectsReanchors("ladder", 1, "video track's return", boundedByEvents, "when the door's window clears for the video "+
 		"feeder too, stream0 comes back on a timeline of its own: one re-anchor in the one archived run that readmitted "+
-		"it, none in the ten that kept it out (#2582)")
+		"it, none in the ten that kept it out (dev-2582)")
 	r.startFeed(feed)
 	waitForLive(t, r.Harness, r.tracks()...)
 	waitForPublishedHLSPlaylists(t, r.Harness)
@@ -209,7 +209,7 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 		for track, lost := range series.loss {
 			if lost != 0 {
 				t.Errorf("%s lost %.0f units on %s across the seam; a track whose own timeline "+
-					"moved takes a map of its own, and needs no video to do it (#233)",
+					"moved takes a map of its own, and needs no video to do it (dev-233)",
 					track, lost, series.name)
 			}
 		}
@@ -217,11 +217,11 @@ func TestIssue233ATrackThatReturnsAloneOntoAChannelWithNoVideoKeepsItsMedia(t *t
 
 	// The declaration above is the sweep's, which sees only the channel's
 	// count; the zero the video-out case owes is held here, on the scrape
-	// videoReturned is read from (#2582).
+	// videoReturned is read from (dev-2582).
 	reanchors := reanchorsOf(after, "ladder") - reanchorsOf(before, "ladder")
 	if !videoReturned && reanchors != 0 {
 		t.Errorf("the video half never came back and the channel re-anchored %.0f time(s); the audio track "+
-			"alone takes a map of its own and does not move the channel's anchor (#233, #2582)", reanchors)
+			"alone takes a map of its own and does not move the channel's anchor (dev-233, dev-2582)", reanchors)
 	}
 
 	// The channel says what the node actually has. With the audio track placed
@@ -273,12 +273,12 @@ func channelStates(body string) string {
 // TestIssue233ATrackThatReconnectsAloneKeepsItsMedia is the repair's own lane,
 // and the seam is scripted rather than waited for.
 //
-// **Why it has to be scripted.** The case #233 exists for is one track's
+// **Why it has to be scripted.** The case dev-233 exists for is one track's
 // timeline moving while the channel's does not, and no flap produces that on
 // purpose: a flap takes the whole encoder, and which of its tracks the door
 // readmits first is decided by an attempt table. The investigation caught it
 // twice by luck — on 2026-09-21 the audio feeder's POST was closed by the
-// rebind window (#232) and reconnected while the video half kept running, which
+// rebind window (dev-232) and reconnected while the video half kept running, which
 // is how 4352 units came to be measured — and a lane that can only be produced
 // by luck is a lane that measures nothing on the runs where the luck does not
 // happen. test/cmafposter's -restart-track ends one feeder's session where it
@@ -296,13 +296,13 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 		"position its last session left open: 89 units in the run that first counted it")
 	// The reconnect is one closed POST on one track: the branch reports the
 	// track it lost and refuses the request that arrives while it rebinds
-	// (#232), and neither is this lane's subject.
+	// (dev-232), and neither is this lane's subject.
 	r.expectsWarning("the input went away; rebinding",
 		"one track's POST ends and reconnects, which the branch reports as it reports any "+
 			"closed connection")
 	r.expectsWarning("a cmaf-ingest request was refused",
 		"the reconnecting track lands in the second the branch has withdrawn its route and not "+
-			"yet rebound it (#232)")
+			"yet rebound it (dev-232)")
 
 	const restartAfter = 30 * time.Second
 	r.waitForDoor()
@@ -318,7 +318,7 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 		})
 	waitForLive(t, r.Harness, r.tracks()...)
 	waitForPublishedHLSPlaylists(t, r.Harness)
-	// An arrival-time channel exports the A/V drift (#1672's other half): the
+	// An arrival-time channel exports the A/V drift (dev-1672's other half): the
 	// gauge appears once both reference tracks place, so it is waited for, and
 	// before the reconnect below, which is not this check's to span.
 	r.WaitFor(60*time.Second, "open_origin_av_drift_seconds on an arrival-time channel",
@@ -351,7 +351,7 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 		for track, lost := range seamLoss(after, before, name, r.tracks()) {
 			if lost != 0 {
 				t.Errorf("%s lost %.0f units on %s when one track reconnected alone; the channel "+
-					"anchor is not that track's to move, but its own map is (#233)",
+					"anchor is not that track's to move, but its own map is (dev-233)",
 					track, lost, name)
 			}
 		}
@@ -375,7 +375,7 @@ func TestIssue233ATrackThatReconnectsAloneKeepsItsMedia(t *testing.T) {
 	// poster with -wallclock it read about 0.02 s, flat across 12 minutes. The
 	// 0.07–0.18 s this lane once persisted came from the poster sleeping a
 	// fragment's duration after each post, which let the tracks fall behind
-	// their own decode times at different rates (#1035). Where the tracks actually sit is a question about
+	// their own decode times at different rates (dev-1035). Where the tracks actually sit is a question about
 	// the positions they published, and the playlists answer it without any
 	// arrival stamp in the arithmetic.
 	videoEdge, audioEdge := assertEdgesAligned(t, r, "the reconnect")
@@ -430,7 +430,7 @@ func seamLoss(after, before map[string]float64, name string, tracks []string) ma
 // **Alignment is read off the grid and not off open_origin_av_drift_seconds.**
 // That gauge is grid time minus arrival, differenced between the reference
 // tracks: it says when the two tracks arrived, which moves with the feeder's
-// pacing, not where they were published (#1035; about 0.02 s on a healthy
+// pacing, not where they were published (dev-1035; about 0.02 s on a healthy
 // channel). Where the tracks sit is a question about what they published, and
 // the playlists answer it with no arrival stamp in the arithmetic at all.
 func assertEdgesAligned(t *testing.T, r *matrixRun, what string) (video, audio int64) {

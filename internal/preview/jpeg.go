@@ -25,7 +25,7 @@ const jpegQuality = 80
 
 // pictureOf renders a frame hi264 decoded into RGB, which is the picture both
 // halves share: `/preview.jpg` encodes it whole, and a thumbnail tile scales it
-// first (#479).
+// first (dev-479).
 //
 // The colour comes from the epoch's records rather than off the frame, even
 // though hi264 fills ColorDescriptionValid, MatrixCoefficients and

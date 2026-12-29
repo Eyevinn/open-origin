@@ -92,7 +92,7 @@ func previewControlAnswering(t *testing.T, cells *preview.Cells, log io.Writer, 
 	}), clock
 }
 
-// TestAPreviewDecodePanicIsLoggedOncePerPanic is #1139's /preview.jpg half: a
+// TestAPreviewDecodePanicIsLoggedOncePerPanic is dev-1139's /preview.jpg half: a
 // decode that panics writes one ERROR line naming the channel, the codec and the
 // recovered value, and the requests that read its cached answer (inside the
 // cadence window, and after it while those bytes stay the newest) write none.
@@ -252,7 +252,7 @@ func TestATenBitHEVCChannelIsUnprocessableRatherThanUnavailable(t *testing.T) {
 }
 
 // TestAnAVCChannelHi264CannotReconstructIsUnprocessable is the same 422 over AVC
-// (#1157). The sequence parameter sets are x264's High 10 (which panics hi264)
+// (dev-1157). The sequence parameter sets are x264's High 10 (which panics hi264)
 // and an MBAFF 1080i; the refusal is taken on them alone, before any slice.
 func TestAnAVCChannelHi264CannotReconstructIsUnprocessable(t *testing.T) {
 	for _, c := range []struct {
@@ -288,7 +288,7 @@ func TestAnAVCChannelHi264CannotReconstructIsUnprocessable(t *testing.T) {
 
 // TestAnHEVCChannelsLatestIDRIsServedAsAJPEG, at the surface an operator actually
 // uses: 200 and image/jpeg on an HEVC channel. The node's deadline is on its
-// clock and is not asserted here as a wall-clock elapsed bound (#1433): that it
+// clock and is not asserted here as a wall-clock elapsed bound (dev-1433): that it
 // fires is internal/preview's
 // TestADecodeThatOverrunsTheDeadlineIsAbandonedNotAwaited.
 func TestAnHEVCChannelsLatestIDRIsServedAsAJPEG(t *testing.T) {

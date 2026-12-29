@@ -36,7 +36,7 @@ func TestBuiltinDefaultsAloneAreAValidConfiguration(t *testing.T) {
 	// The control bind is loopback, which is what makes "valid configuration"
 	// and "configuration a node will start on" the same sentence: the control
 	// plane is unauthenticated by default and only loopback may stay that way
-	// (MON-10, #44). Binding elsewhere without a token is still a refusal, and
+	// (MON-10, dev-44). Binding elsewhere without a token is still a refusal, and
 	// internal/monitor/auth_test.go is where that half is pinned.
 	if got, want := cfg.Listeners.Control.Host, "127.0.0.1"; got != want {
 		t.Errorf("control host = %q, want the built-in %q", got, want)
@@ -238,7 +238,7 @@ func requireOneRefusal(t *testing.T, path, want string, sources ...Source) {
 	}
 }
 
-// TestChannelIDsThatFoldToOnePathElementAreRefused is #2192: the store folds an
+// TestChannelIDsThatFoldToOnePathElementAreRefused is dev-2192: the store folds an
 // id to one path element, so two ids that fold to the same one would share a
 // configuration record and a pack directory. The refusal names both ids and the
 // shared element, at the later id's path. "." and "_" fold together without a
@@ -277,7 +277,7 @@ func TestChannelIDsThatDoNotFoldTogetherLoad(t *testing.T) {
 }
 
 // TestTrackNamesThatFoldToOnePathElementAreRefused is the same hazard one level
-// down (#2192, decision): "v 1" and "v_1" on one channel are one track
+// down (dev-2192, decision): "v 1" and "v_1" on one channel are one track
 // directory, on one input or on two.
 func TestTrackNamesThatFoldToOnePathElementAreRefused(t *testing.T) {
 	const input = `channels: news: inputs: {

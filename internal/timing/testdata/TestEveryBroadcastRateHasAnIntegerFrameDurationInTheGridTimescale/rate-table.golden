@@ -2,7 +2,7 @@
 # duration in 240000. The remainder column is a different question — whether
 # the segment is a whole number of frames — and it is what PKG-6's alignment
 # check reads: non-zero means no IDR cadence can land on every boundary —
-# and, since #189, a grid NewGrid refuses to build at all. Every row with a
+# and, since dev-189, a grid NewGrid refuses to build at all. Every row with a
 # remainder below is a (rate, d) pair no channel can be configured on.
 #
 #      rate  segmentTicks  frameDuration  framesPerSegment  remainder  framesPerChunk

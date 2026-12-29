@@ -6,9 +6,9 @@ import (
 )
 
 // TestTheMinimumWindowIsThreeTargetDurationsOfWholeSegmentsAndTheGrace states
-// the bound's arithmetic at the cadences #607 names, beside the rounding it
+// the bound's arithmetic at the cadences dev-607 names, beside the rounding it
 // builds on: ceil(3T/d) whole segments, plus DeadlineGraceSegments for the
-// watermark the playlist's top waits on (#662). internal/hls's phase sweep is
+// watermark the playlist's top waits on (dev-662). internal/hls's phase sweep is
 // what shows each bound holds in a playlist.
 func TestTheMinimumWindowIsThreeTargetDurationsOfWholeSegmentsAndTheGrace(t *testing.T) {
 	t.Parallel()
@@ -29,7 +29,7 @@ func TestTheMinimumWindowIsThreeTargetDurationsOfWholeSegmentsAndTheGrace(t *tes
 }
 
 // TestTheMinimumThumbnailWindowIsThreeTargetDurationsOfWholeSheetsAndTheGrace
-// is the same arithmetic on the sheet grid (#1162): ceil(3T/S) sheets of S =
+// is the same arithmetic on the sheet grid (dev-1162): ceil(3T/S) sheets of S =
 // SheetSpan·d, T = TargetDuration(S), plus DeadlineGraceSegments·d. internal/hls's
 // image phase sweep shows the bound holds in a playlist.
 func TestTheMinimumThumbnailWindowIsThreeTargetDurationsOfWholeSheetsAndTheGrace(t *testing.T) {

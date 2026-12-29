@@ -12,7 +12,7 @@ import (
 // SDT bytes decode to is internal/demux/psi's question, asked there, and what
 // this asks is the one thing only this layer can get wrong. The EIT the demux
 // also decodes is not read here: a channel's now/next is its schedule's
-// (internal/schedule, MON-5 as amended for #1291).
+// (internal/schedule, MON-5 as amended for dev-1291).
 
 func TestServiceInformationIsForwardedOncePerSectionAndNotOncePerDatagram(t *testing.T) {
 	recorder := &recordingReporter{}

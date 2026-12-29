@@ -13,14 +13,14 @@ import (
 
 // MON-5 end to end: a real stream's service information reaching /api/streams,
 // and the channel's planned schedule, not the stream's EIT, as its now/next
-// (MON-5 as amended for #1291, #1294).
+// (MON-5 as amended for dev-1291, dev-1294).
 //
 // **What is real here and what is not.** The SDT is real. ffmpeg's mpegts muxer
 // emits one every half second with no persuading — that is where "Service01" and
 // "FFmpeg" below come from, and they are asserted verbatim rather than
 // configured, so a change in what the producer publishes fails this test instead
 // of passing it quietly. The EIT is synthesised: ffmpeg emits no EIT at all, and
-// no capture in this repository carries one (issue #42), so the present/following
+// no capture in this repository carries one (issue dev-42), so the present/following
 // pair is crafted here and injected onto the same input port. What that buys is
 // still an end-to-end assertion — the section is reassembled by the running
 // node's demux from real transport packets off a real socket, not handed to a
@@ -116,7 +116,7 @@ func TestServiceAndProgrammeReachTheStreamsAPI(t *testing.T) {
 			t.Errorf("%q reached /metrics; free text off the network is body content only", text)
 		}
 	}
-	// The hourly default reads nothing and is never old (#1294).
+	// The hourly default reads nothing and is never old (dev-1294).
 	if age := `open_origin_schedule_age_seconds{channel="ladder"} 0`; !strings.Contains(string(metrics), age) {
 		t.Errorf("/metrics does not carry %s", age)
 	}
@@ -128,7 +128,7 @@ type channelReadout struct {
 	ID string `json:"id"`
 
 	// Inputs is what the channel is ingesting, which this file does not read
-	// and the contribution lanes do (#166). The rate fields are pointers
+	// and the contribution lanes do (dev-166). The rate fields are pointers
 	// because only the datagram transports meter one, and a zero there would be
 	// indistinguishable from a live input delivering nothing.
 	Inputs []struct {

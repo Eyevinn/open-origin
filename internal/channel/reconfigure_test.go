@@ -21,7 +21,7 @@ import (
 // AudioSpecificConfig is stating a fact rather than evidence to corroborate.
 // That departs from ADR-0008's Debounce, which asks for a reconfiguration to be
 // corroborated before it is a boundary. The departure is accepted, not owed
-// work (REQUIREMENTS.md's DEMUX-10 note, ADR-0008's 2026-10-16 note; #1065).
+// work (REQUIREMENTS.md's DEMUX-10 note, ADR-0008's 2026-10-16 note; dev-1065).
 // These tests drive that fact straight through the real Sink, with a hand-built
 // unit stream rather than the committed capture — the capture carries one
 // Configuration by construction, and a resolution change needs a second one
@@ -73,7 +73,7 @@ func reconfigureUnits(base time.Time) []api.MediaUnit {
 
 // reconfigureUnitsChangingAt is reconfigureUnits with the GOP the change rides
 // on chosen by the caller, so a test can ask what moves when the change is
-// further into a run — the whole of #172's question.
+// further into a run — the whole of dev-172's question.
 func reconfigureUnitsChangingAt(base time.Time, changeAt int) []api.MediaUnit {
 	var units []api.MediaUnit
 
@@ -175,7 +175,7 @@ func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
 
 	// The change breaks no anchor, so the minted Configuration's Interval
 	// records the drift the anchor it inherits was set with, which a restart
-	// judges the feed against (OUT-8, #2260).
+	// judges the feed against (OUT-8, dev-2260).
 	drift := map[api.ConfigID]*int64{}
 	for _, event := range events {
 		if row, ok := event.(api.IntervalOpened); ok {
@@ -212,7 +212,7 @@ func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
 	}
 }
 
-// TestAReconfigurationHandsOverWhereItsOwnContentBegins is #172, at the layer
+// TestAReconfigurationHandsOverWhereItsOwnContentBegins is dev-172, at the layer
 // the defect lives on.
 //
 // A paramset change spliced into a continuous feed breaks no anchor, so the
@@ -220,7 +220,7 @@ func TestAParamsetChangeMintsANewConfiguration(t *testing.T) {
 // *channel* started, not where the change is. Sink.open derives the handover
 // from exactly that instant, and timing.PushPast only cleared the predecessor's
 // own handover, so every such Configuration used to open one position after the
-// channel began, however long ago that was: measured on #161's adoption lane as
+// channel began, however long ago that was: measured on dev-161's adoption lane as
 // a Configuration opened at 12:15:56 announcing a takeover at 12:15:28.
 //
 // What that costs is not latency, and reading it as latency is what made it
@@ -291,7 +291,7 @@ func TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration(t *te
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
 
-	// states holds the output identities to zero (#1259): the quarantined
+	// states holds the output identities to zero (dev-1259): the quarantined
 	// audio opens the next position late, and that position's row records it.
 	states := &recordingStates{}
 	options := sinkOptions(segments, events, sinkEpoch)
@@ -356,7 +356,7 @@ func TestAnUnpackageableFormatEpochDoesNotRestartOrReplaceTheConfiguration(t *te
 	}
 }
 
-// TestEveryUnitAnUnpackageableEpochDropsIsCounted is #658 for the sink's two
+// TestEveryUnitAnUnpackageableEpochDropsIsCounted is dev-658 for the sink's two
 // quarantine drops: the unit whose epoch cannot be packaged, and every unit of
 // that track after it until an epoch that can. Each is real media no viewer
 // sees, so each is counted on the sink edge — exactly that many, because the
@@ -414,12 +414,12 @@ func TestEveryUnitAnUnpackageableEpochDropsIsCounted(t *testing.T) {
 		t.Errorf("an unpackageable epoch and the %d units of its track after it were dropped, and %d "+
 			"were counted on %q, want %d", quarantined, got, monitor.EdgeSink, want)
 	}
-	// On the quarantined track's own series and no other (#768).
+	// On the quarantined track's own series and no other (dev-768).
 	if got := states.droppedOnTracks(monitor.EdgeSink); len(got) != 1 || got["a-main"] != 1+quarantined {
 		t.Errorf("the sink's drops landed on %v, want all %d on a-main", got, 1+quarantined)
 	}
 	// The dropped audio opens the next position late; its row records the
-	// head, so neither output identity counts it (#1259).
+	// head, so neither output identity counts it (dev-1259).
 	if broken := states.identityViolations(); len(broken) != 0 {
 		t.Errorf("output identities broken with no row recording why: %v", broken)
 	}
@@ -484,7 +484,7 @@ func TestBothTracksCompleteAcrossTheReconfigurationBoundary(t *testing.T) {
 	}
 }
 
-// TestTheOldConfigurationsTrailingSegmentFollowsTheGOPPolicy is #2172: a
+// TestTheOldConfigurationsTrailingSegmentFollowsTheGOPPolicy is dev-2172: a
 // reconfiguration half a cell in leaves the old Configuration's trailing
 // position holding one second of media, and its close is the packager's
 // ordinary close, so GEN-8's policy answers the missing second. Under pad

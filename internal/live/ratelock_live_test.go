@@ -15,10 +15,10 @@ import (
 // The 29.97 fps lock over Enhanced RTMP (ING-5, TIME-3): the door and the rate
 // fit asserted together.
 //
-// #157 landed the door, at 25 fps for a reason its own header states: at 1000
+// dev-157 landed the door, at 25 fps for a reason its own header states: at 1000
 // ticks a second a 25 fps publisher steps exactly 40 ticks a frame and 1000/40
 // locks 25/1, so every other lane over this door is measuring the door rather
-// than the timescale. #160 landed the tolerant fit that reaches a feed whose
+// than the timescale. dev-160 landed the tolerant fit that reaches a feed whose
 // timestamps cannot state their own rate. Neither could assert the pair, which
 // is this test.
 //
@@ -49,7 +49,7 @@ import (
 //
 // **The 2 s the reader buffers is not in the way, and it is worth saying why.**
 // `Reader.Initialize` buffers two seconds before the first unit reaches the
-// branch (#157), so the arrival stamps of the first burst are not paced and the
+// branch (dev-157), so the arrival stamps of the first burst are not paced and the
 // anchor snaps about two seconds late. The rate is measured on **decode**
 // timestamps — observeRate's own choice, and the reason it is stated there — so
 // the burst cannot reach it: the DTS steps in the burst are the encoder's
@@ -88,9 +88,9 @@ var (
 // TestAMillisecondTimestampedPublishLocksTheBroadcastRateItIsNearest is the
 // assertion.
 //
-// **The grid this lane runs on is its own, and that is the whole of #207.** #189
+// **The grid this lane runs on is its own, and that is the whole of dev-207.** dev-189
 // made timing.NewGrid refuse a grid whose segment is not a whole number of
-// frames, on the argument #179 measured: such a d admits no IDR cadence at all,
+// frames, on the argument dev-179 measured: such a d admits no IDR cadence at all,
 // so the programme could never have been packaged on it either. This lane
 // publishes 30000/1001, and on test/live/rtmp.cue.tmpl's 2 s grid that is
 // exactly the refused pair — the rate still locked, the regrid that follows it
@@ -103,7 +103,7 @@ var (
 // live and still correct.
 //
 // **And the grid being whole is why nothing is declared quiet below.** On the
-// 2 s grid this lane declared two WARN lines — #179's per-Configuration "this
+// 2 s grid this lane declared two WARN lines — dev-179's per-Configuration "this
 // channel's grid can hold no filler" and the generator's per-track half of it.
 // Both are statements about a grid with no frame positions to fill, so on a grid
 // that has sixty of them neither is said, and the teardown sweep's own
@@ -124,7 +124,7 @@ func TestAMillisecondTimestampedPublishLocksTheBroadcastRateItIsNearest(t *testi
 	// Its GOP is d, as -g 50 is d at 25 fps on rtmp.cue.tmpl (TIME-9): 60 frames
 	// at 30000/1001 is the template's 2.002 s. The shared feed's -g 50 is 1.668 s
 	// at this rate, which does not divide 2.002 s, so the channel failed at its
-	// GOP lock (#1674).
+	// GOP lock (dev-1674).
 	h.WaitFor(15*time.Second, "the node's rtmp door to name the address it bound", func() (bool, string, error) {
 		log := processText(h.node)
 		return strings.Contains(log, fmt.Sprintf("rtmp=127.0.0.1:%d", h.ports.RTMP)), log, nil
@@ -137,7 +137,7 @@ func TestAMillisecondTimestampedPublishLocksTheBroadcastRateItIsNearest(t *testi
 	})
 	waitForLive(t, h, "v1080", "a-main")
 
-	// The reads wait for the GOP lock (#1674). The stage locks the cadence on the
+	// The reads wait for the GOP lock (dev-1674). The stage locks the cadence on the
 	// third IDR, two agreeing IDR-to-IDR steps (observeGOP), and the sink fails
 	// the channel there on one that does not divide d (GOPDividesSegment): a read
 	// at LIVE comes before that, and the run of 2026-11-05 read its last manifest

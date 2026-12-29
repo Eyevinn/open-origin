@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the declared reference video (#1664, TIME-8's note): a channel that
+// Concern: the declared reference video (dev-1664, TIME-8's note): a channel that
 // marks a video track `reference: true` hands that track to the stage as the
 // one whose IDR alone moves the map, states it on its ConfigurationOpened row,
 // and resumes a Configuration only under the same one. Unset, every row and
@@ -92,7 +92,7 @@ func TestADeclaredReferenceNotFirstIsTheOneThatMovesTheMap(t *testing.T) {
 	}
 }
 
-// TestAConfigurationIsResumedOnlyUnderTheReferenceItWasOpenedUnder is #1664:
+// TestAConfigurationIsResumedOnlyUnderTheReferenceItWasOpenedUnder is dev-1664:
 // the reference is part of the Configuration's identity, as any edit of the
 // declaration is, so a restart that marks one, or clears it, mints; one that
 // keeps it resumes, adopting it from the row. A row that states none and a
@@ -118,7 +118,7 @@ func TestAConfigurationIsResumedOnlyUnderTheReferenceItWasOpenedUnder(t *testing
 }
 
 // TestMovingTheReferenceMarkAcrossARestartOpensANewConfiguration is the third
-// edit TIME-8's note names (#1664): marking and clearing are held above, and
+// edit TIME-8's note names (dev-1664): marking and clearing are held above, and
 // moving the mark from one video to another opens a new Configuration too,
 // because the namespace's Intervals were anchored on the other leg. The grid,
 // the track set and the inits do not change with a moved mark, so only the
@@ -182,7 +182,7 @@ func runSinkOn(t *testing.T, sink *Sink, base time.Time) trunkRun {
 	return trunkRun{sink: sink}
 }
 
-// TestTheHLSPullReferenceIsTheTrackTheStageIsHanded is #2356's reference on the
+// TestTheHLSPullReferenceIsTheTrackTheStageIsHanded is dev-2356's reference on the
 // PDT anchor: the hls-pull door measures each track's move against the track
 // the sink hands the timing stage, the declared reference, else the first video
 // declared, not the first by name.

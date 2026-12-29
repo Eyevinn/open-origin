@@ -1,10 +1,10 @@
 // Runtime media scratch: @SEGDIR@
 //
-// #373's CMAF-Ingest arm: declared-restart.cue.tmpl's channel behind the
+// dev-373's CMAF-Ingest arm: declared-restart.cue.tmpl's channel behind the
 // CMAF-Ingest door, fed by ffmpeg's dash muxer with an avc1 sample entry, so
 // the encoder's sets ride in the avcC and in no sample. It pairs with
 // TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit/cmaf-ingest; see
-// rtmp-declared.cue.tmpl for why the declaration is #371's.
+// rtmp-declared.cue.tmpl for why the declaration is dev-371's.
 //
 // The track names are the ones ffmpeg's dash muxer posts under
 // (stream$RepresentationID$), and the door's auth is cmaf-ingest.cue.tmpl's.

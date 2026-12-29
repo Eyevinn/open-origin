@@ -12,7 +12,7 @@ import (
 )
 
 // Concern: every clause violated judges has a state that breaks it alone
-// (#1756): the runner and the oracle's draw reach most clauses on no shape, so
+// (dev-1756): the runner and the oracle's draw reach most clauses on no shape, so
 // a predicate emptied in violated turns only its row here red.
 
 // TestEachInvariantKeyHasAStateThatBreaksItAlone takes a plain feed's state
@@ -63,7 +63,7 @@ func TestEachInvariantKeyHasAStateThatBreaksItAlone(t *testing.T) {
 		{"A1 anchor with no grid", "A1", func(_ *testing.T, s *stage, _ *watch) { s.built = false }},
 		{"A1 no grid", "A1 no grid", func(_ *testing.T, s *stage, w *watch) {
 			// The anchoring track past the rate window, units held, no grid and
-			// no anchor in force: the state #1467's capture stopped in.
+			// no anchor in force: the state dev-1467's capture stopped in.
 			s.anchor, w.anchor, s.built, s.held = Anchor{}, Anchor{}, false, hold(w, video, 1)
 			s.rates[video].steps = maxRateSteps
 		}},
@@ -140,7 +140,7 @@ func TestEachInvariantKeyHasAStateThatBreaksItAlone(t *testing.T) {
 		{"C3 no video leg", "C3", func(_ *testing.T, s *stage, _ *watch) { s.bands = map[api.TrackID]*legBand{audio: {}} }},
 		{"C3 a segment held", "C3", func(t *testing.T, s *stage, w *watch) {
 			// A frame past the segment: the instant one segment on, within
-			// half a frame of it, is still held (band, #1700).
+			// half a frame of it, is still held (band, dev-1700).
 			segment, known := s.segmentTicks()
 			frame, err := s.grid.frameDuration()
 			if !known || err != nil {
@@ -169,7 +169,7 @@ func TestEachInvariantKeyHasAStateThatBreaksItAlone(t *testing.T) {
 			w.emitted = []GridUnit{gu}
 		}},
 		// An override a break replaced before the last check is in force
-		// nowhere now (#1927).
+		// nowhere now (dev-1927).
 		{"E2 on a stale override", "E2", func(_ *testing.T, s *stage, w *watch) {
 			gu := next(s, w)
 			gu.Anchor.PTS++

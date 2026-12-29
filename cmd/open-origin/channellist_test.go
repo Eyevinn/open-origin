@@ -29,7 +29,7 @@ type listedChannels []hub.State
 func (l listedChannels) Snapshot() []hub.State { return l }
 
 // TestTheChannelListIsTheHubsChannelsWithTheirStreamsStateAndNowNext is
-// #2393's wiring: channelList is the origin's Channels (OUT-13), every channel
+// dev-2393's wiring: channelList is the origin's Channels (OUT-13), every channel
 // the hub holds in its order, each with the content state /api/streams reports
 // (STOPPED for one no stage has reported on) and its schedule's now/next. With
 // `return nil` in its place the public listener lists no channel and every
@@ -90,13 +90,13 @@ func TestARejectedChannelIsListedAsStopped(t *testing.T) {
 }
 
 // TestARejectedChannelIsNotListedWhileItsLeftoverRuns is OUT-13's 2026-12-10
-// note (#2663), read off GET /channels: a reapply that rejects ch-a while its
+// note (dev-2663), read off GET /channels: a reapply that rejects ch-a while its
 // stop overruns leaves the old pipeline running under the id, and the channel
 // is absent from the list, as from /api/streams
 // (internal/monitor/axes_test.go's P2), until that pipeline ends; then it is
 // listed, STOPPED, as any rejected channel is. The list is newOrigin's, over a
 // real hub, so what it reads is hub.Snapshot's filter and not a stub's copy of
-// it (#2793).
+// it (dev-2793).
 func TestARejectedChannelIsNotListedWhileItsLeftoverRuns(t *testing.T) {
 	const document = `channels: "ch-a": heartbeatInterval: "1h"
 `
@@ -188,7 +188,7 @@ func TestARejectedChannelIsNotListedWhileItsLeftoverRuns(t *testing.T) {
 		break
 	}
 	if listed := list(); len(listed) != 0 {
-		t.Errorf("while ch-a's leftover runs /channels lists %+v, want no channel (#2663)", listed)
+		t.Errorf("while ch-a's leftover runs /channels lists %+v, want no channel (dev-2663)", listed)
 	}
 
 	release.Do(func() { close(stall) })

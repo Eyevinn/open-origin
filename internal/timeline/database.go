@@ -17,7 +17,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// The database is the in-process log made durable (HA-1, #2259): every row the
+// The database is the in-process log made durable (HA-1, dev-2259): every row the
 // sink appends is also written to an SQLite file under segdir, and Open reads the
 // file back into the log before anything appends, so a restarted process projects
 // the log the previous one left. Queries and watches stay in memory. The log is a
@@ -42,13 +42,13 @@ import (
 
 // schemaVersion is the format this binary writes. testdata/timeline-v<N>.db is
 // a file written at version N, which every later binary must go on reading.
-// Version 2 adds api.IntervalDriftMeasured (#2260). Every row this binary
+// Version 2 adds api.IntervalDriftMeasured (dev-2260). Every row this binary
 // writes is stamped 2, so a version-1 binary refuses any file this binary wrote
 // to by its version, not by a row it cannot parse.
 const schemaVersion = 2
 
 // schema creates the two tables. timeline_term holds each channel's writer term,
-// the spill's fence (TakeTerm, #2262).
+// the spill's fence (TakeTerm, dev-2262).
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS timeline_event (
 		seq            BIGINT  NOT NULL PRIMARY KEY,
@@ -203,7 +203,7 @@ func (t *InProcess) Replayed() int {
 	return t.replayed
 }
 
-// TakeTerm raises channel's writer term by one and returns it (HA-3, #2262).
+// TakeTerm raises channel's writer term by one and returns it (HA-3, dev-2262).
 // The term is in the database, where every process on the segdir reads it, so a
 // process that wrote under the old one is refused from its next spill write or
 // commit (store.Spill.FenceWith). A log with no file, or whose file has stopped
@@ -217,7 +217,7 @@ func (t *InProcess) TakeTerm(channel api.ChannelID) (api.Term, error) {
 // and returns the new one; a term another process has raised since is refused
 // with api.ErrStaleTerm. A taker takes each term so from the one the running
 // node sealed under, so a running node that took its terms back is never fenced
-// out by a taker that resumes after (#2331).
+// out by a taker that resumes after (dev-2331).
 func (t *InProcess) TakeTermFrom(channel api.ChannelID, from api.Term) (api.Term, error) {
 	return t.take(channel, &from)
 }
@@ -358,7 +358,7 @@ func (d *database) failed(err error) {
 }
 
 // markedElsewhere reports whether the file carries the marker another process
-// sharing it during a takeover left (#2686), and if so says once that nothing
+// sharing it during a takeover left (dev-2686), and if so says once that nothing
 // more is written to it this run and closes it, as failed does, less the marker,
 // which is there already. A marker it cannot read is not one: the next Open
 // fails on it rather than setting the file aside, so this line would not hold.

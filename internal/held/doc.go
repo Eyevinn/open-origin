@@ -1,5 +1,5 @@
 // Package held owns the one state machine a takeover's hold on a file runs
-// (#2264, #2387): off, held and dropped, and what moves between them. Hold
+// (dev-2264, dev-2387): off, held and dropped, and what moves between them. Hold
 // keeps every later item and does not undo a Drop; Drop discards what was kept,
 // and every later item, for good; Release hands back what was kept, in order,
 // and lets later items through, except after Drop, which it leaves dropped.
@@ -11,7 +11,7 @@
 // lock, and the timeline renumbers after the newest row its file holds. Nor
 // does it own what a dropped item means to its owner: it says the state, and
 // the owner decides what a dropped item costs before it would be kept (a
-// dropped timeline takes no row even in memory, #2389).
+// dropped timeline takes no row even in memory, dev-2389).
 //
 // Governed by: OUT-8 (ADR-0017).
 //

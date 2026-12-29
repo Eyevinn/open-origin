@@ -6,16 +6,16 @@ import (
 	"testing"
 )
 
-// This file is #639's reload half: #613's #SecretRef redaction asserted on the
+// This file is dev-639's reload half: dev-613's #SecretRef redaction asserted on the
 // "configuration rejected" lines a refused SIGHUP logs. The 422 half, for the
 // dry run and the transactions, is the file of the same name in package
 // internal/monitor.
 
-// TestACredentialPastedIntoASecretRefNeverReachesTheReloadLog is #639's SIGHUP
+// TestACredentialPastedIntoASecretRefNeverReachesTheReloadLog is dev-639's SIGHUP
 // half. A reload that Load refuses logs one "configuration rejected" line per
 // field, with Load's message as it is (supervision.reload), so a credential
 // pasted into a #SecretRef position must be absent from the node's log and
-// #625's placeholder must be in its place.
+// dev-625's placeholder must be in its place.
 func TestACredentialPastedIntoASecretRefNeverReachesTheReloadLog(t *testing.T) {
 	const numeric = "98765432109876"
 	for _, ref := range []string{`{env: ["s3cr3t and more"]}`, `{env: ` + numeric + `}`, `"s3cr3t and more"`} {
@@ -37,7 +37,7 @@ templates: t: inputs: main: {
 			}
 			for _, secret := range []string{"s3cr3t", numeric} {
 				if strings.Contains(logged, secret) {
-					t.Errorf("the reload's log quotes the credential %q (OPS-5, #613):\n%s", secret, logged)
+					t.Errorf("the reload's log quotes the credential %q (OPS-5, dev-613):\n%s", secret, logged)
 				}
 			}
 			if !strings.Contains(logged, "the value is not shown") &&

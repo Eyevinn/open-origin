@@ -37,7 +37,7 @@ func (s *stage) legBandOf(track api.TrackID) *legBand {
 }
 
 // band judges a video leg other than the reference against the channel's map,
-// on an arrival-time anchor (#1262). The leg is inside the band while its
+// on an arrival-time anchor (dev-1262). The leg is inside the band while its
 // keyframes open the positions the map gives them: one early by more than half
 // a frame sits in the position before (the cut rule, cellOf, as the packager
 // moves a position's presentation by at most that much), and one late by its
@@ -56,7 +56,7 @@ func (s *stage) legBandOf(track api.TrackID) *legBand {
 // it is up to one position (d/frame − 1 units on a GOP of d): the first early
 // keyframe lands in a position the leg opened on a keyframe, as a scene cut
 // does, and the GOP after it opens the next position off a sync sample
-// (#1262).
+// (dev-1262).
 //
 // Outside the band, the leg's units are held for one segment, the grid's own
 // unit for "persistently": a keyframe that opens its position within it was an
@@ -64,13 +64,13 @@ func (s *stage) legBandOf(track api.TrackID) *legBand {
 // map within it judges what was held again on the new map, from where the unit
 // that opened the hold's position sits on it, so a ladder stepping together
 // loses nothing to the order its legs' units arrive in (HA-4), and a map moved
-// by less, as a reference's own jitter moves it (#1101), leaves the departure
+// by less, as a reference's own jitter moves it (dev-1101), leaves the departure
 // shown. A leg whose own timeline goes on across a re-anchor is judged on the
 // new map against where its last unit sits on it (noteBand). The hold's last
 // instant, one segment on, is judged once all of it has come: the leg's unit
 // then is held, and the leg's next unit decides (heldSegment), since the
 // reference's unit of that instant, the one that moves the map when a GOP is d,
-// may arrive after the leg's (#1700). Held a whole segment, the leg is outside
+// may arrive after the leg's (dev-1700). Held a whole segment, the leg is outside
 // the band: one WARN names it (leaveBand), and every unit of it is refused and
 // counted on UnitsUnanchorable (A26) until a keyframe opens its position again,
 // which one INFO says. Only units the packager would have dropped are refused:
@@ -152,7 +152,7 @@ func (s *stage) heldSegment(held []api.MediaUnit) bool {
 
 // outsideBand is band's refusal for a leg outside the band on the paths to
 // place that band is not asked on, and reports whether it refused unit
-// (#1450): an IDR judged (judge), what band itself held when the stream ended
+// (dev-1450): an IDR judged (judge), what band itself held when the stream ended
 // (releaseBands), a leg the hold refused before band ever placed it inside.
 // After the WARN every unit the leg does not place is refused and counted on
 // A26 until a keyframe brings it back (backInBand, the INFO), whichever path
@@ -232,7 +232,7 @@ func (s *stage) resend(ctx context.Context, units []api.MediaUnit, out chan<- Gr
 // naming it, and refuses its media from here (band); attrs end the line. A leg
 // whose corroborated run the channel would not let move the map (hold) has
 // left it too, and its line carries no offset: that run is on another timeline
-// altogether, and its distance to a boundary of this map says nothing (#1449).
+// altogether, and its distance to a boundary of this map says nothing (dev-1449).
 func (s *stage) leaveBand(unit api.MediaUnit, attrs ...any) {
 	if !s.estimating() || unit.TrackID == s.reference || !s.options.Tracks[unit.TrackID].Video {
 		return
@@ -279,7 +279,7 @@ func (s *stage) releaseBands(ctx context.Context, out chan<- GridUnit) bool {
 // its own) or it sits in the position before (more than half a frame early).
 // After a fallback start (chooseAnchor) the leg that anchored gives the map
 // and no authority, and the reference leg's first IDR re-anchors the channel
-// once when it lands outside the band (#1262, decision O1). It has no baseline
+// once when it lands outside the band (dev-1262, decision O1). It has no baseline
 // the cut rule could judge it by, so every position of it was lost.
 // Arrival-time anchors only.
 func (s *stage) strays(unit api.MediaUnit, trackGrid TrackGrid) bool {
@@ -296,7 +296,7 @@ func (s *stage) strays(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // force gives it, by its offset alone: the cut rule puts one up to half a
 // frame early in the boundary's position (cellOf), and one less than a frame
 // of its own track late still has the frame before it in the position before.
-// That is the band (#1262); strays and outsideBand ask it where no keyframe of
+// That is the band (dev-1262); strays and outsideBand ask it where no keyframe of
 // the leg before says what opened the position.
 func (s *stage) onItsBoundary(unit api.MediaUnit, trackGrid TrackGrid) bool {
 	frame, err := s.grid.frameDuration()

@@ -19,7 +19,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The thumbnail tests (#484). The ladder's grid is 2 s, so k is 5 and a sheet is
+// The thumbnail tests (dev-484). The ladder's grid is 2 s, so k is 5 and a sheet is
 // 15 positions, 30 s; firstSegment is sheet epochSheet's first position, and
 // sheet s's last tile is position s·15+10.
 //
@@ -71,7 +71,7 @@ var paramSetsPAL169 = api.ParamSets{Codec: api.CodecAVC, Records: [][]byte{{
 	0x40, 0x00, 0x00, 0x0c, 0x83, 0xc5, 0x8b, 0x65, 0x80,
 }, {0x68, 0xeb, 0xe3, 0xcb, 0x22, 0xc0}}}
 
-// TestAnAnamorphicTileIsOneSizeInBothManifests is #1160 at the renderers: a
+// TestAnAnamorphicTileIsOneSizeInBothManifests is dev-1160 at the renderers: a
 // thumbnail track whose parent is PAL 16:9 advertises a 320x176 tile, the
 // display aspect and not the 320x256 its pixel grid would give, in the
 // multivariant playlist's RESOLUTION, in the image playlist's EXT-X-TILES, and
@@ -181,7 +181,7 @@ func TestAnImagePlaylistCrossesAHandoverAsDASHDoes(t *testing.T) {
 	}
 }
 
-// TestTwoBreaksInOneSheetAreTwoImageDiscontinuities (#994). Re-anchors at +20
+// TestTwoBreaksInOneSheetAreTwoImageDiscontinuities (dev-994). Re-anchors at +20
 // and +23 both fall inside sheet 1 (positions 15 to 29, last tile +25). The
 // sheet is listed once, under its own number, with two EXT-X-DISCONTINUITY tags,
 // so for every view from before it is listed to after it has left the window,
@@ -239,7 +239,7 @@ func TestTwoBreaksInOneSheetAreTwoImageDiscontinuities(t *testing.T) {
 
 // TestAnImagePlaylistWithNoCompleteSheetIsNotYetListed: the ladder names the
 // image stream from the start, and its playlist answers api.ErrNothingListed,
-// as any media playlist with nothing to list does (#338), until a sheet is
+// as any media playlist with nothing to list does (dev-338), until a sheet is
 // complete.
 func TestAnImagePlaylistWithNoCompleteSheetIsNotYetListed(t *testing.T) {
 	in := withThumbnails(renderEpoch.Add(20 * time.Second))
@@ -252,14 +252,14 @@ func TestAnImagePlaylistWithNoCompleteSheetIsNotYetListed(t *testing.T) {
 }
 
 // TestAnImagePlaylistSpansThreeTargetDurationsAtEveryPhase is RFC 8216 §6.2.2
-// held on the image playlist (#1162), as
+// held on the image playlist (dev-1162), as
 // TestAMediaPlaylistSpansThreeTargetDurationsAtEveryPhase holds it on a media
 // playlist: at timing.MinimumThumbnailWindow, at every phase across a whole
 // sheet and with the image track's watermark at the position that just ended
 // and up to timing.DeadlineGraceSegments behind it, the playlist lists at least
 // three target durations. One segment less lists fewer at some phase, so the
 // bound is the least that holds and no further sheet of trail is owed. The
-// image playlist lists the whole window (#1018), so the window is the run.
+// image playlist lists the whole window (dev-1018), so the window is the run.
 func TestAnImagePlaylistSpansThreeTargetDurationsAtEveryPhase(t *testing.T) {
 	for _, each := range []struct {
 		name string
@@ -323,7 +323,7 @@ func shortestImagePlaylist(t *testing.T, grid api.GridConfig, window time.Durati
 
 // --- fixtures -------------------------------------------------------------
 
-// withThumbnails is the ladder with the thumbnail track #481 derives from its
+// withThumbnails is the ladder with the thumbnail track dev-481 derives from its
 // 1080p rendition, which carries its parent's parameter sets.
 func withThumbnails(at time.Time) api.ManifestInput {
 	in := ladder(at)

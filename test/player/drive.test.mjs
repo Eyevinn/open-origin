@@ -53,7 +53,7 @@ test("pageUrl and viewerHash address each page", () => {
   assert.equal(pageUrl({ ...p, dashMpd: "timeline" }), "http://h:1/?channel=c1&origin=http%3A%2F%2F127.0.0.1%3A8081");
 });
 
-// The player page's players fetch the origin straight (#2750): the page is told it by origin=, and the
+// The player page's players fetch the origin straight (dev-2750): the page is told it by origin=, and the
 // driver reads the channel's documents from it too. The viewer page proxies its own, so its base is the page's.
 test("the player page is given the origin, and the driver reads the channel from it", () => {
   const p = { page: "player", baseUrl: "http://h:1/", channel: "c1", dashMpd: "timeline", origin: "http://o:2/" };
@@ -107,7 +107,7 @@ test("node-restart --observe on a programme needs no soak window, and reaches th
   assert.match(r.stderr, /the player page is not loadable/);
 });
 
-test("node-restart --observe on the live edge starts no load of an attempt once its window is over, and lists it (#2486)", () => {
+test("node-restart --observe on the live edge starts no load of an attempt once its window is over, and lists it (dev-2486)", () => {
   const players = ["hls", "dash"];
   const observe = { observe: true, programme: null, soakDeadline: 1000 };
   const viewer = { ...observe, page: "viewer" };
@@ -145,7 +145,7 @@ test("node-restart --observe on the live edge starts no load of an attempt once 
   }
 });
 
-test("runOneAttempt starts the loads nextLoad names, on its own clock, and keeps test/player's attempt shape (#2486)", async () => {
+test("runOneAttempt starts the loads nextLoad names, on its own clock, and keeps test/player's attempt shape (dev-2486)", async () => {
   // A stub load: each takes one tick of a scripted clock, and records what it ran.
   const run = async (args) => {
     let clock = 0;
@@ -185,7 +185,7 @@ test("runOneAttempt starts the loads nextLoad names, on its own clock, and keeps
   }
 });
 
-test("node-restart's --cap-bps caps the page before it loads, and the attempt records the cap (#2506)", async () => {
+test("node-restart's --cap-bps caps the page before it loads, and the attempt records the cap (dev-2506)", async () => {
   const sent = [];
   const page = { on() {}, context: () => ({ newCDPSession: async () => ({ send: async (m, p) => { sent.push([m, p]); } }) }) };
   const browser = { newContext: async () => ({ newPage: async () => page, close: async () => {} }) };
@@ -197,13 +197,13 @@ test("node-restart's --cap-bps caps the page before it loads, and the attempt re
   assert.equal(attempt.loads.hls.preNavCapBps, 3_128_000);
 });
 
-// #2400-P1: a node-restart run presses the node's Restart mid-playback, once
+// dev-2400-P1: a node-restart run presses the node's Restart mid-playback, once
 // the player has played a position past its baseline: one POST
 // /api/node/restart as JSON, which the node answers 202, and the serving pid
 // that changes after it is the hand-over the player rides through. A fake node
 // answers the channel's playlists, /api/streams and /api/config, and a fake
 // page plays one more second at each sample.
-test("node-restart presses POST /api/node/restart as JSON mid-playback, and rides the hand-over (#2400)", async (t) => {
+test("node-restart presses POST /api/node/restart as JSON mid-playback, and rides the hand-over (dev-2400)", async (t) => {
   const presses = [];
   let samples = 0;
   const node = createServer((req, res) => {
@@ -246,10 +246,10 @@ test("node-restart presses POST /api/node/restart as JSON mid-playback, and ride
   assert.equal(attempt.outcome.hls.evidence.press.state, "handed-over");
 });
 
-// #2400: installed Chrome's updater children held Chrome's stdio open, so
+// dev-2400: installed Chrome's updater children held Chrome's stdio open, so
 // Playwright's browser.close() never settled, the report was never written and
 // node never exited. A fake browser whose close never settles stands in for it.
-test("a browser.close() that never settles still ends the run with a parseable report (#2400)", async (t) => {
+test("a browser.close() that never settles still ends the run with a parseable report (dev-2400)", async (t) => {
   const page = createServer((_req, res) => res.end("window.openOriginHarness"));
   await new Promise((resolve) => page.listen(0, "127.0.0.1", resolve));
   const dir = mkdtempSync(join(tmpdir(), "drive-close-"));
@@ -277,7 +277,7 @@ run({ launch: async () => browser }, 200);
   assert.equal(report.attempts[0].harnessError.includes("fake browser"), true);
 });
 
-// #2552: a programme viewer (no --soak-seconds)
+// dev-2552: a programme viewer (no --soak-seconds)
 // whose page closed mid-attempt wrote no report, so what it had seen across
 // the press was lost. It now reports the samples it took: blocked-not-failed
 // when the run was sent SIGTERM (the launcher's stop, on which Playwright
@@ -286,7 +286,7 @@ run({ launch: async () => browser }, 200);
 // is gone (Chrome exited) still ends the run. A fake node hands a press over
 // after the second /api/streams read; the fake page closes at its fifth
 // sample. PW_HANDLER stands for Playwright's SIGTERM handler, installed at launch.
-test("a programme run whose page closes mid-attempt still reports its samples, blocked when SIGTERMed (#2552)", async (t) => {
+test("a programme run whose page closes mid-attempt still reports its samples, blocked when SIGTERMed (dev-2552)", async (t) => {
   let streams = 0;
   const node = createServer((req, res) => {
     const json = (value) => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(value)); };

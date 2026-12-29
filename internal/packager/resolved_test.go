@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The backstop publishing each position it rules as resolved-through (#1343).
+// The backstop publishing each position it rules as resolved-through (dev-1343).
 // internal/channel, internal/output and internal/timeline have a
 // resolved_test.go too (same basename): which channel publishes it, the origin
 // rendering from it, and the checkpoint's own rules.
@@ -36,7 +36,7 @@ func (w *resolvingWriter) RecordResolved(track api.TrackID, through int64) {
 }
 
 // TestTheBackstopPublishesEachPositionItRules is the resolved-through checkpoint
-// at its source (#1343): a track that stops is ruled position by position, and
+// at its source (dev-1343): a track that stops is ruled position by position, and
 // each poll that rules one publishes the newest, after the span's row, never
 // lower than before. It is what an hls-program-date-time channel's renderers
 // extend an open span to.

@@ -9,26 +9,26 @@ import (
 	"time"
 )
 
-// This file is #373's lane: #371's declared channel joined by the same
+// This file is dev-373's lane: dev-371's declared channel joined by the same
 // libx264, over the two doors whose samples carry no parameter sets.
 //
 // libx264 -preset ultrafast at 640x360 describes the same init as the declared
 // generator, so its epoch used to be absorbed and the init kept hi264's SPS.
 // Over UDP that is harmless, because libx264's SPS rides in every IDR and a
-// decoder takes it from there (#371's lane). Over eRTMP it rides only in the FLV
+// decoder takes it from there (dev-371's lane). Over eRTMP it rides only in the FLV
 // sequence header, and with an avc1 sample entry over CMAF-Ingest only in the
 // avcC, so a decoder had nothing but the init's SPS, pic_order_cnt_type 0, for
 // frames coded with type 2. Measured before the fix: `absorbed` = 1, one
 // Configuration, and every one of the encoder's positions decoded 2 to 4 of its
-// 50 frames with #371's signatures — 10 of 10 over eRTMP and 12 of 12 over
-// CMAF-Ingest (measured for #373).
+// 50 frames with dev-371's signatures — 10 of 10 over eRTMP and 12 of 12 over
+// CMAF-Ingest (measured for dev-373).
 //
 // Now such a join is adopted: one Configuration boundary, and an init holding
 // the encoder's own sets. What this lane reads is the served bytes of the
 // encoder's positions through ffmpeg's decoder, from the init a player loads,
 // which is the reading that failed; the boundary is asserted after it.
 
-// TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit is #373.
+// TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit is dev-373.
 func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
 	t.Parallel()
 	for _, door := range []struct {
@@ -42,7 +42,7 @@ func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
 			h := newHarnessWith(t, door.template, feedChoice{videoEncoder: encoderX264, coldStart: true})
 			// Bounded and not required on eRTMP, for the cold-start lane's
 			// reason: whether the join binds in a position the fill wrote is
-			// a phase its rows do not record (#933).
+			// a phase its rows do not record (dev-933).
 			adoption := requiredAtEvents
 			if door.name == "ertmp" {
 				adoption = boundedByEvents
@@ -75,7 +75,7 @@ func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
 			for _, position := range positions[len(positions)-3:] {
 				if complaint := decodeServed(t, h, "ffmpeg", position); complaint != "" {
 					t.Errorf("ffmpeg decoding the encoder's position %d from its init (%s) complained — its "+
-						"frames were decoded against parameter sets they were not coded for (#373):\n%s",
+						"frames were decoded against parameter sets they were not coded for (dev-373):\n%s",
 						position.Number, position.Init, firstLines(complaint, 12))
 					continue
 				}
@@ -89,7 +89,7 @@ func TestAnEncoderWhoseSamplesCarryNoSetsDecodesFromItsOwnInit(t *testing.T) {
 					adopted, value, present, err, body)
 			}
 			if opened := recordsOfType(timelineRecords(t, h), "configuration.opened"); len(opened) != 2 {
-				t.Errorf("%d Configurations opened, want the declared one and the encoder's (#373)", len(opened))
+				t.Errorf("%d Configurations opened, want the declared one and the encoder's (dev-373)", len(opened))
 			}
 
 			dir := h.persistReport("absorbed-out-of-band-"+door.name, map[string]any{"positions": len(positions)})

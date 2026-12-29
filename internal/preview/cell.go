@@ -109,7 +109,7 @@ type Cells struct {
 	// built afterwards counts on from it. The decoder remembers the Seq it last
 	// tried per channel id, so a channel removed and re-added must not hand it
 	// a Seq it has seen: it would serve the removed channel's picture for the
-	// new channel's first IDR (#572).
+	// new channel's first IDR (dev-572).
 	floor uint64
 }
 
@@ -140,7 +140,7 @@ func (c *Cells) For(channel api.ChannelID) *Cell {
 // Forget drops a channel's cell, so a channel the hub removed serves no picture
 // and one re-added under the same id serves none until its own first IDR. It is
 // the composition root's call, for each channel a reapply takes down without
-// rebuilding (hub.Options.Forget, #572); a restart keeps its cell, as Latest
+// rebuilding (hub.Options.Forget, dev-572); a restart keeps its cell, as Latest
 // says. A sink still holding the old cell writes into a cell nothing reads.
 func (c *Cells) Forget(channel api.ChannelID) {
 	if c == nil {

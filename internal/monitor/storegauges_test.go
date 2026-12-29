@@ -12,14 +12,14 @@ import (
 )
 
 // The resident ring and spill gauges per {channel, track} through a
-// reconfiguration (#786, #748 decision (a)): they are the sum over every
+// reconfiguration (dev-786, dev-748 decision (a)): they are the sum over every
 // namespace the track has, at every completion, and the last namespace's
-// release on a forgotten channel (#785) takes both away rather than freezing
+// release on a forgotten channel (dev-785) takes both away rather than freezing
 // them.
 
 // namespaces is the store's Reporter for the test below: Health itself, plus
 // the last figure each namespace reported for the two resident gauges, kept per
-// ConfigID — what the store knows and the scrape has to sum (#748 decision (a)).
+// ConfigID — what the store knows and the scrape has to sum (dev-748 decision (a)).
 type namespaces struct {
 	*Health
 	ring, disk map[api.TrackRef]int64
@@ -65,13 +65,13 @@ func gaugeOf(t *testing.T, exported, family string) (int64, bool) {
 	return 0, false
 }
 
-// TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration is #786. A
+// TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration is dev-786. A
 // SIGHUP that keeps a track's id leaves two namespaces under one {channel,
 // track} for a window, the retired one ageing out while the live one fills, and
 // each roll sweeps both. The two resident gauges are their sum, at every
 // completion, so a memory or volume graph reads what the node holds. When the
 // channel is then forgotten while its Configuration still declares the track —
-// a failed or stopped channel (#785) — the last namespace's release takes both
+// a failed or stopped channel (dev-785) — the last namespace's release takes both
 // gauges with it rather than freezing them.
 func TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration(t *testing.T) {
 	const (
@@ -123,7 +123,7 @@ func TestTheResidentGaugesSumATracksNamespacesThroughAReconfiguration(t *testing
 						continue
 					}
 					if spill != nil {
-						// A roll's commit lands off the sink goroutine (#2267).
+						// A roll's commit lands off the sink goroutine (dev-2267).
 						spill.Settle()
 					}
 					exported := scrape(t, health)

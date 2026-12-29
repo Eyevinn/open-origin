@@ -10,7 +10,7 @@ import (
 )
 
 // A concern file: the two first-read rows of docs/contracts/assumptions.md
-// (#1710), as the store holds them.
+// (dev-1710), as the store holds them.
 //
 // FR1: an hls-pull channel anchored on hls-program-date-time with no
 // segmentDuration has no d until its first playlist read, so its live Retention
@@ -72,8 +72,8 @@ func TestADOfZeroIsUnboundedUntilTheGridIsRecorded(t *testing.T) {
 
 // TestKeptPacksOfAChannelAwaitingItsFirstReadLeaveOneWindowAfterStartup is the
 // one FR1 path that needs no d: the startup sweep keeps such a channel's packs
-// (#1660), and if no read comes they leave one window after the first sweep
-// found the channel idle (dropIdleKept, #661).
+// (dev-1660), and if no read comes they leave one window after the first sweep
+// found the channel idle (dropIdleKept, dev-661).
 func TestKeptPacksOfAChannelAwaitingItsFirstReadLeaveOneWindowAfterStartup(t *testing.T) {
 	dir := t.TempDir()
 	for p := int64(0); p < 3; p++ {
@@ -88,7 +88,7 @@ func TestKeptPacksOfAChannelAwaitingItsFirstReadLeaveOneWindowAfterStartup(t *te
 	}
 	kept := spill.quotaTotal()
 	if kept == 0 || onTheVolume(t, dir) != kept {
-		t.Fatalf("the startup sweep kept %d bytes of the %d on the volume; it must keep them all (#1660)",
+		t.Fatalf("the startup sweep kept %d bytes of the %d on the volume; it must keep them all (dev-1660)",
 			kept, onTheVolume(t, dir))
 	}
 	memory := NewMemory(Options{WriteThrough: spill, Retention: awaitingFirstRead})

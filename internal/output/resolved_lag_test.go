@@ -14,7 +14,7 @@ import (
 )
 
 // The guards on the renderers' side of ADR-0015's 2026-10-25 amendment that
-// resolved_test.go leaves to a direct call or to nothing (#1371): through the
+// resolved_test.go leaves to a direct call or to nothing (dev-1371): through the
 // origin, on a channel at several lags.
 
 // TestAPDTPositionAboveWhatIsClosedIsNotServedAsSlateByTheOrigin is

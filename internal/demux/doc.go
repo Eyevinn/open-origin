@@ -16,8 +16,8 @@
 // holding the PAT can pick this program's row out of a table that describes the
 // whole multiplex (DEMUX-6, serviceinfo.go). The EIT is picked out the same way
 // and then read by nothing: in-band EIT is not an EPG source, now/next is the
-// channel's planned schedule's (internal/schedule; DEMUX-12, #1291), and the
-// decode stays, unread (#1294). It stops there: the instant of the SDT's
+// channel's planned schedule's (internal/schedule; DEMUX-12, dev-1291), and the
+// decode stays, unread (dev-1294). It stops there: the instant of the SDT's
 // observation travels with it and how old is too old is internal/monitor's
 // rule, decided at the surface that renders it.
 //
@@ -28,11 +28,11 @@
 // affected PID completes. The first is the discontinuity_indicator on the PCR
 // PID, latched from whichever of its packets carries it, adaptation-only ones
 // included, and reported on the next unit every declared track opens, since a
-// time base is the program's (#1124). It is also reported alone, on
+// time base is the program's (dev-1124). It is also reported alone, on
 // api.MediaUnit.SignalledDiscontinuity: it is the encoder's word that its
 // timeline broke, where the other two are evidence of loss, so the stage can
 // re-anchor a small step on it without re-anchoring on every lost datagram
-// (#1062). The indicator on any other PID reaches no unit: ISO/IEC 13818-1
+// (dev-1062). The indicator on any other PID reaches no unit: ISO/IEC 13818-1
 // gives it only the meaning that the packet's continuity counter may jump, so
 // the counter check accepts that jump and nothing else follows from it.
 //
@@ -42,7 +42,7 @@
 // an unbroken stream would — measured, that hid two of every three cuts on a
 // video PID while hiding none on audio or PSI, because a video PID carries the
 // most packets per second and so lands on a multiple of sixteen most often
-// (#252). A gap in arrivals is the receiver's own observation and owes the
+// (dev-252). A gap in arrivals is the receiver's own observation and owes the
 // stream nothing, so it survives that; it is per input rather than per PID, and
 // it is an absolute threshold rather than one scaled to the input's measured
 // pacing, so that a capture replayed at socket speed — which arrives faster than
@@ -65,7 +65,7 @@
 //     is a boundary at once, and a corrupted SPS that still builds an init
 //     costs two (the damaged set, then the intact one); one that does not parse
 //     is refused here and costs none, as REQUIREMENTS.md's DEMUX-10 note and
-//     ADR-0008's 2026-10-16 note and correction say (#1065).
+//     ADR-0008's 2026-10-16 note and correction say (dev-1065).
 //   - A PTS step that is not a wrap belongs to internal/timing, and cannot be
 //     detected here at all. The reason is the one that keeps classification out of
 //     this package too: a step is only a break relative to an anchor, and this

@@ -9,13 +9,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: where the stage stops for want of a rate name (#1873): heldToName's
+// Concern: where the stage stops for want of a rate name (dev-1873): heldToName's
 // count against DefaultMaxHeld decides whether a ladder starts, by leg count,
 // audio codec and rate, and HeldToNameRate judges it at the slowest rate the
 // clock waits for. internal/config's ratenaming_test.go holds the loader's refusal that
 // falls at the same place.
 
-// TestHeldToNameRateIsWhereTheStageStops is #1873: a ladder on a millisecond
+// TestHeldToNameRateIsWhereTheStageStops is dev-1873: a ladder on a millisecond
 // clock at a ×1001 rate starts exactly when heldToName's count fits under
 // DefaultMaxHeld. Three legs and four AAC tracks at 29.97 fps hold 556 and
 // stop before any unit is placed; three AAC tracks hold 462 and start. At

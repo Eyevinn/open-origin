@@ -7,12 +7,12 @@ import (
 	"time"
 )
 
-// TestAReturnShorterThanTheWindowDoesNotEndTheFill is #71's schedule against a
+// TestAReturnShorterThanTheWindowDoesNotEndTheFill is dev-71's schedule against a
 // real node: the tap closed for 6 s and reopened for 2 s, three times over, then
 // left open. One outage long enough to fill, a return too short to be believed,
 // repeated. internal/channel asserts the rule under a scripted clock; what only
 // a running channel can add is a detector tick of nonzero width and a demux
-// that flushes the frame it was holding when the input died (#72), which is
+// that flushes the frame it was holding when the input died (dev-72), which is
 // the other way the window was being skipped.
 //
 // The reference instant is the last restore, for the reason filler_live_test.go

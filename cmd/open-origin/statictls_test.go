@@ -17,14 +17,14 @@ import (
 	"time"
 )
 
-// This file is #641's static-TLS half. A start loads a static listener's pair
+// This file is dev-641's static-TLS half. A start loads a static listener's pair
 // (output.StaticKeyPair, through terminationConfig): it reads the certificate,
 // resolves the key and checks the two match, and refuses to start over any of
-// the three. A running node checked none of them before #641 and then only
+// the three. A running node checked none of them before dev-641 and then only
 // that the key was readable, so a garbage key, a missing certificate or a
 // mismatched pair was accepted live and stopped the next start. It is now
-// loaded live by the same function, by #608's precedent: a start's check on a
-// value, run live. Since #648 that refuses only a pair the edit adds or
+// loaded live by the same function, by dev-608's precedent: a start's check on a
+// value, run live. Since dev-648 that refuses only a pair the edit adds or
 // changes; a pair the edit leaves as it was that breaks on disk is applied with
 // a warning, which is what lets a rotation go one file at a time.
 
@@ -63,12 +63,12 @@ func TestAStaticTLSPairAStartWouldRefuseIsRefusedLive(t *testing.T) {
 
 					var said string
 					if changed {
-						// The edit points the block at a pair a start refuses (#608).
+						// The edit points the block at a pair a start refuses (dev-608).
 						newCert, newKey := pairFiles(t, certPEM, keyPEM)
 						c.breakPair(t, newCert, newKey)
 						said = node.refuseEdit(t, arrival, staticTLSDocument(newCert, newKey))
 					} else {
-						// The pair the block names breaks behind the node (#648).
+						// The pair the block names breaks behind the node (dev-648).
 						c.breakPair(t, cert, key)
 						said = node.warnGeneration(t, arrival)
 					}
@@ -86,10 +86,10 @@ func TestAStaticTLSPairAStartWouldRefuseIsRefusedLive(t *testing.T) {
 	}
 }
 
-// TestACertificateRotatedOneFileAtATimeRefusesNoEdit is #648's rotation case. An
+// TestACertificateRotatedOneFileAtATimeRefusesNoEdit is dev-648's rotation case. An
 // operator replaces a static pair one file at a time — the certificate, then
 // the key, or the key first — while unrelated edits keep arriving. Between the
-// two writes the pair on disk does not match, and under #641's rule every one of
+// two writes the pair on disk does not match, and under dev-641's rule every one of
 // those edits was refused until the second file landed. Now none is: each is
 // applied, the one that lands mid-rotation with a warning, and the one after it
 // with none.

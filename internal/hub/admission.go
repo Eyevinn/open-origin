@@ -61,7 +61,7 @@ const (
 	ReasonOverBudget = "over_budget"
 
 	// ReasonAwaitingFirstRead is a channel with an hls-pull input before the
-	// first read of its playlists has been applied (ADR-0015, #1248): its
+	// first read of its playlists has been applied (ADR-0015, dev-1248): its
 	// segment duration may still be its source's to state, and its tracks are
 	// the declared ones and not yet those the cap selects. It is held out before anything weighs or digests it,
 	// because its digest would change at the read (config.ChannelConfig.Hash

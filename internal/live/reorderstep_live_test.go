@@ -9,7 +9,7 @@ import (
 )
 
 // reorderStepDocument is one input, one rendition with audio, on the arrival
-// anchor: the shape of #2019.
+// anchor: the shape of dev-2019.
 const reorderStepDocument = `listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}
 	public: {host: "127.0.0.1", port: @PUBLIC_PORT@}
@@ -28,12 +28,12 @@ channels: reorderstep: {
 }
 `
 
-// TestAReorderedFeedSteppedMidGOPOpensNoPositionBack is #2034, the live lane
-// of #2019: one leg, libx264 with two B-frames, its video stepped 80 ms
+// TestAReorderedFeedSteppedMidGOPOpensNoPositionBack is dev-2034, the live lane
+// of dev-2019: one leg, libx264 with two B-frames, its video stepped 80 ms
 // forward (two frames, the oracle's +7200 on 90 kHz) at a P frame mid-GOP,
-// jitter 0. The audio is not stepped, where #2019's oracle shape stepped it
+// jitter 0. The audio is not stepped, where dev-2019's oracle shape stepped it
 // too. Video stepped apart from its audio is outside the input contract (C11,
-// docs/timing/predicates.md); the lane keeps the shape (#2034), and holds E1
+// docs/timing/predicates.md); the lane keeps the shape (dev-2034), and holds E1
 // because E1 applies to every input, in the contract or out of it.
 //
 // The step moves the GOP's tail past the boundary its next IDR opens before
@@ -45,17 +45,17 @@ channels: reorderstep: {
 //
 // What the lane asserts is what the oracle asserts there: the step opens no
 // position back (E1 never broken): the stage refuses the B-frames behind their
-// P on StageEdge rather than place them a position back (#2019, #2123). That
-// refusal and the step's other costs are declared as #2034 sets them: the
+// P on StageEdge rather than place them a position back (dev-2019, dev-2123). That
+// refusal and the step's other costs are declared as dev-2034 sets them: the
 // refusal (2 units of v1080) is required at the re-anchor; the step re-anchors
 // the channel exactly once; the re-anchor's discards (15 units of a-main on
 // base) are bounded by it; and the packager's loss on v1080 (69 units on base:
 // the stepped GOP from the step on, and the next position whole, which the tail
 // opened off a sync sample) is any amount, the forward step's loss of up to two
-// video positions ADR-0008's #1156 correction accepts (#2040).
+// video positions ADR-0008's dev-1156 correction accepts (dev-2040).
 //
 // The timing declaration is the edge's, summed over tracks and over the
-// channel's start, so the lane holds each track's part itself (#2034): v1080's
+// channel's start, so the lane holds each track's part itself (dev-2034): v1080's
 // refusals after the channel started are above zero, and a-main's are zero.
 func TestAReorderedFeedSteppedMidGOPOpensNoPositionBack(t *testing.T) {
 	t.Parallel()
@@ -68,13 +68,13 @@ func TestAReorderedFeedSteppedMidGOPOpensNoPositionBack(t *testing.T) {
 	)
 	h := newHarnessFromBody(t, "reorderstep", []byte(reorderStepDocument), feedChoice{coldStart: true})
 	h.expectsReanchors("reorderstep", 1, "timeline step", requiredAtEvents, "the 80 ms step is a jump, which "+
-		"re-anchors at its next IDR (ADR-0008, #2034)")
+		"re-anchors at its next IDR (ADR-0008, dev-2034)")
 	h.expectsReanchorDiscards(boundedByEvents, "the step's re-anchor discards the units no Interval can place, "+
-		"15 of a-main on base (#2034)")
+		"15 of a-main on base (dev-2034)")
 	h.expectsTruncationDiscards(anyAmount, "a forward step of two frames mid-GOP loses up to two positions of "+
-		"video, 69 units of v1080 on base (ADR-0008's #1156 correction, #2040, #2034)")
+		"video, 69 units of v1080 on base (ADR-0008's dev-1156 correction, dev-2040, dev-2034)")
 	h.declareDiscards("timing", eachReanchor, requiredAtEvents, "the stage refuses the B-frames behind their P "+
-		"the step carries across a boundary (#2019, #2123): 2 units of v1080 (#2034)")
+		"the step carries across a boundary (dev-2019, dev-2123): 2 units of v1080 (dev-2034)")
 	h.startLadderSenders(ladderLeg{input: "hi", size: "640x360", audio: true, bframes: 2,
 		step: 2 * frame, stepAt: stepAt})
 	waitForLiveChannel(t, h, "reorderstep", "v1080", "a-main")
@@ -87,7 +87,7 @@ func TestAReorderedFeedSteppedMidGOPOpensNoPositionBack(t *testing.T) {
 		t.Fatalf("metrics: %v", err)
 	}
 	if got := ParseMetrics(body)[`open_origin_timing_invariant_violations_total{channel="reorderstep",invariant="E1"}`]; got != 0 {
-		t.Errorf("the stage broke E1 %v times, want never: the step opens no position back (#2019)", got)
+		t.Errorf("the stage broke E1 %v times, want never: the step opens no position back (dev-2019)", got)
 	}
 	for _, track := range []struct {
 		name    string
@@ -100,7 +100,7 @@ func TestAReorderedFeedSteppedMidGOPOpensNoPositionBack(t *testing.T) {
 		}
 		if after := ParseMetrics(body)[series] - start; track.refused && after <= 0 {
 			t.Errorf("%s: %v units refused on the timing edge after the channel started, want above 0: the stage "+
-				"refuses the B-frames behind their P (#2019, #2123)", track.name, after)
+				"refuses the B-frames behind their P (dev-2019, dev-2123)", track.name, after)
 		} else if !track.refused && after != 0 {
 			t.Errorf("%s: %v units refused on the timing edge after the channel started, want none: the step "+
 				"refuses only video", track.name, after)

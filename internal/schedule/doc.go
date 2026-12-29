@@ -10,9 +10,9 @@
 // is asked at and answers from the last good read, touching no file; the file is
 // read only by Schedule.Run, a poll loop on the clock its channel hands it, which
 // internal/channel starts and stops with the channel, so a slow or hung read
-// only ages the readout and never blocks the media path (#1402). A channel
+// only ages the readout and never blocks the media path (dev-1402). A channel
 // runs it through Followed, which keeps it to the source the live
-// configuration names and swaps to a new one with no restart (#1423). One
+// configuration names and swaps to a new one with no restart (dev-1423). One
 // instance per channel is held in the node's Schedules table, so the producer
 // and internal/monitor read one poll loop's last good read and agree on it
 // (Observed). Appending the Programme on air to the timeline, once and fenced,
@@ -20,7 +20,7 @@
 // channel's log already holds in internal/channel; cmd/open-origin builds the
 // Schedules table), and serving now/next and the schedule's age is
 // internal/monitor's. It reads no in-band programme data: the TS EIT readout is
-// internal/demux's and is not a schedule source (DEMUX-12, #1291). Nor does it
+// internal/demux's and is not a schedule source (DEMUX-12, dev-1291). Nor does it
 // fetch: a feed in another form (SVT's GraphQL) is converted to XMLTV outside the
 // node.
 //

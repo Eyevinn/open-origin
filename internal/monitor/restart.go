@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// Restarter is the console's Restart (#2397): a press starts serve --takeover
+// Restarter is the console's Restart (dev-2397): a press starts serve --takeover
 // with the node's own arguments, which takes this node over as ADR-0017 states;
 // the node exits once the successor answers.
 type Restarter interface {

@@ -21,7 +21,7 @@ import (
 // The feed is the capture's first two GOPs, retimed to 3003 ticks at 90 kHz.
 // Two GOPs because no GOP of 1001/30000 s frames divides d = 2 s: two IDRs are
 // one IDR step, which locks no cadence, so checkGOP never fails the channel
-// before the rate it published can be read (#1169).
+// before the rate it published can be read (dev-1169).
 func TestADeclaredFrameRateOverridesTheFeedItContradicts(t *testing.T) {
 	t.Parallel()
 	segments := store.NewMemory(store.Options{})

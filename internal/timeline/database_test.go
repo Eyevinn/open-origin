@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The embedded timeline database (#2259, HA-1, HA-10, HA-3): the log projected
+// The embedded timeline database (dev-2259, HA-1, HA-10, HA-3): the log projected
 // across a reopen, each stored version's fixture, a file set aside, and the
 // writer term.
 
@@ -138,7 +138,7 @@ func openFile(t *testing.T, path string) *InProcess {
 	return log
 }
 
-// TestALogWrittenClosedAndReopenedProjectsWhatTheInProcessSinkDoes (#2259): a
+// TestALogWrittenClosedAndReopenedProjectsWhatTheInProcessSinkDoes (dev-2259): a
 // restarted process projects the log the previous one left, row for row, with
 // the Interval floor and the fence carried across.
 func TestALogWrittenClosedAndReopenedProjectsWhatTheInProcessSinkDoes(t *testing.T) {
@@ -176,7 +176,7 @@ func TestALogWrittenClosedAndReopenedProjectsWhatTheInProcessSinkDoes(t *testing
 	}
 }
 
-// TestTheHeadReadsTheVersionOneFixtureUnchanged (#2259, HA-10): a file a
+// TestTheHeadReadsTheVersionOneFixtureUnchanged (dev-2259, HA-10): a file a
 // version-1 binary wrote projects, under this one, the rows that binary was fed.
 // A schema change that cannot read it fails here.
 func TestTheHeadReadsTheVersionOneFixtureUnchanged(t *testing.T) {
@@ -260,7 +260,7 @@ func TestAFileANewerBinaryWroteIsNotOpened(t *testing.T) {
 }
 
 // TestANewerDatabaseIsLeftAsItIs is HA-10's "leaving its bytes as they are"
-// (#2791): the refusal changes neither the file nor its -wal and -shm. A newer
+// (dev-2791): the refusal changes neither the file nor its -wal and -shm. A newer
 // node stopped cleanly leaves the file alone; one killed leaves its newest rows
 // in the -wal, here the newer stamp itself, copied while the writer holds it.
 func TestANewerDatabaseIsLeftAsItIs(t *testing.T) {
@@ -492,7 +492,7 @@ func TestAWriteThatFailsWhereNothingCanBeReadStillReturns(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), ".state")
 	// Not openFile: its cleanup Close takes the lock a stuck append holds, so a
 	// regression would hang the run past the t.Fatal below instead of failing
-	// it (#2272). The log is closed only once the append has returned.
+	// it (dev-2272). The log is closed only once the append has returned.
 	log, err := Open(filepath.Join(dir, "timeline.db"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -530,7 +530,7 @@ func TestAWriteThatFailsWhereNothingCanBeReadStillReturns(t *testing.T) {
 }
 
 // TestTheWriterTermIsTheDatabasesAndOutlivesTheProcess is the timeline half of
-// #2262: two processes on one segdir read one writer term per channel, a take
+// dev-2262: two processes on one segdir read one writer term per channel, a take
 // by either is seen by the other, and a restarted process finds it.
 func TestTheWriterTermIsTheDatabasesAndOutlivesTheProcess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "timeline.db")
@@ -555,7 +555,7 @@ func TestTheWriterTermIsTheDatabasesAndOutlivesTheProcess(t *testing.T) {
 	}
 }
 
-// TestATermIsTakenFromTheOneTheSealCarriedOnly is #2331's guard in the
+// TestATermIsTakenFromTheOneTheSealCarriedOnly is dev-2331's guard in the
 // database: a take from the term as it stands raises it, and a take from one
 // another process has raised since is refused with api.ErrStaleTerm and takes
 // nothing, a channel no process took included.

@@ -384,7 +384,7 @@ func (r *scaleRun) streams() []scaleStream {
 // measurement, from test/tsfeed/sample.py -- the same sampler the soaks gate on.
 //
 // It is here and not only in the soak because the calibration report is what
-// #147 reads, and a per-channel megabyte figure taken as a difference of
+// dev-147 reads, and a per-channel megabyte figure taken as a difference of
 // two `ps` readings is one number with nothing around it: the series is what
 // says whether the node was flat while it was being measured. The sampler's own
 // stdout is retired into the report directory beside node.log and feed.log.
@@ -403,7 +403,7 @@ func (r *scaleRun) stopSeries(sampler *Process) growthSeries {
 }
 
 // measurementContext is what a calibration number means nothing without. Task
-// #147 turns these figures into weight constants, and a per-channel cost is a
+// dev-147 turns these figures into weight constants, and a per-channel cost is a
 // fact about a machine, an encoder and a channel shape rather than about
 // open-origin -- so the three travel with the numbers in the same report.
 //
@@ -435,7 +435,7 @@ func (r *scaleRun) nodeCPUSeconds() float64 {
 	return seconds
 }
 
-// measurePerChannelCost is what #147 reads: a fraction of one core and a
+// measurePerChannelCost is what dev-147 reads: a fraction of one core and a
 // number of megabytes, per channel, over a settled interval. Both are
 // differences taken from outside the process over a stated window, so neither is
 // a first-second reading and neither includes the node's own start-up.
@@ -484,11 +484,11 @@ func (r *scaleRun) measurePerChannelCost(over time.Duration) map[string]any {
 // satisfies the flat half forever and the descended half never, so there is a
 // second exit -- scaleSettlePlateauSteps -- and the log line below names both,
 // because "N of the 8 flat steps needed" was a half-truth for exactly the runs
-// that most needed the whole one (#150).
+// that most needed the whole one (dev-150).
 //
 // It reports rather than fails when the climb has not stopped inside the cap,
 // because this is a measurement lane: a number the report says is a floor is
-// more use to #147 than no number at all. What it must not do is report a
+// more use to dev-147 than no number at all. What it must not do is report a
 // floor as a steady state, which is what settledRSS carries into the report.
 func (r *scaleRun) waitForSettledRSS(limit time.Duration) settledRSS {
 	r.t.Helper()
@@ -512,7 +512,7 @@ func (r *scaleRun) waitForSettledRSS(limit time.Duration) settledRSS {
 		}
 	}
 	// "did not settle" and not "was still climbing", and the movement is stated
-	// rather than asserted (#183). The line used to say a process was climbing
+	// rather than asserted (dev-183). The line used to say a process was climbing
 	// on the strength of the wait having ended, and print the current reading
 	// against the peak -- which are the same number both for a process that has
 	// stopped at its high-water mark and for one creeping steadily upward. A
@@ -605,12 +605,12 @@ func TestTwentyChannelsSoakThroughChurnAndAFormatAdoption(t *testing.T) {
 	// Both operations move a discard edge by design, and neither re-anchors: the
 	// adoption's new Configuration closes its Interval reconfigured, which the
 	// timing-reanchor edge counts as its event and open_origin_reanchors_total does
-	// not (0 re-anchors on every channel in the run below, #1705).
+	// not (0 re-anchors on every channel in the run below, dev-1705).
 	run.expectsFillerReturnDiscards(boundedByEvents, "each churned channel's return lands in positions the fill "+
 		"wrote: 590 units of a-main and 276 of v720 on each of the three over 10 returns in the 900 s run on the trial box "+
-		"that first counted it (#1705)")
+		"that first counted it (dev-1705)")
 	run.expectsReanchorDiscards(boundedByEvents, "the adopting channel's reconfigured close discards the units of "+
-		"the new session no Interval can place: 1 unit of a-main in the same run (#1705)")
+		"the new session no Interval can place: 1 unit of a-main in the same run (dev-1705)")
 	run.waitForEveryChannel(scaleAdmissionBound, "LIVE")
 
 	sampler := startSamplerForChannel(t, run.Harness, int(window.Seconds())+300, string(scaleChannelName(0)), "v720", "a-main")
@@ -755,7 +755,7 @@ func TestFiftyChannelsAreAdmittedAndTheFiftyFirstIsRefusedOverBudget(t *testing.
 	}
 	// Twenty first, on this machine and in this run, because one point cannot
 	// separate a per-channel slope from the node's own fixed cost and two can.
-	// Task #147 subtracts them.
+	// Task dev-147 subtracts them.
 	var atTwenty map[string]any
 	t.Run(fmt.Sprintf("%d-channels", scaleSoakChannels), func(t *testing.T) {
 		twenty := startScaleRun(t, scaleSoakChannels, nil, scaleSoakNode)

@@ -13,12 +13,12 @@ import (
 // This file reads the bytes of positions nothing is wrong with, and owns no test
 // of its own.
 //
-// Every other byte-level reading in this suite starts from a row: #70's arm
+// Every other byte-level reading in this suite starts from a row: dev-70's arm
 // probes the positions a `segment.concealed` row names, and the drain lane
 // probes the one it closed short. A position no row describes was read by
-// nothing, and that is where two defects lived. #84 left one honest 11 ms audio
+// nothing, and that is where two defects lived. dev-84 left one honest 11 ms audio
 // frame in a position for an hour and satisfied every "EXTINF equals the media
-// present" reading in the tree, because something was always produced. #86
+// present" reading in the tree, because something was always produced. dev-86
 // stretched a picture to the grid boundary at every re-anchor, which Apple's
 // validator reads as 1.5 fps against 25 on both neighbours, and the restart lane
 // produces a re-anchor per cycle and reads playlists only.
@@ -42,7 +42,7 @@ const feedVideoFrameRate = 25
 // of 1024 samples, so a position holds 93 or 94 of them and only four together
 // close on a whole second, and because a video tfdt is grid-locked at d·N
 // whatever the position holds. At 25 fps the same tolerance is dead slack, and
-// it is still three orders of magnitude away from the single frame #84 left
+// it is still three orders of magnitude away from the single frame dev-84 left
 // behind.
 func wholeTolerance(video bool) time.Duration {
 	if video {
@@ -108,7 +108,7 @@ func assertHealthyPositionsAreWhole(t *testing.T, h *Harness, records []timeline
 // positions a re-anchor sits between: the one the closing Interval died inside,
 // and the first one the Interval that replaced it published.
 //
-// Those two are where #86 lived and nowhere else — the neighbours read 25 fps
+// Those two are where dev-86 lived and nowhere else — the neighbours read 25 fps
 // throughout — so a scenario that restarts an encoder and reads only playlists
 // crosses the defect once per cycle and sees nothing.
 func assertBytesEitherSideOfEachReanchor(t *testing.T, h *Harness, records []timelineRecord, target time.Duration, tracks ...string) {
@@ -152,7 +152,7 @@ func assertBytesEitherSideOfEachReanchor(t *testing.T, h *Harness, records []tim
 // assertDeclaredFrameRate is the third relation, and it is written as a rate
 // rather than as a sample count because the rate is the reading that goes wrong:
 // mediastreamvalidator computes videoFrameRate as sample count over EXTINF, and
-// #86's stretched picture read as 1.5 fps against 25 on either side of it with
+// dev-86's stretched picture read as 1.5 fps against 25 on either side of it with
 // no discontinuity tag to fence the change. One frame per position is the
 // tolerance, which over a 2 s position is half a frame per second.
 func assertDeclaredFrameRate(t *testing.T, track string, position Position, probe segmentProbe) {
@@ -175,7 +175,7 @@ func assertDeclaredFrameRate(t *testing.T, track string, position Position, prob
 //
 // Selected on the kind of row and not on what covered it (developer guide §6):
 // an arm that filtered for a policy stopped selecting anything the day the
-// default moved, which is #89's lesson and PR #90's fix.
+// default moved, which is dev-89's lesson and PR dev-90's fix.
 func damagedPositions(records []timelineRecord) map[string]map[int64]string {
 	damaged := map[string]map[int64]string{}
 	mark := func(track string, position int64, why string) {
@@ -208,7 +208,7 @@ func damagedPositions(records []timelineRecord) map[string]map[int64]string {
 // timestamp no anchor explains, so interval.closed and interval.opened are both
 // stamped on the far side of the outage and land in the same position. The
 // position the Interval died inside is the one the last real media was written
-// into, which is the position before the dead air — and that is the one #86
+// into, which is the position before the dead air — and that is the one dev-86
 // stretched to the boundary.
 type reanchorBoundary struct{ deadAir, closed, opened time.Time }
 

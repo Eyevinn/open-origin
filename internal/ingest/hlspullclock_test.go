@@ -12,7 +12,7 @@ import (
 )
 
 // sessionClock is the scripted clock an hls-pull session runs on through
-// Composite (#1874), so the idle check, the deadlines and the waits read one
+// Composite (dev-1874), so the idle check, the deadlines and the waits read one
 // clock, and the origin slides on it too. It moves only while the session
 // waits: when a (*branch).wait, a retry's T/2 or a playlist's next load, is
 // due and no (*puller).hedged is in flight, it is advanced to that wait's due
@@ -37,7 +37,7 @@ type sessionClock struct {
 }
 
 // newSessionClock starts a session clock at the wall clock's now, so a context
-// deadline taken off it, which stays on the wall clock (#1433), starts level with
+// deadline taken off it, which stays on the wall clock (dev-1433), starts level with
 // it. The scripted waits then carry it ahead, and the setup's and each request's
 // wall time take some of that lead away.
 func newSessionClock(t *testing.T) *sessionClock {

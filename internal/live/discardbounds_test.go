@@ -17,12 +17,12 @@ import (
 )
 
 // This file is the teardown sweep's arithmetic for the discard edges, untagged
-// so it runs under `go test` without a node (#769). quiet_live_test.go owns the
+// so it runs under `go test` without a node (dev-769). quiet_live_test.go owns the
 // sweep itself; what it hands here is one /metrics scrape, the node's log and
 // the scenario's declarations, and what comes back is the findings.
 //
 // A declaration permits its edge to move. It may also bound the move, and it
-// may require one (#729). The bound is the runbook's size of one event's
+// may require one (dev-729). The bound is the runbook's size of one event's
 // discards, counted in positions of each track's media and sized from the grid
 // the node itself published, never a constant: a return from filler costs at
 // most two positions a track, a re-anchor at most one. The events are counted
@@ -31,14 +31,14 @@ import (
 // requirement is for a lane whose event moves the edge every time it happens,
 // not just when its phase against the grid allows: once the event is on the
 // timeline, the edge must have moved, and a run with the event nowhere on it
-// fails the requirement (#955).
+// fails the requirement (dev-955).
 
 // discardEdges are open_origin_dropped_units_total's edges a lane may declare:
-// the ones that count one stage's deliberate discard, a re-anchor's (#645), and
+// the ones that count one stage's deliberate discard, a re-anchor's (dev-645), and
 // the anchoring stage's own, the sink's, the packager's, the CMAF-Ingest door's
-// (#658), and the eRTMP and transport-stream doors' (#827); and one transport
+// (dev-658), and the eRTMP and transport-stream doors' (dev-827); and one transport
 // edge, ingest-demux, the demux's own loss, what a cut leaves of a PES packet or
-// the reorder window gives up (ING-11, #1034), normal on a lossy network and
+// the reorder window gives up (ING-11, dev-1034), normal on a lossy network and
 // counted under track="" alone, so never bounded (boundable). Each is held at
 // zero, swept on its own and declared on its own, because a lane that drops
 // units at the demux on purpose says nothing about whether it re-anchors,
@@ -58,7 +58,7 @@ func discards(edge string) string {
 // sweptAs is the name the sweep holds a scraped series under, and so the name a
 // declaration must carry to permit it: a series on one of discardEdges is that
 // edge's, and any other is its family's. demux-trunk's is the family's, a name
-// expectsCounterToMove refuses to declare (#1034).
+// expectsCounterToMove refuses to declare (dev-1034).
 func sweptAs(series string) string {
 	for _, edge := range discardEdges {
 		if strings.Contains(series, `edge="`+edge+`"`) {
@@ -80,8 +80,8 @@ func boundable(edge string) bool {
 
 // trackless is the discard edge a open_origin_dropped_units_total series under
 // track="" is on, or "" for any other series. Every stage's discard edge is
-// counted per track, and has no track="" series (#768). ts-ingest's track=""
-// series is the datagrams an input's allowSources refused (#826), and
+// counted per track, and has no track="" series (dev-768). ts-ingest's track=""
+// series is the datagrams an input's allowSources refused (dev-826), and
 // ingest-demux has only that series, a transport's loss that belongs to no
 // track; both are swept as their edge's, declared or not.
 func trackless(name string) string {
@@ -106,7 +106,7 @@ func declarationFor(declarations []quietDeclaration, name string) (quietDeclarat
 }
 
 // droppedOn is one channel's count on one discard edge, summed over the
-// edge's per-track series (#768), and whether any such series was exported.
+// edge's per-track series (dev-768), and whether any such series was exported.
 // Absent is a reading of its own: every discard edge carries a series for each
 // declared track from the moment a Configuration opens, so a scrape with none
 // is a label set this reader no longer matches, never a zero.
@@ -115,7 +115,7 @@ func droppedOn(values map[string]float64, channel, edge string) (float64, bool) 
 	total, present := 0.0, false
 	for name, value := range values {
 		// track="" is no track's: on ts-ingest it is the allowlist's count
-		// (#826), and on every other discard edge the sweep reports it.
+		// (dev-826), and on every other discard edge the sweep reports it.
 		if strings.HasPrefix(name, prefix) && !strings.HasPrefix(name, prefix+`"`) {
 			total, present = total+value, true
 		}
@@ -137,7 +137,7 @@ const (
 	// never filled is allowed the same: no archived run has measured it
 	// dropping (v720 0 in every run of the two lanes where it never fills),
 	// and a per-track count would read each track's span membership off the
-	// rows and change the bound of every lane that declares a return (#2744).
+	// rows and change the bound of every lane that declares a return (dev-2744).
 	eachReturn discardEvent = "return from filler"
 	// eachReanchor is an interval.closed row for any reason but the channel
 	// stopping: a broken anchor or a new Configuration. The runbook puts a
@@ -145,9 +145,9 @@ const (
 	// position cut short is at most the one position the cut lands in.
 	eachReanchor discardEvent = "re-anchor"
 	// eachPartialGOP is a filler.closed row too, sized for a late return
-	// whose IDR stays on the map in force: it opens no Interval (#1421) and
+	// whose IDR stays on the map in force: it opens no Interval (dev-1421) and
 	// discards the video ahead of the first IDR the return delivers on
-	// timing-reanchor (#2057), and no audio. That is under a GOP when that
+	// timing-reanchor (dev-2057), and no audio. That is under a GOP when that
 	// IDR is the return's first, and more when it was lost, so the bound is a
 	// lane's own: one position for the gap lane, whose cut is a fill-length
 	// loss on the live feed's -g 50 on a 2 s grid at 25 fps. A bound is per
@@ -156,17 +156,17 @@ const (
 	// eachPipelineEnd is a state.change to STOPPED, or an interval.closed
 	// for the channel stopping, with the node up: a channel restarted,
 	// rebuilt by a reload, or removed. What the trunk still
-	// sends after the sink returned is counted on sink (#885); the trunk is
+	// sends after the sink returned is counted on sink (dev-885); the trunk is
 	// paced at the clock, so that is less than the position it is in. A
 	// CMAF-Ingest POST still open on the closed session delivers the
-	// encoder's next fragment into it, counted whole on cmaf-ingest (#658,
-	// #830): a fragment is at most a segment, so one position.
+	// encoder's next fragment into it, counted whole on cmaf-ingest (dev-658,
+	// dev-830): a fragment is at most a segment, so one position.
 	eachPipelineEnd discardEvent = "pipeline end"
 	// eachSwitch is a redundancy group's arbiter moving the channel from one
 	// input to another, either way, as the node logs it ("the channel switched
 	// input"): there is no timeline row for a switch. What continuity drops at
-	// a switch is counted on the door's edge (#920), and a leg one frame off
-	// the other leaves one frame, so a position bounds it (#964).
+	// a switch is counted on the door's edge (dev-920), and a leg one frame off
+	// the other leaves one frame, so a position bounds it (dev-964).
 	eachSwitch discardEvent = "input switch"
 )
 
@@ -275,8 +275,8 @@ func readDiscardTimeline(log string) (discardTimeline, error) {
 // fillWroteReturnPosition reads a node's log for channel's first filler span
 // to close and reports whether it ended past both its own start and the anchor
 // of the Interval in force when it closed (a span that closed where it opened
-// wrote nothing, #1280): whether the fill wrote a position the returning feed
-// also owns, which is the only media live-wins drops on sink (#913). A return
+// wrote nothing, dev-1280): whether the fill wrote a position the returning feed
+// also owns, which is the only media live-wins drops on sink (dev-913). A return
 // that re-anchors on a boundary before the fill's next tick claims the
 // position after the fill's last one, so its span closes at its anchor and
 // nothing it sends is dropped.
@@ -330,7 +330,7 @@ func fillWroteReturnPosition(log, channel string) (bool, error) {
 // unit that starts inside a position is the position's.
 //
 // Audio counts one frame more: the frames whose span touches the position, not
-// only those that start in it (#933). A video position starts on the IDR the
+// only those that start in it (dev-933). A video position starts on the IDR the
 // anchor pins to d·N, but a feed's audio frames sit at its own phase against
 // that IDR, so a cut at a boundary meets the audio frame that runs up to or
 // across it as well as the position's own. An eRTMP return showed it: ffmpeg's
@@ -413,7 +413,7 @@ func discardBoundFindings(values map[string]float64, timeline discardTimeline, d
 		for _, declaration := range required {
 			// A requirement whose event never happened held nothing, and a
 			// lane declares one because its event discards every time it happens, so a
-			// run without the event is a finding rather than a pass at zero (#955).
+			// run without the event is a finding rather than a pass at zero (dev-955).
 			if len(timeline.events[declaration.per]) == 0 {
 				findings = append(findings, fmt.Sprintf("%s: this scenario requires the %s edge to move at each %s, "+
 					"and no %s is on the node's timeline, so the requirement held nothing: %s", discards(edge), edge,
@@ -485,7 +485,7 @@ func discardBoundFindings(values map[string]float64, timeline discardTimeline, d
 
 // reanchorsFamily is held per channel, summed over cause, against the
 // scenario's expectsReanchors: one re-anchor at each of the lane's own events,
-// which the lane counts (#1674).
+// which the lane counts (dev-1674).
 const reanchorsFamily = "open_origin_reanchors_total"
 
 var channelLabel = regexp.MustCompile(`channel="([^"]+)"`)
@@ -518,5 +518,5 @@ func reanchorFindings(values map[string]float64, declarations []quietDeclaration
 }
 
 // failedLifecycle is the ERROR line a channel's terminal failure logs
-// (hub.TraceEvent.Fatal), which the sweep's lifecycle arm reads (#1674).
+// (hub.TraceEvent.Fatal), which the sweep's lifecycle arm reads (dev-1674).
 var failedLifecycle = regexp.MustCompile(`(?m)^.*msg="channel trace" .*channel=(\S+) kind=lifecycle detail="?failed.*$`)

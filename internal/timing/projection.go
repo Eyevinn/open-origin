@@ -36,19 +36,19 @@ const OpenBound = int64(math.MaxInt64)
 //
 // They meet only if they count it from one instant. On every channel that
 // instant is the wall clock but on an hls-program-date-time one, where it is
-// the origin's live edge (internal/ingest's Frontier, #1342): the packager is
+// the origin's live edge (internal/ingest's Frontier, dev-1342): the packager is
 // handed it by its caller, and the fill reads it beside the backstop on the
 // same tick. MissingSegments below still counts from its view instant, which a
-// renderer on that clock has to be handed instead (#1343).
+// renderer on that clock has to be handed instead (dev-1343).
 //
 // A push channel's instant is the wall clock less the age of the oldest
 // datagram still waiting in an input's socket queue, and the wall clock once
-// nothing waits (internal/ingest's Arrivals, #2265). Its renderers are not
+// nothing waits (internal/ingest's Arrivals, dev-2265). Its renderers are not
 // handed it, so a push channel's documents do not change. That is a limit:
 // while a reader is paused with a missing span already open, MissingSegments
 // extends the span on the view instant, up to the pause ahead of what the
 // backstop has ruled, and media or a fill landing in that reach takes the mark
-// back as #21's did.
+// back as dev-21's did.
 const DeadlineGraceSegments = int64(2)
 
 // ConfigSpan is one Configuration's place in a rendered document: the run of
@@ -129,7 +129,7 @@ func ConfigChain(in api.ManifestInput, lock api.TimingLock, now time.Time) []Con
 			// Configuration of a channel shares an availability start and a
 			// timescale (TIME-1), but not a d: a segmentDuration change mints a
 			// Configuration on a live node, and its row carries the new grid
-			// (#498). Every row this tree's writer appends states its grid, so
+			// (dev-498). Every row this tree's writer appends states its grid, so
 			// the projection's own is only the floor for a log that does not,
 			// rather than a reason to refuse the document.
 			span.Grid = in.Grid
@@ -151,10 +151,10 @@ func ConfigChain(in api.ManifestInput, lock api.TimingLock, now time.Time) []Con
 // dropped one bounded at a takeover no longer in the chain, claiming its
 // neighbour's positions.
 //
-// A bound is a position on the span's own grid, not on its successor's (#533):
+// A bound is a position on the span's own grid, not on its successor's (dev-533):
 // both documents compare it with positions of the span it bounds. The takeover
 // is restated through the instant it names (BoundOn), so a Configuration that
-// changed segmentDuration is judged on the grid its own row recorded (#498).
+// changed segmentDuration is judged on the grid its own row recorded (dev-498).
 //
 // It is generic because internal/dash's Periods take over at start rather than
 // Handover — same rule, different field — and the drop rule is the invariant
@@ -204,7 +204,7 @@ type ListedSpan struct {
 //
 // It is one rule for two readers, so they cannot disagree about it.
 // internal/dash renders its Periods from it, and internal/output reads a
-// retention floor for exactly these Configurations (#723): a retired row with
+// retention floor for exactly these Configurations (dev-723): a retired row with
 // no inits is not a Period, so the one before it is bounded by the next one
 // that is, later than the chain alone would say, and a floor the origin skipped
 // on the chain's bound was a floor the document then listed past.
@@ -276,7 +276,7 @@ func BoundOn(grid, successor api.GridConfig, takeover int64) int64 {
 // below would have the predecessor truncated through occupied.
 //
 // It is what timing.PushPast is handed when the predecessor's grid is not the
-// successor's (#559). Positions count from the shared origin, so a raw position
+// successor's (dev-559). Positions count from the shared origin, so a raw position
 // off a 2 s grid is about twice the same instant's position on a 4 s grid: read
 // as a position on the 4 s grid it is decades ahead, and the push anchored a
 // restarted channel in 2083. It rounds up where BoundOn rounds down: the
@@ -359,7 +359,7 @@ func SegmentDuration(grid api.GridConfig) time.Duration {
 // what EXT-X-TARGETDURATION means from protocol version 6 onwards, and so the
 // unit RFC 8216 §6.2.2's three-target-duration bound on a live playlist is
 // counted in. It is here rather than in internal/hls because the loader refuses
-// a window shorter than that bound (#523) and must reach the same number from
+// a window shorter than that bound (dev-523) and must reach the same number from
 // a document without depending on a renderer. It is never zero: a playlist
 // declaring a target of nothing is one a client polls without pause.
 func TargetDuration(d time.Duration) time.Duration {
@@ -380,7 +380,7 @@ func TargetDuration(d time.Duration) time.Duration {
 // It enumerates nothing outside run, and that is a bound and not a
 // convenience. A span's extent is a fact of the log and may be a restart's
 // whole outage — a predecessor's tail runs to its successor's handover however
-// late that came (#721) — and walking it all would cost every render one entry
+// late that came (dev-721) — and walking it all would cost every render one entry
 // per position of the outage. One bound, the caller's, so the positions marked
 // and the positions listed cannot come from two readings of the window. A
 // caller asking about one position asks IsMissing, which walks nothing.
@@ -401,14 +401,14 @@ func TargetDuration(d time.Duration) time.Duration {
 // adopted as an open span by a run resuming the Configuration
 // (internal/channel's unsettled): a lone row, its second append refused by a
 // closed log or a moved term or dropped by a hold gone Dropped, is read at its
-// own extent (#2664). Other rows under the same From close it at their widest.
+// own extent (dev-2664). Other rows under the same From close it at their widest.
 //
 // The extension stops at the backstop's own frontier — DeadlineGraceSegments
 // behind the view instant — and not at the live edge, because it is an estimate
 // of what the backstop has resolved and the backstop cannot have resolved
 // anything newer. Extending past it advertised a gap over the positions a fill
 // was about to write and then took the mark back when the span closed, which is
-// Apple's `gap mode not match previous playlist` (#21). A closed Configuration
+// Apple's `gap mode not match previous playlist` (dev-21). A closed Configuration
 // is unaffected: its own bound is far below the frontier, so the min keeps the
 // two positions closeMissingSpan exists to state.
 //
@@ -416,10 +416,10 @@ func TargetDuration(d time.Duration) time.Duration {
 // an hls-program-date-time channel's), the extension is that ruling and not an
 // estimate of it. That anchor's backstop rules on the origin's live edge, which
 // runs behind the view instant by a lag that varies, so the estimate on the view
-// instant ran ahead of it by that lag and took marks back as #21 did (#1343).
+// instant ran ahead of it by that lag and took marks back as dev-21 did (dev-1343).
 //
 // grid is the Configuration's own, the grid its rows and run count on, and
-// the frontier is taken on it too (#539). On the live grid it is a number on
+// the frontier is taken on it too (dev-539). On the live grid it is a number on
 // another d after a segmentDuration change: a retired span left open would stop
 // short of its bound at a d increase and list its outage as segments that 404.
 func MissingSegments(
@@ -496,13 +496,13 @@ func missingSpans(
 // and Configuration completed under the short policy, with how far short of the
 // grid's duration the row says the real media stopped — read from the events
 // and nothing else, for MissingSegments' reason (ARC-3). It is what lets a
-// document state the duration a segment actually has (#70): EXTINF is the
+// document state the duration a segment actually has (dev-70): EXTINF is the
 // segment's duration, and a position holding a quarter second advertised at
 // its nominal 2 s is a player buffering a quarter second and starving.
 //
 // Only short contributes. A padded or spliced position has its tail covered
 // (GEN-8), since one whose generator returned nothing for it is recorded short
-// (#1412); a head it opened late on stays uncovered, and the row's one number
+// (dev-1412); a head it opened late on stays uncovered, and the row's one number
 // cannot say how much of the shortfall was which, so the document advertises
 // nominal and is over by that head.
 // Where two rows name one position the later by At is the answer the packager
@@ -565,7 +565,7 @@ func PackagedThrough(in api.ManifestInput, track api.TrackID, listed SegmentRun,
 // the window an operator configured, it does not widen one. A track with no
 // entry leaves the bound where the caller put it.
 //
-// The floor is the span's own Configuration's (#723): a namespace's floor is a
+// The floor is the span's own Configuration's (dev-723): a namespace's floor is a
 // position on its own grid about its own bytes, so a retired span reads its
 // entry in RetainedFromByConfig and only the span in force falls back to
 // RetainedFrom, which describes that Configuration alone.
@@ -592,7 +592,7 @@ func RetentionFloor(in api.ManifestInput, span ConfigSpan, track api.TrackID) (i
 // of this track and Configuration inside it: the floor of a run that is listed
 // unbroken, as a thumbnail track's sheets are, and so can spend a span only by
 // starting above it. A resume states one below the sheets the image track holds
-// (#481), and nothing else records a span on an image track. Read from the
+// (dev-481), and nothing else records a span on an image track. Read from the
 // events, for MissingSegments' reason (ARC-3).
 func HeldFrom(in api.ManifestInput, span ConfigSpan, track api.TrackID, run SegmentRun) int64 {
 	first := run.First
@@ -634,7 +634,7 @@ func NominalAudioBandwidth(channels int) int {
 }
 
 // ThumbnailCadence is k, the grid positions one thumbnail tile stands for:
-// max(1, round(10 s / d)) (#477). 2 s gives 5, 3.2 s gives 3 and 6 s gives 2.
+// max(1, round(10 s / d)) (dev-477). 2 s gives 5, 3.2 s gives 3 and 6 s gives 2.
 // A tile is a position's first picture (PKG-6), so the cadence is a whole
 // number of positions, and rounding keeps it about 10 s on every legal grid.
 func ThumbnailCadence(grid api.GridConfig) int64 {
@@ -646,7 +646,7 @@ func ThumbnailCadence(grid api.GridConfig) int64 {
 }
 
 // SheetTiles is how many tiles one thumbnail sheet holds, left to right (3x1,
-// #477). internal/preview composes by it.
+// dev-477). internal/preview composes by it.
 const SheetTiles = 3
 
 // SheetSpan is 3k, the grid positions one thumbnail sheet stands for: SheetTiles
@@ -659,7 +659,7 @@ func SheetSpan(grid api.GridConfig) int64 {
 // under: its last tile's, s·3k + 2k for k positions a tile (ThumbnailCadence).
 // The URL and $Number$ name the sheet; the store, the writer's watermark (O7),
 // its partitions and its retention floor count in grid positions like every
-// other track's (#481). The stage writes by it and the origin reads by it;
+// other track's (dev-481). The stage writes by it and the origin reads by it;
 // SheetsIn is the same key read the other way.
 func SheetPosition(grid api.GridConfig, sheet int64) int64 {
 	k := ThumbnailCadence(grid)
@@ -689,8 +689,8 @@ func SheetFrom(grid api.GridConfig, position int64) int64 {
 
 // ImageBandwidth is the @bandwidth and BANDWIDTH of a thumbnail track whose one
 // object, a width x height sheet, stands for sheet grid positions. Both
-// renderers call it, so DASH and HLS cannot disagree about one track (#483,
-// #484).
+// renderers call it, so DASH and HLS cannot disagree about one track (dev-483,
+// dev-484).
 //
 // A measured peak is the writer's: one object's bits over d, because it weighs
 // every track's object as a segment. A sheet lasts sheet·d, so the peak is

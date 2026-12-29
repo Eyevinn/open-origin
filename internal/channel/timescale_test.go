@@ -33,7 +33,7 @@ func TestTheStageTakesItsSourceTimescaleFromTheChannelsInputs(t *testing.T) {
 		},
 		{
 			name: "a millisecond producer is carried and not defaulted away",
-			// What #157's eRTMP reader declares. Nothing in this build can
+			// What dev-157's eRTMP reader declares. Nothing in this build can
 			// produce it yet, which is exactly why it is asserted here: the
 			// plumbing has to carry a value it has never seen.
 			specs: []ingest.InputSpec{{Name: "publish", Timescale: 1000}},

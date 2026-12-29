@@ -1,5 +1,5 @@
 // A mistake inside a tls block is reported at the field that is wrong, in
-// either mode (#300). #TLS is a disjunction discriminated on mode, and CUE's own
+// either mode (dev-300). #TLS is a disjunction discriminated on mode, and CUE's own
 // report of a failed one adds the other branch's complaint that mode is not its
 // own. The loader reports each block against the branch its mode selects.
 //

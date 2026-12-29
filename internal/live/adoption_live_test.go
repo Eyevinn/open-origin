@@ -168,7 +168,7 @@ func TestABitrateOnlyParameterSetChangeIsAbsorbedUnderInbandCarriage(t *testing.
 // zero-tolerance counter the absorbed lanes assert is asserted here too,
 // `open_origin_reanchors_total` included. That is the whole difference from the
 // encoder restart this lane used to perform: a restart re-anchors, and a
-// Configuration opened on a *fresh* anchor never had #172's defect to show.
+// Configuration opened on a *fresh* anchor never had dev-172's defect to show.
 func TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater(t *testing.T) {
 	adoptionLane(t, "adoption", adoptionExpectation{
 		newConfigurations:         1,
@@ -184,7 +184,7 @@ func TestAnInitDefiningChangeOpensExactlyOneBoundaryAndRetiresOneWindowLater(t *
 }
 
 // The three init-defining changes DEMUX-10 names beside the frame size, each on
-// the init-defining lane's recipe with one thing moved (#1648). Sender: ffmpeg
+// the init-defining lane's recipe with one thing moved (dev-1648). Sender: ffmpeg
 // encodes spliced by test/tsfeed over UDP, as on the lanes above; a mid-stream
 // change cannot come out of one ffmpeg process.
 
@@ -330,8 +330,8 @@ type adoptionExpectation struct {
 	// the same continuous feed.
 	//
 	// A *restarted* encoder would be the easier way to produce it and is what
-	// this lane did until #172 was measured — but a restart breaks the anchor,
-	// and the whole of #172 was a Configuration that inherits one. Read over a
+	// this lane did until dev-172 was measured — but a restart breaks the anchor,
+	// and the whole of dev-172 was a Configuration that inherits one. Read over a
 	// restart the handover was 953 ms and nothing was wrong; read over the
 	// splice it was 28 s. So the splice is the reading, and it is the path an
 	// operator changing resolution on a running encoder is actually on.
@@ -377,11 +377,11 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 		"old run left open: 48 units in the run that first counted it")
 	h.expectsDiscards("ingest-demux", "the feeder leaves the first encode at whatever datagram it reached and "+
 		"enters the second at a PAT, so each PID's continuity counter jumps and the frame the first encode "+
-		"had in progress is dropped at that break and counted (#2279): at most one per track at the splice, "+
+		"had in progress is dropped at that break and counted (dev-2279): at most one per track at the splice, "+
 		"none if it tears no frame")
 	if want.splice == spliceTracks {
 		h.expectsDiscards("sink", "the added audio track's units from before the first video random-access "+
-			"point that opens a position are dropped below the handover and counted (#1878): the boundary "+
+			"point that opens a position are dropped below the handover and counted (dev-1878): the boundary "+
 			"waits for that point, so the audio from the trigger up to it is the cost, "+
 			"measured from the position the video is in, not the trigger's: up to one position plus how far the "+
 			"audio's stamps trail the video's at the splice. This lane's byte splice puts the trigger 1.76 s into "+
@@ -433,7 +433,7 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	dir := h.persistReport("adoption-"+template, evidence)
 	t.Logf("adoption lane evidence in %s (%d samples)", dir, len(evidence.Samples))
 
-	// DEMUX-10's clean switch costs no filler (#1173): the feed never stopped, so
+	// DEMUX-10's clean switch costs no filler (dev-1173): the feed never stopped, so
 	// no position from the splice to one window past it may be slate. Read before
 	// the feeder's plan elapses, which is filled.
 	if after := adoptionFilled(t, h); !maps.Equal(after, filledAtSplice) {
@@ -442,7 +442,7 @@ func adoptionLane(t *testing.T, template string, want adoptionExpectation) {
 	}
 
 	assertAdoptionReading(t, h, template, want, evidence)
-	// A19's input (#1167 C1), read here and not in assertAdoptionReading
+	// A19's input (dev-1167 C1), read here and not in assertAdoptionReading
 	// because the counter is the TS door's alone (runbook A19): the eRTMP lane
 	// shares that helper and has no producer. The splice is a parameter-set
 	// change at the ingest edge, absorbed or adopted alike, and the counter
@@ -486,7 +486,7 @@ func adoptionFilled(t *testing.T, h *Harness) map[string]float64 {
 	return filled
 }
 
-// assertDiscontinuitySequenceBumped is DEMUX-10's "+ bump sequence" (#1173) on
+// assertDiscontinuitySequenceBumped is DEMUX-10's "+ bump sequence" (dev-1173) on
 // the closing sample, which is one window and five segments past the splice:
 // the boundary segment has left the window, so its EXT-X-DISCONTINUITY has gone
 // with it and EXT-X-DISCONTINUITY-SEQUENCE has taken it over (internal/hls's
@@ -524,7 +524,7 @@ func assertDiscontinuitySequenceBumped(t *testing.T, template string, evidence a
 }
 
 // assertEpochAcrossTheAdoption is TIME-1 on the lane that opens a
-// Configuration (#980): every MPD sampled before and after the handover
+// Configuration (dev-980): every MPD sampled before and after the handover
 // counts its grid from the epoch, so the new Configuration's Period@start and
 // segment numbers place its media at the instants the old one's did.
 func assertEpochAcrossTheAdoption(t *testing.T, template string, evidence adoptionEvidence) {
@@ -608,7 +608,7 @@ func assertAdoptionReading(
 
 	// 3b. And the span over which the MPD carried both of them, which is "gone
 	//     from both manifests exactly one window later" read as a duration rather
-	//     than as two instants. It is the reading #172 made unobservable: with the
+	//     than as two instants. It is the reading dev-172 made unobservable: with the
 	//     new Configuration handing over one position after the channel began, its
 	//     predecessor's Period had left the window before its successor's appeared
 	//     and the document went from one Period to one Period without ever
@@ -680,8 +680,8 @@ func assertAdoptionReading(
 		// And the retired Configuration's init is released with it. Both
 		// documents stopped naming it when the window's start passed the
 		// handover, and the store had already swept every segment it heads
-		// out of that window (#528), so an init still answering would serve
-		// no request that could go on to fetch a segment (#525, #545). The
+		// out of that window (dev-528), so an init still answering would serve
+		// no request that could go on to fetch a segment (dev-525, dev-545). The
 		// store drops it on the live namespace's next partition roll after
 		// that point, so it is polled for, bounded by one partition (the
 		// store's 10 s floor at this d) and two segments of slack.
@@ -777,11 +777,11 @@ func assertAdoptionReading(
 // It was **28 s** on the first out-of-band run and both bounds were out of
 // reach: a Configuration that inherits its anchor used to hand over one position
 // after the *channel* started, so the lag was not a delay but the age of the run
-// (#172). The template's window was 60 s for exactly that reason and is 20 s
+// (dev-172). The template's window was 60 s for exactly that reason and is 20 s
 // again now. So the magnitude is asserted rather than only reported, in both
 // directions: a takeover in the future is a document promising a Period whose
 // first segment cannot exist yet, and a takeover further behind than the
-// announcement window is #172 returning.
+// announcement window is dev-172 returning.
 func reportHandoverLag(t *testing.T, template string, evidence adoptionEvidence) time.Duration {
 	t.Helper()
 
@@ -807,7 +807,7 @@ func reportHandoverLag(t *testing.T, template string, evidence adoptionEvidence)
 		if bound := time.Duration(adoptionRefreshesEitherSide) * adoptionSegment; lag > bound {
 			t.Errorf("%s: the new Period first appeared %s past its own takeover, beyond the"+
 				" %s announcement window — a Configuration is handing over behind its own"+
-				" first segment again (#172)", template, lag.Round(time.Millisecond), bound)
+				" first segment again (dev-172)", template, lag.Round(time.Millisecond), bound)
 		}
 		return lag
 	}
@@ -864,7 +864,7 @@ func assertAnnouncedCadence(
 	}
 
 	if len(runs) == 0 {
-		// Unconditional since #172. The announcement is reachable exactly while
+		// Unconditional since dev-172. The announcement is reachable exactly while
 		// the Period appears inside the adoptionRefreshes positions either side
 		// of its own takeover, and reportHandoverLag now asserts that rather
 		// than reporting it — so a cadence that never shortened is the
@@ -1137,7 +1137,7 @@ func (m *adoptionMonitor) stop() adoptionEvidence {
 //
 // It reads the init of the Configuration the documents describe at the end of
 // the run. On a lane that retires the first one, that Configuration's init is
-// released with it (#525, #545), and the carriage is the same on both sides of
+// released with it (dev-525, dev-545), and the carriage is the same on both sides of
 // the splice, so the live init is the one a player is handed.
 func assertSampleEntry(t *testing.T, h *Harness, template string, want adoptionExpectation,
 	evidence adoptionEvidence,
@@ -1268,7 +1268,7 @@ func parseXSDuration(value string) (time.Duration, bool) {
 // The init-defining lane moves the other variable and holds the bitrate: the
 // same source at 480×270 at the same rate, so its SPS differs in the frame size
 // and in nothing else the comparison reads. One pair, one field each. The
-// codec, rate and track-set lanes (#1648) hold both and move one thing more:
+// codec, rate and track-set lanes (dev-1648) hold both and move one thing more:
 // libx265 for libx264, 50 fps for 25, or a first encode with no audio.
 func adoptionEncodes(t *testing.T, want adoptionExpectation) (first, second string) {
 	t.Helper()
@@ -1438,7 +1438,7 @@ func writeStamp(p []byte, v uint64) {
 	p[4] = byte(v<<1) | 1
 }
 
-// TestACMAFIngestHeaderChangeOpensANewConfigurationWithNoFillerGap is #1648
+// TestACMAFIngestHeaderChangeOpensANewConfigurationWithNoFillerGap is dev-1648
 // over the CMAF-Ingest door. Sender: cmafposter (synthetic), the committed
 // fixture, whose video track posts a second CMAF header mid-session: the same
 // capture re-encoded at 640x360, built here, with its decode times carried on

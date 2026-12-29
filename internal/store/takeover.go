@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A takeover (#2264) runs two processes on one volume for a while, and only one
+// A takeover (dev-2264) runs two processes on one volume for a while, and only one
 // of them may write. hold is how this tier keeps the other one's writes to
 // itself: the taker holds from its start until the running node has sealed and
 // it answers, and the running node holds from its seal on, dropping for good
@@ -22,10 +22,10 @@ import (
 // A held write is kept in RAM, in order, and written by Release; a dropped tier
 // keeps nothing. Every write path goes through unlessHeld: a pack Put, a
 // configuration's or a programme's record, and EvictPartition. EvictPartition,
-// ageKept (#2570), dropIdleKept (#2575) and the start-up sweep (#2683) unlink
+// ageKept (dev-2570), dropIdleKept (dev-2575) and the start-up sweep (dev-2683) unlink
 // nothing while held, since the process the tier is held for may still serve
 // the pack: an eviction is kept, and the sweep books its removals and
-// recoveries, for Release to make and Drop to discard (#2688). ageKept's and
+// recoveries, for Release to make and Drop to discard (dev-2688). ageKept's and
 // dropIdleKept's are not kept, since the first roll after the release makes them.
 // The states are internal/held's; the gate and Release are this tier's.
 type hold struct {
@@ -117,18 +117,18 @@ func (s *Spill) Drop() {
 	s.hold.gate.Unlock()
 }
 
-// Release makes the removals and recoveries a held sweep booked (#2683), for Reclaimed to say, then
+// Release makes the removals and recoveries a held sweep booked (dev-2683), for Reclaimed to say, then
 // writes what the tier held, in order, makes the evictions it held, and lets later writes through.
 // The sweep's first, so a removal finds each file as the sweep did. A held position at or below the
 // newest one the volume has committed for its track is not written: the process that sealed the
-// volume wrote it already, and the taker skips positions up to the seal (#2264). One of those the
+// volume wrote it already, and the taker skips positions up to the seal (dev-2264). One of those the
 // volume does not hold, which that process's quota refused or it never wrote, is recorded
 // unwritten, for this tier's ring, which keeps its copy (Memory.Yield), to mark missing as it lets
-// it go (#2576, #2523). Release after Drop writes nothing and the tier stays dropped.
+// it go (dev-2576, dev-2523). Release after Drop writes nothing and the tier stays dropped.
 //
 // It answers the held positions it could not write, which Put answered nil for
 // when it held them: refused as put refuses, or failed with the error it also
-// returns. The ring marks each missing once it lets it go (#2523); the error is
+// returns. The ring marks each missing once it lets it go (dev-2523); the error is
 // every other failure, a record's, or a read of the volume's committed
 // positions, which ErrUnreadVolume marks.
 func (s *Spill) Release() ([]Unwritten, error) {
@@ -185,7 +185,7 @@ func (s *Spill) Release() ([]Unwritten, error) {
 		}
 	}
 	// The janitor hands each partition over once, so a held eviction is made
-	// here or never (#2688). Its error is dropped as the janitor drops it
+	// here or never (dev-2688). Its error is dropped as the janitor drops it
 	// (Memory.unlinkPartitions).
 	for _, w := range evictions {
 		_ = s.evictPartition(w.track, w.seg)
@@ -209,7 +209,7 @@ func (s *Spill) Release() ([]Unwritten, error) {
 
 // Unwritten hands over, once, every position still recorded unwritten, those
 // the ring still holds included. It is for a process's last commit, the
-// drain's seal or a takeover's (#2576): no ring of this process outlives it
+// drain's seal or a takeover's (dev-2576): no ring of this process outlives it
 // to let them go, so nothing else would mark them.
 func (s *Spill) Unwritten() []Unwritten {
 	s.mu.Lock()
@@ -238,10 +238,10 @@ var ErrUnreadVolume = errors.New("store: the volume's committed positions did no
 
 // Seal holds the tier and commits every open pack, answering an error unless
 // each one committed within ctx: one the deadline cut short and one whose
-// footer failed both count. A refused pack does not (#2685): its positions are
+// footer failed both count. A refused pack does not (dev-2685): its positions are
 // booked unwritten already and marked at this node's last commit, so a full
 // volume does not refuse a takeover. It is the running node's seal before it
-// tells a taker 'S' (#2264). On an error the tier stays held, and the caller
+// tells a taker 'S' (dev-2264). On an error the tier stays held, and the caller
 // releases it to run on.
 func (s *Spill) Seal(ctx context.Context) error {
 	s.Hold()

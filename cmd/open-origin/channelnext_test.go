@@ -16,7 +16,7 @@ import (
 
 // A concern file: serve wires the origin's programme list to the schedules
 // table through one function, channelNext, which resolves a channel's next
-// programme from the schedule its live snapshot declares (#1565).
+// programme from the schedule its live snapshot declares (dev-1565).
 
 // epg is an XMLTV file of two programmes on the XMLTV channel "epg": A from
 // 14:00 to 14:30 and B from 15:00 to 16:00, with a gap between them.
@@ -34,7 +34,7 @@ func instantOf(t *testing.T, s string) time.Time {
 	return instant
 }
 
-// TestAChannelsNextProgrammeIsTheOneItsDeclaredScheduleStartsNext is #1565:
+// TestAChannelsNextProgrammeIsTheOneItsDeclaredScheduleStartsNext is dev-1565:
 // channelNext is the origin's Next, the programme listed on
 // /channels/{ch}/programmes after the airing one (OUT-12). It reads the
 // schedule the channel's live snapshot declares, so with `return nil` in its

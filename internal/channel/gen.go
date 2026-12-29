@@ -41,7 +41,7 @@
 // dropped by ffmpeg's noise bitstream filter, so the damage is a recorded
 // command over a committed input rather than a mutation somebody typed into a
 // test. It exists for GEN-8, whose whole subject is a segment whose media does
-// not cover it, and the three runs are the three damage classes issue #8 names —
+// not cover it, and the three runs are the three damage classes issue dev-8 names —
 // a PTS gap inside a segment, a single dropped reference frame, and a truncated
 // GOP that is also the trailing partial segment of ADR-0008's truncation
 // boundary. One per grid position, because a capture that put two in one

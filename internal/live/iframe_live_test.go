@@ -72,7 +72,7 @@ func TestTheLaddersIFramePlaylistsAreServedAndAreIFramesOnly(t *testing.T) {
 			t.Errorf("%s's playlist does not say it is I-frames-only:\n%s", track, body)
 		}
 		// Version 6 like its rendition's, the one whose EXT-X-TARGETDURATION
-		// rounding it states (#607).
+		// rounding it states (dev-607).
 		if !strings.Contains(body, "#EXT-X-VERSION:6") {
 			t.Errorf("%s's playlist does not declare version 6:\n%s", track, body)
 		}

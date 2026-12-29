@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-// This file is #602's lane: a spill node restarted over its committed packs,
+// This file is dev-602's lane: a spill node restarted over its committed packs,
 // resumed, and then reloaded onto a longer segmentDuration. The previous run's
 // packs are kept for the resumed Configuration and unlinked when its window
 // passes them, and the floor that unlink raised was a partition number on the
@@ -46,7 +46,7 @@ func TestASpilledWindowKeepsItsDepthAfterARestartAndASegmentDurationReload(t *te
 		"generation's stop boundary and below the new one's handover are dropped: 287 units in one full run "+
 		"and 0 in the two before it")
 	h.expectsDiscards("ts-ingest", "the reload cancels the channel's UDP branch with the feed running, so a "+
-		"branch caught holding a datagram's units the trunk had not yet taken counts them on its door (#827)")
+		"branch caught holding a datagram's units the trunk had not yet taken counts them on its door (dev-827)")
 	waitForLive(t, h, "v1080", "a-main")
 
 	// Committed packs for the restart to keep: two whole partitions, so at
@@ -132,7 +132,7 @@ func TestASpilledWindowKeepsItsDepthAfterARestartAndASegmentDurationReload(t *te
 		span, newest, body, err := listed()
 		edge = newest
 		return len(left) == 0 && span >= window-after,
-			fmt.Sprintf("kept packs still on the volume: %v; reloaded span %s, want at least %s (#602)\n%s",
+			fmt.Sprintf("kept packs still on the volume: %v; reloaded span %s, want at least %s (dev-602)\n%s",
 				left, span, window-after, body), err
 	})
 
@@ -150,7 +150,7 @@ func TestASpilledWindowKeepsItsDepthAfterARestartAndASegmentDurationReload(t *te
 	})
 	if len(shrank) > 0 {
 		t.Errorf("after the kept packs left, the reloaded Configuration's listed span fell below %s: %v; "+
-			"its floor was read on another Configuration's grid (#602)", window-after, shrank)
+			"its floor was read on another Configuration's grid (dev-602)", window-after, shrank)
 	}
 	h.Close()
 }

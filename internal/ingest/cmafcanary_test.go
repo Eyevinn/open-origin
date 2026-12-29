@@ -18,7 +18,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The CMAF-Ingest door's canary conformance table (#734, OPS-5): a refusal
+// The CMAF-Ingest door's canary conformance table (dev-734, OPS-5): a refusal
 // names the request path by its declared parts only and never quotes its query,
 // since a path can carry a token or a key. The canary and the every-reason check
 // are canary_test.go's.
@@ -93,7 +93,7 @@ func (r *cmafCanaryRig) post(t *testing.T, target string, body []byte) int {
 }
 
 // TestNoCMAFIngestRefusalWritesAPathItDoesNotDeclare is the CMAF-Ingest door's
-// canary conformance table (#734, OPS-5).
+// canary conformance table (dev-734, OPS-5).
 //
 // The request path is the field a peer controls, and an encoder carries a
 // credential in it: a token as a path segment or a query, a publishing point
@@ -354,7 +354,7 @@ func TestNoCMAFIngestRefusalWritesAPathItDoesNotDeclare(t *testing.T) {
 	assertEveryReasonHasARow(t, "cmafingest.go", covered, "cmafread.go")
 }
 
-// A refusal names the path by its declared parts (#734): the publishing point
+// A refusal names the path by its declared parts (dev-734): the publishing point
 // and the declared track, a placeholder for an undeclared track under it, and a
 // placeholder for anything else.
 func TestACMAFIngestRefusalNamesThePathByItsDeclaredParts(t *testing.T) {

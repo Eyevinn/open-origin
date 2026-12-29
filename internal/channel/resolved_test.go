@@ -15,7 +15,7 @@ import (
 // TestOnlyAPDTChannelPublishesWhatItRuled: the resolved-through checkpoint the
 // renderers read in place of a clock is published on the hls-program-date-time
 // anchor, for every track, and on no other, whose documents then render from
-// the wall clock exactly as before (#1343).
+// the wall clock exactly as before (dev-1343).
 func TestOnlyAPDTChannelPublishesWhatItRuled(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

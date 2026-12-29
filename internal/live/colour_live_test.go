@@ -18,7 +18,7 @@ import (
 	"github.com/Eyevinn/mp4ff/mp4"
 )
 
-// The colour lane (#366): a colour-described feed through a node, and the
+// The colour lane (dev-366): a colour-described feed through a node, and the
 // colour read back off what the node serves.
 //
 // Until it, colour signalling — VUI → colr, mdcv, clli → HLS VIDEO-RANGE → DASH
@@ -40,7 +40,7 @@ import (
 // capture-hevc-full-range.ts is 1/13/6 at full range, three different code
 // points, and it is the channel on which each of those three mutations turns
 // this lane red (test/live/colour.cue.tmpl; measured through the live gate for
-// #366, one throwaway commit per mutation).
+// dev-366, one throwaway commit per mutation).
 //
 // # Senders
 //
@@ -59,7 +59,7 @@ import (
 // measures starts after the demux, and a transport stream reaches the demux the
 // same way on every transport that carries one (srt_live_test.go's byte-identity
 // lane is the evidence for SRT). eRTMP and CMAF-Ingest share no code with the
-// demux, so each is an arm of its own, fed the HDR capture (#381). Over both of
+// demux, so each is an arm of its own, fed the HDR capture (dev-381). Over both of
 // them the parameter sets arrive out of band, in the FLV sequence header's hvcC
 // or the CMAF header's, and ffmpeg's -c copy sends the mastering display and
 // the content light level only as SEI inside the IRAP access units. Its CMAF
@@ -68,7 +68,7 @@ import (
 // these two arms go red on a door that does not lift that SEI into the epoch,
 // and the UDP arm cannot.
 //
-// On those doors ffmpeg is the only sender (#273's accepted limits), and
+// On those doors ffmpeg is the only sender (dev-273's accepted limits), and
 // senderCannot names every other one with its reason.
 //
 // # What every sender replays
@@ -83,7 +83,7 @@ import (
 //     HDR capture, no keyframe at 151, 301 or 451). capture.ts has no
 //     B-frames and keeps every IDR, but its audio outlasts its video and each
 //     lap lands 37 ms late, so the senders that loop it replay
-//     loopableCapture's copy, whose laps continue on the lattice (#1394);
+//     loopableCapture's copy, whose laps continue on the lattice (dev-1394);
 //   - tsfeed --loop and tsduck's --infinite rewind the timestamps at every lap,
 //     which is an encoder restart every four to six seconds;
 //   - tsfeed paces at a fixed 1.5 Mbit/s whatever the file was muxed at, and the
@@ -96,7 +96,7 @@ import (
 // one frame everywhere, seams included. The coded bytes are the capture's: -c
 // copy re-muxes and re-encodes nothing.
 //
-// # The switch (#557)
+// # The switch (dev-557)
 //
 // An encoder that stops being HDR sends a new SPS and stops sending SEI 137 and
 // 144, and nothing else says the HDR records are withdrawn. So on the doors
@@ -213,8 +213,8 @@ func switchedColour(hdr colourChannel) colourChannel {
 	return sdr
 }
 
-// TestTheColourAnEncoderDescribedIsWhatTheNodeServes is #366's live half, and
-// #381's: every door, once per sender that can replay a capture through it.
+// TestTheColourAnEncoderDescribedIsWhatTheNodeServes is dev-366's live half, and
+// dev-381's: every door, once per sender that can replay a capture through it.
 func TestTheColourAnEncoderDescribedIsWhatTheNodeServes(t *testing.T) {
 	t.Parallel()
 	senders, err := replaySenders(os.Getenv(sendersVar))
@@ -580,7 +580,7 @@ var videoRangeAttribute = regexp.MustCompile(`VIDEO-RANGE=([A-Z]+)`)
 //
 // The wait is for the documents to exist and never for them to be right: a
 // wait on the right value would turn a mis-signalled init into a timeout, and a
-// timeout that names nothing is the vacuous-lane failure #347 found.
+// timeout that names nothing is the vacuous-lane failure dev-347 found.
 func assertServedColour(t *testing.T, h *Harness, channel colourChannel) map[string]any {
 	t.Helper()
 	base := h.publicBase + "/channels/" + channel.name

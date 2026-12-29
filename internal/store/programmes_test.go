@@ -90,7 +90,7 @@ func TestAProgrammeJournalReadsBackTheRowsStillInTheWindow(t *testing.T) {
 // journal: its read returns the rows in the window and leaves the file
 // byte-identical, a row past the floor and a line that does not decode included, since a
 // rewrite would lose a row the running node appends between the read and the
-// rename (#2687). The Release then prunes the file, from what it holds by then,
+// rename (dev-2687). The Release then prunes the file, from what it holds by then,
 // the running node's last row among it.
 func TestAHeldTiersProgrammesReadLeavesTheJournalByteIdenticalAndTheReleasePrunesIt(t *testing.T) {
 	dir := t.TempDir()
@@ -149,7 +149,7 @@ func TestAHeldTiersProgrammesReadLeavesTheJournalByteIdenticalAndTheReleasePrune
 // A takeover restart opens every channel held, and nothing reads the journal
 // after the release until a generation opens, so the release must prune it: a
 // chain of such runs keeps one row per Programme in the window, not every row
-// since the last unheld open (#2687).
+// since the last unheld open (dev-2687).
 func TestAChainOfHeldRunsKeepsTheJournalAtTheWindow(t *testing.T) {
 	dir := t.TempDir()
 	first := newSpillIn(t, dir)

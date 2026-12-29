@@ -62,7 +62,7 @@ func (h *controlHandler) previewJPEG(w http.ResponseWriter, r *http.Request) {
 	picture, err := h.preview.JPEG(r.Context(), channel)
 	// One line per recovered panic: only the request that ran the decode logs
 	// it, and every later one in the cadence window, or while those bytes stay
-	// the newest, reads the cached answer (#1139).
+	// the newest, reads the cached answer (dev-1139).
 	var failure *preview.Failure
 	if picture.Decoded && errors.As(err, &failure) && failure.Reason == preview.ReasonPanic {
 		h.logger.Error("the preview decoder panicked", "channel", string(channel),
@@ -98,7 +98,7 @@ func (h *controlHandler) previewJPEG(w http.ResponseWriter, r *http.Request) {
 // document; it gets the 503 with a reason instead, which is the truthful answer.
 // The one exception: while a reapply's leftover pipeline still runs under its
 // id, a rejected channel has no Snapshot row, so it gets the 404 until that
-// pipeline ends (hub.Hub.Snapshot, #2663).
+// pipeline ends (hub.Hub.Snapshot, dev-2663).
 func (h *controlHandler) runs(channel api.ChannelID) bool {
 	for _, state := range h.channels.Snapshot() {
 		if state.ID == channel {

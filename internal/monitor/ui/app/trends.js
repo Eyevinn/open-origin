@@ -1,5 +1,5 @@
-// trends.js is the console's trends (operator console FR-6, MON-16, #1510,
-// drawn as #1550's visual spec §7, §8 and §12 have them): on the channel page,
+// trends.js is the console's trends (operator console FR-6, MON-16, dev-1510,
+// drawn as dev-1550's visual spec §7, §8 and §12 have them): on the channel page,
 // four sparklines and all trends, over GET /api/channels/{id}/series; on the
 // overview, the node panel's four sparklines and all node trends, over
 // GET /api/node/series. Both routes ask the Prometheus server at
@@ -7,7 +7,7 @@
 //
 // A channel chart is the channel as Prometheus sees it, across every node it
 // scrapes that runs the channel, each line the highest of those nodes (lead
-// decision, #1510). A node chart keeps one line per scraped node (instance):
+// decision, dev-1510). A node chart keeps one line per scraped node (instance):
 // the node cannot tell which scrape target is itself.
 //
 // Everything but mount and mountNode is pure, answers in and HTML out, so
@@ -17,7 +17,7 @@
 import { clock, escape, keep, recall, short } from './overview.js';
 
 // The spans the operator picks from, in seconds, and the default (user
-// decision 8, #1550). The trends and the node panel share the choice.
+// decision 8, dev-1550). The trends and the node panel share the choice.
 export const SPANS = [['1m', 60], ['15m', 900], ['1h', 3600], ['12h', 43200]];
 export const DEFAULT_SPAN = 900;
 
@@ -25,7 +25,7 @@ export const DEFAULT_SPAN = 900;
 const POINTS = 240;
 
 // After a failed read the charts are asked again no sooner than this span's
-// step: 1 h over the route's 240 points, the 15 s scrape #1510's decision is
+// step: 1 h over the route's 240 points, the 15 s scrape dev-1510's decision is
 // written against, so a Prometheus that fails is not asked every 3.75 s.
 const RETRY_SPAN = 3600;
 
@@ -69,7 +69,7 @@ export const SERIES = [
 
 // NODE_SERIES is every series all node trends draw (§12). The node route
 // answers one more, deliveryp95all, the p95 over every kind that the delivery
-// p95 sparkline draws (lead decision on #1553).
+// p95 sparkline draws (lead decision on dev-1553).
 export const NODE_SERIES = [
   ['Capacity', 'units', 'units used and budget', 'units'],
   ['Delivery', 'delivery', 'requests by code', '/s'],
@@ -100,7 +100,7 @@ export const SPARKS = [
   { name: 'bitrate', label: 'ingest bitrate · active input', unit: 'bit/s', value: activeBitrate },
   // zero: the counter is absent until its first event, so no line is zero.
   { name: 'missed', label: 'missed deadlines · all tracks', unit: '/s', value: (a) => sum(lastValues(a.missed)), zero: true },
-  // One line, every track's summed at each instant (#1550 sitting).
+  // One line, every track's summed at each instant (dev-1550 sitting).
   {
     name: 'spillbytes', label: 'segdir · all tracks', unit: 'B', value: (a) => sum(lastValues(a.spillbytes)),
     lines: (a) => perInstance(a.spillbytes, sum).map((l) => ({ ...l, label: 'all tracks' })),
@@ -160,7 +160,7 @@ const lineName = (line) => [line.instance, line.label].filter(Boolean).join(' ')
 // draws in one request: a Prometheus that
 // never answers then holds one of the browser's few connections to this
 // listener for the route's 5 s, and the page's /api/streams poll is not queued
-// behind many (#1540 review B1).
+// behind many (dev-1540 review B1).
 export function mount(element, channel) {
   element.innerHTML = '<section class="panel slot-sparks"></section><section class="panel slot-alltrends" hidden></section>';
   const [sparks, all] = element.children;
@@ -193,7 +193,7 @@ export function mountNode(element) {
 
 // drawn is the answer a spark draws: its series' own lines, or the ones its
 // lines field makes of every answered series' lines. A zero spark with no
-// point is a flat zero across the span (user decision, #1550 sitting): its
+// point is a flat zero across the span (user decision, dev-1550 sitting): its
 // counter has no series until its first event (a missed deadline, a 5xx).
 export function drawn(answers, spark) {
   const answer = answers[spark.name];
@@ -227,7 +227,7 @@ function poll(element, key, url, draw) {
     try {
       const answer = await read(url(span, open)(at));
       // A Prometheus unreachable, slow or holding too few samples is a 200
-      // whose error says so (user decision D1, #1602).
+      // whose error says so (user decision D1, dev-1602).
       if (answer.error) throw new Error(answer.error);
       body = answer;
     } catch (err) {
@@ -266,7 +266,7 @@ function poll(element, key, url, draw) {
 }
 
 // nextDelay is the seconds until the charts are asked again: one answered step
-// later, as a sooner answer has no new point in it (lead decision, #1510), so
+// later, as a sooner answer has no new point in it (lead decision, dev-1510), so
 // at 1m once per scrape interval. Without an answer, no sooner than
 // RETRY_SPAN's step.
 export function nextDelay(span, body) {
@@ -332,7 +332,7 @@ export function sparksPanel(title, span, failed, body, drawn, whose, more) {
 // of answer drawn across [from, to] in the colour it has in the full chart,
 // over a dashed zero. value() reads the current value from the answers. With
 // no point over the span, as for an input the node does not meter, it is
-// nothing, as all trends leave such a series out (#1550 sitting); a series' own
+// nothing, as all trends leave such a series out (dev-1550 sitting); a series' own
 // error is its sentence in a dashed box under a muted dash.
 export function sparkline(name, unit, answer, value) {
   if (!answer || answer.error) {

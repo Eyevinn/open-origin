@@ -16,7 +16,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The thumbnail stage is PKG-12's image track (ADR-0010, #477): on a channel
+// The thumbnail stage is PKG-12's image track (ADR-0010, dev-477): on a channel
 // that declares thumbnails: true, the first sample of every k-th grid position
 // of the tile track (timing.ThumbnailCadence) is decoded to a tile, three tiles
 // make a sheet (preview.SheetTiles), and each sheet is written once under its
@@ -31,13 +31,13 @@ import (
 // segment waits for a thumbnail. A tile the queue had no room for, or whose
 // decode failed, is blank and counted by reason on
 // open_origin_thumbnail_failures_total; a position that was never packaged is
-// blank and counted by nothing, since nothing failed (#481).
+// blank and counted by nothing, since nothing failed (dev-481).
 //
 // Filler needs no path of its own: a filled position's slate units reach
 // deliver like any other, so its tile is that position's slate IDR, decoded
 // once per tile. The default slate burns a clock into every segment's IDR, so
-// one decode per Configuration would show a stale one (#481). And the image
-// track is never marked filler (ADR-0010, #481): a sheet mixes live and slate
+// one decode per Configuration would show a stale one (dev-481). And the image
+// track is never marked filler (ADR-0010, dev-481): a sheet mixes live and slate
 // tiles and cannot be regenerated on read, so the fill's mark
 // (generation.derived) does not reach it.
 
@@ -61,14 +61,14 @@ type sheetWriter interface {
 // healthy path: a live feed's GOP divides d (checkGOP, checkSegmentStart), and
 // the slate opens each position it fills with one. So a tile position that
 // does not is an anomaly, its head lost or its encoder misaligned, and not an
-// absence like a position never packaged (#481).
+// absence like a position never packaged (dev-481).
 const (
 	reasonQueue = "queue"
 	reasonNoIDR = "no_idr"
 )
 
 // thumbnailFailureReasons is every reason the counter is exported under, each
-// from zero on a channel that declares thumbnails (#481).
+// from zero on a channel that declares thumbnails (dev-481).
 var thumbnailFailureReasons = []string{
 	string(preview.ReasonBudget), string(preview.ReasonPanic), string(preview.ReasonDecode),
 	string(preview.ReasonUnsupported), reasonQueue, reasonNoIDR,
@@ -78,14 +78,14 @@ var thumbnailFailureReasons = []string{
 // observed declares, and its stage, not yet started; or a nil stage when it
 // declares none. The init carries the tile track's parameter sets, from which
 // both renderers read the tile size, and no bytes: a sheet is a JPEG, and the
-// origin answers no init route for an image track (#482). It states no
+// origin answers no init route for an image track (dev-482). It states no
 // Bandwidth and no Language, for describeTracks' reasons for the I-frame track.
 //
 // A channel whose tile track is not one the decoder reads (AV1 has no
 // in-process decoder, ADR-0014) opens with no image track and stays LIVE; that
-// is said once per Configuration, here (#480, #481). So does one whose tile
+// is said once per Configuration, here (dev-480, dev-481). So does one whose tile
 // track's picture the decode budget refuses, since every tile would be blank
-// and the sheet is sized by that picture alone (#1158).
+// and the sheet is sized by that picture alone (dev-1158).
 func (s *Sink) thumbnailInit(observed observation) (output.Init, *thumbnails) {
 	if s.options.Thumbnails == nil {
 		return output.Init{}, nil
@@ -166,10 +166,10 @@ type thumbnails struct {
 
 	// window is the live window in grid positions, below which no sheet is
 	// written, or 0 for none declared. It is read per use, since window is a
-	// live field the renderers read per request (#1142); nil declares none.
+	// live field the renderers read per request (dev-1142); nil declares none.
 	window func() int64
 
-	// channel is whose decode permit the tiles take (#1604).
+	// channel is whose decode permit the tiles take (dev-1604).
 	channel api.ChannelID
 	decoder TileDecoder
 	writer  sheetWriter
@@ -202,7 +202,7 @@ type tileJob struct {
 // generation it belongs to has opened. Its first sheet is the first whose last
 // tile is at or past from (thumbnailStart): a renderer lists the track's sheets
 // from there, so one in a restart's downtime, or one the tile track reaches
-// late, is written blank rather than listed and 404 (#481).
+// late, is written blank rather than listed and 404 (dev-481).
 func (t *thumbnails) start(ctx context.Context, writer sheetWriter, from int64) {
 	if t == nil {
 		return
@@ -284,9 +284,9 @@ func (t *thumbnails) raiseToWindow(position int64) {
 // run assembles sheets from the queued positions in order. A sheet is written
 // once the tile track has delivered its last tile's position or any later one,
 // so a position never packaged, or whose message the queue dropped, leaves a
-// blank tile and holds nothing up (#481). A select with a stop and a queued
+// blank tile and holds nothing up (dev-481). A select with a stop and a queued
 // position both ready picks either, so a stopped stage handles nothing more:
-// close owns the rest, and decodes none of it (#1074).
+// close owns the rest, and decodes none of it (dev-1074).
 func (t *thumbnails) run(ctx context.Context) {
 	defer close(t.done)
 	for {
@@ -334,7 +334,7 @@ func (t *thumbnails) key(sheet int64) int64 {
 
 // decode is job's tile, or nil for a blank one, counted by the failure's reason.
 // A recovered panic is also logged, once: the stage asks once per position and
-// Image caches nothing (#1139). A stop is not a failure.
+// Image caches nothing (dev-1139). A stop is not a failure.
 func (t *thumbnails) decode(ctx context.Context, job tileJob) *image.NRGBA {
 	picture, err := t.decoder.Image(ctx, t.channel, job.idr)
 	if err == nil {

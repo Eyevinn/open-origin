@@ -6,7 +6,7 @@ import (
 )
 
 // EXT-X-TARGETDURATION is d rounded to the nearest second with a floor of one,
-// and the loader's window bound counts in it (#523), so both read this one
+// and the loader's window bound counts in it (dev-523), so both read this one
 // function.
 func TestTargetDurationRoundsToTheNearestSecondAndIsNeverZero(t *testing.T) {
 	t.Parallel()

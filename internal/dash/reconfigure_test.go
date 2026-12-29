@@ -179,7 +179,7 @@ func TestTheSegmentTimelineRunsMeetAtTheHandover(t *testing.T) {
 	}
 }
 
-// TestATakeoverPeriodIsAppendedOnceItHasASegmentToList (#316). For the segment
+// TestATakeoverPeriodIsAppendedOnceItHasASegmentToList (dev-316). For the segment
 // after a handover the new Configuration has nothing complete, and its Period
 // used to render then with an empty `<SegmentTimeline>` on every
 // Representation. dash.js 4.7.4 reads S.length off each one when it prepares
@@ -259,7 +259,7 @@ func TestAClosedPeriodStatesTheDeclarationRatherThanTheLiveLaddersMeasurement(t 
 //
 // PT40S and not the configured PT1M, because this channel is forty seconds old:
 // the older Period's handover is where the whole document's content begins, and
-// #39 stopped an MPD advertising depth behind it. The number to fail on is still
+// dev-39 stopped an MPD advertising depth behind it. The number to fail on is still
 // the ten seconds the live Configuration's own floor would give — the two are
 // thirty seconds apart, so spending the floor on a two-Period document is a
 // different literal rather than a rounding.

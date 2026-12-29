@@ -10,7 +10,7 @@ import (
 // A re-anchor discards media: what the pacer held ahead of the clock for the
 // anchor it abandons, and what maps below the new anchor's boundary. Both are
 // content a viewer never sees, and both are counted on
-// open_origin_dropped_units_total{edge="timing-reanchor"} (#645). Each test
+// open_origin_dropped_units_total{edge="timing-reanchor"} (dev-645). Each test
 // counts the units that went missing itself and holds the edge to that number.
 
 // TestAFastClocksReanchorCountsTheMediaThePacerHeld is discardPaced's path: a
@@ -30,7 +30,7 @@ func TestAFastClocksReanchorCountsTheMediaThePacerHeld(t *testing.T) {
 	}
 
 	// Every unit sent and not emitted, less the tail the pacer still held when
-	// the stream ended, which a stream's end drops and counts on StageEdge (#658).
+	// the stream ended, which a stream's end drops and counts on StageEdge (dev-658).
 	emitted := map[int64]bool{}
 	var last int64
 	for _, unit := range placed {
@@ -65,7 +65,7 @@ func TestAudioBelowARestartsNewAnchorIsCounted(t *testing.T) {
 	options.Report = report
 
 	// A second of audio ahead of the restarted IDR, inside the 0.26 s to
-	// 1.19 s #176 measured, so that burst maps below the new anchor.
+	// 1.19 s dev-176 measured, so that burst maps below the new anchor.
 	units := restartLadderLeadingAudio(restartAt, 150, 90000, legLo, legMid, legHi, legAud)
 	placed := runStage(t, units, options)
 	if len(boundaryUnits(placed)) != 1 {
@@ -83,7 +83,7 @@ func TestAudioBelowARestartsNewAnchorIsCounted(t *testing.T) {
 	// And a channel that only starts counts nothing on ReanchorEdge, though its
 	// first anchor drops the same second of audio: the fixture from the restart
 	// on, which is a channel whose very first IDR has that audio ahead of it.
-	// That audio is a channel starting, counted on StageEdge (#658).
+	// That audio is a channel starting, counted on StageEdge (dev-658).
 	_, restarted := splitUnitsAtRestart(units, restartAt)
 	quiet := &recordingReporter{}
 	options = ladderTracks()

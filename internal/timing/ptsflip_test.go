@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #727: a timestamp corrupted by less than the 60 s
+// This file is dev-727: a timestamp corrupted by less than the 60 s
 // plausibility clamp. On a feed with two timestamps per unit (B-frames, a PES
 // carrying a DTS) a flipped PTS over an intact DTS read as a continuation; on
 // a feed with one (DTS = PTS) the flip moved both, was held on its own step
@@ -91,7 +91,7 @@ func runFlipWith(t *testing.T, units []api.MediaUnit, options StageOptions) flip
 	return o
 }
 
-// TestATimestampCorruptedUnderTheClampIsCountedAndDropped is #727's matrix:
+// TestATimestampCorruptedUnderTheClampIsCountedAndDropped is dev-727's matrix:
 // every PTS bit from 14 to 32, forward and backward, on both stream shapes,
 // paced and unpaced. A flip outside (−d, d) of its own DTS (two timestamps) or
 // past DriftTolerance (one timestamp) is counted implausible once and dropped,
@@ -161,7 +161,7 @@ func TestATimestampCorruptedUnderTheClampIsCountedAndDropped(t *testing.T) {
 }
 
 // TestADecodeTimestampCorruptedOnABFrameFeedIsCountedOnce is the probe case
-// #727 names and did not measure: a DTS flipped under an intact PTS, on a
+// dev-727 names and did not measure: a DTS flipped under an intact PTS, on a
 // feed with two timestamps. Past a segment either way, PTS − DTS leaves
 // (−d, d) and offsetImplausible drops it; backward by less than a segment it
 // is held as a replay and releaseConcealed drops it as a lone outlier. Either
@@ -193,7 +193,7 @@ func TestADecodeTimestampCorruptedOnABFrameFeedIsCountedOnce(t *testing.T) {
 // outlier opens a run, and the units after it are held too, late arrivals on
 // their own timeline flagged by the demux, so the run reaches the debounce,
 // does not corroborate, and is concealed as a whole. That release placed the
-// outlier positions off, uncounted, as before #727; every concealing release
+// outlier positions off, uncounted, as before dev-727; every concealing release
 // now refuses its outliers.
 func TestAnOutlierInARunThatDidNotCorroborateIsCounted(t *testing.T) {
 	t.Parallel()

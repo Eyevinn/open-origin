@@ -18,7 +18,7 @@ import (
 // open_origin_ingest_refusals_total's reason label takes its values from the
 // Refused* constants this package declares, and limits.go used to call them a
 // closed set of three — the limiter's three, written when they were all there
-// were, and wrong by an order of magnitude once the three doors landed (#257).
+// were, and wrong by an order of magnitude once the three doors landed (dev-257).
 // A sentence in a comment is what rotted, so the bound is asserted here
 // instead: adding a reason is fine, and adding one without noticing that the
 // label grew is what this refuses.
@@ -133,8 +133,8 @@ func refusalReasonsDeclaredHere(t *testing.T) (map[string]string, []string) {
 	return reasons, computed
 }
 
-// TestTheRunbookNamesEveryRefusalReason is #2011, over the whole vocabulary
-// rather than hls-pull's slice of it (#1336). Every Refused* value this package
+// TestTheRunbookNamesEveryRefusalReason is dev-2011, over the whole vocabulary
+// rather than hls-pull's slice of it (dev-1336). Every Refused* value this package
 // declares is named in backticks in "Reading a door's refusal reasons" or in
 // the hls-pull section, so an operator who reads a value off
 // open_origin_ingest_refusals_total's reason label finds it there. Only those

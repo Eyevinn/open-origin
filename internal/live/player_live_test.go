@@ -105,7 +105,7 @@ type playerControl struct {
 	base     string
 	// restarts counts the encoders restart-encoder started, the events a lane
 	// whose driver restarts as often as its window allows bounds its re-anchors
-	// by (#1705).
+	// by (dev-1705).
 	restarts int
 }
 
@@ -448,7 +448,7 @@ func waitForTrackMissingNonFatal(h *Harness, timeout time.Duration, track string
 
 // playerPage is test/player/serve.py's page and the delivery origin its
 // players fetch from, straight: the origin's answers carry CORS headers
-// (#2690), so nothing proxies between them.
+// (dev-2690), so nothing proxies between them.
 type playerPage struct {
 	base, origin string
 	proc         *Process
@@ -555,9 +555,9 @@ func driveArgs(page *playerPage, scenario string, extra ...string) []string {
 // newIntervalHarness is newHarness on the committed template with periodPolicy
 // "interval" written on its channel, which every template the player lanes run
 // on names ladder. The dash.js lanes run with a Period per Interval because
-// Period transitions are dash.js's recorded weak spot (#316, #788/#745, #992),
+// Period transitions are dash.js's recorded weak spot (dev-316, dev-788/dev-745, dev-992),
 // so a re-anchor has to be a Period boundary somewhere a player crosses it
-// (#1063). Every other lane on these templates keeps the default.
+// (dev-1063). Every other lane on these templates keeps the default.
 func newIntervalHarness(t *testing.T, template string) *Harness {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "..", "test", "live", template+".cue.tmpl"))
@@ -675,17 +675,17 @@ func TestPlayersSurviveEncoderRestartAndReconfiguration(t *testing.T) {
 			if scenario == "encoder-restart" {
 				h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts goes to filler, and the restarted "+
 					"encoder's media for the filled positions is dropped: 150 units of each video track and 282 of "+
-					"a-main in each of the three runs that first counted it (#1003)")
+					"a-main in each of the three runs that first counted it (dev-1003)")
 			} else {
 				h.expectsTruncationDiscards(boundedByEvents, "each reconfigure-encoder's first IDR can land inside the position "+
 					"the old run left open: 100 units of each video track and 31 to 42 of a-main in the three runs "+
-					"that first counted it (#1003)")
+					"that first counted it (dev-1003)")
 			}
 			h.expectsReanchors("ladder", 3, "encoder start", boundedByEvents, "each new session begins a timeline of "+
-				"its own: three on encoder-restart and two on reconfiguration in the one archived run, of 2026-11-03 (#1674)")
+				"its own: three on encoder-restart and two on reconfiguration in the one archived run, of 2026-11-03 (dev-1674)")
 			h.expectsReanchorDiscards(boundedByEvents, "each of the three encoder starts is re-anchored on, and the units of "+
 				"the new session that no Interval can place are discarded: 3 units of a-main in each of the three "+
-				"runs that first counted it (#645, #1003)")
+				"runs that first counted it (dev-645, dev-1003)")
 			waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 			waitForPlayableWindow(t, h, "v1080", "v720", "v540", "a-main")
 			pc := startPlayerControl(t, h)
@@ -727,14 +727,14 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 	requirePlayerDriver(t)
 	h := newIntervalHarness(t, "filler")
 	h.expectsDiscards("ingest-demux", "each restart follows a six-second pause on the same session, and the "+
-		"arrival gap drops the frame each track still held from the old run (#2286)")
+		"arrival gap drops the frame each track still held from the old run (dev-2286)")
 	h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts returns into positions the fill wrote: 150 "+
-		"units of v720 and 282 of a-main in each of the three runs that first counted it (#1003)")
+		"units of v720 and 282 of a-main in each of the three runs that first counted it (dev-1003)")
 	h.expectsReanchors("ladder", 3, "encoder restart", boundedByEvents, "each restarted encoder begins a timeline of "+
-		"its own: three in the one archived run, of 2026-11-03 (#1674)")
+		"its own: three in the one archived run, of 2026-11-03 (dev-1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
 		"session that no Interval can place are discarded: 3 units of a-main in each of the three runs that "+
-		"first counted it (#645, #1003)")
+		"first counted it (dev-645, dev-1003)")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPlayableWindow(t, h, "v720", "a-main")
 	pc := startPlayerControlFor(t, h, "v720", "a-main")
@@ -763,19 +763,19 @@ func TestPlayersStayContinuousAcrossAFillerSpan(t *testing.T) {
 	h.Close()
 }
 
-// TestPlayersAnswerThumbnailsBesideTheLadder is PKG-12's player half (#485): on
+// TestPlayersAnswerThumbnailsBesideTheLadder is PKG-12's player half (dev-485): on
 // a ladder whose multivariant playlist carries an EXT-X-IMAGE-STREAM-INF and
 // whose MPD carries an image AdaptationSet, the existing hls.js and dash.js
-// scenarios still pass (#484), and dash.js answers thumbnails with the right
-// tile at three points of the window and across a reconfiguration (#992's
+// scenarios still pass (dev-484), and dash.js answers thumbnails with the right
+// tile at three points of the window and across a reconfiguration (dev-992's
 // measurement; drive.mjs's thumbnails scenario).
 //
-// The players load after the first sheet exists (#992): a Period whose image
+// The players load after the first sheet exists (dev-992): a Period whose image
 // set dash.js has not seen when it first reads the Period gets no thumbnails
 // until a reload, which is the accepted limit the reconfiguration half
 // measures rather than the precondition the points half is about. The two
 // player-only scenarios run first, and the thumbnails driver then waits for the
-// whole configured window the three points are spread across (#1127).
+// whole configured window the three points are spread across (dev-1127).
 func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 	t.Parallel()
 	requirePlayerDriver(t)
@@ -788,7 +788,7 @@ func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 	// the channel re-anchors on.
 	h.expectsReanchors("ladder", 3, "reconfigure-encoder", boundedByEvents, "a size change is a new Configuration, "+
 		"which closes its Interval reconfigured rather than anchor-broken: 0 re-anchors and 3 reconfigured closes in "+
-		"the one archived run, of 2026-11-03; at most one at each of its three events (#1674)")
+		"the one archived run, of 2026-11-03; at most one at each of its three events (dev-1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "each reconfigure-encoder restarts the encoder, which is re-anchored "+
 		"on, and the units of the new session that no Interval can place are discarded")
 	h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
@@ -808,7 +808,7 @@ func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 	requireTheConfiguredWindow(t, h)
 	run := runDriver(t, 15*time.Minute, driveArgs(page, "thumbnails", "--control", pc.base, "--player", "dash"))
 	evidence["thumbnails"] = run
-	// #994: whether either player reads the image playlist at all, which is
+	// dev-994: whether either player reads the image playlist at all, which is
 	// what would make its discontinuity count matter to it.
 	imagePlaylistRequests := 0
 	for _, r := range evidence {
@@ -829,7 +829,7 @@ func TestPlayersAnswerThumbnailsBesideTheLadder(t *testing.T) {
 const imagePlaylistGet = "GET /channels/ladder/hls/" + thumbnailTrack + ".m3u8"
 
 // requireTheConfiguredWindow is the precondition the thumbnails driver's three
-// points stand on (#1127): drive.mjs spreads them over the DVR window, a sheet
+// points stand on (dev-1127): drive.mjs spreads them over the DVR window, a sheet
 // clear of its live end, and only a whole window has room for three cadences
 // whatever phase the channel started at. abr-settle and forced-switch take
 // about a minute, so on the 120 s window attempt 1 loaded on 70 s and fit three
@@ -861,7 +861,7 @@ func requireTheConfiguredWindow(t *testing.T, h *Harness) {
 		})
 	if advertised, document := depth(); advertised < window {
 		t.Fatalf("the thumbnails driver would load on %v of the configured %v window, too short for three "+
-			"points a cadence apart and a sheet clear of the live end (#1127)\n%s", advertised, window, document)
+			"points a cadence apart and a sheet clear of the live end (dev-1127)\n%s", advertised, window, document)
 	}
 }
 

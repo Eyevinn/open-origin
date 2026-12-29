@@ -36,7 +36,7 @@ import (
 // the parameter sets the slate is coded against are the ones ffmpeg wrote.
 //
 // The metric and timeline assertions are here rather than in the verification
-// suite (#11) on purpose. This is the change that can go wrong quietly: a
+// suite (dev-11) on purpose. This is the change that can go wrong quietly: a
 // switchover that numbers its positions one out, hands a player a second init, or
 // leaves channel_state on DEGRADED is a channel that reads healthy in every
 // lifecycle indicator while nothing downstream of it works. The assertions are
@@ -68,7 +68,7 @@ func startFilledLadder(t *testing.T) *starvedRun {
 // rather than asserted.
 //
 // loss_test.go proves the detector honours SourceLost outright; this proves the
-// event reaches it through a running channel, which until #14 it did not. Both
+// event reaches it through a running channel, which until dev-14 it did not. Both
 // arms run the same ladder into the same outage and are measured from the same
 // instant — the clock caught up with the last unit, so neither arm starts with a
 // gap the timeout has already been running on. They differ only in whether the
@@ -255,7 +255,7 @@ func TestLiveToFillerToLiveIsOneUnbrokenRun(t *testing.T) {
 // Every phase of a segment, by ending the feed that much earlier: which tick
 // first finds a track awaiting fill, and whether another track has a position
 // to deliver on it, moves with where the loss lands against the deadline poll,
-// and on one phase the joining track's row passed by luck (#603).
+// and on one phase the joining track's row passed by luck (dev-603).
 func TestTheFillerSpanIsBracketedOnTheTimeline(t *testing.T) {
 	t.Parallel()
 	units := ladderFixture(readFixture(t))
@@ -320,7 +320,7 @@ func fillerSpanIsBracketed(t *testing.T, fed, units []fixtureUnit) {
 
 	// And every filled track is named, once, by the row whose From is no later
 	// than its first filled position — the opening row, or the row a track
-	// joining the open span wrote where it joined (#566). On this fixture audio
+	// joining the open span wrote where it joined (dev-566). On this fixture audio
 	// is declared lost a tick after video, so a-main joins one position late,
 	// which is the ordinary shape of a whole loss and not a corner of it.
 	named := map[api.TrackID]time.Time{}
@@ -350,7 +350,7 @@ func fillerSpanIsBracketed(t *testing.T, fed, units []fixtureUnit) {
 	}
 }
 
-// TestAFillThatGeneratesNothingStillBracketsASpan is #279, on the shape the #271
+// TestAFillThatGeneratesNothingStillBracketsASpan is dev-279, on the shape the dev-271
 // investigation measured on the SRT lane: cut at 42.13, the encoder's new IDR at
 // 43.54, both inside [42, 44). Here the cut is at 4.13 and the return at 5.54,
 // both inside position [4, 6).
@@ -422,7 +422,7 @@ func TestAFillThatGeneratesNothingStillBracketsASpan(t *testing.T) {
 	}
 }
 
-// TestAFillThatGeneratesNothingIsClosedOnShutdown is #279's other half: a channel
+// TestAFillThatGeneratesNothingIsClosedOnShutdown is dev-279's other half: a channel
 // stopped while it is on FILLER and before the generator has written a position
 // still leaves a closed span, rather than no span or one a replay reads as
 // running.
@@ -532,7 +532,7 @@ func TestRecoveryReanchorsIntoANewIntervalWithoutMovingTheGrid(t *testing.T) {
 	}
 }
 
-// TestATrackIsNamedInASpanFromItsOwnFirstFilledPosition is #692: the transport
+// TestATrackIsNamedInASpanFromItsOwnFirstFilledPosition is dev-692: the transport
 // says the input is gone (every track lost on one tick), and the audio had
 // reached one position further than the video. The span opens at video's first
 // filled position, and audio's fill starts one later, because its ingest
@@ -585,8 +585,8 @@ func TestATrackIsNamedInASpanFromItsOwnFirstFilledPosition(t *testing.T) {
 	requireRegenerated(t, run, ladderTrackIDs()...)
 }
 
-// TestATrackNamedButNeverFilledLeavesTheSpanWhereItBegan is #692's other half,
-// on #279's shape: the transport reports the loss inside a position the old run
+// TestATrackNamedButNeverFilledLeavesTheSpanWhereItBegan is dev-692's other half,
+// on dev-279's shape: the transport reports the loss inside a position the old run
 // is still writing, so the span is held open naming every track before the
 // generator writes anything. The video comes back inside that position and
 // audio does not. Video was named and never filled, so its leaving has nothing
@@ -643,7 +643,7 @@ func TestATrackNamedButNeverFilledLeavesTheSpanWhereItBegan(t *testing.T) {
 	requireRegenerated(t, run, ladderTrackIDs()...)
 }
 
-// TestASpanHeldWhileTheMediaIsAheadOfTheClockNamesOnlyWhatItFills (#696): the
+// TestASpanHeldWhileTheMediaIsAheadOfTheClockNamesOnlyWhatItFills (dev-696): the
 // whole fixture arrives, its stamps run seconds ahead of the channel's clock,
 // and the transport reports the loss. holdFillerSpan holds the span on the
 // boundary after the clock's position, where every track's ingest has already
@@ -725,7 +725,7 @@ func getFrom(t *testing.T, view *output.Origin, track api.TrackID, seg int64) in
 	return response.Code
 }
 
-// TestATrackThatRecoversInsideAnOpenSpanIsNotSlateOnAStoreMiss is #664: the
+// TestATrackThatRecoversInsideAnOpenSpanIsNotSlateOnAStoreMiss is dev-664: the
 // whole ladder is lost, the video legs come back while audio stays lost, so the
 // span stays open. Each video leg's leaving is a row (a FillerClosed naming it,
 // at the position after the last one the generator wrote for it), and a node
@@ -834,7 +834,7 @@ func TestATrackThatRecoversInsideAnOpenSpanIsNotSlateOnAStoreMiss(t *testing.T) 
 	}
 }
 
-// TestTheLastFilledPositionBeforeRealMediaRegeneratesByteForByte is #693: the
+// TestTheLastFilledPositionBeforeRealMediaRegeneratesByteForByte is dev-693: the
 // last filled position of a track ends on the slate's own cadence, so the bytes
 // that went out live are the bytes a node holding none of the span regenerates.
 // Audio is the case that differed: a 2 s position holds 93.75 AAC frames, so the
@@ -889,7 +889,7 @@ func TestTheLastFilledPositionBeforeRealMediaRegeneratesByteForByte(t *testing.T
 
 // requireRealMediaAfterTheFill fails a run whose track was not filled or whose
 // real media did not resume right after its last filled position: the boundary
-// #693 is about.
+// dev-693 is about.
 func requireRealMediaAfterTheFill(t *testing.T, run *starvedRun, track api.TrackID) {
 	t.Helper()
 	filled := run.states.filled[track]
@@ -926,7 +926,7 @@ func requireRealMediaAfterTheFill(t *testing.T, run *starvedRun, track api.Track
 //
 // The media comes back one poll before the clock enters the position it comes
 // back into, and that is the whole difference between a rule and a coin flip
-// (#20). A fill covers every position up to and including the one the clock is
+// (dev-20). A fill covers every position up to and including the one the clock is
 // in — that is what keeps a slate channel's freshness under d, see
 // TestASlateChannelStaysFresh — so the instant the clock enters a position with
 // nothing arriving on it, the generator takes it, and it is right to: it cannot
@@ -1067,12 +1067,12 @@ func TestAFilledChannelReportsFillerPerTrackAndPerChannel(t *testing.T) {
 // the generator was asked only once, so the refusal was categorical rather than
 // slow; and the state this channel publishes is DEGRADED and never FILLER.
 //
-// That last assertion is the news #22 said would come. It read the other way
+// That last assertion is the news dev-22 said would come. It read the other way
 // round here — FILLER, deliberately asserted so that a change to it would be
 // seen — because presence.fill recorded the *detector's* verdict, which names a
 // track before fillTracks discovers the generator will not take it, and so
 // channel_state said a channel was serving slate while nothing here could
-// produce any. #24 made presence.fill take what fill.go covered instead, and the
+// produce any. dev-24 made presence.fill take what fill.go covered instead, and the
 // word this channel publishes moved with it.
 //
 // The claim about the counter is unchanged and is why the pair still matters:
@@ -1131,7 +1131,7 @@ func TestAnUnfillableLadderStillReachesTheDeadlineBackstop(t *testing.T) {
 // ffmpeg's own default medium has it set. Until hi265 v0.6.0 a P-skip run could
 // not carry the pred_weight_table it then owes (ISO 23008-2 7.3.6.1), and that
 // bit was the whole distance between a track that fills and one that is
-// DEGRADED (#111). The interlaced pair is x265's interlace=tff, which still is.
+// DEGRADED (dev-111). The interlaced pair is x265's interlace=tff, which still is.
 const (
 	hevcFixtureVPS    = "40010c01ffff01600000030090000003000003005d959809"
 	hevcFixtureSPS    = "42010101600000030090000003000003005da00280802d165959a4932bc05a020000030002000003003210"
@@ -1149,7 +1149,7 @@ const (
 //
 // It is asserted at adoptFills rather than through a starved run, so that the
 // answer is seen to come from the parameter sets: x265's sets with weighted
-// prediction off and on both fill since hi265 v0.6.0 (#111), and the same
+// prediction off and on both fill since hi265 v0.6.0 (dev-111), and the same
 // stream coded interlaced is a channel that will not.
 func TestAnHEVCConfigurationIsFillable(t *testing.T) {
 	t.Parallel()
@@ -1187,16 +1187,16 @@ func TestAnHEVCConfigurationIsFillable(t *testing.T) {
 	}
 }
 
-// TestAGridThatHoldsNoWholeFrameNeverOpensAConfiguration is what #179's
-// diagnostic became when #189 decided the argument under it.
+// TestAGridThatHoldsNoWholeFrameNeverOpensAConfiguration is what dev-179's
+// diagnostic became when dev-189 decided the argument under it.
 //
-// #179 put a line here — "this channel's grid can hold no filler", said once as
+// dev-179 put a line here — "this channel's grid can hold no filler", said once as
 // the Configuration opened — because a 29.97 fps channel on a two-second grid has
 // no filler at all: 480000 ticks is 59.94 frames of 8008, so the generator has no
 // frame position to lay a frame on. What that line could not say is that the same
 // arithmetic leaves the *programme* nowhere to land either — an IDR is a frame, so
 // no encoder cadence divides such a d (PKG-6) — which makes a warning the wrong
-// shape for it. #189 moved the refusal into timing.NewGrid, so the grid this
+// shape for it. dev-189 moved the refusal into timing.NewGrid, so the grid this
 // channel would have warned about is one no Configuration can be opened on.
 //
 // The declaring channel is where it is visible from here: GEN-5 says such a
@@ -1266,7 +1266,7 @@ func (u *unfillableSlate) Generate(api.SlateTarget, api.SlateSpan) ([]api.MediaU
 }
 
 // TestAPartlyUnfillableLadderReportsBothHalves is the case that decides whether
-// #24's rule is a rule or a special case for the ladder nothing can fill.
+// dev-24's rule is a rule or a special case for the ladder nothing can fill.
 //
 // One track is refused and the rest are not, which is not a contrivance: the
 // refusals internal/slate actually makes are per track and mostly not about the
@@ -1516,8 +1516,8 @@ func TestAFillCrossesAConfigurationBoundary(t *testing.T) {
 // TestA441kHzTrackIsNotFilledAndSaysSoWhenEachConfigurationOpens is TIME-4's
 // 44.1 kHz note on a running channel, with the real generator behind it: the
 // track is accepted, gets no slate, and on input loss is not filled; the node
-// says so once per track when a Configuration opens, not at the loss (#738,
-// #2174).
+// says so once per track when a Configuration opens, not at the loss (dev-738,
+// dev-2174).
 //
 // It is TestAFillCrossesAConfigurationBoundary's run with the audio at 44.1 kHz,
 // because that run opens two Configurations and has a loss under each, so the
@@ -1702,7 +1702,7 @@ func requireRegenerated(t *testing.T, run *starvedRun, tracks ...api.TrackID) {
 		Store:    store.NewMemory(store.Options{}),
 		Timeline: run.events,
 		// A segment on, because the fill writes the position the clock is in and
-		// a read answers only up to the last complete one (#566).
+		// a read answers only up to the last complete one (dev-566).
 		Clock:  timing.NewScriptedClock(run.clock.Now().Add(sinkSegment)),
 		Window: func(api.ChannelID) time.Duration { return 60 * time.Second },
 		Slate: func(api.ChannelID) output.SlateSource {
@@ -1791,7 +1791,7 @@ func decodeTime(t *testing.T, body []byte) uint64 {
 
 // fillerSpans is the run's filler spans, in order: the row that opened each and
 // the row that closed it. A FillerOpened written while its Configuration's span
-// is already open is a track joining that span (#566), not a span of its own,
+// is already open is a track joining that span (dev-566), not a span of its own,
 // and fillerJoins returns those.
 func fillerSpans(t *testing.T, run *starvedRun) ([]api.FillerOpened, []api.FillerClosed) {
 	t.Helper()
@@ -1822,7 +1822,7 @@ func fillerRows(t *testing.T, run *starvedRun) (opened, joins []api.FillerOpened
 			opened = append(opened, e)
 		case api.FillerClosed:
 			if len(e.Tracks) > 0 {
-				// Tracks leaving a span that stays open (#664), not its close.
+				// Tracks leaving a span that stays open (dev-664), not its close.
 				continue
 			}
 			open[e.ConfigID] = false
@@ -2163,7 +2163,7 @@ func TestADamagedPositionIsNeverAdvertisedAbsent(t *testing.T) {
 // recovery there is a position both producers have reached, and the fill got
 // there first. internal/store's filler.go states the rule the store is built on:
 // "a position is never half filler ... no marked position is ever completed with
-// live media in it". Before #79 nothing upheld it. Media returning into a
+// live media in it". Before dev-79 nothing upheld it. Media returning into a
 // position the fill had completed was refused by the archive — a corruption
 // signal (runbook A7) on a healthy input, once per outage, on every always-on
 // channel — and media returning into the position the fill still held open was
@@ -2247,7 +2247,7 @@ func TestMediaReturningIntoAFilledPositionIsTheFillersToKeep(t *testing.T) {
 			}
 
 			// The returning media the fill's positions kept out is real media
-			// no viewer sees, so it is counted rather than silent (#658).
+			// no viewer sees, so it is counted rather than silent (dev-658).
 			if got := run.states.droppedOn(monitor.EdgeSink); got == 0 {
 				t.Errorf("the feed returned into a filled position and nothing was counted on %q; "+
 					"the media live-wins dropped is silent", monitor.EdgeSink)
@@ -2328,10 +2328,10 @@ func TestTheTickLeavesAPositionToMediaThatIsFlowingIntoIt(t *testing.T) {
 	}
 }
 
-// TestAHeartbeatDoesNotBreakARecoveryWhoseStampsTrailTheClock is #268.
+// TestAHeartbeatDoesNotBreakARecoveryWhoseStampsTrailTheClock is dev-268.
 //
 // A returning feed's arrival stamps trail the sink's clock by the pacer's lead
-// (#185), drawn once per run and measured at about a second on the eRTMP lane,
+// (dev-185), drawn once per run and measured at about a second on the eRTMP lane,
 // and the tick's decision still sees the track delivering on every poll. A
 // heartbeat that arrived between two ticks moved the detector's edge and was
 // then decided on as well: a second decision inside the poll, with the delivery
@@ -2419,7 +2419,7 @@ func slateSamples(t *testing.T, units []fixtureUnit, track api.TrackID, seg int6
 }
 
 // TestAChannelThatFailsOverFasterThanTheDefaultStillFillsWhatItIsBehindBy is
-// #176's half of GEN-7: how far back a fill reaches is the backstop's frontier
+// dev-176's half of GEN-7: how far back a fill reaches is the backstop's frontier
 // and not the loss timeout, so a channel configured to decide faster than the
 // schema's derived default does not pay for it with a hole.
 //
@@ -2480,7 +2480,7 @@ func TestAChannelThatFailsOverFasterThanTheDefaultStillFillsWhatItIsBehindBy(t *
 	}
 }
 
-// TestASilencePastTheLossTimeoutThatEndsBetweenTwoTicksIsFilled is #2230: a
+// TestASilencePastTheLossTimeoutThatEndsBetweenTwoTicksIsFilled is dev-2230: a
 // track silent for longer than the loss timeout, whose media comes back before
 // the next tick has judged it, still has the whole positions it skipped filled.
 //
@@ -2523,11 +2523,11 @@ func TestASilencePastTheLossTimeoutThatEndsBetweenTwoTicksIsFilled(t *testing.T)
 	}
 }
 
-// TestASilenceTheDebounceHeldOffIsFilled is the edge of #2230's fill: a
+// TestASilenceTheDebounceHeldOffIsFilled is the edge of dev-2230's fill: a
 // silence past the loss timeout that a tick did judge down, but inside the
 // debounce of the track's last transition, so Decide opened no fill, is filled
 // as its media returns. The debounce spaces the verdict's transitions, and this
-// fill moves no verdict (#2300).
+// fill moves no verdict (dev-2300).
 //
 // The first silence, 4 s to 8 s, is filled by the tick and the verdict comes
 // back up at about 12.5 s; the second, 13 s to 16.2 s, is seen down by the tick
@@ -2566,7 +2566,7 @@ func TestASilenceTheDebounceHeldOffIsFilled(t *testing.T) {
 	}
 }
 
-// TestASilenceNoTickRuledOnInsideTheDebounceIsFilled is #2270: a silence past
+// TestASilenceNoTickRuledOnInsideTheDebounceIsFilled is dev-2270: a silence past
 // the loss timeout that begins just after the track was believed back, and
 // whose media returns before any tick found it down, is filled although it ends
 // inside the debounce of that transition. No tick ruled on it, so no verdict
@@ -2613,7 +2613,7 @@ func TestASilenceNoTickRuledOnInsideTheDebounceIsFilled(t *testing.T) {
 	}
 }
 
-// TestASilenceATickRuledOnInsideTheDebounceIsFilled is #2300: the failover
+// TestASilenceATickRuledOnInsideTheDebounceIsFilled is dev-2300: the failover
 // lane's silence when a tick does find it down inside the debounce, and the
 // media is back before the debounce ends. It is filled, as
 // TestASilenceTheDebounceHeldOffIsFilled's is.
@@ -2661,8 +2661,8 @@ func TestASilenceATickRuledOnInsideTheDebounceIsFilled(t *testing.T) {
 // TestASilenceAfterARuledOneEndedIsJudgedOnItsOwn: a silence a tick ruled on
 // leaves nothing behind it, so a later silence inside the same debounce that no
 // tick found down is filled. A ruling that outlived its silence would keep every
-// later one on the track a gap, which is #2270 back (#2270's mark, since
-// removed by #2300).
+// later one on the track a gap, which is dev-2270 back (dev-2270's mark, since
+// removed by dev-2300).
 //
 // A 2 s loss timeout and an 8 s hysteresis, with the poll at x.5 s: the first
 // silence, 4 s to 8 s, is filled and the verdict comes back up at 16.5 s, so
@@ -2716,7 +2716,7 @@ func missingSpansOf(t *testing.T, run *starvedRun) []api.SegmentsMissing {
 	return spans
 }
 
-// TestAFillableOutageOnALateAnchorLeavesNoPositionMissing is #2303's
+// TestAFillableOutageOnALateAnchorLeavesNoPositionMissing is dev-2303's
 // cold-start lane at unit level: an encoder whose units arrive most of a
 // segment behind the grid instant they are placed at, stopped late in a
 // position.
@@ -2798,13 +2798,13 @@ func (s refuseOneSession) AppendChunk(track api.TrackID, seg int64, chunk []byte
 	return s.SegmentWriteSession.AppendChunk(track, seg, chunk)
 }
 
-// TestALateFillNeverTakesBackAGapAnOpenSpanAdvertised is #2303's late fill with
+// TestALateFillNeverTakesBackAGapAnOpenSpanAdvertised is dev-2303's late fill with
 // a missing span already open on the track: the archive refuses the landed
 // position, so the backstop rules it missing and the span stands open while the
 // fill comes due. An open span's renderers extend it to the clock-estimated
 // frontier (timing's missingSpans), so a position the backstop has not ruled can
 // already be listed as EXT-X-GAP. The fill must not then write it: a mark a
-// player was served is never taken back (#21).
+// player was served is never taken back (dev-21).
 //
 // It renders the track's gaps off the rows the log held at every 50 ms, and
 // asserts no position ever advertised as a gap was later filled.
@@ -2865,7 +2865,7 @@ func TestALateFillNeverTakesBackAGapAnOpenSpanAdvertised(t *testing.T) {
 			for _, seg := range run.states.filled[refused] {
 				if at, gap := advertised[seg]; gap {
 					t.Errorf("%s's position %d was advertised as a gap at %s and then filled: a served gap "+
-						"was taken back (#21); rows %+v, filled %v",
+						"was taken back (dev-21); rows %+v, filled %v",
 						refused, seg, at.Format("15:04:05.000"), rows, run.states.filled[refused])
 				}
 			}

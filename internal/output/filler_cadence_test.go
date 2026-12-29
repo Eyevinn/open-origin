@@ -13,11 +13,11 @@ import (
 
 // changedChunk is the cadence an operator changes chunkDuration to in the test
 // below. A chunk change is not a new Configuration — it resumes the same ConfigID
-// — so both cadences end up with positions under one namespace (#499).
+// — so both cadences end up with positions under one namespace (dev-499).
 const changedChunk = time.Second
 
 // TestAFillerPositionIsRegeneratedAtTheCadenceItWasServedAtAfterAChunkChange
-// (#499): the live run fills [spanFrom, spanTo) at 500 ms chunks; the channel
+// (dev-499): the live run fills [spanFrom, spanTo) at 500 ms chunks; the channel
 // restarts with chunkDuration 1 s, resumes ConfigID 1 and fills a second span at
 // the new cadence. The regenerating node's snapshot says 1 s, and it did not
 // package either span: a view node, or this node after a process restart over

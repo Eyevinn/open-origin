@@ -135,7 +135,7 @@ func (t *scriptedTicker) fire(now time.Time) {
 // caller then asserts on still comes off the scripted clock. A caller that
 // needs the stronger fact — the consumer is done with the tick, so nothing it
 // reads off the clock next belongs to a later instant — wants SettleTicks
-// below, and #20 is what the difference cost.
+// below, and dev-20 is what the difference cost.
 func (c *ScriptedClock) PendingTicks() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -168,7 +168,7 @@ func (c *ScriptedClock) Tickers() int {
 // PendingTicks answers the smaller question — has the tick been taken — which
 // is what stops the next one being dropped. It says nothing about whether the
 // consumer is done with it, and the difference is one whole poll's work. Two
-// failures on a contended runner are that difference (#20):
+// failures on a contended runner are that difference (dev-20):
 //
 //   - A stage that reads the tick and then reads the clock while acting on it
 //     sees an instant the test has already moved past, so a completion the

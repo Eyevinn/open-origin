@@ -51,7 +51,7 @@ const (
 
 // calibrationTransports is what the calibration prices, control first: the
 // transport `weightInputUDP = 1` names, then the three contribution doors
-// (ING-4, ING-5, ING-14), then hls-pull (#1283), which has no door: the node
+// (ING-4, ING-5, ING-14), then hls-pull (dev-1283), which has no door: the node
 // dials out.
 //
 // "ertmp" and not "rtmp": these are #Address.transport spellings, and the
@@ -94,7 +94,7 @@ type calibrationNode struct {
 	// Thumbnails declares `thumbnails: true` on every channel, which is the
 	// one thing a thumbnails arm differs from its transport's arm in: the
 	// weight it measures is the image track's decode and sheet, on top of the
-	// same reference channel (#485).
+	// same reference channel (dev-485).
 	Thumbnails bool
 
 	// Window is what every channel writes as window (CALIBRATE_WINDOW), or empty
@@ -105,7 +105,7 @@ type calibrationNode struct {
 // window is the window every channel of the arm writes: Window when set,
 // otherwise calibrationThumbnailsWindow on a thumbnails arm and scaleWindow on
 // any other. A thumbnails channel's window is held at least at the image
-// playlist's minimum (#1162), and the node keeps the whole window in its RAM
+// playlist's minimum (dev-1162), and the node keeps the whole window in its RAM
 // ring (the calibration node has no segdir), so a thumbnails arm is priced
 // against a udp arm run on its own window, CALIBRATE_WINDOW=94s, and not against
 // the 20s baseline arm: the difference would price ~28.9 MB a channel of ring as
@@ -122,7 +122,7 @@ func (n calibrationNode) window() string {
 
 // calibrationThumbnailsWindow is the thumbnails arm's default window: the least
 // a thumbnails channel may have on the lane's grid (timing.MinimumThumbnailWindow,
-// #1162), 94s at 2s. #485's thumbnails weight was measured at scaleWindow, 20s,
+// dev-1162), 94s at 2s. dev-485's thumbnails weight was measured at scaleWindow, 20s,
 // on both arms, before the loader refused that.
 func calibrationThumbnailsWindow() string {
 	d, err := time.ParseDuration(scaleSegmentDuration)
@@ -290,9 +290,9 @@ func TestEveryCalibrationDocumentIsAValidConfiguration(t *testing.T) {
 }
 
 // TestAThumbnailsArmDiffersFromItsTransportsArmInThumbnailsAlone holds the
-// thumbnails arm (#485) to being the same document as the arm it is compared
+// thumbnails arm (dev-485) to being the same document as the arm it is compared
 // with, but for the one field: a difference anywhere else would be priced as
-// the image track's. Its window is the image playlist's minimum (#1162), so the
+// the image track's. Its window is the image playlist's minimum (dev-1162), so the
 // arm it is compared with is the udp arm on that window (CALIBRATE_WINDOW), and
 // the udp baseline arm keeps scaleWindow.
 func TestAThumbnailsArmDiffersFromItsTransportsArmInThumbnailsAlone(t *testing.T) {
@@ -355,7 +355,7 @@ func TestTheCalibrationChannelIsTheReferenceChannel(t *testing.T) {
 }
 
 // TestTheHLSPullArmIsTheReferenceChannelOnTheDefaultAnchor holds the hls-pull
-// arm (#1283) to differing from the udp arm in its input alone: the same
+// arm (dev-1283) to differing from the udp arm in its input alone: the same
 // document once the input's address and the tracks' renditions are taken out,
 // so no anchor, d or window is what gets priced as the transport.
 func TestTheHLSPullArmIsTheReferenceChannelOnTheDefaultAnchor(t *testing.T) {
@@ -398,7 +398,7 @@ func calibrationDropEdge(transport string) string {
 	return "ingest-demux"
 }
 
-// TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread holds #1287: the
+// TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread holds dev-1287: the
 // join-spread declaration would hide a real ingest-demux drop on an arm that
 // has no handshake to spread, and hls-pull's drops count on its own edge.
 func TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread(t *testing.T) {
@@ -423,7 +423,7 @@ func TestOnlyAMultiChannelTSDoorArmDeclaresTheJoinSpread(t *testing.T) {
 // slope grows with the bytes a channel holds, so two arms fed different media
 // measure their media: the 2026-10-23 run priced CMAF-Ingest at 0.48 times udp
 // on a 1.21 Mbit/s fixture against a 3.13 Mbit/s encode, and at 1.20 times when
-// both carried this encode (#1320).
+// both carried this encode (dev-1320).
 func calibrationEncode(segment time.Duration) []string {
 	gop := strconv.Itoa(int(segment.Seconds() * 25))
 	return []string{"-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=25",
@@ -439,7 +439,7 @@ func calibrationEncode(segment time.Duration) []string {
 // transport stream carries AAC as ADTS with no AudioSpecificConfig, so an
 // ffmpeg reading it publishes FLV whose first audio sequence header is empty
 // (the real config follows a frame later), and the node rightly refuses that
-// header and says so (#1353). FLV carries the config in its own sequence
+// header and says so (dev-1353). FLV carries the config in its own sequence
 // header, so the copy publishes it from the first tag.
 func calibrationPipeContainer(transport string) string {
 	if transport == "ertmp" {
@@ -450,11 +450,11 @@ func calibrationPipeContainer(transport string) string {
 
 // calibrationFanout is the second ffmpeg of the three feeder arms (udp, srt,
 // ertmp): the encode's pipe, in container pipe, read to every output. `-re` because without it the demuxer
-// holds the pipe through its probe and then drains the backlog at 11x (#1352:
+// holds the pipe through its probe and then drains the backlog at 11x (dev-1352:
 // speed=11x, 6x, 4x in the first seconds), so the node's first seconds were a
 // start-up burst no real encoder sends (a reconnecting sender's catch-up is the
 // input-loss path) and the start-up re-anchor and settled-position refusal of
-// #1354 followed.
+// dev-1354 followed.
 func calibrationFanout(pipe string, outputs []string) []string {
 	args := append([]string{"ffmpeg", "-hide_banner", "-loglevel", "error", "-re", "-f", pipe, "-i", "-"}, outputs...)
 	return append(args, "-progress", "pipe:1", "-nostats")
@@ -484,7 +484,7 @@ func calibrationFixtureCommands(dir string, segment, window time.Duration) [][]s
 
 // calibrationPosterArgs is the `go` command line of the CMAF-Ingest arm's
 // poster for channel index, reading fixture: the directory calibrationFixture
-// cut, never the committed test/cmafposter/testdata (#1347).
+// cut, never the committed test/cmafposter/testdata (dev-1347).
 func calibrationPosterArgs(door, index int, fixture string) []string {
 	return []string{"run", filepath.Join("..", "..", "test", "cmafposter"),
 		"-url", fmt.Sprintf("http://127.0.0.1:%d%s", door, calibrationIngestPath(index)),
@@ -498,9 +498,9 @@ func calibrationOriginArgs(fixture string) []string {
 	return []string{"-bandwidths", strconv.Itoa(scaleVideoBandwidth), "-fixture", fixture}
 }
 
-// TestTheCMAFFeedersReadTheCutFixture is #1347's guard: the poster and the
+// TestTheCMAFFeedersReadTheCutFixture is dev-1347's guard: the poster and the
 // origin read the fixture the arm cut, so a slip back to the committed one
-// (1.21 Mbit/s against the encode's 3.13, #1320) fails here, not in a
+// (1.21 Mbit/s against the encode's 3.13, dev-1320) fails here, not in a
 // calibration run.
 func TestTheCMAFFeedersReadTheCutFixture(t *testing.T) {
 	lastFixture := func(args []string) string {
@@ -550,12 +550,12 @@ func TestOnlyTheERTMPArmPipesItsEncodeAsFLV(t *testing.T) {
 		}
 	}
 	if got := calibrationPipeContainer("ertmp"); got != "flv" {
-		t.Errorf("ertmp pipes %s, want flv: a transport stream leaves the first AAC sequence header empty (#1353)", got)
+		t.Errorf("ertmp pipes %s, want flv: a transport stream leaves the first AAC sequence header empty (dev-1353)", got)
 	}
 }
 
 // The fan-out is paced: an unpaced read of the encode pipe is a start-up burst
-// of eleven times real time, which is the rig's, not the node's (#1354).
+// of eleven times real time, which is the rig's, not the node's (dev-1354).
 func TestTheCalibrationFanoutReadsItsInputInRealTime(t *testing.T) {
 	args := calibrationFanout("mpegts", []string{"-f", "mpegts", "udp://127.0.0.1:1"})
 	re, in := -1, -1

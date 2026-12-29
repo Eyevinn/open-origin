@@ -12,7 +12,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAFillLostAgainAfterItEndsReadsAsFillFromTheLog is #1082: the ingest comes
+// TestAFillLostAgainAfterItEndsReadsAsFillFromTheLog is dev-1082: the ingest comes
 // back behind the fill, into positions the generator already wrote, and is lost
 // again before it climbs past them — told by the transport inside the cell the
 // fill ended in, or found silent a loss timeout later.
@@ -101,7 +101,7 @@ func TestAFillLostAgainAfterItEndsReadsAsFillFromTheLog(t *testing.T) {
 	}
 }
 
-// TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions (#1085): a row owed
+// TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions (dev-1085): a row owed
 // at a boundary the clock has passed is written before a loss can resume what
 // it ends.
 //
@@ -113,7 +113,7 @@ func TestAFillLostAgainAfterItEndsReadsAsFillFromTheLog(t *testing.T) {
 // the position the ingest wrote, and a store miss on that real media answered
 // slate. Whole: every track returns, so the span's close is owed. Per track:
 // the video returns while audio stays lost, so each video leg's leaving row is
-// owed (#664). Ingest ahead: the loss is told at 21.8 s, still inside the cell,
+// owed (dev-664). Ingest ahead: the loss is told at 21.8 s, still inside the cell,
 // but the ingest has already written the next position (its stamps run ahead of
 // the clock), so the row is not yet due and resuming would still cover it.
 // Stalled loop: the loop stalls from 22.2 s, so the 22.5 s tick is stale and a
@@ -206,7 +206,7 @@ func TestALossAfterAnOwedRowsBoundaryKeepsTheIngestsPositions(t *testing.T) {
 	}
 }
 
-// TestALaggingTrackLostAgainAfterTheSpanClosesLeavesNoGap (#1085): a span is
+// TestALaggingTrackLostAgainAfterTheSpanClosesLeavesNoGap (dev-1085): a span is
 // closed at the end of the furthest track's fill, and a track whose own part
 // ended below that, its ingest still behind it, is lost again after the close.
 // Starting the new fill at the closed span's end left that track's positions in
@@ -291,7 +291,7 @@ func TestALaggingTrackLostAgainAfterTheSpanClosesLeavesNoGap(t *testing.T) {
 
 // requireNoFillerRowAhead fails on a filler row dated after the clock it was
 // appended by: the log is ordered by instant, so such a row sorts behind every
-// row appended at the clock until the clock reaches it (#1082, #222's class).
+// row appended at the clock until the clock reaches it (dev-1082, dev-222's class).
 func requireNoFillerRowAhead(t *testing.T, run *starvedRun) {
 	t.Helper()
 	now := run.clock.Now()

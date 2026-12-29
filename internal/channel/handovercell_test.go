@@ -15,15 +15,15 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A track with nothing in the handover cell (#859). Both documents list every
+// A track with nothing in the handover cell (dev-859). Both documents list every
 // track of a Configuration from its handover, so a track whose first unit under
 // the successor opens a later position must have the positions between recorded
 // missing rather than listed bare and answered 404 (PKG-5). The other side of the
 // rule: a resumed ConfigID must not mark EXT-X-GAP over positions the store
-// already holds (#21), whether the resume reads the log or only the volume.
+// already holds (dev-21), whether the resume reads the log or only the volume.
 // internal/packager's handover_test.go proves the rule at the packager.
 
-// TestATrackWithNothingInTheHandoverCellIsListedAsAGap is #859. Both documents
+// TestATrackWithNothingInTheHandoverCellIsListedAsAGap is dev-859. Both documents
 // list every track of a Configuration from its handover. A track whose first
 // unit under the successor opens a later position (an audio leg whose units
 // resume one cell later, as a-main's did on a failover that replayed the
@@ -32,7 +32,7 @@ import (
 //
 // The issue's shape is mid-cell: the change lands in the cell its predecessor
 // has just concealed and published cut short, and the successor opens in that
-// same cell, where the video leg's lost head already gets #719's row. On a cell
+// same cell, where the video leg's lost head already gets dev-719's row. On a cell
 // boundary the predecessor publishes nothing in the successor's first cell, and
 // the audio leg's hole was listed bare all the same: the collision is not the
 // cause.
@@ -136,11 +136,11 @@ func playlistAdvertised(origin *output.Origin, at time.Time, track string, id ap
 }
 
 // TestAResumedTrackStartingPastTheHandoverGapsNothingTheStoreHolds is the
-// other side of #859's rule. A process that resumes the same ConfigID inside
+// other side of dev-859's rule. A process that resumes the same ConfigID inside
 // the cell its predecessor's teardown completed short hands over in a cell the
 // store already holds under that namespace. A track whose first unit then lands
 // one cell later must not be ruled missing from the handover: that would
-// advertise EXT-X-GAP over a position the origin serves (#21). Its skipped
+// advertise EXT-X-GAP over a position the origin serves (dev-21). Its skipped
 // positions start above what the namespace already holds, which a resume reads
 // off the log's watermarks when the log survived and off the volume's packs
 // when only the volume did.
@@ -165,7 +165,7 @@ func TestAResumedTrackStartingPastTheHandoverGapsNothingTheStoreHolds(t *testing
 			}
 		}},
 		// The log survives in the timeline's database and the watermarks do not,
-		// so what the namespace holds is read off the packs (packagedThrough, #2259).
+		// so what the namespace holds is read off the packs (packagedThrough, dev-2259).
 		{"over the timeline database", func(t *testing.T) (*store.Memory, *timeline.InProcess, func() (*store.Memory, *timeline.InProcess)) {
 			dir := t.TempDir()
 			segments, spill := spillingStore(t, dir)
@@ -242,7 +242,7 @@ func TestAResumedTrackStartingPastTheHandoverGapsNothingTheStoreHolds(t *testing
 			for seg, gap := range advertisedGapModes(body) {
 				if gap && slices.Contains(stored, seg) {
 					t.Errorf("a-main.m3u8 marks %d EXT-X-GAP and the store holds it under Configuration 1; "+
-						"a client is told to skip media the origin serves (#21)\n%s", seg, body)
+						"a client is told to skip media the origin serves (dev-21)\n%s", seg, body)
 				}
 			}
 		})

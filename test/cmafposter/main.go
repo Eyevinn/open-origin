@@ -16,7 +16,7 @@
 //
 // # Why it is a binary and not a test helper
 //
-// Task #159's two-node byte-identity lane needs **one** poster feeding **two**
+// Task dev-159's two-node byte-identity lane needs **one** poster feeding **two**
 // nodes, so that the bytes both nodes package are the same bytes by
 // construction rather than by two captures that agree. A _test.go helper lives
 // inside one test binary and cannot be that. It is also what lets the lane run
@@ -97,7 +97,7 @@ func main() {
 			"and post each fragment when it ends on the wall clock")
 	baseFlag := flag.Int64("base", 0,
 		"with -wallclock, count from this many seconds since the epoch instead of now floored to eight seconds; "+
-			"a second poster given the first's printed base counts from the same instant (#1304)")
+			"a second poster given the first's printed base counts from the same instant (dev-1304)")
 	restartTrack := flag.String("restart-track", "",
 		"end this track's session once, so it reconnects while the others keep posting")
 	restartAfter := flag.Duration("restart-after", 0,
@@ -476,7 +476,7 @@ func isVideo(header []byte) bool {
 //
 // Exactly or not at all. A value that is not a whole number of the new ticks is
 // refused rather than rounded, because a rounded fixture is a different stream
-// and a lane run on it would measure the rounding (#551's lane posts the
+// and a lane run on it would measure the rounding (dev-551's lane posts the
 // fixture's 25 fps video at 12800, ffmpeg's mp4 muxer's timescale for it).
 func retime(track fixtureTrack, to uint32) (fixtureTrack, error) {
 	from := uint64(track.Timescale)
@@ -587,7 +587,7 @@ func retime(track fixtureTrack, to uint32) (fixtureTrack, error) {
 // and past the packager's deadline backstop (d·(N+3)) that meant every audio
 // position was completed short before its media arrived — and a byte-identity
 // difference between two nodes whenever an arrival fell between their deadline
-// checks (#328).
+// checks (dev-328).
 func wallclockBase() int64 { return alignedBase(time.Now()) }
 
 func alignedBase(now time.Time) int64 {
@@ -597,7 +597,7 @@ func alignedBase(now time.Time) int64 {
 
 // chooseBase is the -base flag when it is given, else now's aligned base. Two
 // posters started either side of a bucket boundary derive bases one bucket
-// apart; handing the second the first's makes them equal by construction (#1304).
+// apart; handing the second the first's makes them equal by construction (dev-1304).
 func chooseBase(flagged int64, now time.Time) int64 {
 	if flagged != 0 {
 		return flagged
@@ -622,7 +622,7 @@ type feeder struct {
 	// perPost is how many fragments one per-fragment POST carries after the
 	// header, and padBytes how many unreferenced bytes each fragment's mdat is
 	// padded by. Together they are §6.2 item 3's POST of a whole segment sent
-	// as several CMAF chunks, at a size a contribution bitrate reaches (#553).
+	// as several CMAF chunks, at a size a contribution bitrate reaches (dev-553).
 	perPost  int
 	padBytes int
 
@@ -637,7 +637,7 @@ type feeder struct {
 	// sample ends on the wall clock (endOf), so its timeline trails the grid by
 	// one fragment and no more — and by the same amount at the thirtieth minute
 	// as at the first, because the schedule is absolute rather than a sleep per
-	// fragment whose overshoot accumulates (#328).
+	// fragment whose overshoot accumulates (dev-328).
 	live bool
 
 	// restartAfter ends this track's session once, that long into the run, so
@@ -647,7 +647,7 @@ type feeder struct {
 	// It is the one seam a lane cannot otherwise produce on purpose. A flap or
 	// a kill takes the whole encoder, and which of its tracks the door
 	// readmits first is decided by an attempt table — so the case where *one*
-	// track's timeline moves and the channel's does not (#233) could only be
+	// track's timeline moves and the channel's does not (dev-233) could only be
 	// waited for, never scripted. What it imitates is exactly what a receiver
 	// closing one POST does to a real encoder: §6.2 item 5 has the source
 	// establish a new connection, and this poster carries on from the fragment
@@ -662,7 +662,7 @@ type feeder struct {
 	// stallAt is the instant this track goes quiet for stallFor, once, without
 	// ending its session: a chunked POST that stops sending bytes, or a
 	// per-fragment source that stops opening requests, which is one late
-	// rendition on a pulled ladder (#1271). A pointer, because each is handed
+	// rendition on a pulled ladder (dev-1271). A pointer, because each is handed
 	// a copy and the stall happens once across reconnects; nil or zero is no
 	// stall.
 	stallAt  *time.Time
@@ -670,7 +670,7 @@ type feeder struct {
 
 	// clock is what the pace waits on, both the default one and -wallclock's:
 	// the real clock in production, and a test scripts it so the schedule is asserted
-	// on the instants the feeder chose, not on how fast the machine ran (#1433).
+	// on the instants the feeder chose, not on how fast the machine ran (dev-1433).
 	clock timing.Scheduler
 }
 
@@ -729,7 +729,7 @@ func (f feeder) liveFrom(now time.Time) (int, error) {
 // trackSwitch is one track's -switch-fixture: at its instant the track's CMAF
 // header and fragments become to's, carried on from the decode time the old
 // fragments had reached, which is an encoder changing its output mid-stream
-// without a break in its timeline (#1648). from is the offset to's decode times
+// without a break in its timeline (dev-1648). from is the offset to's decode times
 // take, once done.
 type trackSwitch struct {
 	at   time.Time
@@ -961,7 +961,7 @@ func (f feeder) each(from int, post func([]byte) error) (int, error) {
 	// and a sleep's overshoot are absorbed rather than added to every fragment
 	// after it. A sleep per fragment fell behind the fixture's own clock at a
 	// different rate per track, and open_origin_av_drift_seconds ramped past A17's
-	// threshold on a healthy channel (#1035).
+	// threshold on a healthy channel (dev-1035).
 	deadline := f.clock.Now()
 	for index := from; f.loops == 0 || index < f.loops*count; index++ {
 		if f.stallAt != nil && !f.stallAt.IsZero() && !f.clock.Now().Before(*f.stallAt) {

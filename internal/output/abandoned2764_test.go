@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern file: a stored read that fails partway through its response (#2764).
+// Concern file: a stored read that fails partway through its response (dev-2764).
 // A segment is streamed with no length and cached for an hour, so a response
 // that ends cleanly after a failed read is a short segment a CDN keeps. These
 // tests read the response as a client does, over HTTP/1.1 and HTTP/2, since the
@@ -32,10 +32,10 @@ func bothProtocols(t *testing.T, handler http.Handler) map[string]*httptest.Serv
 	return map[string]*httptest.Server{"HTTP/1.1": plain, "HTTP/2": h2}
 }
 
-// TestASegmentReadAbandonedMidResponseEndsAsAFailedTransfer is #2764 at the
+// TestASegmentReadAbandonedMidResponseEndsAsAFailedTransfer is dev-2764 at the
 // store: a client is reading the live edge when the write session closes with
 // the segment still open, which abandons it. A graceful stop its deadline cut
-// does that today (#2318), and a takeover's stop will once #2770 lands; this
+// does that today (dev-2318), and a takeover's stop will once dev-2770 lands; this
 // test closes the session directly. The client must see the transfer fail,
 // not a 200 that ends at the bytes it already had.
 func TestASegmentReadAbandonedMidResponseEndsAsAFailedTransfer(t *testing.T) {
@@ -84,7 +84,7 @@ func TestASegmentReadAbandonedMidResponseEndsAsAFailedTransfer(t *testing.T) {
 			rest, err := io.ReadAll(resp.Body)
 			if err == nil {
 				t.Errorf("the abandoned segment's response ended cleanly: %d, %d bytes with Cache-Control %q, "+
-					"a short segment a client and any cache take as complete (#2764)",
+					"a short segment a client and any cache take as complete (dev-2764)",
 					resp.StatusCode, len(first)+len(rest), resp.Header.Get("Cache-Control"))
 			}
 		})
@@ -106,7 +106,7 @@ func (f failingReader) ReadAt(p []byte, off int64) (int, error) {
 }
 
 // TestAStoredReadThatFailsIsAFailedTransferAndOneThatCompletesIsUnchanged
-// holds copyStored on both sides of #2764 through one observer. A read that
+// holds copyStored on both sides of dev-2764 through one observer. A read that
 // fails before its first byte must not become an empty 200 with
 // Content-Length: 0, which net/http sends for a handler that returns having
 // written nothing; one that fails after its bytes must not become a chunked 200
@@ -139,7 +139,7 @@ func TestAStoredReadThatFailsIsAFailedTransferAndOneThatCompletesIsUnchanged(t *
 				switch {
 				case c.failed && err == nil:
 					t.Errorf("a failed read answered a whole %d of %d bytes (Content-Length %q): "+
-						"a client and any cache take it as the segment (#2764)",
+						"a client and any cache take it as the segment (dev-2764)",
 						resp.StatusCode, len(body), resp.Header.Get("Content-Length"))
 				case !c.failed && err != nil:
 					t.Errorf("a completed read failed: %v", err)
@@ -157,7 +157,7 @@ type endless struct{}
 func (endless) ReadAt(p []byte, _ int64) (int, error) { return len(p), nil }
 
 // TestAClientThatGoesAwayMidSegmentStillEndsItsResponseByReturning is the
-// other side of #2764's abort: only a failed read aborts. A copy that fails
+// other side of dev-2764's abort: only a failed read aborts. A copy that fails
 // because the client went away returns as it always has, so the delivery
 // metrics, which count a request after its handler returns, still count it.
 func TestAClientThatGoesAwayMidSegmentStillEndsItsResponseByReturning(t *testing.T) {
@@ -181,7 +181,7 @@ func TestAClientThatGoesAwayMidSegmentStillEndsItsResponseByReturning(t *testing
 	select {
 	case recovered := <-aborted:
 		if recovered != nil {
-			t.Errorf("a client going away aborted the handler with %v; only a failed read aborts (#2764)", recovered)
+			t.Errorf("a client going away aborted the handler with %v; only a failed read aborts (dev-2764)", recovered)
 		}
 	case <-time.After(testsupport.WaitCap(t)):
 		t.Fatal("the handler went on writing to a client that had gone away")

@@ -23,7 +23,7 @@ import (
 // running node holds, and a takeover that cannot hold it never starts the
 // hand-off (ADR-0017 rule (a)).
 
-// TestAPlainServeOnASegdirARunningNodeHoldsIsRefused is #2262: a serve without
+// TestAPlainServeOnASegdirARunningNodeHoldsIsRefused is dev-2262: a serve without
 // --takeover, started while a running node holds the segdir, exits non-zero
 // with one ERROR line rather than write the running node's channels beside it.
 // serve --takeover shares the segdir with it.
@@ -59,7 +59,7 @@ func TestAPlainServeOnASegdirARunningNodeHoldsIsRefused(t *testing.T) {
 	}
 }
 
-// TestATakeoverThatCannotHoldTheSegdirNeverStartsTheHandoff is #2262: the
+// TestATakeoverThatCannotHoldTheSegdirNeverStartsTheHandoff is dev-2262: the
 // hand-off closes the running node's SRT door, so serve --takeover holds the
 // segdir before it connects, and one that cannot leaves the running node whole.
 // Here a plain start's exclusive step holds the segdir. The refusal's one ERROR

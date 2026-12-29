@@ -19,7 +19,7 @@ import (
 
 // The format-adoption lane for the Enhanced RTMP extended video path: what an
 // **out-of-band announcement and nothing else** costs a running channel
-// (MEDIA-2, #187, #167, #164).
+// (MEDIA-2, dev-187, dev-167, dev-164).
 //
 // It is the third adoption lane and it reads the same documents through the
 // same sampler and the same assertions as the two over a transport stream. What
@@ -31,7 +31,7 @@ import (
 //
 // # Why the publisher is this file's and not ffmpeg's
 //
-// Measured while closing #167 and filed as #187: **ffmpeg's RTMP output writes
+// Measured while closing dev-167 and filed as dev-187: **ffmpeg's RTMP output writes
 // the sequence header at connect and never re-announces it mid-stream.** A
 // `ServerConn` probe fed by test/tsfeed's own splice and relayed by `ffmpeg -c
 // copy -f flv` carried 148 frames across the splice and exactly one sequence
@@ -45,7 +45,7 @@ import (
 // headers at each IDR and the FLV muxer keeps them — so the in-band reading
 // would have caught the change, the boundary would have appeared, and the lane
 // would have reported that it had measured the extended sequence header while
-// measuring the other carriage entirely. That is #172's defect in a different
+// measuring the other carriage entirely. That is dev-172's defect in a different
 // transport: a lane passing for a reason that is not the one it names.
 //
 // # What makes this lane the out-of-band path and not the in-band one
@@ -62,7 +62,7 @@ import (
 // mid-publish by a second `gortmplib.Writer` over the same connection — which
 // is precisely what an OBS-class encoder that reconfigures sends. If this lane
 // observes a boundary at all, the extended sequence header is the only thing
-// that can have produced one; and reverting #167's `ertmpSequenceTap` makes it
+// that can have produced one; and reverting dev-167's `ertmpSequenceTap` makes it
 // observe none, which is the mutation that proves it.
 //
 // # The change, and why a profile change rather than a resolution one
@@ -133,7 +133,7 @@ var (
 )
 
 // TestAnOutOfBandAnnouncementOverERTMPOpensExactlyOneBoundaryAndRetiresOneWindowLater
-// is #164 read at the end of the chain, over the door it had only ever been
+// is dev-164 read at the end of the chain, over the door it had only ever been
 // read at the entrance of.
 //
 // The clause it discharges: a parameter-set change that alters an init-defining
@@ -194,11 +194,11 @@ func TestAnOutOfBandAnnouncementOverERTMPOpensExactlyOneBoundaryAndRetiresOneWin
 	// counts every parameter set it was ever asked to put inside an access
 	// unit, and the count is zero by construction — so the boundary the
 	// assertions above just read cannot have come from an in-band copy, because
-	// there was none on the wire. Without this the lane would be the #187 trap
+	// there was none on the wire. Without this the lane would be the dev-187 trap
 	// itself: an adoption chain observed, and the wrong door credited for it.
 	if inband := publisher.inbandParamSets(); inband != 0 {
 		t.Errorf("the publisher put %d parameter sets inside access units; this lane's whole"+
-			" claim is that the announcement is out of band and nothing else (#187)", inband)
+			" claim is that the announcement is out of band and nothing else (dev-187)", inband)
 	}
 	t.Logf("the publisher wrote %d access units and %d parameter sets in band",
 		publisher.frames(), publisher.inbandParamSets())
@@ -379,7 +379,7 @@ func (p *ertmpAdoptionPublish) run(ctx context.Context, target *url.URL, stop <-
 // It counts any parameter set it emits, which is this lane's in-band control.
 // The count is zero by construction and stays zero unless somebody adds a NAL
 // here — at which point the lane stops being about the out-of-band door and
-// says so, rather than passing for the other carriage's reason (#187).
+// says so, rather than passing for the other carriage's reason (dev-187).
 func (p *ertmpAdoptionPublish) accessUnit(frame int) [][]byte {
 	nal := ertmpAdoptionNAL(0x02, byte(frame)) // TRAIL_R
 	if frame%ertmpAdoptionGOP == 0 {

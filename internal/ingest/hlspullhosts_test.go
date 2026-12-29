@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASegmentListedOnAForeignHostIsRefusedAndNeverRequested is #1333: the host
+// TestASegmentListedOnAForeignHostIsRefusedAndNeverRequested is dev-1333: the host
 // rule holds a URI a media playlist names directly, not only a redirect hop. A
 // playlist whose segments sit on another host name (a second server, reached as
 // "localhost" where the origin is "127.0.0.1") is refused host-not-allowed,
@@ -72,7 +72,7 @@ func TestASegmentListedOnAForeignHostIsRefusedAndNeverRequested(t *testing.T) {
 	}
 }
 
-// TestTheHostRuleAdmitsEverySpellingOfAnAllowedHost is #1615: a host name is
+// TestTheHostRuleAdmitsEverySpellingOfAnAllowedHost is dev-1615: a host name is
 // case-insensitive (RFC 3986 section 3.2.2) and its absolute form, with one
 // trailing dot, is the same host, so the rule admits every spelling of the
 // master's host and of an allowHosts entry, on either side, and still refuses
@@ -103,7 +103,7 @@ func TestTheHostRuleAdmitsEverySpellingOfAnAllowedHost(t *testing.T) {
 	}
 }
 
-// TestARedirectToAnotherSpellingOfAnAllowedHostIsFollowed is #1615 on the
+// TestARedirectToAnotherSpellingOfAnAllowedHostIsFollowed is dev-1615 on the
 // redirect path (ADR-0015: every hop is judged by the same rule): a hop to a
 // case- or dot-different spelling of the master's host or of an allowHosts
 // entry is followed, and a hop to another host is refused host-not-allowed.
@@ -144,7 +144,7 @@ func TestARedirectToAnotherSpellingOfAnAllowedHostIsFollowed(t *testing.T) {
 	}
 }
 
-// TestALeadingDotEntryAdmitsTheDomainsSubdomainsOnly (#2357): an allowHosts
+// TestALeadingDotEntryAdmitsTheDomainsSubdomainsOnly (dev-2357): an allowHosts
 // entry ".tv.example" admits every subdomain of tv.example, in every spelling
 // and at any port, as NO_PROXY reads it, and neither the domain itself nor a
 // host that only ends in the same letters.
@@ -176,7 +176,7 @@ func TestALeadingDotEntryAdmitsTheDomainsSubdomainsOnly(t *testing.T) {
 }
 
 // TestARedirectedMasterResolvesItsRenditionsAgainstTheURLItWasReadFrom is
-// #2357: a master that answers 307 to a host on an allowHosts domain, under a
+// dev-2357: a master that answers 307 to a host on an allowHosts domain, under a
 // path of its own, is read there, and its relative rendition URIs resolve
 // against that URL (RFC 3986 section 5.1.3), at the first read and in the
 // session, not against the configured one, where they do not exist. A

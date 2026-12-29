@@ -13,17 +13,17 @@ import (
 )
 
 // Concern: a ladder's reference restarting alone, with its audio, while its
-// siblings keep counting (#2113).
+// siblings keep counting (dev-2113).
 
 // TestAReferenceRestartingAloneLeavesItsSiblingsRefusedAtEveryArrivalPhase is
-// #2113: ReferenceVideo (v1080) and the audio restart four seconds into the run
+// dev-2113: ReferenceVideo (v1080) and the audio restart four seconds into the run
 // while v720 and v540 keep counting, so the reference's re-anchor leaves the
 // siblings two positions ahead of it on the new map. Only the reference moves
-// the map (ADR-0012, #1262), and a sibling that does not follow is missing
-// data, refused on A26 with one WARN naming it (#2042; at the input's end too,
-// #2090). That held only where the arrivals sat on a grid boundary, as
+// the map (ADR-0012, dev-1262), and a sibling that does not follow is missing
+// data, refused on A26 with one WARN naming it (dev-2042; at the input's end too,
+// dev-2090). That held only where the arrivals sat on a grid boundary, as
 // internal/channel's fixture's do; at any other phase the snap's residue put
-// the siblings inside #1459's grace, the band saw their keyframes open their
+// the siblings inside dev-1459's grace, the band saw their keyframes open their
 // positions, and they were placed two positions ahead, uncounted and unnamed.
 //
 // The phases put the residue at 0, -0.2, -0.6, -1.0 and -1.6 s of d = 2 s; the
@@ -71,7 +71,7 @@ func TestAReferenceRestartingAloneLeavesItsSiblingsRefusedAtEveryArrivalPhase(t 
 				for _, leg := range []api.TrackID{legMid, legLo} {
 					if onNewMap[leg] != 0 {
 						t.Errorf("%s placed %d units on the map the reference's restart set, want none: a sibling "+
-							"the reference leaves off the map is missing data (ADR-0012, #1262)", leg, onNewMap[leg])
+							"the reference leaves off the map is missing data (ADR-0012, dev-1262)", leg, onNewMap[leg])
 					}
 					if refused[leg] == 0 {
 						t.Errorf("A26 refused none of %s's units: the drop is not visible on open_origin_units_unanchorable_total", leg)
@@ -86,7 +86,7 @@ func TestAReferenceRestartingAloneLeavesItsSiblingsRefusedAtEveryArrivalPhase(t 
 }
 
 // TestALadderRestartingTogetherKeepsEverySiblingWhateverItsLegsArrivalsDo is
-// #2113's converse: the whole ladder restarts on one instant, so every sibling's
+// dev-2113's converse: the whole ladder restarts on one instant, so every sibling's
 // timestamps follow the reference's onto the new map, and only the legs' arrivals
 // move apart after the break: some legs' come later by more than DriftTolerance,
 // or the reference's and the audio's stall and arrive in one burst. Arrival is
@@ -159,7 +159,7 @@ func TestALadderRestartingTogetherKeepsEverySiblingWhateverItsLegsArrivalsDo(t *
 }
 
 // TestAReferenceOutageReturningLateKeepsTheSiblingsThatShareItsClock is the
-// other side of #2113 (#2121): the reference and the audio lose frames four
+// other side of dev-2113 (dev-2121): the reference and the audio lose frames four
 // seconds in, their encoder counting on through the loss, and come back late,
 // so the reference re-anchors and the map moves by the lateness. The siblings
 // lost the same frames or none, never restarted, and share the reference's
@@ -227,10 +227,10 @@ func TestAReferenceOutageReturningLateKeepsTheSiblingsThatShareItsClock(t *testi
 	}
 }
 
-// TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused is #2124: the reference (v1080) and
+// TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused is dev-2124: the reference (v1080) and
 // the audio step forward onto a new timeline four seconds in, their arrivals unbroken, while v720
 // and v540 keep counting. The map moves by the step, and the siblings, which did not follow, are
-// missing data, refused on A26 with one WARN naming each (#2124). At 2 s, one whole position, their
+// missing data, refused on A26 with one WARN naming each (dev-2124). At 2 s, one whole position, their
 // keyframes stayed aligned and the band placed them one position behind the reference, uncounted;
 // from 1.2 s to 3.5 s some or all of their units were placed, or held off the map uncounted. A late
 // return after an outage moves the map forward too, but its siblings stay placed
@@ -287,7 +287,7 @@ func TestAReferenceSteppingForwardAloneLeavesItsSiblingsRefused(t *testing.T) {
 				for _, leg := range []api.TrackID{legMid, legLo} {
 					if onNewMap[leg] != 0 {
 						t.Errorf("%s placed %d units on the map the reference's step set, want none: a sibling "+
-							"the reference leaves off the map is missing data (ADR-0012, #1262)", leg, onNewMap[leg])
+							"the reference leaves off the map is missing data (ADR-0012, dev-1262)", leg, onNewMap[leg])
 					}
 					if all[leg]+refused[leg] != frames {
 						t.Errorf("%s placed %d units and A26 refused %d, want all %d: the rest went uncounted "+

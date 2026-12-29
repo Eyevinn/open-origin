@@ -15,7 +15,7 @@ import (
 )
 
 // This file drives the stamp a datagram branch puts on the first unit of each
-// track in a session that followed a lost one (#471), and the Resumptions
+// track in a session that followed a lost one (dev-471), and the Resumptions
 // record that tells the timing stage the stamp from every other discontinuity.
 // It is one of three rebind_test.go files (same basename): internal/packager's
 // runs a stamped return through the real anchoring stage into the packager,
@@ -47,7 +47,7 @@ func (r *scriptedDatagrams) Close() error { return nil }
 
 var _ datagramReader = (*scriptedDatagrams)(nil)
 
-// TestTheFirstUnitAfterARebindThatFollowedALossIsADiscontinuity is #471's
+// TestTheFirstUnitAfterARebindThatFollowedALossIsADiscontinuity is dev-471's
 // ingest half. A datagram branch builds its demux session fresh per bind, so
 // that session's first packet is not an arrival gap and nothing told the timing
 // stage that the source had been gone: a source that came back late with its

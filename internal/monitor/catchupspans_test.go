@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestTheCatchUpRouteStopsAnEndedConfigurationsSpanAtItsHandover (#1725): a
+// TestTheCatchUpRouteStopsAnEndedConfigurationsSpanAtItsHandover (dev-1725): a
 // Configuration that ends with positions its last completion never reached
 // leaves one row for the span, as the packager's closeMissingSpan writes it
 // when an encoder is killed and restarted. One row is a span still open, and
@@ -61,7 +61,7 @@ func TestTheCatchUpRouteStopsAnEndedConfigurationsSpanAtItsHandover(t *testing.T
 }
 
 // TestTheCatchUpRouteCountsNothingForAConfigurationASuccessorTookOverWholly
-// (#1725): configuration 2 opens at -58 s, taking over at position 142, and
+// (dev-1725): configuration 2 opens at -58 s, taking over at position 142, and
 // writes one row [142, 143); configuration 3 takes over at -57.5 s in the same
 // cell, so configuration 2 owns no position and no document lists any of it
 // (timing.FillBounds drops it), and configuration 1 is bounded at 142. The rows

@@ -445,7 +445,7 @@ var (
 	}
 )
 
-// TestANewHEVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords is #557's HEVC half,
+// TestANewHEVCSPSThatIsNotPQOrHLGWithdrawsTheHDRRecords is dev-557's HEVC half,
 // on the rule the AVC test states: an HDR10 epoch from the capture's own sets,
 // then a new SPS and no SEI. The carried records go when the new SPS names
 // neither PQ nor HLG, stay when it names either, and a record the access unit

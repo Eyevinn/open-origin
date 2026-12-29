@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A restart is a real discontinuity, and #39 is what the two documents used to
+// A restart is a real discontinuity, and dev-39 is what the two documents used to
 // say about one. With `segdir` configured the previous run's committed packs are
 // still on the volume and still fetchable — that is OUT-8 working — so the store
 // answers RetainedFrom with a floor a whole window back and the MPD went on
@@ -28,7 +28,7 @@ import (
 // two manifests that agree and under-promise beat one that over-promises and one
 // that under-reports.
 //
-// **#119 kept the clamp and removed the premise.** A restart that resumes its
+// **dev-119 kept the clamp and removed the premise.** A restart that resumes its
 // namespace reaches its Configuration's numbering back to the oldest position
 // the volume holds and records every hole as a closed missing span, so the
 // timeline *does* say "this much, and not these positions" — and the clamp,
@@ -77,7 +77,7 @@ func upFor(at time.Time, age time.Duration) api.ManifestInput {
 // spilled is the previous run's window, still on the volume and still
 // retrievable: the floor a node with `segdir` configured reports after a restart
 // has swept the committed packs back in. It is the truth about the store, and
-// #39 is that it is not the truth about this document.
+// dev-39 is that it is not the truth about this document.
 func spilled(in api.ManifestInput, at time.Time) api.ManifestInput {
 	floor := timing.SegmentAt(in.Grid, at.Add(-time.Minute))
 	in.RetainedFrom = map[api.TrackID]int64{"v720": floor, "a-main": floor}
@@ -89,7 +89,7 @@ func spilled(in api.ManifestInput, at time.Time) api.ManifestInput {
 // this renderer produces, not a restart-only branch, so a node that has been up
 // for an hour has to go on advertising the minute its operator configured. A
 // clamp that quietly cost every running channel its DVR would be a far worse
-// defect than the one #39 reports.
+// defect than the one dev-39 reports.
 func TestARunningNodeStillAdvertisesItsWholeConfiguredWindow(t *testing.T) {
 	at := renderEpoch.Add(time.Hour)
 	in := upFor(at, time.Hour)
@@ -105,8 +105,8 @@ func TestARunningNodeStillAdvertisesItsWholeConfiguredWindow(t *testing.T) {
 	}
 }
 
-// TestAMintedRestartAdvertisesOnlyWhatThisProcessHasProduced is #39 itself, and
-// since #119 it is #39's remaining half: a restart with an edited declaration,
+// TestAMintedRestartAdvertisesOnlyWhatThisProcessHasProduced is dev-39 itself, and
+// since dev-119 it is dev-39's remaining half: a restart with an edited declaration,
 // or over a volume with no record of this one, opens a namespace with nothing
 // under it. The retention floor says a minute is still fetchable and it is
 // telling the truth — about the *previous* Configuration's packs, which this one
@@ -131,7 +131,7 @@ func TestAMintedRestartAdvertisesOnlyWhatThisProcessHasProduced(t *testing.T) {
 }
 
 // resumedOver is upFor for the other kind of restart: one that *resumed* its
-// namespace rather than minting one (#119).
+// namespace rather than minting one (dev-119).
 //
 // The difference is entirely on the log, which is the point. The previous run's
 // packs are under the live ConfigID, so the Configuration's earliest Interval is
@@ -180,9 +180,9 @@ func resumedOver(at time.Time) api.ManifestInput {
 }
 
 // TestAResumedNodeAdvertisesTheWindowItAdopted is the test above inverted, and
-// the inversion is #119.
+// the inversion is dev-119.
 //
-// #39's clamp is right about a mint and was only ever wrong about the reason: it
+// dev-39's clamp is right about a mint and was only ever wrong about the reason: it
 // is not that a restarted node cannot advertise its spilled window, it is that a
 // *depth* could not say "this much, but only for the positions the sweep found".
 // A Configuration that resumed says it on the timeline instead — its numbering
@@ -201,7 +201,7 @@ func TestAResumedNodeAdvertisesTheWindowItAdopted(t *testing.T) {
 		if want := `timeShiftBufferDepth="PT1M"`; !strings.Contains(body, want) {
 			t.Errorf("%s does not carry %s — a Configuration whose numbering begins a minute back "+
 				"is advertising a window it can serve for every position it lists, and clamping it "+
-				"to the live edge is the previous window listed by nobody (#119):\n%s",
+				"to the live edge is the previous window listed by nobody (dev-119):\n%s",
 				name, want, body)
 		}
 	}

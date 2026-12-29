@@ -169,7 +169,7 @@ func craftedHEVCSPS(width, height, log2MinCbMinus3, log2DiffMaxMinCb, bitDepthMi
 }
 
 // The parameter sets of internal/demux/testdata/capture-hevc-hdr10.ts, which is
-// libx265's Main 10 output at 1280x720 (#103), extracted through the independent
+// libx265's Main 10 output at 1280x720 (dev-103), extracted through the independent
 // route the demux goldens use: ffmpeg remux, mp4ff readback.
 //
 // hdr10HEVCSPS is what makes the 10-bit refusal an assertion about a real
@@ -223,7 +223,7 @@ var fullRangeHEVCSPS = []byte{
 }
 
 // qpBelowRangeHEVCPPS is the picture parameter set that used to panic hi265,
-// and #66's corpus entry until hi265 v0.6.2: init_qp_minus26 = -27, one below
+// and dev-66's corpus entry until hi265 v0.6.2: init_qp_minus26 = -27, one below
 // the -26 ISO/IEC 23008-2 7.4.3.3.1 allows at eight bits, so SliceQpY is -1.
 // hi265 dequantized at that QP without clipping it and indexed LevelScale at
 // -1; v0.6.2 refuses the slice instead, naming the sum. It was hi265's own
@@ -534,7 +534,7 @@ func TestAnHEVCAccessUnitCannotDeclareMoreThanOnePicture(t *testing.T) {
 }
 
 // TestAnHEVCPictureParameterSetCannotAskForMoreTilesThanAnyLevelPermits is
-// #112: the count that becomes memory in hi265 and is nowhere in the SPS.
+// dev-112: the count that becomes memory in hi265 and is nowhere in the SPS.
 //
 // tiles.FromPPS turns num_tile_columns_minus1 + 1 into make([]int, n) before
 // anything checks the geometry, so a thirteen-byte picture parameter set naming
@@ -623,7 +623,7 @@ func TestAnHEVCPictureParameterSetCannotAskForMoreTilesThanAnyLevelPermits(t *te
 	}
 }
 
-// TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265 is #1226. hi265
+// TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265 is dev-1226. hi265
 // bounds neither field the coding tree block size is made of, and its intra-mode
 // map walks a prediction unit as large as the block whatever the picture: the
 // nightly's crasher declared 2^30 on a 96x4 picture and spent 0.22 s in that
@@ -718,7 +718,7 @@ func TestAnHEVCCodingTreeBlockOutsideAnnexAIsRefusedBeforeHi265(t *testing.T) {
 // the depth, chroma and tile checks and the pixel budget, and then panics in
 // the work.
 //
-// The panic is injected. It was hi265's own for as long as one was known (#66:
+// The panic is injected. It was hi265's own for as long as one was known (dev-66:
 // qpBelowRangeHEVCPPS, until hi265 v0.6.2 refused that QP), and a fuzz run of
 // 18 million inputs against v0.6.2 found none; what this test can no longer
 // say is that a bitstream reaches the boundary at all.
@@ -767,7 +767,7 @@ func TestAPanicDecodingHEVCIsCountedNotEscaped(t *testing.T) {
 
 	// The permit came back. The same channel's next access unit with ordinary
 	// bytes, past the cadence window, proves it: the permit is the channel's
-	// (#1604), and a leaked permit is indistinguishable from a slow decode
+	// (dev-1604), and a leaked permit is indistinguishable from a slow decode
 	// until something else asks for one.
 	avcRecords, avcPayload := generatedIDR(t, 64, 64)
 	clock.Advance(2 * defaultCadence)

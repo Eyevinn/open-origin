@@ -18,8 +18,8 @@ import (
 )
 
 // The eRTMP door's context registrations: the route's withdraw when a branch's
-// context ends (#452), and the producer's hang-up when a publish fails to start
-// (#453).
+// context ends (dev-452), and the producer's hang-up when a publish fails to start
+// (dev-453).
 //
 // Both are context.AfterFunc registrations, and a registration is invisible
 // from outside: it runs on a goroutine nothing waits for, or it never runs and
@@ -30,7 +30,7 @@ import (
 // registrationCountingContext counts the ones still live.
 
 // A restarted channel's branch keeps its route when the one it replaced is
-// withdrawn late (#452). The hub cancels the old run before it starts the next,
+// withdrawn late (dev-452). The hub cancels the old run before it starts the next,
 // but the old context's withdraw is a context.AfterFunc on a goroutine nothing
 // waits for, so the new branch can dial first. It used to be handed the old
 // entry, which the late withdraw then deleted: the branch waited on a route no
@@ -109,7 +109,7 @@ func TestARestartedChannelsRouteSurvivesItsPredecessorsLateWithdraw(t *testing.T
 }
 
 // A publish that fails to start leaves no hang-up registered on the branch's
-// context (#453). The producer registers a context.AfterFunc that closes the
+// context (dev-453). The producer registers a context.AfterFunc that closes the
 // connection on cancellation, and a failed start returns no producer whose
 // release the caller could call — so an encoder that fails the same way every
 // second used to leave one registration per attempt, each holding its
@@ -173,14 +173,14 @@ func TestAPublishThatFailsToStartLeavesNoHangUpRegistered(t *testing.T) {
 }
 
 // A publish whose start panics hangs up and releases its route, as one whose
-// start fails does (#610). The branch's guard recovers the panic further up, so
+// start fails does (dev-610). The branch's guard recovers the panic further up, so
 // awaitERTMPPublisher's error path never runs: the connection and its door slot
 // stayed open, and route.held kept the dead publisher, so under republish:
 // "refuse" every reconnect was refused as a republish until the channel
 // restarted.
 //
 // The panic is AcceptAction's on a ServerConn that was never initialised, which
-// is the first of the three places #610 names (AcceptAction, the
+// is the first of the three places dev-610 names (AcceptAction, the
 // reader's Initialize, bind) and the one a test can reach without a crafted
 // stream.
 func TestAPublishWhoseStartPanicsReleasesItsConnectionAndRoute(t *testing.T) {

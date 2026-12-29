@@ -228,10 +228,10 @@ func TestAnOffsetThatIsNotAWholeNumberOfTicksSkipsItsSegment(t *testing.T) {
 	}
 }
 
-// The join and the reload cadence: at the newest listed segment (#1244, in
+// The join and the reload cadence: at the newest listed segment (dev-1244, in
 // place of RFC 8216 §6.3.3's three target durations), then only what is new;
 // the next load when the next segment should have ended after one that posted
-// (#1265), half a target duration after one that found nothing (§6.3.4). The
+// (dev-1265), half a target duration after one that found nothing (§6.3.4). The
 // clock is 0.5 s into a segment.
 func TestTheBridgeJoinsAtTheNewestListedSegmentAndFollows(t *testing.T) {
 	o, clock, base, master := served(t, noFaults)
@@ -277,7 +277,7 @@ func TestThePDTTextsResolutionIsItsFractionDigits(t *testing.T) {
 	}
 }
 
-// The forward line, #1245's offset series: one per segment, naming the track,
+// The forward line, dev-1245's offset series: one per segment, naming the track,
 // the media sequence, the PDT as the origin served it, the source's tfdt and
 // the offset in ticks, and whether the tolerance rule skipped it. The origin's
 // PDT is stepped 4 s late (360000 ticks of 90 kHz), and one segment's PDT is
@@ -342,7 +342,7 @@ func longTarget(t *testing.T, o *origin, target int) *url.URL {
 	return base
 }
 
-// #1265: against a playlist whose target duration (3 s) is longer than its
+// dev-1265: against a playlist whose target duration (3 s) is longer than its
 // segments (2 s), the bridge posts each segment within one half-target retry
 // of its listing, one segment per load, and does not slip by a segment per
 // load; a load that finds nothing is retried at half the target duration. The
@@ -352,7 +352,7 @@ func TestATargetLongerThanItsSegmentsDoesNotSlipTheBridge(t *testing.T) {
 	const target = 3 * time.Second
 	// No listing delay; one on the first half-target retry; and one past it,
 	// found only on the second, as SVT's is (2.2 to 2.6 s past the end of a
-	// 3.2 s segment under a 4 s target, #1245 attempt 1).
+	// 3.2 s segment under a 4 s target, dev-1245 attempt 1).
 	for _, lag := range []time.Duration{0, 1500 * time.Millisecond, 2 * time.Second} {
 		t.Run(lag.String(), func(t *testing.T) {
 			o, clock := testOrigin(t, noFaults)

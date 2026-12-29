@@ -9,7 +9,7 @@ import (
 
 // stampSpace is zero where the kernel stamps nothing: every read is on the
 // node's own clock, and nothing is ever reported waiting, so the channel's
-// positions fall due on the wall clock (#2265).
+// positions fall due on the wall clock (dev-2265).
 const stampSpace = 0
 
 func stampArrivals(syscall.RawConn) {}

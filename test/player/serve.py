@@ -2,7 +2,7 @@
 """Serve the player page and the pinned players it loads.
 
 The delivery listener serves media routes and no static files, so there is no page it
-could serve a player from. Since #2690 every answer it sends carries
+could serve a player from. Since dev-2690 every answer it sends carries
 Access-Control-Allow-Origin: * and Access-Control-Expose-Headers: Date, so hls.js and
 dash.js fetch it, and read the Date of a UTCTiming HEAD, from this page on another
 origin. This server therefore does nothing with a channel: it serves the page and
@@ -99,7 +99,7 @@ class Handler(SimpleHTTPRequestHandler):
             length = upstream.headers.get("content-length")
             # send_response would add this server's own Date beside the node's,
             # and a player joins the two into one value no clock parses: the
-            # node's Date is the one a UTCTiming http-head source reads (#2626).
+            # node's Date is the one a UTCTiming http-head source reads (dev-2626).
             self.log_request(upstream.status)
             self.send_response_only(upstream.status)
             self.send_header("Server", self.version_string())
@@ -135,7 +135,7 @@ class Handler(SimpleHTTPRequestHandler):
         # UTC to the millisecond, the way the node stamps its own log, so a
         # request in this log can be placed against the channel's timeline —
         # "fetches behind the edge *after* the seek" is a question about order,
-        # and a line with no instant cannot answer it (#224).
+        # and a line with no instant cannot answer it (dev-224).
         if self.server.verbose:
             at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
             sys.stderr.write("%s %s %s\n" % (at, self.address_string(), fmt % args))

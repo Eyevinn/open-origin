@@ -1,7 +1,7 @@
 // cmaf-ingest-tfdt is a CMAF-Ingest encoder's own tfdt. A pulled input's tfdt
 // is its origin's and reaches wall-clock only through the playlist's PDT, so it
 // is refused under that anchor, and the refusal names hls-program-date-time
-// (#1247). Under arrival-time it is admitted.
+// (dev-1247). Under arrival-time it is admitted.
 channels: news: {
 	anchorSource: "cmaf-ingest-tfdt"
 	frameRate:    "25"

@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestARetiredPeriodOnAnotherDIsServedForExactlyOneWindow (#533). A
+// TestARetiredPeriodOnAnotherDIsServedForExactlyOneWindow (dev-533). A
 // segmentDuration change mints a Configuration whose row carries the new grid,
 // and the retired Period is still bounded on its own grid. Its bound was the
 // successor's handover as a number on the successor's grid. After a d increase

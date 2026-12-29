@@ -20,14 +20,14 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The takeover sequence (ADR-0017, #2264), on the hand-off connection once the
+// The takeover sequence (ADR-0017, dev-2264), on the hand-off connection once the
 // sockets are passed.
 //
 // The running node keeps reading its sockets and packaging (rule b), and
 // forwards every datagram it reads ('D'). The taker reads only what was
 // forwarded, in order, packages it in step and holds what it would write, and
 // tells the running node each position it cut ('C'). The running node compares
-// those cuts with its own (the same-cut gate, #2260): a position cut
+// those cuts with its own (the same-cut gate, dev-2260): a position cut
 // differently refuses the takeover ('R') while the running node runs on, and
 // one that matches on every track lets it seal. It seals only when every open
 // pack commits, else it refuses; then it tells the taker ('S'). The taker
@@ -43,18 +43,18 @@ import (
 // after the seal and before it answers leaves the running node to take the
 // writer role back and write what it held since the seal (rule f). So does one
 // that has not answered within the drain timeout of the seal, which the
-// running node refuses after the seal ('R') and closes (#2331). 'S' carries
+// running node refuses after the seal ('R') and closes (dev-2331). 'S' carries
 // each channel's writer term the running node held, and the taker takes a term
 // only while it is still that one, so a taker that resumes after the take-back
 // takes nothing and exits; the 'R' is only for its log.
 //
 // The taker's first frame is its hand-off protocol version ('V'), answering
-// the one in the header (#2348): versions that differ, or a first frame that is
+// the one in the header (dev-2348): versions that differ, or a first frame that is
 // not 'V' (a taker from before versions), decide the same-cut gate against the
 // takeover, so the running node refuses it before the seal and runs on; the
 // taker exits on the header's alone.
 //
-// The running node never waits on the taker (#2314): it writes each frame
+// The running node never waits on the taker (dev-2314): it writes each frame
 // without waiting, and the first the connection cannot take whole stops the
 // forwarding. Before the seal is sent that takes the takeover back: the
 // connection is closed, and the taker reads its end before a seal. Once the
@@ -79,7 +79,7 @@ const (
 var ErrTakerGone = errors.New("the taker went away before it answered")
 
 // ErrTakerStalled is a takeover whose taker stopped reading what this node
-// sends: a frame the hand-off connection could not take at once (#2314).
+// sends: a frame the hand-off connection could not take at once (dev-2314).
 var ErrTakerStalled = errors.New("the taker stopped reading what this node sends: the hand-off connection " +
 	"could not take a frame at once")
 
@@ -162,7 +162,7 @@ type Handoff struct {
 	log     *slog.Logger // under write: where the pause of a stall after the seal is told (LogTo)
 
 	// Under write: the datagrams' frames in kept, and the datagrams End
-	// discarded and their bytes (Discarded, #2689).
+	// discarded and their bytes (Discarded, dev-2689).
 	keptDatagrams  []keptDatagram
 	discarded      int
 	discardedBytes int
@@ -303,7 +303,7 @@ func (h *Handoff) compare(key cutKey) {
 // agreedOnAll is whether every track the gate judges has a position both cut
 // alike: each one GateOn names, packaged here yet or not, so a gate never
 // passes on the tracks that happened to close first at a boundary (the audio
-// of #2402's PDT lane, sealed on its video alone); with no GateOn, every track
+// of dev-2402's PDT lane, sealed on its video alone); with no GateOn, every track
 // this node packaged.
 func (h *Handoff) agreedOnAll() bool {
 	if h.gated == nil {
@@ -336,7 +336,7 @@ func (h *Handoff) agreeLocked() {
 }
 
 // theirVersion is the taker's hand-off protocol version: one that differs
-// decides the gate against the takeover, before any seal (#2348).
+// decides the gate against the takeover, before any seal (dev-2348).
 func (h *Handoff) theirVersion(version int) {
 	h.gate.Lock()
 	defer h.gate.Unlock()
@@ -358,7 +358,7 @@ func (h *Handoff) versioned() bool {
 
 // GateOn limits the same-cut gate to tracks, by channel: those the taker cuts
 // from the datagrams this node forwards, so those of the input carrying each
-// channel when the gate starts (#2313). A track fed over a connection (SRT,
+// channel when the gate starts (dev-2313). A track fed over a connection (SRT,
 // eRTMP, CMAF-Ingest) reaches the taker only once its sender reconnects there,
 // after the answer, so the taker cuts nothing of it to compare. With no track
 // left, the gate is passed at once. It is called before the first Record.
@@ -400,8 +400,8 @@ func (h *Handoff) decideLocked(err error) {
 // GiveUp decides the same-cut gate against the takeover, unless it is decided
 // already: what a running node does once it has waited for the taker's
 // agreement as long as it waits, within, which names that bound and what it was
-// derived from (#2313, #2469). A taker whose version never arrived sent none,
-// version 0, which differs (#2348): with no track to cut, a taker from before
+// derived from (dev-2313, dev-2469). A taker whose version never arrived sent none,
+// version 0, which differs (dev-2348): with no track to cut, a taker from before
 // versions is refused only here.
 func (h *Handoff) GiveUp(within string) {
 	h.gate.Lock()
@@ -417,7 +417,7 @@ func (h *Handoff) GiveUp(within string) {
 func (h *Handoff) Agreed() <-chan struct{} { return h.decided }
 
 // Alike is one position the same-cut gate compared alike: its track and
-// number, and the sha256 of this node's bytes and of the taker's (#2402).
+// number, and the sha256 of this node's bytes and of the taker's (dev-2402).
 type Alike struct {
 	Track        api.TrackRef
 	Seg          int64
@@ -456,13 +456,13 @@ func (h *Handoff) Buffer() (asked, granted int) { return h.asked, h.granted }
 
 // ShortBuffer is whether the kernel took less send buffer than this node asked
 // for, compared as a udp input's receive buffer is (sockbuf.Took): Linux's
-// read-back halved, and none read back never short (#2314).
+// read-back halved, and none read back never short (dev-2314).
 func (h *Handoff) ShortBuffer() bool {
 	return h.granted != 0 && sockbuf.Took(h.granted) < h.asked
 }
 
 // LogTo sets where this takeover tells of the reads a stall after the seal
-// pauses: one WARN as they pause, and one as they resume or end (#2665). Until
+// pauses: one WARN as they pause, and one as they resume or end (dev-2665). Until
 // it is set, nothing is told.
 func (h *Handoff) LogTo(log *slog.Logger) {
 	h.write.Lock()
@@ -471,7 +471,7 @@ func (h *Handoff) LogTo(log *slog.Logger) {
 }
 
 // send writes frame to the taker without waiting, h.write held, so no read of
-// this node waits on the taker (#2314). Before the seal, a frame the connection
+// this node waits on the taker (dev-2314). Before the seal, a frame the connection
 // cannot take whole at once stalls it for good: the forwarding ends, the
 // same-cut gate is decided against the takeover, and this and every later send
 // return ErrTakerStalled. After it, this node's reads pause instead, and what
@@ -513,7 +513,7 @@ func (h *Handoff) send(frame []byte) error {
 type keptDatagram struct{ end, size int }
 
 // keep appends what the connection did not take of frame, from on, to kept,
-// h.write held, noting a datagram's frame for End's count (#2689).
+// h.write held, noting a datagram's frame for End's count (dev-2689).
 func (h *Handoff) keep(frame []byte, from int) {
 	h.kept = append(h.kept, frame[from:]...)
 	if frame[0] == frameDatagram { // datagramFrame's
@@ -543,7 +543,7 @@ func datagramFrame(key string, stamp time.Time, payload []byte) []byte {
 
 // Seal tells the taker this node has sealed: every pack it opened is
 // committed, and the taker writes from here on, taking each channel's writer
-// term only while it is still the one in terms, which this node held (#2331).
+// term only while it is still the one in terms, which this node held (dev-2331).
 func (h *Handoff) Seal(terms map[api.ChannelID]api.Term) error {
 	h.write.Lock()
 	defer h.write.Unlock()
@@ -561,7 +561,7 @@ func (h *Handoff) Seal(terms map[api.ChannelID]api.Term) error {
 // Refuse ends the takeover, telling the taker why: this node runs on and
 // forwards nothing more. Before the seal it is the takeover's outcome; after
 // it, a taker that resumes reads it only if it arrives, so the guard is the
-// writer term the seal carries, and this is for the taker's log (#2331).
+// writer term the seal carries, and this is for the taker's log (dev-2331).
 func (h *Handoff) Refuse(reason error) {
 	h.StopForwarding()
 	h.write.Lock()
@@ -581,9 +581,9 @@ func (h *Handoff) StopForwarding() {
 // Newest is the newest position this node packaged since the takeover began
 // per track it forwards (GateOn), as of the call: a lower bound, since a
 // position is cut after the reads that complete it, so a later one may be cut
-// from reads already made (#2689). The taker catches up on those only. A track
+// from reads already made (dev-2689). The taker catches up on those only. A track
 // fed over a connection reaches the taker only through its doors, which serve
-// once it has caught up, so it has nothing there to catch up on (#2337).
+// once it has caught up, so it has nothing there to catch up on (dev-2337).
 func (h *Handoff) Newest() []Cut {
 	h.gate.Lock()
 	defer h.gate.Unlock()
@@ -601,10 +601,10 @@ func (h *Handoff) Newest() []Cut {
 // position it packaged per track it forwards when End was called (Newest), so
 // the taker reads the sockets from here on. This node's channels may cut a
 // later position from reads already made until they stop, and its delivery
-// serves it until it drains (#2689).
+// serves it until it drains (dev-2689).
 // A read blocked on an empty socket is woken by a read deadline already past.
 // What a stall after the seal kept is sent ahead of 'E'. A taker that cannot
-// take it at once is not waited for (#2314): the connection is closed instead,
+// take it at once is not waited for (dev-2314): the connection is closed instead,
 // once the reads have stopped, which the taker reads as the end after a seal,
 // and the datagrams whose frames it did not take whole are discarded
 // (Discarded).
@@ -805,7 +805,7 @@ func (t *Taking) stop(err error, handed bool) {
 // lost is the connection's end with no 'E'. Before the seal it is the
 // takeover's outcome. After it the running node may have taken its terms back
 // first, and its refusal may never have been sent, so the queues stay open
-// until this process hands them (Hand) (#2347).
+// until this process hands them (Hand) (dev-2347).
 func (t *Taking) lost(err error) {
 	if !t.isSealed() {
 		t.stop(err, false)
@@ -819,8 +819,8 @@ func (t *Taking) lost(err error) {
 // Hand is this process's word, once it has answered and found every writer
 // term still its own, that the sockets are its to read when the running node's
 // connection ends with no 'E': the running node takes its terms back before it
-// closes, and never after a hand-over (#2347). It is said once Ended is closed,
-// so the connection's end, if any, has been read by then (#2666).
+// closes, and never after a hand-over (dev-2347). It is said once Ended is closed,
+// so the connection's end, if any, has been read by then (dev-2666).
 func (t *Taking) Hand() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -856,7 +856,7 @@ func (t *Taking) SealedTerm(channel api.ChannelID) api.Term { return t.terms[cha
 
 // Refused is why the running node refused the takeover, once its refusal has
 // arrived, or nil. After the seal it is a running node that gave up on the
-// answer (#2331).
+// answer (dev-2331).
 func (t *Taking) Refused() error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -864,7 +864,7 @@ func (t *Taking) Refused() error {
 }
 
 // SentEnd says whether the running node sent its end ('E'); read once Ended is
-// closed. With none its connection ended, and it never said what it had (#2516).
+// closed. With none its connection ended, and it never said what it had (dev-2516).
 func (t *Taking) SentEnd() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()

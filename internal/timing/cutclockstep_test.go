@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAStepNearAFrameOnACutClockHoldsEveryLaw is #2028's red draw: 24 fps cut
+// TestAStepNearAFrameOnACutClockHoldsEveryLaw is dev-2028's red draw: 24 fps cut
 // to a truncated millisecond clock, stepped back 3,732 ticks at frame 61, with
 // IDR 84 jittered half a frame late. Cut, that IDR sits 1,890 ticks off the
 // lattice, 15 past half a frame, where uncut it sits 1,857 off, within it:
@@ -44,7 +44,7 @@ func TestAStepNearAFrameOnACutClockHoldsEveryLaw(t *testing.T) {
 	}
 }
 
-// TestAnIDRTheCutCannotHaveMovedReanchorsOnItself bounds #2028's window to
+// TestAnIDRTheCutCannotHaveMovedReanchorsOnItself bounds dev-2028's window to
 // where the cut can have carried an IDR past half a frame. At 30 fps a step of
 // +1,567 ticks that starts at IDR 100 leaves the run on the lattice up to it,
 // so the IDR's offset is the step's. At 25 fps on an exact 90 kHz clock, every

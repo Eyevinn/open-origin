@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAPastEndRefusalIsHeldUntilToPlus3d is #1899: on a programme path a
+// TestAPastEndRefusalIsHeldUntilToPlus3d is dev-1899: on a programme path a
 // request for a position at or past the programme's end is held from To and
 // answered its 404 at To + 2·d + MUP, 3·d with MUP = d, the instant every
 // client following manifest.mpd holds its static document. Before To, at or
@@ -79,7 +79,7 @@ func TestAPastEndRefusalIsHeldUntilToPlus3d(t *testing.T) {
 	}
 }
 
-// TestAHeldPastEndRefusalEndsWhenTheClientGoesAway: a held refusal (#1899)
+// TestAHeldPastEndRefusalEndsWhenTheClientGoesAway: a held refusal (dev-1899)
 // ends when its request's context does, with no clock step, and stops its
 // ticker.
 func TestAHeldPastEndRefusalEndsWhenTheClientGoesAway(t *testing.T) {
@@ -108,8 +108,8 @@ func TestAHeldPastEndRefusalEndsWhenTheClientGoesAway(t *testing.T) {
 	}
 }
 
-// TestADeliveryDrainAnswersAHeldPastEndRefusalAtOnce is #1932: a delivery drain
-// releases every held past-end refusal (#1899) with its 404 as it begins, so it
+// TestADeliveryDrainAnswersAHeldPastEndRefusalAtOnce is dev-1932: a delivery drain
+// releases every held past-end refusal (dev-1899) with its 404 as it begins, so it
 // never waits on a hold. http.Server.Shutdown waits for active handlers and
 // leaves their contexts alone, so without the release the drain ran to its
 // deadline and the client got a reset. The origin's clock is never stepped: the
@@ -161,7 +161,7 @@ func TestADeliveryDrainAnswersAHeldPastEndRefusalAtOnce(t *testing.T) {
 }
 
 // TestAPastEndRefusalOffTheGridIsHeldUntilToPlus3d: with To off the grid
-// (#1577) the hold still ends at To + 3·d (#1899), counted from the stated To,
+// (dev-1577) the hold still ends at To + 3·d (dev-1899), counted from the stated To,
 // not from the start of the first position past it, since manifest.mpd turns
 // static at To + 2·d.
 func TestAPastEndRefusalOffTheGridIsHeldUntilToPlus3d(t *testing.T) {
@@ -201,7 +201,7 @@ func TestAPastEndRefusalOffTheGridIsHeldUntilToPlus3d(t *testing.T) {
 // TestAPastEndRefusalIsHeldOnTheDInForceWhenItArrives: a Configuration that
 // opens near To with another d (here 3 s over the path's 2 s) is the timing
 // lock's when the request arrives, and manifest.mpd takes both of its d's from
-// that lock (projectedInput's lock.Grid). So the hold (#1899) ends at To + 3·d
+// that lock (projectedInput's lock.Grid). So the hold (dev-1899) ends at To + 3·d
 // on that d, not on the d of the Configuration the path names.
 func TestAPastEndRefusalIsHeldOnTheDInForceWhenItArrives(t *testing.T) {
 	_, written := fixture(t)

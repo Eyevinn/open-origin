@@ -10,7 +10,7 @@ import (
 )
 
 // hdrSEI is the HDR half of a video epoch on the two doors whose parameter
-// sets arrive out of band: eRTMP and CMAF-Ingest (#381).
+// sets arrive out of band: eRTMP and CMAF-Ingest (dev-381).
 //
 // On a transport stream an IRAP carries the parameter sets and the
 // mastering-display (SEI 137) and content-light-level (SEI 144) messages
@@ -31,7 +31,7 @@ import (
 // reader; nothing here is shared with internal/demux.
 //
 // The carry ends where the demuxer's does: on new parameter sets whose SPS
-// names neither PQ nor HLG (renew, #557).
+// names neither PQ nor HLG (renew, dev-557).
 type hdrSEI struct{ mastering, light []byte }
 
 // renew drops the records in force when next carries a sequence parameter set

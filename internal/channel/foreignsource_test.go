@@ -28,11 +28,11 @@ func (s *foreignSource) Describe() api.SourceInfo { return api.SourceInfo{Transp
 
 func (s *foreignSource) Close() error { return nil }
 
-// TestAForeignSourcesSourceLostFillsOnlyTheInputItNames is #510: the sink
+// TestAForeignSourcesSourceLostFillsOnlyTheInputItNames is dev-510: the sink
 // decides per-input fill from the frozen SourceEvent.Input, so an IngestSource
 // that is not ingest.Composite takes part in it.
 //
-// It is #349's shape — every video rendition from input v, the audio from input
+// It is dev-349's shape — every video rendition from input v, the audio from input
 // a, and a loses its socket while v keeps delivering — with the SourceLost
 // coming from a source that carries a plain io.EOF. The sink used to find the
 // input by errors.As on internal/ingest's InputLost, which such a source can

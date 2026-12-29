@@ -16,13 +16,13 @@ import (
 //
 // hi265 v0.5.0 entered go.mod before anything imported it, because the HEVC
 // slate needed the module graph, go.sum and `make api-deps` settled by one
-// commit rather than by the commit that also writes an encoder (#100). A
+// commit rather than by the commit that also writes an encoder (dev-100). A
 // module nothing imports is a module `go mod tidy` deletes, so this file is
 // the importer — and rather than import hi265 for nothing, it pins the exact
 // surface the HEVC slate is built on.
 //
-// So this is not a test of hi265. It is a test of the assumptions #101, #102
-// and #104 rest on: that an IDR can be coded against a *parsed* SPS and PPS
+// So this is not a test of hi265. It is a test of the assumptions dev-101, dev-102
+// and dev-104 rest on: that an IDR can be coded against a *parsed* SPS and PPS
 // rather than against parameters of hi265's choosing (which is what GEN-4's
 // shared-init rule requires of any slate backend), that a P_Skip can continue a
 // given picture order count, that a gray IDR needs no grid at all, and that a
@@ -62,7 +62,7 @@ func TestTheHEVCFloorIsWhatTheSlateIsBuiltAgainst(t *testing.T) {
 	// rather than its GetParameterSetsFromByteStream, which emits a set only
 	// when it meets the *next* start code and so drops the last set of a stream
 	// that ends in one — exactly the shape here. That is one of the reasons
-	// internal/paramsets owns the split (#100's floor record).
+	// internal/paramsets owns the split (dev-100's floor record).
 	var records [][]byte
 	for _, want := range []hevc.NaluType{hevc.NALU_VPS, hevc.NALU_SPS, hevc.NALU_PPS} {
 		got := hevc.ExtractNalusOfTypeFromByteStream(want, sets, true)
@@ -87,7 +87,7 @@ func TestTheHEVCFloorIsWhatTheSlateIsBuiltAgainst(t *testing.T) {
 	}
 
 	// A time code needs no parameter-set prerequisite: HEVC carries the clock in
-	// its own SEI rather than in pic_timing behind a VUI flag. #104's inband
+	// its own SEI rather than in pic_timing behind a VUI flag. dev-104's inband
 	// timecode rests on exactly that.
 	nalu, err := h265.BuildTimeCodeSEINALU(h265.TimeCode{
 		Hours:     23,
@@ -108,7 +108,7 @@ func TestTheHEVCFloorIsWhatTheSlateIsBuiltAgainst(t *testing.T) {
 	}
 
 	// Drop-frame counting is arithmetic this package does not want to own and
-	// #104 plans to take from here. At 30000/1001 the labels 00 and 01 are
+	// dev-104 plans to take from here. At 30000/1001 the labels 00 and 01 are
 	// skipped at the top of every minute except every tenth, so the first frame
 	// of minute one is labelled :02.
 	if _, m, s, f, dropped := timecode.Components(1800, 30, true); m != 1 || s != 0 || f != 2 || !dropped {

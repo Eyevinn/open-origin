@@ -3,7 +3,7 @@ package handoff
 import "testing"
 
 // TestAReadIsUnderWayFromStartReadToEndReadAndNoneBeginsWhileHalted is the
-// contract a socket's reader reads under (#2264, #2314). End sends 'E' only once
+// contract a socket's reader reads under (dev-2264, dev-2314). End sends 'E' only once
 // it holds reading, so a read holds it from StartRead to EndRead, with what it
 // forwards between; a read refused holds nothing, or End would wait for it for
 // good; and none begins while a stall pauses the reads, nor once End stopped

@@ -30,11 +30,11 @@ type segmentOnSource struct {
 
 // cellOf is a unit's position: the floor of its grid time, except that a video
 // IDR within half a frame below a boundary opens that boundary's position (the
-// cut rule, #1254). Its timestamps are not rewritten: the packager moves the
+// cut rule, dev-1254). Its timestamps are not rewritten: the packager moves the
 // position's presentation by the IDR's offset, so its first picture lands at
 // d·N (normOf). Placed by the floor, it opened the position before on a
 // keyframe one tick early and left its own to open on a non-sync frame, which
-// the packager dropped whole (loseHead, #1103). Never on an inherited
+// the packager dropped whole (loseHead, dev-1103). Never on an inherited
 // timeline, whose positions are the encoder's (ING-14).
 func (s *stage) cellOf(unit api.MediaUnit, trackGrid TrackGrid, anchor Anchor) int64 {
 	t := anchor.GridTime(s.grid, s.placedBy(unit), trackGrid.Timescale)
@@ -82,7 +82,7 @@ type placedIDR struct {
 // frame after it can tell a jump from jitter: frames missing while the next
 // sits on the lattice are a gap, whatever the hole's length. Nor, on a clock
 // cut to the timestamp quantum, is one whose offset moved by less than a
-// quantum: that move is the cut's (#2027). The baseline is the track's first
+// quantum: that move is the cut's (dev-2027). The baseline is the track's first
 // IDR offset under the anchor in force, so a leg constantly off the map is not
 // stepping, and a track with none yet judges nothing. Arrival-time anchors
 // only.
@@ -106,7 +106,7 @@ func (s *stage) judgeable(unit api.MediaUnit, trackGrid TrackGrid) bool {
 		// evidence of a step, and no frame after it can say otherwise: each
 		// frame's cut sits as near. Held, a reordered feed's frame after the IDR
 		// is three frames on, whose cut always read nearer the IDR's, and every
-		// IDR opened an Interval (#2027).
+		// IDR opened an Interval (dev-2027).
 		c := s.cadences[unit.TrackID]
 		cut := c != nil && !c.exact && TicksIn(timestampQuantisation, s.options.SourceTimescale) > 1
 		return !cut || magnitude(off-base.off) >= TicksIn(timestampQuantisation, trackGrid.Timescale)
@@ -130,9 +130,9 @@ func (s *stage) judgeable(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // of the last IDR that opened its position: with a GOP shorter than the position
 // the last IDR sits mid-position, where its offset is never as late, and one
 // that opened its position was held for judge, so a step judge re-anchored on
-// never reaches here (#1927).
+// never reaches here (dev-1927).
 //
-// The frames between the two IDRs carried the lateness too (#1389): the frame
+// The frames between the two IDRs carried the lateness too (dev-1389): the frame
 // presented last before this IDR is late itself, by the same measure, against
 // its own slot one frame before this IDR's boundary. That is absolute, not
 // taken modulo a frame, and counts no frames, so a frame lost in the GOP cannot
@@ -180,10 +180,10 @@ func (s *stage) lateAgain(unit api.MediaUnit, trackGrid TrackGrid) bool {
 // placed. So is a unit that does not continue the last one judged (continues,
 // within stepTolerance): another run's first unit is no evidence about the IDR,
 // which is placed as jitter, and the unit goes on to anomalous, which
-// re-anchors its step on its own IDR (#1624). One exemption, the FLV repeat: on
+// re-anchors its step on its own IDR (dev-1624). One exemption, the FLV repeat: on
 // the FLV door a unit on the last judged unit's own decode time is the same
-// run, flvmux clamped onto it (#1786), so it stays evidence. A unit that
-// carries parameter sets is no repeat (flvRepeat, #1817): it opens its own
+// run, flvmux clamped onto it (dev-1786), so it stays evidence. A unit that
+// carries parameter sets is no repeat (flvRepeat, dev-1817): it opens its own
 // Interval, as on any other door.
 //
 // kept says unit was taken into the judgement; otherwise the IDR and the
@@ -204,9 +204,9 @@ func (s *stage) judge(
 			last = held.after[n-1]
 		}
 		// The FLV repeat: continues admits no zero step, and on the FLV door a unit
-		// on its track's last decode time is lawful (#1786), so a P-frame clamped
+		// on its track's last decode time is lawful (dev-1786), so a P-frame clamped
 		// onto the held IDR's stamp continues its run. A keyframe that carries
-		// parameter sets is no repeat, as placement and B1 say (#1817): it opens its
+		// parameter sets is no repeat, as placement and B1 say (dev-1817): it opens its
 		// own Interval, as on any other door.
 		repeat := s.flvDoor() && s.flvRepeat(unit, last.DTS)
 		jump = knownIDR && knownBase && magnitude(fromIDR) < magnitude(fromBase) &&
@@ -263,7 +263,7 @@ func (s *stage) noteIDR(unit api.MediaUnit, trackGrid TrackGrid, anchor Anchor, 
 	s.lastIDR[unit.TrackID] = placedIDR{anchor: anchor, segment: segment, at: at, latest: at, opened: opened}
 	if anchor == s.slotted && unit.TrackID == s.anchorTrack && unit.PTS == s.stamped.PTS {
 		// The anchoring IDR's slot's offset and not its own stamp's: the
-		// channel is mapped on the slot (#1793), and the IDRs after it are
+		// channel is mapped on the slot (dev-1793), and the IDRs after it are
 		// judged by the lattice.
 		off = anchor.GridTime(s.grid, anchor.PTS, trackGrid.Timescale) - trackGrid.PresentationStart(segment)
 	}
@@ -280,7 +280,7 @@ func (s *stage) releaseJudged(ctx context.Context, out chan<- GridUnit) bool {
 		held := s.judging[track]
 		delete(s.judging, track)
 		if _, alive := s.place(ctx, held.idr, out); !alive {
-			s.unsent = append(s.unsent, held.after...) // in flight, for abandon (#1677)
+			s.unsent = append(s.unsent, held.after...) // in flight, for abandon (dev-1677)
 			return false
 		}
 		if !s.resend(ctx, held.after, out) {

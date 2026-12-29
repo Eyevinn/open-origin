@@ -24,7 +24,7 @@ func TestTheIFramePlaylistIsAGolden(t *testing.T) {
 }
 
 // TestTheIFramePlaylistAtA2002msGridIsAGolden pins the cadence where the two
-// EXT-X-TARGETDURATION rules differ (#607): d = 2.002s, 60 frames at
+// EXT-X-TARGETDURATION rules differ (dev-607): d = 2.002s, 60 frames at
 // 30000/1001, whose rounded target 2 is valid only under the version 6 the
 // playlist declares, every EXTINF being 2.002.
 func TestTheIFramePlaylistAtA2002msGridIsAGolden(t *testing.T) {
@@ -131,7 +131,7 @@ func TestTheCheapestPlayableRenditionIsStillListedFirst(t *testing.T) {
 // version 5. But EXT-X-TARGETDURATION is the rounded longest segment only from
 // version 6 on, and below it the longest segment with no rounding, so an
 // I-frame playlist stating the rounded target declares 6 like its parent
-// (#607). TestTheIFramePlaylistAtA2002msGridIsAGolden shows
+// (dev-607). TestTheIFramePlaylistAtA2002msGridIsAGolden shows
 // the case where the two rules differ.
 func TestAnIFramePlaylistDeclaresTheVersionItsTargetDurationMeans(t *testing.T) {
 	derived := mustRender(t, oneTrack(viewInstant6s, "v720-iframe"))
@@ -263,7 +263,7 @@ func TestAnIFramePlaylistNamesItsOwnInit(t *testing.T) {
 // I-frames-only playlist to supply it again on the first segment after each
 // EXT-X-DISCONTINUITY whose resource does not begin with the init — and these
 // segments never do (internal/iframe). mediastreamvalidator holds it as a MUST
-// (#1025). A re-anchor keeps the Configuration, so the init restated is the same
+// (dev-1025). A re-anchor keeps the Configuration, so the init restated is the same
 // one, and the parent's playlist still states it once: there a MAP is a
 // Configuration. A break whose first segment is a gap is still that segment, and
 // so is a break the window has slid onto.

@@ -8,11 +8,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAPerTrackAnchorOnADriftingClockCarriesTheClocksDrift is #653's residue,
+// TestAPerTrackAnchorOnADriftingClockCarriesTheClocksDrift is dev-653's residue,
 // accepted with drift correction's removal (ADR-0008's 2026-10-12 addendum).
 // Both tracks ride one encoder clock that runs off by ppm; fifty minutes into
 // the Interval the audio's timeline begins again at zero while the video's
-// continues — #233's shape, an audio feeder reconnecting — and the audio takes
+// continues — dev-233's shape, an audio feeder reconnecting — and the audio takes
 // a map of its own. Where it belongs is where the channel anchor puts its
 // original timestamp, which is where the video of the same instant is.
 //

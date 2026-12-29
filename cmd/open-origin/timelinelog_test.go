@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #1686: the node's timeline log follows the sink with
+// This file is dev-1686: the node's timeline log follows the sink with
 // WatchRecordsFrom and recovers by offset when the sink drops a watcher that fell
 // behind, so a burst of appends past the watcher buffer leaves a complete log and
 // repeated bursts leave no goroutine behind.
@@ -123,7 +123,7 @@ func heldBurst(held *heldLog, appendRow func(string), label string) []string {
 // TestABurstPastTheWatcherBufferLeavesTheTimelineLogComplete: a resume that
 // rebuilds a long window appends more rows at once than a watcher may fall
 // behind by, and the sink disconnects the operator's log as it would any slow
-// reader (#1686). The log recovers what it missed and follows on: every row of
+// reader (dev-1686). The log recovers what it missed and follows on: every row of
 // the burst and a row appended after it are logged once each, in append order.
 func TestABurstPastTheWatcherBufferLeavesTheTimelineLogComplete(t *testing.T) {
 	held := &heldLog{}
@@ -145,7 +145,7 @@ func TestABurstPastTheWatcherBufferLeavesTheTimelineLogComplete(t *testing.T) {
 
 // TestRepeatedBurstsLeaveNoGoroutineOfTheTimelineLogBehind: every burst closes
 // the logger's watch and the logger watches again, so a goroutine kept per
-// watch would grow by one a burst for the node's life (#1686).
+// watch would grow by one a burst for the node's life (dev-1686).
 func TestRepeatedBurstsLeaveNoGoroutineOfTheTimelineLogBehind(t *testing.T) {
 	const bursts = 10
 	held := &heldLog{}

@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestOneInputsSourceLostFillsOnlyThatInputsTracks is #349 at the sink: a
+// TestOneInputsSourceLostFillsOnlyThatInputsTracks is dev-349 at the sink: a
 // channel fed by two inputs — every video rendition from one, the audio from
 // the other — loses the audio input's socket while the video input keeps
 // delivering.
@@ -85,7 +85,7 @@ func TestOneInputsSourceLostFillsOnlyThatInputsTracks(t *testing.T) {
 }
 
 // TestAnotherInputsConnectedClearsALostInputsLatch is SM2.A4 at the sink
-// (#2666): a Connected or Reconnected speaks for every track, whichever input
+// (dev-2666): a Connected or Reconnected speaks for every track, whichever input
 // said it, so the video input's clears the latch the audio input's Lost set on
 // its track. It concludes nothing about media; that half is the detector's
 // (internal/loss's TestATransportComingBackIsNotMediaComingBack). The video

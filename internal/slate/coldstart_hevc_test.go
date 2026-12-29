@@ -32,7 +32,7 @@ import (
 // cold start's contract in one run: synthesise, describe, fill, decode.
 //
 // The appearance assertion at the end is the one that is not shared with AVC and
-// is the happier half of #101's finding. hi265's pattern encoder writes 16-sample
+// is the happier half of dev-101's finding. hi265's pattern encoder writes 16-sample
 // coding tree blocks and x265 writes 64 at every preset, so every *live* HEVC
 // stream degrades to a flat grey IDR — a cold-started one is the single case
 // where an HEVC channel shows the bars and the outage clock GEN-1 describes, and
@@ -212,9 +212,9 @@ func TestTheSynthesisedHEVCSetsAreTheOnesTheGuideDescribes(t *testing.T) {
 	}
 
 	// The flag a filler's picture depends on, asserted here as well as through
-	// Supports above, because a real x265 stream trips it (#101): a 64-sample
+	// Supports above, because a real x265 stream trips it (dev-101): a 64-sample
 	// coding tree block costs the picture. Weighted prediction, the other one,
-	// no longer costs anything since hi265 v0.6.0 (#111).
+	// no longer costs anything since hi265 v0.6.0 (dev-111).
 	if got := 1 << (sps.Log2MinLumaCodingBlockSizeMinus3 + 3 + sps.Log2DiffMaxMinLumaCodingBlockSize); got != ctu {
 		t.Errorf("the synthesised SPS states a %d-sample coding tree block, want %d — the "+
 			"pattern encoder draws bars at %d and nothing else", got, ctu, ctu)

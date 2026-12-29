@@ -338,7 +338,7 @@ for (const name of ['loadstart', 'loadedmetadata', 'canplay', 'play', 'playing',
 // click behind it) gets the same play muted. Sound comes
 // back on a later play only where the page muted it, never the viewer: play
 // unmutes before each document. dash.js plays the element itself and calls
-// refused for the muted retry (attach, #1580).
+// refused for the muted retry (attach, dev-1580).
 function autoplay() {
   video.play().catch((e) => {
     if (e.name !== 'NotAllowedError') return;
@@ -396,7 +396,7 @@ function startWatching(r) {
   // A release on live's bar: the programme from its start, then the instant it
   // named, once the engine has read where the document's 0 is. The load, not
   // playing, says it is still this one: a refresh before canplay replaces playing
-  // with the same row fresh (#1585).
+  // with the same row fresh (dev-1585).
   if (at) {
     const load = loads;
     video.addEventListener('canplay', () => {
@@ -899,11 +899,11 @@ video.addEventListener('volumechange', () => { if (!video.muted) pageMuted = fal
 // A change of player on a watch page plays what it plays again, in the new one.
 engineSelect.onchange = () => { if (route(location.hash)) { playingAt = ''; render(); } };
 
-// The harness (#2395): test/player's harness object over this page's one
+// The harness (dev-2395): test/player's harness object over this page's one
 // player, which drive.mjs --page viewer drives. Always defined; its probes, a
 // 64x36 canvas readback and an audio tap each second, start only on ?harness,
 // which drive.mjs sets, so a viewer's device pays for neither.
-// The probe is test/player's probe.mjs, which serve.py serves from there (#2420).
+// The probe is test/player's probe.mjs, which serve.py serves from there (dev-2420).
 const probe = new URLSearchParams(location.search).has('harness') ? startProbe(video) : () => ({});
 window.openOriginHarness = {
   snapshot: () => ({ ...harnessSnapshot(engineSelect.value, engineLib, video, count, probe()), at: performance.now(),

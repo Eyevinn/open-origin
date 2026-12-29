@@ -35,7 +35,7 @@ listeners: {
 		}
 	}
 	control: {
-		// Not 127.0.0.1: since #44 that is the built-in, and
+		// Not 127.0.0.1: since dev-44 that is the built-in, and
 		// TestTheFixtureSetsEveryFieldItself requires every fixture value to
 		// differ from the default it is supposed to be moving. The bearer
 		// credential below is what makes a non-loopback bind a legal document

@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The byte pins (#1006): what `/preview.jpg` and a thumbnail sheet encode to for
+// The byte pins (dev-1006): what `/preview.jpg` and a thumbnail sheet encode to for
 // real encoders' IDRs, held as sha256 digests in a testgolden fixture, so a change
 // anywhere in the decode, conversion, scaling or encode moves a digest and fails
 // here rather than reaching every node's previews and sheets unseen (SC6).
@@ -41,7 +41,7 @@ const (
 // A change to the conversion, the scaler, the quality or the encoder moves a
 // digest here, which is the point: every preview and every sheet a node serves
 // moves with it, and until this test the claim that one did not rested on a PR
-// body (#479, #1006). A move that is meant is re-recorded with
+// body (dev-479, dev-1006). A move that is meant is re-recorded with
 // `make golden PKG=./internal/preview RUN='^TestThePreviewAndASheetKeepTheirBytes$$'`
 // in a git checkout (make golden guards with git diff, so a `git archive` copy
 // needs `git init -q && git add -A && git commit -qm base` first), and the diff

@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// These rows are #1258's proof of TIME-9's decided case (REQUIREMENTS.md): an
+// These rows are dev-1258's proof of TIME-9's decided case (REQUIREMENTS.md): an
 // encoder whose keyframe interval does not divide d is refused by name, at once,
 // and one whose interval does is not.
 //
@@ -131,7 +131,7 @@ func TestAThreeSecondGOPIntoATwoSecondGridIsRefusedOnItsThirdKeyframe(t *testing
 	}
 }
 
-// TestAGOPRefusalIsCountedOnceOnItsTrack (#1640): the refusal is counted on
+// TestAGOPRefusalIsCountedOnceOnItsTrack (dev-1640): the refusal is counted on
 // open_origin_units_unanchorable_total{reason="gop-off-grid"}, once, on the
 // channel and track it names, and a cadence that divides d counts nothing.
 func TestAGOPRefusalIsCountedOnceOnItsTrack(t *testing.T) {

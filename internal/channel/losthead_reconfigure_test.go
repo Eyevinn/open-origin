@@ -11,13 +11,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A reconfiguration committed on a unit that is not a sync sample (#719). The
+// A reconfiguration committed on a unit that is not a sync sample (dev-719). The
 // new Configuration opens at that unit's position and the packager drops the
 // position's head (loseHead), so under pad or short that position holds nothing.
 // It must be recorded missing and marked a gap in both documents, not listed as a
 // segment that answers 404 (PKG-5).
 
-// TestAReconfigurationOnAPFrameListsNoPositionThatAnswers404 is #719: a
+// TestAReconfigurationOnAPFrameListsNoPositionThatAnswers404 is dev-719: a
 // reconfiguration committed on a unit that is not a sync sample — a redundancy
 // leg whose sets ride its first forwarded unit, an eRTMP sequence header or a
 // CMAF-Ingest header mid-GOP — opens the new Configuration at that unit's

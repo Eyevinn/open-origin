@@ -120,7 +120,7 @@ func TestTheDamagedCaptureCarriesAllThreeDamageClasses(t *testing.T) {
 		" per-track damage is what this fixture is for")
 }
 
-// TestAHoleInsideAPositionIsAWarning (#2267): a position the packager cuts short
+// TestAHoleInsideAPositionIsAWarning (dev-2267): a position the packager cuts short
 // at a hole drops the rest of its media, and the drops are a counter and the
 // shortfall an INFO segment.concealed row, so nothing in the log at WARN said a
 // picture was lost. The capture's two holes inside a position are two WARNs, one
@@ -229,9 +229,9 @@ func TestNoPolicyPublishesAFrameFromAfterAHole(t *testing.T) {
 	}
 }
 
-// TestEveryUnitADamagedPositionDropsIsCounted is #658's (e2): GEN-8 ends a
+// TestEveryUnitADamagedPositionDropsIsCounted is dev-658's (e2): GEN-8 ends a
 // damaged position's media at the hole and drops the rest of it, and a position
-// whose head was lost is dropped whole (#70). The units dropped are counted on
+// whose head was lost is dropped whole (dev-70). The units dropped are counted on
 // StageEdge rather than silent.
 //
 // The count is checked against what the archive holds, not against the fixture's
@@ -555,7 +555,7 @@ func TestAHealthyReorderedPositionIsNeverJudgedShort(t *testing.T) {
 	}
 }
 
-// What the reordered fixture discriminates, measured rather than reasoned (#18):
+// What the reordered fixture discriminates, measured rather than reasoned (dev-18):
 // replacing conceal's presentation reading (segEnd) with the decode one (tfdt plus
 // the durations) is caught twice over. With only the comparison read in decode
 // time, TestAHealthyPositionIsNotRecordedConcealed fails — every healthy position
@@ -572,11 +572,11 @@ func TestAHealthyReorderedPositionIsNeverJudgedShort(t *testing.T) {
 // 180000 and pts 187200 — so a healthy position's decode end is 7200 ticks below
 // its boundary. The comparison-only mutation survived on the day the note was
 // written only because the run was still laid from the presentation end: the
-// phantom shortfall produced no bytes, and nothing recorded it until #19 made a
+// phantom shortfall produced no bytes, and nothing recorded it until dev-19 made a
 // concealed position a row. And an open-GOP capture would not have been the
 // instrument. x264's open-GOP keyframes are non-IDR I slices with a recovery-point
 // SEI, which internal/demux/es/avc.go does not mark RandomAccess, so every position
-// after the first opens on a non-sync unit and is a lost head (#70) — input out of
+// after the first opens on a non-sync unit and is a lost head (dev-70) — input out of
 // contract under PKG-6, not a healthy reordered stream.
 
 // TestTheDeadlineBackstopPublishesADamagedPositionOnTime is the grid-never-blocks
@@ -1092,9 +1092,9 @@ func TestTheRecordedPolicyIsTheOneApplied(t *testing.T) {
 	}
 }
 
-// --- the head of a position (#70) -------------------------------------------
+// --- the head of a position (dev-70) -------------------------------------------
 //
-// Every capture above loses frames *inside* a position. #70 lost the frames at
+// Every capture above loses frames *inside* a position. dev-70 lost the frames at
 // the front of one: under a 500 ms flap the boundary IDR and the eleven frames
 // behind it fell in a closed window, the first surviving unit was a P-frame at
 // .48, and the packager opened the position on it — eleven frames referencing a
@@ -1103,7 +1103,7 @@ func TestTheRecordedPolicyIsTheOneApplied(t *testing.T) {
 // decodable in it. hls.js and dash.js both stalled. No committed capture has
 // that shape, so it is cut from the healthy one rather than recorded into a
 // fifth fixture: position 1's frames [50, 62) are removed and nothing else is,
-// which leaves a run carrying #70's damage class and no other.
+// which leaves a run carrying dev-70's damage class and no other.
 
 // healthyFixture is the undamaged capture; see gop_test.go's opening comment.
 const healthyFixture = "../channel/testdata/units.fixture"
@@ -1250,7 +1250,7 @@ func TestNoPolicyOpensAPositionOnANonSyncHead(t *testing.T) {
 // applied to the head: the whole position from the generator, from the
 // position's start. One segment whose tfdt is d·N, opening on the generator's
 // IDR and covering the full nominal duration; one row whose shortfall is the
-// whole position — #70 recorded 1.08 s for a position with nothing decodable in
+// whole position — dev-70 recorded 1.08 s for a position with nothing decodable in
 // it, because eleven undecodable frames were counted as coverage.
 func TestSpliceCoversAPositionWhoseHeadWasLostFromItsStart(t *testing.T) {
 	written, first, _ := packageLostHead(t, PolicySplice)
@@ -1312,16 +1312,16 @@ func TestSpliceCoversAPositionWhoseHeadWasLostFromItsStart(t *testing.T) {
 }
 
 // TestSpliceLaysALostHeadsSlateFromThePreviousPositionsMediaToTheBoundary: a
-// position whose head was lost follows one that decodes past d·N. On #1477's
+// position whose head was lost follows one that decodes past d·N. On dev-1477's
 // shape, a rendition stepped 43 ms early, past the band, from frame 88, the
 // stage puts its IDR at frame 100, and the frame after it, in the position
-// before the boundary, which then ends 10,646 ticks past d·N. On #1384's named
+// before the boundary, which then ends 10,646 ticks past d·N. On dev-1384's named
 // shape, inside the contract, it ends 4,797 ticks past. The slate starts where
 // that media ends, not at d·N under it, and ends at d·(N+1), where the next
 // position's media starts, not a frame's remainder past it. Its row states the
-// span between (#70), and the media before it is kept as short publishes it.
+// span between (dev-70), and the media before it is kept as short publishes it.
 func TestSpliceLaysALostHeadsSlateFromThePreviousPositionsMediaToTheBoundary(t *testing.T) {
-	feeds := map[string]timingshapes.Feed{"#1477": {
+	feeds := map[string]timingshapes.Feed{"dev-1477": {
 		Family: "ladder", Source: 90000, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
 		GOP: 25, Segment: 2 * time.Second, Frames: 250,
 		Legs:  []timingshapes.Leg{{ID: "v1080"}, {ID: "v720", Skew: -695, Stepped: true}},
@@ -1329,12 +1329,12 @@ func TestSpliceLaysALostHeadsSlateFromThePreviousPositionsMediaToTheBoundary(t *
 		Order: []api.TrackID{"v720", "v1080"},
 	}}
 	for _, f := range timingshapes.Named() {
-		if f.Name == "#1384 step -1801 from frame 150 at GOP 50, next IDR +0" {
-			feeds["#1384"] = f
+		if f.Name == "dev-1384 step -1801 from frame 150 at GOP 50, next IDR +0" {
+			feeds["dev-1384"] = f
 		}
 	}
 	if len(feeds) != 2 {
-		t.Fatalf("the named shape #1384 step -1801 at GOP 50 is gone")
+		t.Fatalf("the named shape dev-1384 step -1801 at GOP 50 is gone")
 	}
 	for name, f := range feeds {
 		t.Run(name, func(t *testing.T) {
@@ -1385,19 +1385,19 @@ func TestSpliceLaysALostHeadsSlateFromThePreviousPositionsMediaToTheBoundary(t *
 				prevSeg, prevEnd, prevSamples = seg, end, len(samples)
 			}
 			if checked == 0 {
-				t.Fatalf("no lost head followed a position decoding past its boundary; the shape no longer reaches #1477's case")
+				t.Fatalf("no lost head followed a position decoding past its boundary; the shape no longer reaches dev-1477's case")
 			}
 		})
 	}
 }
 
-// TestSpliceLaysALostHeadsSlateFromMediaReanchoredInsideItsPosition: #1477's
+// TestSpliceLaysALostHeadsSlateFromMediaReanchoredInsideItsPosition: dev-1477's
 // late open, when the position before the lost head opened on one anchor and
 // ended on another. On three ladder shapes ORACLE_SEED=1820 draws, the v1080
 // step re-anchors v720 inside position N, whose last frame, held across the
 // lost head that opens N+1 on the new anchor, ends 720 to 1,037 ticks past
 // d·(N+1). The slate starts where that media ends, as on one anchor, and not
-// at d·(N+1) under it (#1831). The slate runs on the shape's own grid.
+// at d·(N+1) under it (dev-1831). The slate runs on the shape's own grid.
 func TestSpliceLaysALostHeadsSlateFromMediaReanchoredInsideItsPosition(t *testing.T) {
 	ladder := func(rate api.Rational, clock int64, round bool, gop int, d time.Duration, frames int, legs []timingshapes.Leg,
 		stepAt int, step int64, phase time.Duration, order ...api.TrackID) timingshapes.Feed {
@@ -1474,7 +1474,7 @@ func TestSpliceLaysALostHeadsSlateFromMediaReanchoredInsideItsPosition(t *testin
 			}
 		}
 		if checked == 0 {
-			t.Fatalf("%s: no spliced v720 position follows media decoding past its d·N; the shape no longer reaches #1831's case", f)
+			t.Fatalf("%s: no spliced v720 position follows media decoding past its d·N; the shape no longer reaches dev-1831's case", f)
 		}
 	}
 }
@@ -1482,7 +1482,7 @@ func TestSpliceLaysALostHeadsSlateFromMediaReanchoredInsideItsPosition(t *testin
 // TestSpliceEndsALostHeadsSlateWhereTheNextPositionsMediaStarts: a lost head's
 // slate, closed by push on the next position's first unit, ends where that
 // unit starts when it starts within a frame past d·(N+1), not at d·(N+1) with
-// a hole before it (#1799). On #1799's shape, the oracle's in-contract ladder
+// a hole before it (dev-1799). On dev-1799's shape, the oracle's in-contract ladder
 // whose v720 starts every position 7,085 ticks past d·N, the late slate's
 // whole frames reach it. On the 100,000 draw's two shapes, a slate opened at
 // d·N and a late one whose run ends 4,504 ticks short, the last frame
@@ -1501,7 +1501,7 @@ func TestSpliceEndsALostHeadsSlateWhereTheNextPositionsMediaStarts(t *testing.T)
 		f           timingshapes.Feed
 		lost, phase int64
 	}{
-		{"#1799", ladder(1240*time.Millisecond, []timingshapes.Leg{{ID: "v1080", Stepped: true},
+		{"dev-1799", ladder(1240*time.Millisecond, []timingshapes.Leg{{ID: "v1080", Stepped: true},
 			{ID: "v720", Skew: 2657, Stepped: true}}, 82, -39600, "v720", "v1080"), 893352602, 7085},
 		{"opened at d·N", ladder(1500*time.Millisecond, []timingshapes.Leg{{ID: "v1080", Stepped: true},
 			{ID: "v720", Skew: -679}}, 113, -2575, "v720", "v1080"), 893352604, 5056},
@@ -1596,9 +1596,9 @@ func testSlateEndsWhereTheNextPositionsMediaStarts(t *testing.T, f timingshapes.
 // that opened on its sync sample and whose media stopped one to four 50 fps
 // frames in, lays its slate at 25 fps from there and ends it at d·(N+1), where
 // the next position's media starts. The run's 9,600-tick cadence is a lost
-// head's alone (#1799): kept on a one-frame tail's last unit it ran 4,800 ticks
+// head's alone (dev-1799): kept on a one-frame tail's last unit it ran 4,800 ticks
 // over that media. After an odd count of three or more, the run crosses d·(N+1)
-// on a unit that is not its last, and that frame ran 4,800 ticks over (#1820).
+// on a unit that is not its last, and that frame ran 4,800 ticks over (dev-1820).
 func TestSpliceEndsADoubleRateTailsSlateAtTheBoundary(t *testing.T) {
 	f := timingshapes.Feed{
 		Family: "ladder", Source: 90000, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
@@ -1666,8 +1666,8 @@ func TestSpliceEndsADoubleRateTailsSlateAtTheBoundary(t *testing.T) {
 // whose position lost its last one to three frames, lays its slate at the
 // grid's rate, as the sink does, and ends it where the next position's media
 // starts. The held frame keeps frameDuration, the first step, which is not the
-// cadence on this clock (#1737), so the run reached d·(N+1) mid-frame and laid
-// that whole frame over the next media, by 7,704 to 7,856 ticks (#1827).
+// cadence on this clock (dev-1737), so the run reached d·(N+1) mid-frame and laid
+// that whole frame over the next media, by 7,704 to 7,856 ticks (dev-1827).
 func TestSpliceEndsAMillisecondClocksTailAtTheNextPositionsMedia(t *testing.T) {
 	f := timingshapes.Feed{
 		Family: "named", Source: 1000, Rate: api.Rational{Num: 30000, Den: 1001}, Declared: true,
@@ -1750,14 +1750,14 @@ func TestSpliceEndsAMillisecondClocksTailAtTheNextPositionsMedia(t *testing.T) {
 // TestSpliceEndsAnExactClocksTailAtTheNextUnitInHand: on an exact clock, a
 // spliced tail whose next position's first unit is in hand ends its slate
 // where that unit starts. The cap that ends the run where the track's cadence
-// from its media first reaches d·(N+1) (#1820) is a prediction of where the next
+// from its media first reaches d·(N+1) (dev-1820) is a prediction of where the next
 // media starts; it ran a whole frame past the unit already in hand, by 640
-// ticks on #1467 seed 1's video and by 184 on a stepped feed's audio (#1830).
+// ticks on dev-1467 seed 1's video and by 184 on a stepped feed's audio (dev-1830).
 // The slate runs on the shape's own grid, as the sink's does.
 func TestSpliceEndsAnExactClocksTailAtTheNextUnitInHand(t *testing.T) {
 	var stepped, quarter timingshapes.Feed
 	for _, f := range timingshapes.Named() {
-		if f.Name == "#1467 rate undeclared, every frame within a quarter frame, seed 1" {
+		if f.Name == "dev-1467 rate undeclared, every frame within a quarter frame, seed 1" {
 			quarter = f
 		}
 	}
@@ -1773,7 +1773,7 @@ func TestSpliceEndsAnExactClocksTailAtTheNextUnitInHand(t *testing.T) {
 		frame int64
 	}{{quarter, "v720", 8000}, {stepped, timingshapes.Audio, 1024}} {
 		if c.f.Name == "" && c.f.Family == "" {
-			t.Fatal("#1467 seed 1 is no longer a named shape")
+			t.Fatal("dev-1467 seed 1 is no longer a named shape")
 		}
 		label := c.f.Name
 		if label == "" {
@@ -1853,7 +1853,7 @@ func TestSpliceEndsAnExactClocksTailAtTheNextUnitInHand(t *testing.T) {
 // position decodes — short has nothing to publish and pad has no picture *from
 // this position* to hold — so the position is never opened and is recorded
 // missing like any position nothing was produced for (EXT-X-GAP and a 404,
-// PKG-5), and the next position opens on its own IDR. Under short this was #70's
+// PKG-5), and the next position opens on its own IDR. Under short this was dev-70's
 // first run: a quarter-second segment advertised as 2 s, and a stall.
 func TestShortAndPadPublishNothingForAPositionWhoseHeadWasLost(t *testing.T) {
 	for _, policy := range []Policy{PolicyShort, PolicyPad} {
@@ -2007,7 +2007,7 @@ type refusingConcealer struct{}
 
 func (refusingConcealer) Conceal(Concealment) ([]api.MediaUnit, error) { return nil, nil }
 
-// TestAPadOrSpliceTheGeneratorReturnsNothingForIsRecordedShort (#1412): a
+// TestAPadOrSpliceTheGeneratorReturnsNothingForIsRecordedShort (dev-1412): a
 // generator that returns nothing for an audio tail leaves the position published
 // short. Pad: the slate cannot repeat an AAC frame (RepeatAVC refuses it).
 // Splice: a track the slate cannot fill, which refusingConcealer stands for. The
@@ -2140,7 +2140,7 @@ func TestALostHeadTheGeneratorDeclinesIsMissingNotEmpty(t *testing.T) {
 // TestALateOpenedPositionsShortfallCountsItsHead is the half of a shortfall the
 // tail arithmetic could not see. Every audio unit is a sync sample, so an audio
 // position whose first frames fell to datagram loss opens late and legitimately
-// — and #70's flap lane then read a row saying 0.72 s was missing over a segment
+// — and dev-70's flap lane then read a row saying 0.72 s was missing over a segment
 // holding 0.47 s of media, because the row measured only end − segEnd. The
 // shortfall is how much of the position the real media did not cover, and a
 // head it never had is part of that.
@@ -2222,7 +2222,7 @@ func TestALateOpenedPositionsShortfallCountsItsHead(t *testing.T) {
 }
 
 // TestARefusedCompletionLeavesNoConcealedRow: the row describes bytes the origin
-// serves, or it describes nothing. #70's flap lane read short rows over two
+// serves, or it describes nothing. dev-70's flap lane read short rows over two
 // positions whose bytes were the fill's full two seconds of slate — a real
 // flicker had completed short behind a position the fill had already published,
 // the row was appended, and only then did the archive refuse the completion.
@@ -2263,8 +2263,8 @@ func TestARefusedCompletionLeavesNoConcealedRow(t *testing.T) {
 	}
 }
 
-// TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack is #84, and the
-// invariant it asserts is the one whose absence let #84 run a whole soak
+// TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack is dev-84, and the
+// invariant it asserts is the one whose absence let dev-84 run a whole soak
 // unnoticed.
 //
 // Both fixtures are the ordinary audio cadence with a single anomalous step in
@@ -2324,8 +2324,8 @@ func TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack(t *testing.T) {
 			// measures as zero on the track's *first* pair, where there is no
 			// previous duration to carry. emitHeld used to invent 1 to keep the
 			// sample, and a cadence of 1 tick made every real frame a hole.
-			// Measured before #84's fix: one sample of one tick per position, for
-			// good. Since #1474 the repeat is dropped at the first pair, so the
+			// Measured before dev-84's fix: one sample of one tick per position, for
+			// good. Since dev-1474 the repeat is dropped at the first pair, so the
 			// row proves that drop and no longer reaches emitHeld's zero step.
 			name: "a repeated decode time on the first step",
 			timestamps: func() []int64 {
@@ -2335,7 +2335,7 @@ func TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack(t *testing.T) {
 		{
 			// Video and audio stepped back by one AAC frame: the stepped frame
 			// lands on its predecessor's decode time, and kept at its nominal
-			// duration it held the position one frame past its span (#1474).
+			// duration it held the position one frame past its span (dev-1474).
 			name: "a repeated decode time mid-run",
 			timestamps: func() []int64 {
 				out := nominal()
@@ -2378,17 +2378,17 @@ func TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack(t *testing.T) {
 				// covers its span to within one frame and not exactly: the 94/94/94/93
 				// pattern is what brings four of them back to a whole number of
 				// seconds. One frame is therefore the tolerance, and it is still three
-				// orders of magnitude away from the 512 ticks #84 left behind. The
+				// orders of magnitude away from the 512 ticks dev-84 left behind. The
 				// sample count is asserted beside the span because the span alone
 				// would also be satisfied by one absurdly long sample.
 				if span := uint64(audio.SegmentDuration); covered+aacFrameTicks <= span {
 					t.Errorf("audio segment %d covers %d ticks of its %d-tick span with %d samples;\n"+
 						"  a position nothing was lost from holds all of it but its last frame —\n"+
-						"  one anomalous step is not a lost frame (#84)", seg, covered, span, samples)
+						"  one anomalous step is not a lost frame (dev-84)", seg, covered, span, samples)
 				}
 				if span := uint64(audio.SegmentDuration); covered >= span+aacFrameTicks {
 					t.Errorf("audio segment %d covers %d ticks of its %d-tick span with %d samples;\n"+
-						"  a frame repeating its predecessor's decode time is presented once (#1474)",
+						"  a frame repeating its predecessor's decode time is presented once (dev-1474)",
 						seg, covered, span, samples)
 				}
 				if samples < 93 {
@@ -2405,7 +2405,7 @@ func TestALoneAnomalousTimestampStepDoesNotSilenceTheTrack(t *testing.T) {
 	}
 }
 
-// TestAnAudioSeamThatStepsBackIsNotPresentedTwice is #264: the audio of a
+// TestAnAudioSeamThatStepsBackIsNotPresentedTwice is dev-264: the audio of a
 // failover lands inside one position under two maps — the standby's per-track
 // anchor, then the channel anchor its video breaks — and the second placed the
 // track 1873 ticks (1.83 frames) behind where the first had reached. Each unit
@@ -2459,16 +2459,16 @@ func TestAnAudioSeamThatStepsBackIsNotPresentedTwice(t *testing.T) {
 				covered += int64(sample.Dur)
 			}
 		}
-		// Within one frame either way, for the reason the #84 test above gives.
+		// Within one frame either way, for the reason the dev-84 test above gives.
 		if drift := covered - audio.SegmentDuration; drift >= aacFrameTicks || drift <= -aacFrameTicks {
 			t.Errorf("audio segment %d covers %d ticks of its %d-tick span in %d samples; "+
-				"a seam that steps back must not present the overlap twice (#264)",
+				"a seam that steps back must not present the overlap twice (dev-264)",
 				seg, covered, audio.SegmentDuration, samples)
 		}
 	}
 }
 
-// TestAFilledPositionEndsOnTheSlatesCadence is #693: the audio that opens the
+// TestAFilledPositionEndsOnTheSlatesCadence is dev-693: the audio that opens the
 // next position decodes a quarter of a frame later than the cadence would
 // put it, as a feed returning after slate does, so the step from the position's
 // last sample to it is 1280 ticks, not 1024. A position of real media keeps the
@@ -2525,8 +2525,8 @@ func TestAFilledPositionEndsOnTheSlatesCadence(t *testing.T) {
 	}
 }
 
-// TestAVideoIDRBehindTheHeldSampleEndsThePosition is #271, the video half of
-// #264's seam: an encoder that restarts inside the position its predecessor's
+// TestAVideoIDRBehindTheHeldSampleEndsThePosition is dev-271, the video half of
+// dev-264's seam: an encoder that restarts inside the position its predecessor's
 // tail is still open in re-anchors into that position, so the new GOP's IDR
 // decodes behind the held picture. Appending it wrote the new GOP behind the
 // old frames — 74 frames under a 2 s EXTINF on SRT, the last 0.92 s of them
@@ -2537,7 +2537,7 @@ func TestAFilledPositionEndsOnTheSlatesCadence(t *testing.T) {
 // next IDR. Dropping the IDR alone would not be the repair: every frame after
 // it references it.
 //
-// The second shape is #323's: only the old run's IDR reached the position
+// The second shape is dev-323's: only the old run's IDR reached the position
 // before the cut, so the new run's IDR decodes not behind the held picture but
 // at its very decode time. Appended, the new GOP lay one frame late behind the
 // old IDR — 51 samples under EXTINF:2.000, whose last frame the next position
@@ -2549,8 +2549,8 @@ func TestAVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T) {
 		seam   int
 		behind int64
 	}{
-		{"24 frames of the old run (#271)", 73, 24 * videoStep},
-		{"the old run's IDR alone (#323)", 50, videoStep},
+		{"24 frames of the old run (dev-271)", 73, 24 * videoStep},
+		{"the old run's IDR alone (dev-323)", 50, videoStep},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			aVideoIDRBehindTheHeldSampleEndsThePosition(t, shape.seam, shape.behind)
@@ -2594,7 +2594,7 @@ func aVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T, seam int, behind 
 	seamSeg, nextSeg := firstSegment+1, firstSegment+2
 
 	// The new run's media for the seam position is what goes, and it is counted
-	// on StageEdge (#658's e1): every unit of the new run the grid places in the
+	// on StageEdge (dev-658's e1): every unit of the new run the grid places in the
 	// seam position, the IDR that showed the seam included.
 	newRun, frame := 0, 0
 	for _, unit := range units {
@@ -2613,7 +2613,7 @@ func aVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T, seam int, behind 
 		t.Errorf("the re-anchored run put %d units in the closed run's position and %d were counted "+
 			"dropped on %q, want all of them", newRun, got, StageEdge)
 	}
-	// On the video track's own series (#768).
+	// On the video track's own series (dev-768).
 	if got := report.droppedTracks; len(got) != 1 || got["v720"] != newRun {
 		t.Errorf("the seam's drops were counted per track as %v, want all %d on v720", got, newRun)
 	}
@@ -2626,13 +2626,13 @@ func aVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T, seam int, behind 
 	end := last.DecodeTime + uint64(last.Dur)
 	if held := end - first.DecodeTime; held > uint64(video.SegmentDuration+videoStep) {
 		t.Errorf("video segment %d holds %d samples over %d ticks, more than its %d-tick position: "+
-			"the re-anchored GOP was appended behind the closed run's frames (#271)",
+			"the re-anchored GOP was appended behind the closed run's frames (dev-271)",
 			seamSeg, len(samples), held, video.SegmentDuration)
 	}
 	for i, sample := range samples[1:] {
 		if sample.Flags == mp4.SyncSampleFlags {
 			t.Errorf("video segment %d holds a second sync sample at sample %d: the IDR behind the "+
-				"held picture was appended into the closed run's position (#271)", seamSeg, i+1)
+				"held picture was appended into the closed run's position (dev-271)", seamSeg, i+1)
 		}
 	}
 
@@ -2647,11 +2647,11 @@ func aVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T, seam int, behind 
 	}
 	if end > opening[0].DecodeTime {
 		t.Errorf("video segment %d decodes to %d, past segment %d's first sample at %d: the overlap "+
-			"is presented twice (#271)", seamSeg, end, nextSeg, opening[0].DecodeTime)
+			"is presented twice (dev-271)", seamSeg, end, nextSeg, opening[0].DecodeTime)
 	}
 }
 
-// TestAReorderedTruncatedTailDecodesToTheBoundary is #327: a truncated tail that
+// TestAReorderedTruncatedTailDecodesToTheBoundary is dev-327: a truncated tail that
 // stops mid-reorder. The GOP is libx264 -bf 3 with B-pyramid (I0 P4 B2 B1 B3 …,
 // ending P45 P49 B47 B46 B48, a lead of two frames), and the input dies inside
 // the second position after `kept` of its pictures.
@@ -2663,7 +2663,7 @@ func aVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T, seam int, behind 
 // frames, and presented its second pad frame in P4's slot — measured live on SRT
 // with ffmpeg -bf 3. Cut before the GOP's last one to three B-frames, P49
 // presents to the boundary, nothing is concealed, and the position decodes that
-// many frames short of it: the gap #271's live check, extended, found on the same
+// many frames short of it: the gap dev-271's live check, extended, found on the same
 // cells (9,600, 19,200 and 28,800 ticks).
 //
 // The position must decode over exactly [d·N, d·(N+1)), so the next position's
@@ -2674,7 +2674,7 @@ func aVideoIDRBehindTheHeldSampleEndsThePosition(t *testing.T, seam int, behind 
 //
 // The concealment request must also name the tail's two ends: Last, the picture
 // decoded last, and Latest, the one shown last. After I, P4, B2 they are B2 and
-// P4, and pad continues P4's picture order count (#340).
+// P4, and pad continues P4's picture order count (dev-340).
 func TestAReorderedTruncatedTailDecodesToTheBoundary(t *testing.T) {
 	for _, shape := range []struct {
 		name string
@@ -2682,7 +2682,7 @@ func TestAReorderedTruncatedTailDecodesToTheBoundary(t *testing.T) {
 	}{
 		{"after I alone", 1},
 		{"after I, P4", 2},
-		{"after I, P4, B2 (#327)", 3},
+		{"after I, P4, B2 (dev-327)", 3},
 		{"after a whole mini-GOP", 5},
 		{"all but the last B-frame", 49},
 		{"all but the last two B-frames", 48},
@@ -2758,7 +2758,7 @@ func aReorderedTruncatedTail(t *testing.T, kept int) {
 		}
 		if !slices.Equal(request.Latest, payload(0x21, 64+shownLast)) {
 			t.Errorf("segment %d, cut after %d pictures, asked pad to continue a Latest of %d bytes, "+
-				"want picture %d, the one shown last (#340)", cut, kept, len(request.Latest), shownLast)
+				"want picture %d, the one shown last (dev-340)", cut, kept, len(request.Latest), shownLast)
 		}
 	}
 
@@ -2887,7 +2887,7 @@ func audioAnomalyUnits(grid timing.Grid, timestamps []int64) []timing.GridUnit {
 
 // TestAnInputThatDiesMidPositionDoesNotStretchItsLastFrameToTheBoundary is the
 // half of GEN-8's truncation rule that only a hole *crossing* a grid position
-// can see (#86).
+// can see (dev-86).
 //
 // A sample's duration is the step to the next sample, so an input that dies
 // inside a position has its last picture's duration decided by whatever arrives
@@ -2904,7 +2904,7 @@ func audioAnomalyUnits(grid timing.Grid, timestamps []int64) []timing.GridUnit {
 // dying position read as 1.5 fps against 25 on both its neighbours.
 //
 // The hole here is video-only and ends on the next position's own IDR, which is
-// what tells this apart from #70's lost head: nothing about the position after
+// what tells this apart from dev-70's lost head: nothing about the position after
 // it is damaged, and it must be published whole.
 func TestAnInputThatDiesMidPositionDoesNotStretchItsLastFrameToTheBoundary(t *testing.T) {
 	// Frames of position 1 the input delivered before it stopped. Three, for
@@ -2946,7 +2946,7 @@ func TestAnInputThatDiesMidPositionDoesNotStretchItsLastFrameToTheBoundary(t *te
 	if got, want := coveredTicks(t, body), surviving*videoFrame; got != want {
 		t.Errorf("segment %d covers %d ticks with %d frames, want %d — the last picture\n"+
 			"  before the input died is stretched to the grid boundary, which is the\n"+
-			"  concealed tail ADR-0008 forbids and the frame rate Apple reads (#86)",
+			"  concealed tail ADR-0008 forbids and the frame rate Apple reads (dev-86)",
 			damaged, got, surviving, want)
 	}
 
@@ -2954,7 +2954,7 @@ func TestAnInputThatDiesMidPositionDoesNotStretchItsLastFrameToTheBoundary(t *te
 	if len(rows) != 1 || rows[0].Position != damaged {
 		t.Fatalf("video was recorded concealed on %+v, want one row for position %d —\n"+
 			"  a position whose media stopped inside it is short, and the row is what\n"+
-			"  HLS states the shortened EXTINF from (#70)", rows, damaged)
+			"  HLS states the shortened EXTINF from (dev-70)", rows, damaged)
 	}
 	if got, want := rows[0].Shortfall, videoShortfall(videoSegment-surviving*videoFrame); got != want {
 		t.Errorf("position %d was recorded %s short, want %s", damaged, got, want)
@@ -2989,7 +2989,7 @@ const (
 // hole runs from inside that position to the first unit of the one after it.
 //
 // It guards what it cuts, the way loseTheHead does and for the opposite reason:
-// the unit the stream resumes on has to *be* a sync sample, or this is #70's
+// the unit the stream resumes on has to *be* a sync sample, or this is dev-70's
 // lost head and not an input that stopped. That is the whole difference between
 // the two fixtures, and it is the difference the packager was blind to.
 func dieMidPosition(t *testing.T) []api.MediaUnit {
@@ -3022,7 +3022,7 @@ func dieMidPosition(t *testing.T) []api.MediaUnit {
 	return units
 }
 
-// TestACoveringPolicyCoversAPositionItsInputDiedInside is #89, and
+// TestACoveringPolicyCoversAPositionItsInputDiedInside is dev-89, and
 // the reason `pad` is the default rather than `short`.
 //
 // The wall-clock grid puts position N at [d·N, d·(N+1)) and the next position's
@@ -3083,7 +3083,7 @@ func TestACoveringPolicyCoversAPositionItsInputDiedInside(t *testing.T) {
 			}
 			if got := coveredTicks(t, body); got != test.covered {
 				t.Errorf("segment %d covers %d ticks of its %d, want %d —\n"+
-					"  a position its input died inside is the covering policies' to cover (#89),\n"+
+					"  a position its input died inside is the covering policies' to cover (dev-89),\n"+
 					"  and an uncovered one leaves a hole no HLS tag states",
 					died, got, videoSegment, test.covered)
 			}
@@ -3100,7 +3100,7 @@ func TestACoveringPolicyCoversAPositionItsInputDiedInside(t *testing.T) {
 			}
 
 			// The position the stream resumed in opened on the encoder's own
-			// IDR and is undamaged under every policy: this is not #70's lost
+			// IDR and is undamaged under every policy: this is not dev-70's lost
 			// head, and nothing may spend one position's damage on two.
 			after := died + 1
 			body, complete = written.segment("v720", after)
@@ -3120,12 +3120,12 @@ func videoShortfall(ticks int64) time.Duration {
 	return time.Duration(ticks) * time.Second / time.Duration(timing.VideoTimescale)
 }
 
-// --- the positive space (#84, #86, #89) --------------------------------------
+// --- the positive space (dev-84, dev-86, dev-89) --------------------------------------
 //
 // Everything above this line asks what the packager does with media that is
 // damaged, and every one of those assertions is satisfied by a position whose
-// damage is *stated honestly*. #84's track published one 11 ms audio frame per
-// position for an hour and satisfied the EXTINF-honesty assertion; #86 stretched
+// damage is *stated honestly*. dev-84's track published one 11 ms audio frame per
+// position for an hour and satisfied the EXTINF-honesty assertion; dev-86 stretched
 // one picture to the grid boundary, so conceal found no tail, wrote no row, and
 // satisfied the no-row assertion. What none of them says is that a position
 // nothing happened to is whole. That is what the table below says, over the
@@ -3142,7 +3142,7 @@ const monoFixture = "../channel/testdata/units-mono.fixture"
 // 94/94/94/93 pattern is what brings four of them back to a whole second. Video
 // at 25 fps on TIME-2's 240000 divides exactly, so the same tolerance is dead
 // slack there — and it is still three orders of magnitude away from the single
-// frame #84 left behind.
+// frame dev-84 left behind.
 type cadence struct {
 	track api.TrackID
 	frame int64
@@ -3220,7 +3220,7 @@ func TestEveryHealthyPositionIsWholeUnderEveryPolicy(t *testing.T) {
 						}
 						if covered := coveredTicks(t, body); ticksApart(covered, span) > c.frame {
 							t.Errorf("%s position %d covers %d of its %d ticks;\n"+
-								"  a position nothing was lost from holds all of it but its last frame (#84, #86)",
+								"  a position nothing was lost from holds all of it but its last frame (dev-84, dev-86)",
 								c.track, seg, covered, span)
 						}
 						held := int64(len(allSamples(t, body)))
@@ -3297,12 +3297,12 @@ func specFor(t *testing.T, units []api.MediaUnit, track api.TrackID) TrackSpec {
 	return spec
 }
 
-// TestADriftingClockGivesEveryPositionItsWholeContent is #560 seen from the
+// TestADriftingClockGivesEveryPositionItsWholeContent is dev-560 seen from the
 // packager: a source clock 50 ppm fast or slow, placed by a paced stage,
 // packages into positions that each hold every frame they were owed and cover
 // exactly d.
 //
-// It is the shape of the measurement #560 was filed on, kept as the guard. The
+// It is the shape of the measurement dev-560 was filed on, kept as the guard. The
 // stage used to withhold one unit per frame of accumulated drift, and a
 // withheld unit is a two-frame decode step: lostFrames reads that as a hole
 // and the GEN-8 policy truncated the rest of the position at it — measured as
@@ -3407,7 +3407,7 @@ func packageADriftingClock(t *testing.T, ppm float64) {
 }
 
 // TestEveryPolicyReachesTheTimelineUnderItsOwnName is the assertion GEN-8's own
-// path does not make (#258).
+// path does not make (dev-258).
 //
 // A policy crosses three independently-declared constant blocks on its way from
 // the operator's document to a stored event — the schema's `gopPolicy` enum,

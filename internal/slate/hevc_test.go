@@ -41,7 +41,7 @@ import (
 // weightp=0 is in the recipe for two of them. x265 enables weighted prediction
 // from the veryfast preset upward — only ultrafast escapes it, and ffmpeg's own
 // default medium has it set — and hi265 v0.5.0 could code no P-skip against it
-// (#111). v0.6.0 can, and TestAWeightedPredictionStreamIsFilled holds that over
+// (dev-111). v0.6.0 can, and TestAWeightedPredictionStreamIsFilled holds that over
 // the third fixture, x265 at its defaults.
 const (
 	// 8-bit 4:2:0, weightp=0. Fillable, and grey, because the coding tree unit
@@ -87,7 +87,7 @@ func hevcRecords(t *testing.T, encoded ...string) api.ParamSets {
 // operator's colour and the overlay are actually drawn on.
 //
 // It is generated rather than committed because it is what GEN-5's cold start
-// will open a Configuration on (#107), and a committed copy would be a second
+// will open a Configuration on (dev-107), and a committed copy would be a second
 // statement of the same bytes that can go stale against the pinned library.
 func synthesisedHEVC(t *testing.T, width, height int) api.ParamSets {
 	t.Helper()
@@ -288,7 +288,7 @@ func TestAnHEVCSampleCarriesNoParameterSets(t *testing.T) {
 }
 
 // TestHEVCSlateIsAPureFunctionOfItsArguments: the HEVC backend too reads no
-// clock and keeps no state, held down by a golden the way #4's is for AVC.
+// clock and keeps no state, held down by a golden the way dev-4's is for AVC.
 //
 // Two goldens rather than one, because the two appearances are two different
 // claims. The first is the picture GEN-1 describes, on the one parameter-set
@@ -431,7 +431,7 @@ func TestTheDegradedHEVCPictureIsFlatMidGrey(t *testing.T) {
 	}
 }
 
-// TestAWeightedPredictionStreamIsFilled is #111 closed: x265 at its defaults
+// TestAWeightedPredictionStreamIsFilled is dev-111 closed: x265 at its defaults
 // sets weighted_pred_flag, a P slice against it owes a pred_weight_table
 // (ISO/IEC 23008-2 7.3.6.1), and hi265 v0.6.0 writes one. The decode is the
 // proof, since a P-skip that omitted the table would desynchronise the decoder
@@ -461,7 +461,7 @@ func TestAWeightedPredictionStreamIsFilled(t *testing.T) {
 // name does not reach. Each of these is a real stream somewhere, and each of
 // them would otherwise become a wrong picture or a failed fill several stages
 // downstream — where the honest answer is that the track is DEGRADED and never
-// FILLER (#24).
+// FILLER (dev-24).
 func TestAnHEVCStreamSlateCannotMatchIsRefusedByName(t *testing.T) {
 	cases := map[string]struct {
 		target api.SlateTarget
@@ -760,7 +760,7 @@ func TestRepeatHEVCContinuesTheLastPicturesOrderCount(t *testing.T) {
 	}
 }
 
-// TestARefusedTrackSaysWhyOnce covers the half of #111 this repository could
+// TestARefusedTrackSaysWhyOnce covers the half of dev-111 this repository could
 // fix while hi265 v0.5.0 coded no P-skip against a weighted-pred PPS.
 //
 // api.SlateGenerator answers Supports with a bool, so the refusal sentence
@@ -783,7 +783,7 @@ func TestARefusedTrackSaysWhyOnce(t *testing.T) {
 		if !strings.Contains(logged, want) {
 			t.Errorf("the refusal logged %q, which does not name %q. An operator reading the log "+
 				"during an outage has only this line to tell a configuration they can fix from a "+
-				"fault they cannot (#111)", logged, want)
+				"fault they cannot (dev-111)", logged, want)
 		}
 	}
 

@@ -35,9 +35,9 @@
 // internal/monitor's, inside the guarded group (MON-10). It owns the picture
 // half of PKG-12's scrub-bar tiles and not the thumbnail *track*: Image decodes a
 // tile behind the same permit, budget, deadline and recover, Tile scales it with
-// a box filter, and Sheet composes three into the JPEG a sheet carries (#479).
+// a box filter, and Sheet composes three into the JPEG a sheet carries (dev-479).
 // Which positions are tiles, the queue, the counter and the writes belong to
-// internal/channel's thumbnail stage (#481). It does not own transport, demux,
+// internal/channel's thumbnail stage (dev-481). It does not own transport, demux,
 // packaging, or the grid; it never writes anything, and nothing it decodes can
 // change a byte of a media segment or a manifest a client is served.
 //

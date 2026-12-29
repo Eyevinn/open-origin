@@ -59,7 +59,7 @@ type Grid struct {
 // it is what accumulates into a frame of drift every half hour.
 //
 // It requires that a segment be a whole number of frames, and that is a reversal
-// (#189) of the line that stood here until it: "it does not require that a
+// (dev-189) of the line that stood here until it: "it does not require that a
 // segment be a whole number of frames, and that is a deliberate line". The line
 // is quoted rather than deleted because the premise it was written against is
 // what changed, and a reversal that leaves no trace of itself is re-litigated by
@@ -72,7 +72,7 @@ type Grid struct {
 // (PKG-6). Leave the grid arithmetic alone, check the cadence later, and tell the
 // operator which two numbers disagree when it arrives.
 //
-// What #179 measured. An IDR is a frame, so every encoder cadence is a whole
+// What dev-179 measured. An IDR is a frame, so every encoder cadence is a whole
 // number of frame durations, and d % gop == 0 therefore implies d % frame == 0:
 // a segment that is not a whole number of frames admits no cadence at all, at any
 // GOP length, from any encoder — 1800 of them refused in
@@ -92,7 +92,7 @@ type Grid struct {
 // remainder, so the sentence an operator meets here, at config load and in the
 // generator is one string from one derivation.
 //
-// Its offer is whole at AudioTimescale as well (#971). A grid does not say
+// Its offer is whole at AudioTimescale as well (dev-971). A grid does not say
 // whether its channel carries audio, and an audio track restates it at 48000
 // (Track), so an offer whole in frames alone — 2.1021 s at 30000/1001, 63
 // frames — would be refused by the next check it met. A video-only channel is
@@ -162,7 +162,7 @@ func (g Grid) frameDuration() (int64, error) {
 
 // WithinHalfFrame reports whether ticks, counted in timescale, is at most half
 // of one video frame at the grid's rate, either way. It is the cut rule's one
-// threshold (#1254, from the grid's own frame duration halved): a keyframe
+// threshold (dev-1254, from the grid's own frame duration halved): a keyframe
 // that close to a boundary opens that boundary's position, and a keyframe
 // whose offset moved that far is judged by the frames after it. The comparison
 // is exact, so a tie at half a frame is inside on any timescale. False when
@@ -197,7 +197,7 @@ func (g Grid) offFrame(ticks, timescale int64) (int64, bool) {
 // timescale ticks are left over.
 //
 // On any grid NewGrid returned, the remainder is zero — that is what it now
-// refuses a d for (#189). The pair is still computed rather than the frame count
+// refuses a d for (dev-189). The pair is still computed rather than the frame count
 // alone because the remainder is the number the refusal is stated in, and the
 // golden beside it prints both so a reader can check the arithmetic that decides
 // which (rate, d) pairs exist at all (PKG-6, TIME-9).
@@ -324,7 +324,7 @@ func TrackSegmentDuration(grid api.GridConfig, timescale int64) (int64, error) {
 //
 // It is SegmentHoldsWholeFrames' sibling, and it exists for the same reason: a grid
 // alone decides it, so the loader can say it against the operator's document
-// rather than a channel discovering it at runtime (#744). The case that found it is
+// rather than a channel discovering it at runtime (dev-744). The case that found it is
 // audio. A 30000/1001 frame is 8008 ticks of 240000 and a 48000 tick is 5 of them,
 // so a d of n frames is whole at AudioTimescale only when n is a multiple of five —
 // 2.1021 s (63 frames) builds a grid that no audio track can end a segment on.
@@ -354,7 +354,7 @@ func SegmentHoldsWholeTicks(grid api.GridConfig, timescale int64) error {
 
 // SegmentHoldsWholeNanoseconds reports whether every position of a grid begins
 // at a whole nanosecond, and names the segment duration that does when one does
-// not (#1239).
+// not (dev-1239).
 //
 // A tick is 1/240000 s, 12500/3 ns, so only every third tick is an instant a
 // time.Time can hold. InstantOfSegment and Grid.InstantOf floor a position's
@@ -404,7 +404,7 @@ func segmentStep(grid api.GridConfig, timescales ...int64) int64 {
 }
 
 // segmentOffer is the multiple of step nearest d, the later one on a tie or when
-// the earlier would be no segment at all (#881). Nearest rather than next because
+// the earlier would be no segment at all (dev-881). Nearest rather than next because
 // an audio-aware step is coarse — half a second at 30000/1001 — and the next one
 // past 2.1 s is 2.5025 s when 2.002 s is the d the operator almost typed.
 func segmentOffer(grid api.GridConfig, step int64) int64 {
@@ -420,7 +420,7 @@ func lcm(a, b int64) int64 { return a / gcd(a, b) * b }
 
 // ErrSegmentMisfit is what a grid refused for its segment duration matches: d is
 // not a whole number of the stream's frames, not a whole number of a track's
-// ticks, or not a multiple of the ticks that make a whole nanosecond (#1239). It
+// ticks, or not a multiple of the ticks that make a whole nanosecond (dev-1239). It
 // is how a reader that only holds the wrapped cause — the channel's
 // failure reason — tells "retype segmentDuration" apart from "the feed is wrong".
 var ErrSegmentMisfit = errors.New("timing: the segment duration does not fit the stream")
@@ -570,14 +570,14 @@ func stepFits(sourceTimescale, step int64, rate api.Rational) bool {
 // of the step on a clock that counts in the quantum itself (1 kHz), and on a
 // finer clock that counts a whole number of ticks to the quantum carrying such
 // stamps (90 ticks at 90 kHz: 3003 admits 2970 and 3060, a 1 kHz publish
-// remuxed to TS, #1467). The slack is one source tick plus a millisecond stamp
-// that crossed another clock on the way (#1934): written into a 15360 or 12800
+// remuxed to TS, dev-1467). The slack is one source tick plus a millisecond stamp
+// that crossed another clock on the way (dev-1934): written into a 15360 or 12800
 // Hz mdhd and rescaled by the CMAF-Ingest door to 90 kHz, each stamp is off its
 // millisecond by under one tick of the mdhd and one of the door's floor. One
 // tick of an mdhd of about 10 kHz or finer is at most 9 ticks of 90 kHz, so the
 // slack is 9 plus the floor's 1, capped at half a quantum (the furthest a step
 // can be off and still round to the value it was stamped with), which leaves it
-// 1 at 1 kHz (#1934). The slack is sized for an mdhd of about 10 kHz or finer;
+// 1 at 1 kHz (dev-1934). The slack is sized for an mdhd of about 10 kHz or finer;
 // an mdhd that counts whole ticks per millisecond rescales exactly and needs
 // none, and a coarser one that does not (2400, 4800 or 7680 Hz) may still have
 // some rates refused.
@@ -632,7 +632,7 @@ func fitBroadcastRate(sourceTimescale, span int64, steps int, minStep, maxStep i
 }
 
 // nearestBroadcastRate is the broadcast rate whose exact step is nearest the run's mean step,
-// span/steps: observeRate's fallback on a quantised clock when fitBroadcastRate fits none (#1467).
+// span/steps: observeRate's fallback on a quantised clock when fitBroadcastRate fits none (dev-1467).
 // In float64, unlike the fit, because it claims no rate the feed is proved to be, and a span with
 // a gap in it would overflow the fit's cross-multiplication.
 func nearestBroadcastRate(sourceTimescale, span int64, steps int) api.Rational {
@@ -739,7 +739,7 @@ func gcd(a, b int64) int64 {
 
 // PositionPast is the first position of grid that starts at or past to: a
 // programme's positions are the ones below it, so one whose To is off the grid
-// ends on the position holding To, listed and served trimmed at To (#1577).
+// ends on the position holding To, listed and served trimmed at To (dev-1577).
 //
 // It is the one definition for every place that bounds a programme: the HLS
 // EXTINF and DASH S@d lists, and the bytes' cut in internal/output. They must

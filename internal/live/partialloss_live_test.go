@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// TestOneOfTwoSRTInputsGoingAwayDegradesTheChannelAndFillsOnlyItsTracks is #349:
+// TestOneOfTwoSRTInputsGoingAwayDegradesTheChannelAndFillsOnlyItsTracks is dev-349:
 // a channel whose video and audio arrive on two SRT inputs loses only the audio
 // input's connection.
 //
@@ -25,7 +25,7 @@ import (
 //
 // Both feeders pace in real time, the audio one included: ffmpeg's -re is an
 // input option, so it goes in front of the one lavfi input the audio feeder
-// has (#351 is what an audio-only feeder does without it).
+// has (dev-351 is what an audio-only feeder does without it).
 func TestOneOfTwoSRTInputsGoingAwayDegradesTheChannelAndFillsOnlyItsTracks(t *testing.T) {
 	t.Parallel()
 	h := newHarnessWith(t, "srt-two-input", feedChoice{door: "srt"})

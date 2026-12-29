@@ -11,7 +11,7 @@ import (
 )
 
 // TestTransportLatencyIsExportedWhereTheTransportCarriesIt is MON-17's
-// transport latency on a running node (#1663), one arm per transport that
+// transport latency on a running node (dev-1663), one arm per transport that
 // carries it and one per transport that can but was not asked to:
 //
 //   - SRT exports the connection's round trip and its receiver's drop and loss

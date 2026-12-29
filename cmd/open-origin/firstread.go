@@ -16,7 +16,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The first read of a channel's hls-pull inputs (ADR-0015, #1248).
+// The first read of a channel's hls-pull inputs (ADR-0015, dev-1248).
 //
 // A channel with an hls-pull input is admitted only once the first read of its
 // origin has been applied: the source's segment duration where the document
@@ -37,7 +37,7 @@ import (
 // What a load finds is staged and committed only once its generation is the one
 // the node runs (applied), so a transaction or a SIGHUP refused after its load
 // neither ends a waiting channel's read nor changes the chain a read is checked
-// against (#1284).
+// against (dev-1284).
 //
 // A read that succeeds re-applies the generation the node runs, from the chain
 // its load read, held in memory, under the control plane's lock (reapply): the
@@ -51,7 +51,7 @@ type firstReads struct {
 	wanted  map[api.ChannelID]pending // the channels the running generation holds out
 	sources []config.Source           // the running generation's chain, held (config.Source.Held)
 	staged  *staged                   // the last load's, until its generation is applied
-	failed  map[api.ChannelID]failure // each read's last failure, until a read is kept (#1639)
+	failed  map[api.ChannelID]failure // each read's last failure, until a read is kept (dev-1639)
 
 	// Set by start; nil before it, when load applies facts and starts no read.
 	ctx      context.Context
@@ -93,7 +93,7 @@ func newFirstReads() *firstReads {
 
 // failure is the last failure of the read the running generation holds id out
 // for, its error without the refusal's "ingest: hls-pull refused" prefix, or ""
-// while none is held: /api/streams' reason carries it (#1639).
+// while none is held: /api/streams' reason carries it (dev-1639).
 func (f *firstReads) failure(id api.ChannelID) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -198,7 +198,7 @@ func (f *firstReads) load(sources ...config.Source) (*config.Config, error) {
 	return f.resolve(true, sources...)
 }
 
-// check is load for the dry run (#1635): the kept reads applied, and nothing
+// check is load for the dry run (dev-1635): the kept reads applied, and nothing
 // staged, since the dry run's candidate is never applied, and a stage of its own
 // would replace a transaction's between its load and its commit.
 func (f *firstReads) check(sources ...config.Source) (*config.Config, error) {
@@ -259,7 +259,7 @@ func (f *firstReads) resolve(stage bool, sources ...config.Source) (*config.Conf
 // selected is a channel with its first read applied: each hls-pull input keeps
 // the declared tracks the read selected, in declared order, and the channel
 // carries the longest source segment the read found, which its silence
-// threshold is sized by (#1285), whether or not d was the source's to give.
+// threshold is sized by (dev-1285), whether or not d was the source's to give.
 func selected(ch config.ChannelConfig, read ingest.FirstRead) config.ChannelConfig {
 	inputs := make(map[string]config.Input, len(ch.Inputs))
 	for name, input := range ch.Inputs {

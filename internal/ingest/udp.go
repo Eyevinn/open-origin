@@ -110,7 +110,7 @@ func listen(ctx context.Context, address Address) (*net.UDPConn, error) {
 
 // setReadBuffer is listen's ask for a bound socket's receive buffer. It is a
 // variable only so a test can see the size asked, and have the kernel grant
-// less than sockbuf.UDP on any host (#2787).
+// less than sockbuf.UDP on any host (dev-2787).
 var setReadBuffer = (*net.UDPConn).SetReadBuffer
 
 // groupJoiner is the half of *ipv4.PacketConn a join calls, named so a test can
@@ -202,7 +202,7 @@ type datagramSocket struct {
 	// oob takes a read's kernel arrival stamp, raw asks the queue whether a
 	// datagram waits, and since is the instant no datagram still queued can
 	// have arrived before, in Unix nanoseconds: the later of the newest stamp
-	// read and the last instant the queue was seen empty (waiting, #2265), and
+	// read and the last instant the queue was seen empty (waiting, dev-2265), and
 	// only ever moved forward (advance). withdraw takes this socket's report
 	// out of the channel's Arrivals.
 	oob      []byte
@@ -218,7 +218,7 @@ type datagramSocket struct {
 	stamp time.Time
 
 	// key is the socket's hand-off key, and queue the datagrams the node this
-	// one takes over reads from it and forwards, read ahead of it (#2264).
+	// one takes over reads from it and forwards, read ahead of it (dev-2264).
 	key   string
 	queue atomic.Pointer[handoff.Queue]
 
@@ -238,11 +238,11 @@ type datagramSocket struct {
 	// half-open when the input went away is not a reading about the new one.
 	rate rateMeter
 
-	// allow is the input's source allowlist, parsed (#826). A datagram
+	// allow is the input's source allowlist, parsed (dev-826). A datagram
 	// from an address it does not name is dropped at the read and counted on
 	// the door's edge, ts-ingest, under track="" since a datagram is no
 	// track's, and not on edge: ingest-demux is demux faults only, and A10
-	// pages on it (#827). It is dropped ahead of the meter, so a stranger's
+	// pages on it (dev-827). It is dropped ahead of the meter, so a stranger's
 	// datagrams are neither demuxed nor metered as this input's arrival rate.
 	// Empty admits every sender.
 	allow []netip.Addr
@@ -292,7 +292,7 @@ func dialSocket(ctx context.Context, b *branch) (*datagramSocket, error) {
 // warnUnstamped says, once per input and never per redial, that the kernel
 // refused to stamp this socket's datagrams: each read is then stamped with its
 // own instant, so a pause in reading again gives up the positions whose media
-// is queued (#2265; no metric).
+// is queued (dev-2265; no metric).
 func (b *branch) warnUnstamped(raw syscall.RawConn) {
 	if !stamping(raw) {
 		b.once("arrival-stamps", "the kernel refused arrival stamps (SO_TIMESTAMP) on this input; its "+
@@ -302,7 +302,7 @@ func (b *branch) warnUnstamped(raw syscall.RawConn) {
 
 // reportReceiveBuffer exports the receive buffer the kernel read back for this
 // input's socket, bound or inherited, and says once per input and never per
-// redial that it holds less than sockbuf.UDP (#2266). The gauge and the line
+// redial that it holds less than sockbuf.UDP (dev-2266). The gauge and the line
 // carry the raw read-back, as the SRT door's line does; only the comparison
 // halves it, on Linux alone, which reports double what it took (socket(7))
 // where darwin reports what it took. Zero is a read-back this build does not
@@ -318,7 +318,7 @@ func (b *branch) reportReceiveBuffer(granted int) {
 	}
 }
 
-// waiting is this socket's report to the channel's Arrivals (#2265): whether a
+// waiting is this socket's report to the channel's Arrivals (dev-2265): whether a
 // datagram waits in its queue, and how long the oldest one can have waited.
 // The read takes one datagram at a time, so a queued datagram's own stamp is
 // unknown until it is read; every one still queued arrived after the newest
@@ -398,13 +398,13 @@ func (s *datagramSocket) meter(size int, arrival time.Time) {
 
 // receive is read without the meter, for a reader that meters only what it has
 // classified as the input's own: the RTP reader leaves its sender's RTCP out
-// (#797).
+// (dev-797).
 //
 // The arrival comes off the injected clock, which is the whole of NFR-5 on this
 // path: it becomes api.MediaUnit.ArrivalTS, and a scripted-clock test and a live
 // node have to agree about the same line. It is the clock's reading less the
 // datagram's residency in the queue (next), the kernel stamp carried onto the
-// injected clock (#2290): identity with the kernel stamp on a live node, so a
+// injected clock (dev-2290): identity with the kernel stamp on a live node, so a
 // reader that stalls with datagrams queued is not read as an input gone silent,
 // and a demux arrival-gap tear is not taken on a frame the queue still holds.
 //
@@ -414,7 +414,7 @@ func (s *datagramSocket) meter(size int, arrival time.Time) {
 // datagram arrived before the one read ahead of it, so no arrival is handed out
 // before the last one. That bounds a step's error by the datagram's true gap to
 // the one before it instead of by the step, and keeps ArrivalTS from stepping
-// back where two datagrams share a kernel microsecond (#2290).
+// back where two datagrams share a kernel microsecond (dev-2290).
 //
 // A datagram from a source the allowlist does not name is counted on ts-ingest
 // and the read takes the next one: the filter sits here, ahead of the meter and
@@ -424,8 +424,8 @@ func (s *datagramSocket) meter(size int, arrival time.Time) {
 // kernel stamp gives it, and the socket only once that node has stopped
 // reading it; a refused taker never reads it. Each datagram read is forwarded
 // in turn while a takeover of this node runs, and once this node has stopped
-// reading for its taker it reads nothing more (#2264); while a taker that
-// stopped reading after the seal pauses it, it waits (#2314).
+// reading for its taker it reads nothing more (dev-2264); while a taker that
+// stopped reading after the seal pauses it, it waits (dev-2314).
 func (s *datagramSocket) receive(ctx context.Context) ([]byte, time.Time, error) {
 	if q := s.queue.Load(); q != nil {
 		d, state := q.Next(ctx)
@@ -496,8 +496,8 @@ func latest(a, b time.Time) time.Time {
 
 // sourceAllowlist is address's allowSources as the read compares them:
 // through PeerAddr, the parser SRT's accept path uses, so an entry means one
-// thing to the loader that refuses it and to the socket that applies it (#513,
-// #826). The comparison is on the address and never the port, which is the
+// thing to the loader that refuses it and to the socket that applies it (dev-513,
+// dev-826). The comparison is on the address and never the port, which is the
 // sender's ephemeral choice. An entry that does not parse is left out; the
 // loader refuses one before a socket is bound with it.
 //

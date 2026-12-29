@@ -284,7 +284,7 @@ func runTrunkWith(
 }
 
 // TestAnInheritedReorderedChannelServesWhatItsManifestsSay is the second half of
-// #317, read through the origin the way a player reads it. The encoder is the one
+// dev-317, read through the origin the way a player reads it. The encoder is the one
 // the test below feeds — IDR decoding at d·N, presenting two frames later — and
 // its tfdt is wall-clock, as the door requires on this anchor. It is cut on a GOP
 // boundary, the channel fills with slate, and the encoder comes back continuing
@@ -452,7 +452,7 @@ func boolCount(b bool) int {
 	return 0
 }
 
-// TestAnInheritedTimelineKeepsAReorderedEncodersWholeGOPInItsOwnPosition is #317.
+// TestAnInheritedTimelineKeepsAReorderedEncodersWholeGOPInItsOwnPosition is dev-317.
 // A CMAF-Ingest encoder on this anchor that gives its IDR a positive composition
 // offset — tfdt is the IDR's decode time, d·N, and the IDR presents two frames
 // later — presents each GOP over [d·N + 2 frames, d·(N+1) + 2 frames). Placed by

@@ -11,7 +11,7 @@ import (
 // A concern file: a pack commit that lags: what it refuses, and the held-by-commit
 // gauge that names it.
 
-// TestACommitThatLagsPastTheHotTailAndFailsListedNothingItThenRefuses is #2307.
+// TestACommitThatLagsPastTheHotTailAndFailsListedNothingItThenRefuses is dev-2307.
 // Partition 0's pack rolls and its commit stalls in its sync while the writer
 // goes on into partition 2, past the ring's two-partition hot tail (Decision
 // 11). The floor a manifest renders in that interval is the one asserted: then
@@ -81,7 +81,7 @@ func TestACommitThatLagsPastTheHotTailAndFailsListedNothingItThenRefuses(t *test
 	assertServesFrom(t, memStore, floor, 4*testPartition)
 }
 
-// TestAStalledCommitIsNamedByTheHeldByCommitGauge is #2322. Partition 0's pack
+// TestAStalledCommitIsNamedByTheHeldByCommitGauge is dev-2322. Partition 0's pack
 // rolls and its commit stalls in its sync while the writer goes on two
 // partitions past the hot tail. Each sweep reports how many partitions the ring
 // keeps past its hot tail for that commit: none before the stall, one more for

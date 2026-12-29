@@ -19,7 +19,7 @@ import (
 // be a cycle. A gauge registered from there would therefore be invisible to
 // both directions of the check, and shipping it with no rule and no runbook
 // section would cost a *green* gate instead of a red one. That is exactly the
-// failure (#67, MON-4's three preview families) those tests were written after.
+// failure (dev-67, MON-4's three preview families) those tests were written after.
 //
 // Both families are labelled by listener and by nothing else (MON-12). A SAN
 // label is unbounded in the number of names one certificate covers and a

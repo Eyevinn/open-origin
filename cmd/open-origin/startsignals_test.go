@@ -20,7 +20,7 @@ import (
 )
 
 // A signal can reach a node before its signal loop runs, and after the loop has
-// returned into the drain (#772). The first two tests send them to this process
+// returned into the drain (dev-772). The first two tests send them to this process
 // for real: before the fix, a SIGHUP or SIGTERM delivered while serve was
 // starting met Go's default and ended the test binary. The loop-level tests
 // after them hand the loop what startWatch held, with no signal's timing.
@@ -74,7 +74,7 @@ func waitForLine(t testing.TB, log *lockedLog, line string) bool {
 	return false
 }
 
-// TestASIGHUPBeforeTheSignalLoopIsItsFirstReapply is #772's SIGHUP half, on the
+// TestASIGHUPBeforeTheSignalLoopIsItsFirstReapply is dev-772's SIGHUP half, on the
 // process: a reload sent while the node starts leaves it up, answered with
 // exactly one reapply.
 func TestASIGHUPBeforeTheSignalLoopIsItsFirstReapply(t *testing.T) {
@@ -98,7 +98,7 @@ func TestASIGHUPBeforeTheSignalLoopIsItsFirstReapply(t *testing.T) {
 	}
 }
 
-// TestASIGTERMBeforeTheSignalLoopDrainsAndExitsCleanly is #772's SIGTERM half, on
+// TestASIGTERMBeforeTheSignalLoopDrainsAndExitsCleanly is dev-772's SIGTERM half, on
 // the process: a stop sent while the node starts ends the start where it is (its
 // channels never start), drains what exists, and returns nil, which runServe
 // turns into exit 0.
@@ -203,8 +203,8 @@ func (s *heldSealer) CommitOpenPacks(ctx context.Context) (int, error) {
 	return 0, nil
 }
 
-// TestASIGHUPDuringTheDrainIsRefusedWithALine is #772's drain half: once the loop
-// has returned into the drain, a SIGHUP is logged as refused in #606's sentence,
+// TestASIGHUPDuringTheDrainIsRefusedWithALine is dev-772's drain half: once the loop
+// has returned into the drain, a SIGHUP is logged as refused in dev-606's sentence,
 // rather than left unread in the channel.
 func TestASIGHUPDuringTheDrainIsRefusedWithALine(t *testing.T) {
 	node := newReapplyNode(t, reapplyRig{document: reapplyDocument + fmt.Sprintf(drainChannel, "5s")})
@@ -256,9 +256,9 @@ func (r *slowReclaimer) ReclaimPreviousRunsKeeping(_, _ []api.ChannelID) (store.
 }
 
 // TestAStartStoppedDuringTheReclaimEndsThere is where a signalled start ends
-// (#772): after the reclaim, before anything binds, with readiness failed from
+// (dev-772): after the reclaim, before anything binds, with readiness failed from
 // the signal; and a reclaim that outlasts the drain deadline is waited out to
-// that deadline on the node's clock and not past it (#1433).
+// that deadline on the node's clock and not past it (dev-1433).
 func TestAStartStoppedDuringTheReclaimEndsThere(t *testing.T) {
 	const deadline = 200 * time.Millisecond
 	cfg := drainOnly(t, deadline)

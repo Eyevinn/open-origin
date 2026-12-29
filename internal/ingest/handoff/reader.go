@@ -50,7 +50,7 @@ func Forward(key string, stamp time.Time, payload []byte) {
 }
 
 // paused, while set, is closed once this node's socket reads, paused for a
-// taker that stopped reading after the seal, may go on (#2314).
+// taker that stopped reading after the seal, may go on (dev-2314).
 var paused atomic.Pointer[chan struct{}]
 
 // pauseReading stops this node's socket reads until resumeReading: each read

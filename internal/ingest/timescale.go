@@ -50,7 +50,7 @@ func SourceTimescale(transport string) int64 {
 		// channel, so *some* track has to be converted whatever is decided —
 		// and 90 kHz is the value that makes the conversion the identity for
 		// the video track, which is the one the anchor is taken from and the
-		// one #159's tfdt/d is computed on. The whole argument, with the
+		// one dev-159's tfdt/d is computed on. The whole argument, with the
 		// arithmetic and what it costs a 44.1 kHz track, is in cmafread.go's
 		// header beside deliveredTimescale.
 		return timing.MPEG2TSTimescale
@@ -70,7 +70,7 @@ func SourceTimescale(transport string) int64 {
 // TSFramed is whether a transport carries MPEG-2 transport stream, whose PTS and
 // DTS are 33 bits and so wrap at 2^33 (DEMUX-4). CMAF-Ingest and hls-pull report
 // the same 90 kHz timescale above with a 64-bit tfdt that does not wrap, which is
-// why the stage's unwrap is decided by this and not by the timescale (DS2, #1954).
+// why the stage's unwrap is decided by this and not by the timescale (DS2, dev-1954).
 func TSFramed(transport string) bool {
 	return transport == TransportUDP || transport == TransportRTP || transport == TransportSRT
 }

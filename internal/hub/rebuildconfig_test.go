@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAWindowOnlyUpdateDoesNotRaceARebuild is #574, and it is only a test
+// TestAWindowOnlyUpdateDoesNotRaceARebuild is dev-574, and it is only a test
 // under -race (make race): a supervised rebuild read the channel's cfg without
 // the mutex that Update writes it under.
 //

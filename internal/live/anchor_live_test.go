@@ -136,7 +136,7 @@ func runTwoNodeIdentity(t *testing.T, window time.Duration) {
 	// trails the grid by one fragment wherever in its eight-second bucket the
 	// poster started. Posting from the bucket's start put it up to eight seconds
 	// behind, past the deadline backstop, and each node then completed audio
-	// positions short on its own poll phase (#328).
+	// positions short on its own poll phase (dev-328).
 	left.startCMAFIngestFeed("-url", right.cmafIngestURL(), "-wallclock")
 
 	for name, node := range nodes {
@@ -438,7 +438,7 @@ func assertAnchorIsDeterministic(t *testing.T, name string, h *Harness) {
 			name, want, body)
 	}
 
-	// The true half of #248. This is the one live scenario whose document
+	// The true half of dev-248. This is the one live scenario whose document
 	// declares `anchorSource: cmaf-ingest-tfdt`, so it is the one whose inputs
 	// should say the node reads the grid rather than estimating it. The
 	// arrival-anchored lane asserts the false half over the identical door
@@ -456,7 +456,7 @@ func assertAnchorIsDeterministic(t *testing.T, name string, h *Harness) {
 	if input := readout.Inputs[0]; !input.TimelineInherited {
 		t.Errorf("the %s node says timeline_inherited=false for its %s input on a channel "+
 			"anchored on the encoder's own timeline, whose grid it does not estimate at all "+
-			"(ING-14, #248):\n%s", name, input.Transport, streams)
+			"(ING-14, dev-248):\n%s", name, input.Transport, streams)
 	}
 }
 
@@ -528,7 +528,7 @@ func videoTfdt(t *testing.T, key segmentKey, body []byte) uint64 {
 	return fragment.Moof.Traf.Tfdt.BaseMediaDecodeTime()
 }
 
-// boxTree is a segment's fragments as a mismatch report needs them (#328): per
+// boxTree is a segment's fragments as a mismatch report needs them (dev-328): per
 // moof, its sequence number, its tfdt, each trun's sample count and the first and
 // last sample's decode time, and the sum of the sample sizes. Two nodes that
 // packaged different samples into one position differ in these lines before they

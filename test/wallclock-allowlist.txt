@@ -1,20 +1,20 @@
-# The literal wall-clock waits a unit test keeps (make conventions, #1902).
+# The literal wall-clock waits a unit test keeps (make conventions, dev-1902).
 #
 # Each line is "<file>: <the line, leading blanks trimmed>", for a *_test.go line outside
-# internal/live and internal/timing that a wall-clock grep in #1826, #1857, #1876 or #1882 (the
+# internal/live and internal/timing that a wall-clock grep in dev-1826, dev-1857, dev-1876 or dev-1882 (the
 # SettleTicks literal, which has no entry) finds. A line
 # that moves is still found; a line that changes, or a new one, is red until it is graded here.
-# Every entry was graded when the cap class was removed (#1433, #1826, #1857, #1876) and is not a
+# Every entry was graded when the cap class was removed (dev-1433, dev-1826, dev-1857, dev-1876) and is not a
 # wait for something that should come: an absence window that must run out, a poll interval, a
 # deadline the test needs to expire (a behaviour input), or a control row. Graded in:
-#   #1858: absence windows and poll intervals (time.After)
-#   #1875: the context.WithTimeout deadlines (behaviour inputs)
-#   #1880: the time.Now().Add deadlines (behaviour inputs)
-#   #1881: the two hls-pull rows in hlspull_test.go and hlspullreview_test.go (graded for #1874)
-#   #1668: the door's refused-row absence window from #1784
-#   #2267: spillroll_test.go's Get-waits absence window (a read that must still wait for a held commit)
-#   #2662: handoff_test.go's stop-waits absence window (a stop that must still wait for a held release)
-#   #2677: srtdeadline_test.go's "0s" override absence window (a peer that must not be cut at its channel's lossTimeout)
+#   dev-1858: absence windows and poll intervals (time.After)
+#   dev-1875: the context.WithTimeout deadlines (behaviour inputs)
+#   dev-1880: the time.Now().Add deadlines (behaviour inputs)
+#   dev-1881: the two hls-pull rows in hlspull_test.go and hlspullreview_test.go (graded for dev-1874)
+#   dev-1668: the door's refused-row absence window from dev-1784
+#   dev-2267: spillroll_test.go's Get-waits absence window (a read that must still wait for a held commit)
+#   dev-2662: handoff_test.go's stop-waits absence window (a stop that must still wait for a held release)
+#   dev-2677: srtdeadline_test.go's "0s" override absence window (a peer that must not be cut at its channel's lossTimeout)
 # A wait for something that should come takes testsupport.WaitCap(t) instead. Entries are
 # compared as a multiset, so a second identical line in a file is a new hit.
 cmd/open-origin/drain_test.go: case <-time.After(250 * time.Millisecond):

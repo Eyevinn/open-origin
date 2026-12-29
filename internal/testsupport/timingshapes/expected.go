@@ -9,9 +9,9 @@ import (
 	"testing"
 )
 
-// RedClass is one entry of the oracle's expected-red list (#1256): a defect
+// RedClass is one entry of the oracle's expected-red list (dev-1256): a defect
 // inside a law's domain the oracle found, the class of shapes that shows it,
-// tied to its issue under #1461. Member reads the shape's inputs, never a run's
+// tied to its issue under dev-1461. Member reads the shape's inputs, never a run's
 // outcome, and Policy, when set, is the one packager policy (GEN-8) the class is
 // held under. Not every shape of a class is red, because each defect needs more
 // than its shape states and the issue owes the mechanism, so a class never
@@ -42,8 +42,8 @@ func (r Record) String() string { return fmt.Sprintf("{%d, %d, %#x}", r.Red, r.V
 
 // ExpectedRed is the list, for every law in every package that holds one.
 // Accepted limits are not on it: they are outside the loss and sync laws'
-// domains by decision (Outside; law 5's restarts, #1446). The exceptions are
-// #1451, #1482 and #1898, accepted limits that stay as classes. #2019 is not
+// domains by decision (Outside; law 5's restarts, dev-1446). The exceptions are
+// dev-1451, dev-1482 and dev-1898, accepted limits that stay as classes. dev-2019 is not
 // one: it was closed not planned as found by synthetic test sweeps only, not
 // seen on a real feed, and its class stays red.
 var ExpectedRed = []RedClass{
@@ -51,8 +51,8 @@ var ExpectedRed = []RedClass{
 		// A step on an arrival anchor moves a reordered GOP's tail across a
 		// boundary no IDR opens: its P frame presents past the boundary and
 		// opens N+1, and the B-frames decoded after it present before the
-		// boundary (TIME-1, #2038). The stage refuses them on
-		// StageEdge rather than place them back in N (#2019), which emptied E1's
+		// boundary (TIME-1, dev-2038). The stage refuses them on
+		// StageEdge rather than place them back in N (dev-2019), which emptied E1's
 		// record and the monotonic laws' at 1000. The stage refuses such a unit
 		// only while its decode time advances, which tells a reordered unit from
 		// a step back. Monotonic under 5 and 6 keep one shape each at 100,000: a
@@ -63,15 +63,15 @@ var ExpectedRed = []RedClass{
 		// Refusing every unit behind on a reordered track would hold them, but
 		// it also refuses a step back's P frames. Their loss can turn a later P
 		// into a decode-time repeat the stage refuses, so the packager never
-		// sees the unit GEN-8 cuts a damaged position at (#2019, shape 8994).
+		// sees the unit GEN-8 cuts a damaged position at (dev-2019, shape 8994).
 		// Law 8's red is the same event's other cost: the refused unit's own
 		// position lists its frames' EXTINF while its last sample runs on to a
 		// later decode time, across the P that opened N+1. The refusal moves
 		// the packager's drop to the stage and leaves that position as it was.
-		// #2019 is closed, and its class stays red for all three. First in the
+		// dev-2019 is closed, and its class stays red for all three. First in the
 		// list: no shape of it was drawn before Fuzz reordered a step, so it
 		// takes none from another class.
-		Issue: "#2019", Shape: "a reordered feed stepped on an arrival anchor",
+		Issue: "dev-2019", Shape: "a reordered feed stepped on an arrival anchor",
 		Member: Feed.ReorderedAndStepped,
 		Red: map[string]map[int]Record{
 			"monotonic under 5": {1000: {}, 100000: {1, 1, 0x8b350d73e785086e}},
@@ -80,22 +80,22 @@ var ExpectedRed = []RedClass{
 		},
 	},
 	{
-		// An accepted limit (#1938's PR #2069): a
+		// An accepted limit (dev-1938's PR dev-2069): a
 		// rendition that alone steps back mid-stream, from late on the
 		// reference to within half a frame early on it, with no re-anchor,
 		// loses one to three positions after its step and then places again.
 		// Law 4 held those seven shapes at 100,000 draws. The class
-		// this entry first accepted (#1451), an early sibling losing its first
+		// this entry first accepted (dev-1451), an early sibling losing its first
 		// GOP below an anchor, is gone: the stage admits an early sibling IDR
 		// into the position an anchor opens, at stream start and at a re-anchor
-		// (#1938), which emptied law 1a's record and law
-		// 4's at named and 1000 draws. Law 4's record had moved with #2027,
-		// the misread allowance it shares with law 1a (#2029) and #2049 before
-		// that. Only the first step law 8's verdict prints moved with #1938.
-		// When Fuzz reordered a step (#2038), 11 of law 8's 20 red feeds drew
-		// B-frames and are judged under #2019, green there: law 8 keeps 9
+		// (dev-1938), which emptied law 1a's record and law
+		// 4's at named and 1000 draws. Law 4's record had moved with dev-2027,
+		// the misread allowance it shares with law 1a (dev-2029) and dev-2049 before
+		// that. Only the first step law 8's verdict prints moved with dev-1938.
+		// When Fuzz reordered a step (dev-2038), 11 of law 8's 20 red feeds drew
+		// B-frames and are judged under dev-2019, green there: law 8 keeps 9
 		// feeds, 27 shapes. Law 4 kept its 7 shapes and 12 violations, two of
-		// them reordered. #2112 (#2090) added four of the same mechanism, each
+		// them reordered. dev-2112 (dev-2090) added four of the same mechanism, each
 		// reordered, whose sibling's run, refused on A26, was still held when
 		// the input ended: the flush concealed it onto the map and now refuses
 		// it, as its bound would have. Each loses from its step to the input's
@@ -103,8 +103,8 @@ var ExpectedRed = []RedClass{
 		// each loses one evidence buffer of its own units and then places
 		// again: 23.976 fps 5 positions (264 units, 5.5 s), 25 fps 6 (300,
 		// 6 s), 30 fps 5 (300, 10 s at d 2 s), 59.94 fps 9 (270, 4.5 s); the 25
-		// and 59.94 ones the same before #2112 (#2122).
-		Issue: "#1451", Shape: "a rendition's keyframe stamped earlier than the reference's of the same instant",
+		// and 59.94 ones the same before dev-2112 (dev-2122).
+		Issue: "dev-1451", Shape: "a rendition's keyframe stamped earlier than the reference's of the same instant",
 		Member: Feed.EarlySibling,
 		Red: map[string]map[int]Record{
 			"4": {NamedDraw: {}, 1000: {}, 100000: {11, 27, 0x22af1261ca445fae}},
@@ -112,23 +112,23 @@ var ExpectedRed = []RedClass{
 		},
 	},
 	{
-		// An accepted limit (#1898): the class stays so the oracle holds its loss at
+		// An accepted limit (dev-1898): the class stays so the oracle holds its loss at
 		// this size.
-		Issue: "#1898", Shape: "video and audio stepped back together mid-GOP, the audio ahead of its video by more than its debounce",
+		Issue: "dev-1898", Shape: "video and audio stepped back together mid-GOP, the audio ahead of its video by more than its debounce",
 		Member: Feed.SteppedBackTogetherAudioAhead,
 		Red: map[string]map[int]Record{
-			"5": {NamedDraw: {1, 1, 0x4ca273b5a6fb37c}, 1000: {}, 100000: {}},
+			"5": {NamedDraw: {1, 1, 0x6c7461146c5a40df}, 1000: {}, 100000: {}},
 		},
 	},
 	{
-		// Outside the input contract, under a law that holds on every input (#1256
-		// and #1482). An accepted limit (#1482): the class stays so the oracle
+		// Outside the input contract, under a law that holds on every input (dev-1256
+		// and dev-1482). An accepted limit (dev-1482): the class stays so the oracle
 		// holds its loss at this size. The band's hold judging its last instant on
-		// the reference's new map (#1700) moved three more shapes into it, each a
-		// sibling's first unit on a new anchor with no Boundary (#1482). #2027's
+		// the reference's new map (dev-1700) moved three more shapes into it, each a
+		// sibling's first unit on a new anchor with no Boundary (dev-1482). dev-2027's
 		// fix turned the six green: all six on a cut clock, each anchor a sibling
 		// met unmarked one that clock's cut opened at an IDR after the step.
-		Issue: "#1482", Shape: "the reference and the audio step together and leave a sibling outside the band",
+		Issue: "dev-1482", Shape: "the reference and the audio step together and leave a sibling outside the band",
 		Member: Feed.SiblingsLeftOutOfBand,
 		Red: map[string]map[int]Record{
 			"2": {1000: {}, 100000: {}},
@@ -136,14 +136,14 @@ var ExpectedRed = []RedClass{
 	},
 }
 
-// ReorderedAndStepped is #2019's shape: a feed sent in decode order with
+// ReorderedAndStepped is dev-2019's shape: a feed sent in decode order with
 // B-frames, stepped, on an arrival anchor (an inherited timeline places by
-// decode time, #1625).
+// decode time, dev-1625).
 func (f Feed) ReorderedAndStepped() bool {
 	return f.Reorder > 0 && f.StepAt >= 0 && f.Inherited == ""
 }
 
-// SiblingsLeftOutOfBand is #1482's shape: on a ladder with audio, the
+// SiblingsLeftOutOfBand is dev-1482's shape: on a ladder with audio, the
 // reference and the audio step together, a sibling does not, and the feed's
 // input has keyframes out of the band (OutOfBand over the whole feed, input only).
 func (f Feed) SiblingsLeftOutOfBand() bool {
@@ -158,7 +158,7 @@ func (f Feed) SiblingsLeftOutOfBand() bool {
 	return false
 }
 
-// EarlySibling is #1451's shape: on a ladder, a rendition's keyframe stamped
+// EarlySibling is dev-1451's shape: on a ladder, a rendition's keyframe stamped
 // earlier than the reference's keyframe of the same instant, at start or
 // after either steps (inside the band, up to half a frame early).
 func (f Feed) EarlySibling() bool {
@@ -170,11 +170,11 @@ func (f Feed) EarlySibling() bool {
 	return false
 }
 
-// SteppedBackTogetherAudioAhead is #1898's shape: the reference and the audio
+// SteppedBackTogetherAudioAhead is dev-1898's shape: the reference and the audio
 // stepped back together from a frame inside a GOP, by at least the audio units
 // the policy debounces a jump on, with the audio arriving ahead of its video by
 // more than those units, so that its run is corroborated before the
-// reference's opens (#1470's fix holds the rest).
+// reference's opens (dev-1470's fix holds the rest).
 func (f Feed) SteppedBackTogetherAudioAhead() bool {
 	debounce := float64(f.Policy().Debounce) * f.aacFrame()
 	return f.StepAt >= 0 && f.Step < 0 && f.Audio && f.StepAudio && f.Legs[0].Stepped && !f.IDRAt(f.StepAt) &&

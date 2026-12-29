@@ -9,7 +9,7 @@ import (
 )
 
 // TestTheDeadlineBackstopIsTheWindowsPositions pins DeadlineBackstop's
-// derivation, ceil(window / d), at the defaults and off them (#2677): 30 at a
+// derivation, ceil(window / d), at the defaults and off them (dev-2677): 30 at a
 // 60 s window on a 2 s grid, rounded up where the window is not whole positions.
 func TestTheDeadlineBackstopIsTheWindowsPositions(t *testing.T) {
 	for _, row := range []struct {

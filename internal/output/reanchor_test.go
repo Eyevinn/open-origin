@@ -16,7 +16,7 @@ import (
 )
 
 // cellStart is a grid boundary on the fixture's two-second grid, and openedAt is
-// where inside that cell #222's channel opened: 112 ms in. The first anchor is
+// where inside that cell dev-222's channel opened: 112 ms in. The first anchor is
 // the cell before, which is where a looping feed's timeline was when the
 // channel came up; the re-anchor snaps to cellStart, 112 ms before the
 // Configuration was stamped.
@@ -26,7 +26,7 @@ var (
 )
 
 // openInsideACell is the fixture's writer opened at openedAt rather than on the
-// grid, which is the one thing #222 needs and the shared fixture cannot give:
+// grid, which is the one thing dev-222 needs and the shared fixture cannot give:
 // a Configuration stamped off the grid, so that a boundary snapped to the grid
 // can land before it.
 func openInsideACell(t *testing.T) (*Writer, *timeline.InProcess, *store.Memory) {
@@ -64,7 +64,7 @@ func openInsideACell(t *testing.T) (*Writer, *timeline.InProcess, *store.Memory)
 }
 
 // TestAReanchorInsideTheFirstCellIsStampedNoEarlierThanItsConfiguration is
-// #222 at the writer: a boundary whose snapped instant precedes the
+// dev-222 at the writer: a boundary whose snapped instant precedes the
 // Configuration's own is stamped at the Configuration's instant, the Anchor is
 // carried through untouched, and the log — read the way every projection reads
 // it, by instant — names Interval 2 as the one in force.
@@ -105,7 +105,7 @@ func TestAReanchorInsideTheFirstCellIsStampedNoEarlierThanItsConfiguration(t *te
 	}
 	if reopened.Opened.Before(configuration.Opened) || closed.Closed.Before(configuration.Opened) {
 		t.Fatalf("the boundary is stamped closed=%s opened=%s, before the configuration that owns it (%s): "+
-			"sorted by instant it leads its own Configuration and the projection refuses the log (#222)",
+			"sorted by instant it leads its own Configuration and the projection refuses the log (dev-222)",
 			closed.Closed.UTC().Format(time.RFC3339Nano), reopened.Opened.UTC().Format(time.RFC3339Nano),
 			configuration.Opened.UTC().Format(time.RFC3339Nano))
 	}
@@ -128,7 +128,7 @@ func TestAReanchorInsideTheFirstCellIsStampedNoEarlierThanItsConfiguration(t *te
 // log read through the origin: the request the walkthrough saw answer 500 for
 // four and a half minutes answers 200 — on both protocols, at an instant well
 // after the boundary and at one inside the cell. This fixture writes no segment,
-// so each document answers the nothing-listed 404 (#338), and that is the
+// so each document answers the nothing-listed 404 (dev-338), and that is the
 // projection succeeding: the 500 was the projection refusing the log.
 func TestAChannelThatReanchoredInsideItsFirstCellStillServesManifests(t *testing.T) {
 	writer, events, segments := openInsideACell(t)
@@ -163,11 +163,11 @@ func TestAChannelThatReanchoredInsideItsFirstCellStillServesManifests(t *testing
 }
 
 // TestAManifestThatCannotBeProjectedIsNamedOnceAMinutePerChannel is the other
-// half of #222: the 500 that used to be written with its reason appearing
+// half of dev-222: the 500 that used to be written with its reason appearing
 // nowhere. The log here is one the origin cannot project and no writer
 // produces: an IntervalOpened naming a configuration that never opens, which
 // the timeline sink passes through unchanged (it floors only rows whose
-// Configuration it has seen, #1093). The test is about the origin's 500 and its
+// Configuration it has seen, dev-1093). The test is about the origin's 500 and its
 // once-a-minute line, not about how such a log comes to be.
 func TestAManifestThatCannotBeProjectedIsNamedOnceAMinutePerChannel(t *testing.T) {
 	events := timeline.New()
@@ -232,7 +232,7 @@ func TestAManifestThatCannotBeProjectedIsNamedOnceAMinutePerChannel(t *testing.T
 	}
 }
 
-// TestAManifestThatCannotBeRenderedIsNamedOnceAMinutePerChannel is #660's
+// TestAManifestThatCannotBeRenderedIsNamedOnceAMinutePerChannel is dev-660's
 // second half: a document the renderer refuses answers 500, and that 500 was
 // once written with no line naming the channel or the cause. An AAC track with
 // no AudioSpecificConfig is a refusal the DASH renderer still has.

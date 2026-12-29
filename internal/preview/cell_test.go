@@ -76,7 +76,7 @@ func TestANilTableTapsNothing(t *testing.T) {
 }
 
 // A channel the hub removed is forgotten with its cell, so re-adding it under
-// the same id serves no picture until its own first IDR (#572) — and that IDR
+// the same id serves no picture until its own first IDR (dev-572) — and that IDR
 // carries a Seq the decoder has not already tried for the id, or the decoder
 // would answer it with the removed channel's cached picture.
 func TestAForgottenChannelReAddedHasNoPictureUntilItsFirstIDR(t *testing.T) {

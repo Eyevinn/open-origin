@@ -10,7 +10,7 @@ import (
 
 // Arrivals is the clock a push channel judges its positions on while input
 // waits to be read: the wall clock less the age of the oldest datagram still in
-// a socket's queue, and the wall clock once nothing waits (#2265). A pause in
+// a socket's queue, and the wall clock once nothing waits (dev-2265). A pause in
 // reading left media queued while the backstop counted from the wall clock, and
 // gave up the positions that media was for. Judged on this clock they wait for
 // it, and a sender that goes silent leaves nothing queued, so its positions
@@ -25,7 +25,7 @@ import (
 // a push channel's renderers keep the view instant and its documents do not
 // change; timing.MissingSegments states what that leaves.
 //
-// A resumed arrival-time channel catches up before it goes live (#2520), as
+// A resumed arrival-time channel catches up before it goes live (dev-2520), as
 // Frontier's does on the PDT anchor: the stage build sets where (Resume), each
 // hls-pull track's first join of a session starts there (CatchUp) and reports
 // what is still listed past each segment it fetched (Fetched). Its listings
@@ -37,7 +37,7 @@ import (
 // (timing.Adoptable.CatchUp). The catch-up ends, for this Arrivals' life, once
 // every track that joined fetched its listed edge or one's fetched media stands
 // more than the window behind its listed edge (an origin that outruns the fetch,
-// #2520): both against the listing, not the wall clock.
+// dev-2520): both against the listing, not the wall clock.
 //
 // One Arrivals per channel, built by internal/channel. An input's branch holds a
 // view of it (While) whose sockets count only while the input carries the
@@ -56,7 +56,7 @@ type Arrivals struct {
 	next    int
 	waiting map[int]Waiting
 
-	// The catch-up (#2520): from is the instant of the volume's newest position
+	// The catch-up (dev-2520): from is the instant of the volume's newest position
 	// + 1, set by Resume; caught is each catching-up track's fetched edge on its
 	// listing's instants; over says it ended and does not start again. until is
 	// the newest instant one of its segments was reported at or it ended at,
@@ -98,8 +98,8 @@ func (a *Arrivals) While(carrying func() bool) *Arrivals {
 
 // Resume sets where a resumed channel's catch-up starts: from, the lowest
 // track's newest position on the volume plus one, at d each from the grid's
-// epoch (#2520), and, as Frontier.Resume, the configured tracks its end waits
-// for, the longest it waits for one (#2520) and the log told of its end. The
+// epoch (dev-2520), and, as Frontier.Resume, the configured tracks its end waits
+// for, the longest it waits for one (dev-2520) and the log told of its end. The
 // stage build sets it, before any follower joins. A nil Arrivals records
 // nothing.
 func (a *Arrivals) Resume(from int64, tracks []api.TrackID, loss time.Duration, log *slog.Logger) {
@@ -142,8 +142,8 @@ func (a *Arrivals) Disarm() {
 // EXTINFs after it), which is where its media stands on the channel's grid: it
 // arrived as it was listed. The start is the newest the volume reaches, so one
 // it may already hold (the sink drops what a position holds), and no further
-// back than the oldest listed plus 2·d (#2520) or the window before the edge
-// (#2520). A track already catching up starts from its own fetched edge. It
+// back than the oldest listed plus 2·d (dev-2520) or the window before the edge
+// (dev-2520). A track already catching up starts from its own fetched edge. It
 // registers track as catching up from there.
 func (a *Arrivals) CatchUp(track api.TrackID, extinfs []time.Duration, loaded time.Time) (int, bool) {
 	if a == nil || len(extinfs) == 0 {
@@ -238,7 +238,7 @@ func (a *Arrivals) Fetched(track api.TrackID, behind time.Duration, loaded, at t
 	c.behind = behind
 	a.caught[track] = c
 	a.reached(at)
-	// The end (#2520): this track stands more than the window behind its listed
+	// The end (dev-2520): this track stands more than the window behind its listed
 	// edge, or every track that joined fetched its own.
 	if a.window > 0 && behind > a.window {
 		a.end(catchUpOutrun, at)
@@ -261,11 +261,11 @@ func (a *Arrivals) reached(at time.Time) {
 	}
 }
 
-// CatchingUp is whether the channel was catching up (#2520) when a unit
+// CatchingUp is whether the channel was catching up (dev-2520) when a unit
 // arrived at arrival: a track had joined on a resume and the catch-up was not
 // over. The stage reads it for the map its log left (timing.Adoptable.CatchUp).
 // It is asked of the unit's arrival and not of now: the last of the catch-up's
-// units are still on their way to the stage when it ends (#39).
+// units are still on their way to the stage when it ends (dev-39).
 func (a *Arrivals) CatchingUp(arrival time.Time) bool {
 	if a == nil {
 		return false

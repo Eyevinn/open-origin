@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestUnitsSendAReorderedGOPInDecodeOrder holds Reorder (#1625): at two
+// TestUnitsSendAReorderedGOPInDecodeOrder holds Reorder (dev-1625): at two
 // B-frames, each closed GOP of six frames goes I P B B and a tail of two in
 // presentation order; the d-th unit sent keeps the unreordered d-th's decode
 // time and arrival and presents its frame two frames later, and the audio is
@@ -52,7 +52,7 @@ func TestUnitsSendAReorderedGOPInDecodeOrder(t *testing.T) {
 }
 
 // TestAReorderedFeedIsOutsideByEitherStamp holds Outside under Reorder
-// (#1625): a 1 kHz clock cuts a reordered frame's PTS and DTS apart, so an IDR
+// (dev-1625): a 1 kHz clock cuts a reordered frame's PTS and DTS apart, so an IDR
 // jittered exactly half a frame early has its DTS past half a frame, which
 // the stage reads as a step; and the video presenting its Reorder frames past
 // its arrival takes them off the audio's lead.

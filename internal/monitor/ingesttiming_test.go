@@ -11,7 +11,7 @@ import (
 )
 
 // TestAnSRTInputsStatisticsAreReadAtEachScrapeAndItsCountersOnlyRise is
-// MON-17's SRT export (#1663): the read a connection hands over is called at
+// MON-17's SRT export (dev-1663): the read a connection hands over is called at
 // the scrape, so a scrape sees what the connection says then; RTT is exported
 // only while a connection is live; and the counters carry every closed
 // connection's counts, so a reconnect, whose library counts start again at
@@ -54,8 +54,8 @@ func TestAnSRTInputsStatisticsAreReadAtEachScrapeAndItsCountersOnlyRise(t *testi
 }
 
 // TestAClosedSRTConnectionTakesBackOnlyItsOwnRead is the hand-over's ownership
-// (#1663): a connection that closes after a newer one on the same input
-// registered, a reapply's leftover pipeline (#771) sharing the channel's
+// (dev-1663): a connection that closes after a newer one on the same input
+// registered, a reapply's leftover pipeline (dev-771) sharing the channel's
 // health, leaves the newer read live, and its own counts, kept when it was
 // replaced, are not kept twice.
 func TestAClosedSRTConnectionTakesBackOnlyItsOwnRead(t *testing.T) {
@@ -83,7 +83,7 @@ func TestAClosedSRTConnectionTakesBackOnlyItsOwnRead(t *testing.T) {
 }
 
 // TestAOneWayLatencyIsExportedPerInputAndSource is MON-17's one-way export
-// (#1663): the last reading per input and source, and an input the
+// (dev-1663): the last reading per input and source, and an input the
 // configuration drops takes its series with it (MON-12), as its SRT reading
 // does.
 func TestAOneWayLatencyIsExportedPerInputAndSource(t *testing.T) {

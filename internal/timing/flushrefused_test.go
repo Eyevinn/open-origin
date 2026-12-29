@@ -10,19 +10,19 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: a run judged refused and still held when the input ends (#2090) is
+// Concern: a run judged refused and still held when the input ends (dev-2090) is
 // refused at the flush, as its bound would have refused it.
 
-// TestARefusedRunStillHeldWhenTheInputEndsIsRefused is #2090:
+// TestARefusedRunStillHeldWhenTheInputEndsIsRefused is dev-2090:
 // TestOneLegRestartingAloneNeverMovesTheGridUnderTheOthers with the input
 // ending before the leg's run reaches the evidence buffer's bound, which is the
 // default here (256 units, about 10 s at 25 fps) and not that test's 16.
 //
-// The run corroborated and was judged refused (#1262) within its debounce;
+// The run corroborated and was judged refused (dev-1262) within its debounce;
 // what was left was to hold it to the bound. flush released it concealed
 // instead, onto the positions the map gives the timeline the leg left, which
 // this Configuration had already written, with no A26 count and no WARN
-// (ADR-0012's #1262 note, "Missing data"). Refused at the input's end, it has
+// (ADR-0012's dev-1262 note, "Missing data"). Refused at the input's end, it has
 // the outcome its bound would have given it: nothing of the new timeline
 // placed, every unit on A26, one WARN naming the leg with no offset.
 func TestARefusedRunStillHeldWhenTheInputEndsIsRefused(t *testing.T) {

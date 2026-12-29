@@ -242,7 +242,7 @@ func TestServedSegmentsKeepTheirShapeAndCarryDecodeTimesAcrossTheLoop(t *testing
 // zero. On video it is exact and every segment starts on the epoch's 2 s grid.
 // On audio, whose 96256-tick segments start between nanoseconds, it is exact to
 // the PDT text's nanosecond: the offset is a whole number of ticks (zero) within
-// that resolution (#1244).
+// that resolution (dev-1244).
 func TestPDTIsTheShiftedDecodeTimeOnTheEpoch(t *testing.T) {
 	o, _ := testOrigin(t, noFaults)
 	for _, name := range []string{"video0", "audio0"} {
@@ -379,7 +379,7 @@ func TestTheFaultPDTStepMovesPDTByWholeSegmentsFromItsSequence(t *testing.T) {
 // -fault-pdt-off-grid: the named segment's PDT is late, on every rendition, and
 // no other PDT moves. By default by half a segment, whole ticks off the grid
 // (the door's off-grid refusal); with -fault-pdt-off-grid-by 5µs by a fraction
-// of a tick on both tracks (#1244's skip, past the PDT text's nanosecond).
+// of a tick on both tracks (dev-1244's skip, past the PDT text's nanosecond).
 func TestTheFaultPDTOffGridMovesOneSegmentsPDTOffTheGrid(t *testing.T) {
 	clean, _ := testOrigin(t, noFaults)
 	for _, by := range []time.Duration{0, 5 * time.Microsecond} {
@@ -495,7 +495,7 @@ func TestTheFaultPlaylistBytesPadsEveryMediaPlaylistPastItsSize(t *testing.T) {
 
 // -fault-listing-delay: every media playlist is the one a prompt origin listed
 // the delay earlier, while each segment is served from its end, so a segment
-// that has ended but is not yet listed is already fetchable (#1342).
+// that has ended but is not yet listed is already fetchable (dev-1342).
 func TestTheFaultListingDelayListsEverySegmentThatMuchLater(t *testing.T) {
 	const delay = 2400 * time.Millisecond
 	f := noFaults
@@ -523,7 +523,7 @@ func TestTheFaultListingDelayListsEverySegmentThatMuchLater(t *testing.T) {
 // -lead-rendition: the named rendition and the audio list what a clean origin
 // lists now, and every video sibling what it listed one segment duration
 // earlier, so the leader's newest listed segment is one past each sibling's
-// (#2510).
+// (dev-2510).
 func TestTheLeadRenditionListsEachSegmentOneSegmentBeforeItsSiblings(t *testing.T) {
 	const lead = "video1"
 	f := noFaults
@@ -563,7 +563,7 @@ func TestTheLeadRenditionListsEachSegmentOneSegmentBeforeItsSiblings(t *testing.
 }
 
 // -master-redirect: the master answers 307 to its path, and every object,
-// the master included, is the clean origin's there and only there (#2446).
+// the master included, is the clean origin's there and only there (dev-2446).
 func TestTheMasterRedirectServesEveryObjectOnlyUnderItsPath(t *testing.T) {
 	clean, _ := testOrigin(t, noFaults)
 	f := noFaults
@@ -589,7 +589,7 @@ func TestTheMasterRedirectServesEveryObjectOnlyUnderItsPath(t *testing.T) {
 }
 
 // -pdt-every N: a segment carries its clean PDT when its media sequence is a
-// multiple of N and none otherwise, its URI and EXTINF unchanged (#2446).
+// multiple of N and none otherwise, its URI and EXTINF unchanged (dev-2446).
 func TestPDTEveryStampsOnlyTheMultiplesOfN(t *testing.T) {
 	clean, _ := testOrigin(t, noFaults)
 	f := noFaults
@@ -620,7 +620,7 @@ func TestPDTEveryStampsOnlyTheMultiplesOfN(t *testing.T) {
 }
 
 // -segment-fragments K: segment N is the clean origin's K·N to K·N+K−1, its
-// bytes in a row, its EXTINF their sum and its PDT the first's (#2446).
+// bytes in a row, its EXTINF their sum and its PDT the first's (dev-2446).
 func TestSegmentFragmentsJoinsTheFixturesFragmentsIntoOneSegment(t *testing.T) {
 	clean, _ := testOrigin(t, noFaults)
 	f := noFaults
@@ -808,7 +808,7 @@ func TestTheFaultPDTStepFromStepsTheSegmentsListedInsideItsSpan(t *testing.T) {
 // -fault-audio-ahead/-at/-for: inside the span, once N segment durations have
 // passed, every audio playlist's newest segment is N before every video
 // playlist's, and served, so a puller joining at each playlist's newest starts
-// audio N segments before the first video IDR (#2528). Until then the audio
+// audio N segments before the first video IDR (dev-2528). Until then the audio
 // playlists stand still; the video playlists, and from the span's end the audio
 // too, are the clean origin's.
 func TestTheFaultAudioAheadListsTheAudioBehindTheVideoByItsCount(t *testing.T) {
@@ -877,7 +877,7 @@ func TestAScheduledFaultRefusesAScheduleItCannotFire(t *testing.T) {
 // The fault log names only the edges at or after the origin's own start: an
 // origin started inside a span logs its end and not its start, and one started
 // after a span logs neither, so a fault no answer showed is never logged as
-// fired (#2580).
+// fired (dev-2580).
 func TestTheFaultLogLeavesOutEveryEdgeBeforeTheOriginStarted(t *testing.T) {
 	began := time.Unix(1_760_000_100, 0)
 	o, _ := testOrigin(t, faults{

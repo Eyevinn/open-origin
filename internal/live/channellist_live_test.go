@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// TestThePublicListenerListsTheChannels is OUT-13 on a running node (#2393):
+// TestThePublicListenerListsTheChannels is OUT-13 on a running node (dev-2393):
 // GET /channels on the public listener, with no credential, lists the channel
 // with its id, its content state and the hourly default's now/next, and no
 // other field. The node is the ladder rig's; its channel declares no schedule.

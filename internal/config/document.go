@@ -262,12 +262,12 @@ func (d *Document) Sources() []Source { return d.chain(d.Render) }
 
 // CandidateChain is a node's precedence chain with one file source read from
 // candidate instead: what a reload would load had that file held candidate, flag
-// layer included, for the dry run (POST /api/config/validate, #497). It returns
+// layer included, for the dry run (POST /api/config/validate, dev-497). It returns
 // the name of the file the candidate replaced.
 //
 // path names that file. Empty takes the slot OpenDocument would write, chosen by
 // writableSource's rule and whatever the file's writability, so a ConfigMap
-// symlink or a read-only file is judged in its own place under the flags (#778).
+// symlink or a read-only file is judged in its own place under the flags (dev-778).
 // A chain whose files that rule cannot choose between, or a path that is not one
 // of its files, is refused naming the files. A chain with no file at all, a node
 // configured by flags alone, takes the candidate as the file layer it lacks.
@@ -470,7 +470,7 @@ func (d *Document) remove(section, name string) error {
 // does. CUE unifies a section written as several top-level fields
 // (`channels: a: {...}` then `channels: b: {...}`) and the loader runs it, so the
 // editor must find a member wherever it is, not only in the first field, or a
-// PUT of a later member would append a second declaration of it (#1544). A
+// PUT of a later member would append a second declaration of it (dev-1544). A
 // member declared in more than one of them has no single place to read or
 // replace and is refused: a *Error, which the transaction answers at 422.
 func (d *Document) locate(section, name string) (parent *ast.StructLit, idx int, err error) {

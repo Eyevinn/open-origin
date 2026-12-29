@@ -2,7 +2,7 @@ package channel
 
 import "testing"
 
-// TestARepublishMidGOPReAnchorsAsOneOnAGOPBoundaryDoes is #157 over the handover
+// TestARepublishMidGOPReAnchorsAsOneOnAGOPBoundaryDoes is dev-157 over the handover
 // `republish: "replace"` actually produces. The door closes the incumbent the
 // instant the second publisher arrives, which is wherever the incumbent's encoder
 // happens to be in its GOP — and restartUnits, the fixture

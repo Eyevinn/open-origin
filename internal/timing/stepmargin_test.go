@@ -19,7 +19,7 @@ import (
 // This is the shape test/tsfeed.py --ppm produces and the only shape that
 // reproduces a clock skew at all: drift is measured against arrival (stage.go's
 // drift), so a fast source clock is the same timestamps delivered sooner in
-// wall time and never a rewritten PTS (the build's choice, #1254).
+// wall time and never a rewritten PTS (the build's choice, dev-1254).
 //
 // PTS runs reorderDelay frames ahead of DTS so that nothing here can be
 // measured on a presentation clock by accident.
@@ -100,7 +100,7 @@ func TestAStepPastTheDriftToleranceStillReanchors(t *testing.T) {
 	}
 }
 
-// TestTheDriftMarginIsOneSidedBecauseItsArgumentIs is #198.
+// TestTheDriftMarginIsOneSidedBecauseItsArgumentIs is dev-198.
 //
 // `anomalous`'s drift margin was one segment plus DriftTolerance on both sides
 // of the anchor's prediction, and only one of those sides had a reason. The
@@ -115,12 +115,12 @@ func TestAStepPastTheDriftToleranceStillReanchors(t *testing.T) {
 // the retired encode's audio, mapped through an anchor it was never numbered on,
 // landed 2.558 s ahead of its own arrival — inside the 3.000 s margin — so it
 // was placed and opened a position the wall clock had not reached, and the new
-// encode's own audio for the position below it was refused (#186, measured as a
+// encode's own audio for the position below it was refused (dev-186, measured as a
 // 3-in-20 failure of TestAResolutionChangeKeepsBothProtocolsContinuous).
 //
-// The judgement is taken on a track with nothing placed, which is #186's own
+// The judgement is taken on a track with nothing placed, which is dev-186's own
 // shape rather than one invented for it: breakAnchor clears lastPlaced, so the
-// first unit after a re-anchor is judged on the anchor alone (#184) and the
+// first unit after a re-anchor is judged on the anchor alone (dev-184) and the
 // margin is the whole of the rule.
 //
 // Both directions are asserted, because this is a narrowing and the cost of
@@ -143,7 +143,7 @@ func TestTheDriftMarginIsOneSidedBecauseItsArgumentIs(t *testing.T) {
 	}{
 		{"ahead, inside the tolerance: mux jitter", 500 * time.Millisecond, false},
 		{"ahead, past the tolerance and inside a segment plus it", 1500 * time.Millisecond, true},
-		{"ahead, by what #186 measured", 2558 * time.Millisecond, true},
+		{"ahead, by what dev-186 measured", 2558 * time.Millisecond, true},
 		{"behind, inside the segment the snap accounts for", -2500 * time.Millisecond, false},
 		{"behind, past a segment plus the tolerance", -3500 * time.Millisecond, true},
 	} {
@@ -160,7 +160,7 @@ func TestTheDriftMarginIsOneSidedBecauseItsArgumentIs(t *testing.T) {
 
 // unanchoredTrack is a stage with a grid, an anchor and nothing placed: the
 // state breakAnchor leaves a non-anchoring track in, where `anomalous` has no
-// step to read and its margin decides alone (#184).
+// step to read and its margin decides alone (dev-184).
 func unanchoredTrack(t *testing.T, tolerance time.Duration) (*stage, TrackGrid) {
 	t.Helper()
 

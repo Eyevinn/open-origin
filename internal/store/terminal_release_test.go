@@ -16,8 +16,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #785 (#748): a channel that fails and stays configured writes nothing
-// more, and before #785 nothing marked it for #568's release, so its ring, its
+// dev-785 (dev-748): a channel that fails and stays configured writes nothing
+// more, and before dev-785 nothing marked it for dev-568's release, so its ring, its
 // packs and its quota share stayed until an operator re-admitted it: two hours
 // after the failure the namespace and the quota total were unchanged. The hub
 // now releases it (hub.Options.Release, wired to Forget as cmd/open-origin wires

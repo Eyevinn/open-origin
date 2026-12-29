@@ -10,7 +10,7 @@ import (
 
 // A sample whose duration nothing measured — a track's first, with no unit after
 // it to step to — lasts one frame as the track declares it: audio's codec frame,
-// video's frame at the grid's rate. It lasted one tick (#2678), and the trun and
+// video's frame at the grid's rate. It lasted one tick (dev-2678), and the trun and
 // GEN-8's segEnd both said so.
 
 // declaredFrames is one frame of each fixture track in its own timescale: a

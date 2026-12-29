@@ -12,13 +12,13 @@ import (
 )
 
 // A republish is a re-anchor, and this is the measurement that says the event
-// needs no consumer here (MEDIA-2, TIME-8, #157).
+// needs no consumer here (MEDIA-2, TIME-8, dev-157).
 //
 // Under `republish: "replace"` an Enhanced RTMP door closes the incumbent and
 // hands the channel to the second publisher, so the branch reports
 // SourceConnected → SourceLost → SourceRepublished → SourceReconnected and the
 // media that follows is a *different encoder's clock*. What the channel then
-// does with it (#157) is exactly one new Interval, the same ConfigID, no segment
+// does with it (dev-157) is exactly one new Interval, the same ConfigID, no segment
 // number reused, availabilityStartTime unmoved, and open_origin_reanchors_total
 // advanced by one.
 //
@@ -33,7 +33,7 @@ import (
 //
 // That is why there is no `case api.SourceRepublished` anywhere in this package,
 // and why loss.go in particular must not grow one:
-// TestARepublishOrASwitchLeavesTheLossVerdictAlone (#155) forbids it by name,
+// TestARepublishOrASwitchLeavesTheLossVerdictAlone (dev-155) forbids it by name,
 // on the ground that nothing in the event path can open an Interval at all —
 // Sink.reanchor is reached only from place, on a media unit. Had this
 // measurement come out the other way, the fix would have been to prime a flag in
@@ -47,11 +47,11 @@ import (
 // second Interval, a filler span, or a state change that the eventless run does
 // not have.
 //
-// #156's SRT restore lane is the same fact at live level and was measured
+// dev-156's SRT restore lane is the same fact at live level and was measured
 // independently: a killed feeder and a new ffmpeg reconnecting with restarted
 // timestamps closes the interval 14 ms after the re-accept with
 // reason="anchor-broken", re-anchors once, and continues — one Interval, through
-// this same place → reanchor path, with no event consumer involved (#156).
+// this same place → reanchor path, with no event consumer involved (dev-156).
 //
 // # What the event still buys, and why it is not an IntervalReason
 //
@@ -68,9 +68,9 @@ import (
 //     republish than for a restart — both are a discontinuity within one grid.
 //  2. IntervalAnchorBroken already covers more than one cause under one reason —
 //     its doc enumerates "an encoder restart, a PCR break" (a PTS wrap was a
-//     third until #1061 made it a continuation). A republish is another instance
+//     third until dev-1061 made it a continuation). A republish is another instance
 //     of that cause, not a new reason. (That enumeration would read better with
-//     a republish in it; pkg/api is frozen, so it is left for #164.)
+//     a republish in it; pkg/api is frozen, so it is left for dev-164.)
 //  3. A new reason would have to be *told* to the sink, because the media alone
 //     cannot say which cause broke the anchor — which is exactly the priming
 //     flag this measurement showed is unnecessary. It would trade a
@@ -165,7 +165,7 @@ func runRepublishOf(t *testing.T, restartAt int, units []api.MediaUnit) (trunkRu
 	return trunkRun{sink: sink, segments: segments, events: events}, report
 }
 
-// TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent is #157 on the
+// TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent is dev-157 on the
 // channel's side, all five halves of it, measured with the events delivered.
 func TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent(t *testing.T) {
 	t.Parallel()
@@ -173,7 +173,7 @@ func TestAReplaceRepublishReAnchorsWithNoConsumerForTheEvent(t *testing.T) {
 	assertAReplaceRepublishReAnchors(t, run, report)
 }
 
-// assertAReplaceRepublishReAnchors is #157's five halves, read off one drained
+// assertAReplaceRepublishReAnchors is dev-157's five halves, read off one drained
 // republish.
 func assertAReplaceRepublishReAnchors(t *testing.T, run trunkRun, report *countingReanchors) {
 	t.Helper()

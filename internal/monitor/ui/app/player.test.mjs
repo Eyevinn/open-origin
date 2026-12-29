@@ -1,5 +1,5 @@
 // The player's thumbnail lookup over the image playlists internal/hls writes
-// (internal/hls/testdata/TestTheImagePlaylistsAreAGolden), #1511: the thumbnail for an instant is the right tile of the right sheet.
+// (internal/hls/testdata/TestTheImagePlaylistsAreAGolden), dev-1511: the thumbnail for an instant is the right tile of the right sheet.
 // Run by `make console-check`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -96,7 +96,7 @@ test('the playhead marker stays on the bar when the playhead is outside the wind
 });
 
 // The IntersectionObserver's entries for the player's place on the page, as
-// the browser hands them over (#1550: a browser paused the player
+// the browser hands them over (dev-1550: a browser paused the player
 // scrolled out of view, so it docks in a corner and keeps playing).
 test('the screen docks while none of its place is in view and returns when any of it is', () => {
   const classes = new Set();
@@ -114,7 +114,7 @@ test('the screen docks while none of its place is in view and returns when any o
 });
 
 // The sticky header (#top) covers the viewport's top, so the observer's root
-// starts below it (#1595), at whatever height it measures now: a
+// starts below it (dev-1595), at whatever height it measures now: a
 // header that wraps at phone width is taller.
 test('the place counts as in view only below the header, at its measured height', () => {
   assert.equal(below({ offsetHeight: 52 }), '-52px 0px 0px 0px');
@@ -122,7 +122,7 @@ test('the place counts as in view only below the header, at its measured height'
   assert.equal(below(null), '0px 0px 0px 0px');
 });
 
-// Catch-up mode (#1551): the bar above the video, the bar's span over the
+// Catch-up mode (dev-1551): the bar above the video, the bar's span over the
 // programme's document, the time into it, and a document gone from the window.
 const sportnytt = { title: 'Sportnytt', from: '2026-08-14T15:00:00Z', to: '2026-08-14T15:30:00Z' };
 
@@ -162,7 +162,7 @@ function fake(children = {}) {
   };
 }
 
-// The scrub's hover over hls.js (#1643): mount reads the multivariant playlist
+// The scrub's hover over hls.js (dev-1643): mount reads the multivariant playlist
 // and the image playlist it names from the origin, and the pointer over the
 // bar draws the tile of the sheet covering the instant under it. hls.js is a
 // stub handing over a 60 s window whose currentTime 30 plays 11:01:30.

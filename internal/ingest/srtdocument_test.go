@@ -21,7 +21,7 @@ import (
 // inputs by internal/channel, refusing a peer at this package's door.
 
 // TestAnSRTListenersDocumentedAllowlistRefusesAPeerItDoesNotName is ING-4's
-// allowSources from the document to the refusal (#281): a listener input whose
+// allowSources from the document to the refusal (dev-281): a listener input whose
 // allowlist names only 10.0.0.4 refuses a loopback encoder under reason="peer".
 // The door's comparison has its own test; this one is that nothing between the
 // loader and the door drops the list, since a nil list admits every peer.

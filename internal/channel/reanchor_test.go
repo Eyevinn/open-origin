@@ -196,7 +196,7 @@ func TestAPTSJumpClosesTheIntervalAndOpensTheNext(t *testing.T) {
 	}
 
 	// Each row records the drift its anchor was set with, which a restart
-	// judges the feed against (OUT-8, #2260): without it the restart after
+	// judges the feed against (OUT-8, dev-2260): without it the restart after
 	// a re-anchor derives its anchor afresh and moves the map.
 	for id, row := range opened {
 		if row.Drift == nil {
@@ -345,7 +345,7 @@ func TestTheReanchorCounterMoves(t *testing.T) {
 	if report.intervals != 2 {
 		t.Errorf("the re-anchor reported Interval %d, want 2", report.intervals)
 	}
-	// An encoder restart is a timeline break, not a rebind (#759).
+	// An encoder restart is a timeline break, not a rebind (dev-759).
 	if len(report.causes) != 1 || report.causes[0] != timing.CauseTimeline {
 		t.Errorf("the encoder restart was counted under %v, want [%s]", report.causes, timing.CauseTimeline)
 	}
@@ -437,8 +437,8 @@ func (c *countingReanchors) Reanchored(intervalID uint64, cause timing.ReanchorC
 	c.intervals = intervalID
 }
 
-// TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline (#955): the
-// anchoring stage stamps a cause on every boundary it opens (#759), so one with
+// TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline (dev-955): the
+// anchoring stage stamps a cause on every boundary it opens (dev-759), so one with
 // none is that promise broken. The sink counts it under timeline and says it
 // once, as an ERROR naming the channel and the track whose unit opened it; a
 // boundary with a cause is counted under it and says nothing.
@@ -996,13 +996,13 @@ func TestARestartBehindWhatWasPublishedRefusesNoSegment(t *testing.T) {
 	}
 }
 
-// TestTheOldIntervalsTrailingSegmentFollowsTheGOPPolicy is #2244, the
+// TestTheOldIntervalsTrailingSegmentFollowsTheGOPPolicy is dev-2244, the
 // re-anchor half of DEMUX-10's boundary rule, beside the reconfiguration half
 // TestTheOldConfigurationsTrailingSegmentFollowsTheGOPPolicy holds. The encoder
 // restarts one second into position 1 = [2 s, 4 s), its first picture an IDR
 // on timestamps back at zero. ADR-0002 snaps the new anchor down to that
 // position's start, so the new IDR decodes before the old Interval's held frame
-// and the packager truncates the position there (#271): the old frames keep
+// and the packager truncates the position there (dev-271): the old frames keep
 // their second and GEN-8's policy answers the other. Under pad and splice the
 // position is concealed to the grid boundary; only short publishes it short,
 // and the row names the policy that answered. ADR-0008's Boundary placement

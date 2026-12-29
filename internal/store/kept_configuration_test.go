@@ -15,12 +15,12 @@ import (
 // 2 s grid, and the channel then runs on config 2 at 4 s. Partition numbers
 // count from the grids' shared origin, so at one instant config 1's number is
 // about twice config 2's: a kept pack's partition, or the floor its unlink
-// raises, said nothing about config 2 and was read as if it did (#602, #618).
+// raises, said nothing about config 2 and was read as if it did (dev-602, dev-618).
 
 // keptThenRegrid seeds three committed partitions of config 1 ending at start,
 // reclaims them, and drives the channel from start until a window and two
 // minutes past the grid change. With resume, config 1 is resumed at start and
-// swapped for config 2 at 4 s thirty seconds later (#602's sequence); without,
+// swapped for config 2 at 4 s thirty seconds later (dev-602's sequence); without,
 // the restart mints config 2 at once and config 1 is never recorded. After
 // every write it asks config 2's retention floor whether it keeps the whole
 // window, and it returns the tier and the bytes the kept packs held.
@@ -109,7 +109,7 @@ func keptThenRegrid(t *testing.T, resume bool) (spill *Spill, dir string, keptBy
 	return spill, dir, keptBytes
 }
 
-// TestAKeptConfigurationsFloorIsNotReadOnTheNextOnesGrid is #602's sequence:
+// TestAKeptConfigurationsFloorIsNotReadOnTheNextOnesGrid is dev-602's sequence:
 // config 1 resumes over its kept packs, a segmentDuration change mints config
 // 2, and config 1's first unlink comes from the sweep config 2's rolls run. The
 // floor that unlink raises is a config 1 partition number, and config 2's
@@ -119,7 +119,7 @@ func TestAKeptConfigurationsFloorIsNotReadOnTheNextOnesGrid(t *testing.T) {
 	spill, dir, _ := keptThenRegrid(t, true)
 	// An eviction that reaches a pack still committing leaves its unlink and
 	// its credit to the commit, so the volume and the quota say what the
-	// sweep left only once the commits have landed (#2284).
+	// sweep left only once the commits have landed (dev-2284).
 	spill.Settle()
 	if packs := packsUnder(t, spill.trackDir(refFor(trackV0, 1))); len(packs) > 0 {
 		t.Errorf("config 1 still has %d packs on the volume after its window passed: %v", len(packs), packs)
@@ -130,7 +130,7 @@ func TestAKeptConfigurationsFloorIsNotReadOnTheNextOnesGrid(t *testing.T) {
 	}
 }
 
-// TestAnUnresumedConfigurationsKeptPacksLeaveTheQuota is #618: a restart that
+// TestAnUnresumedConfigurationsKeptPacksLeaveTheQuota is dev-618: a restart that
 // mints config 2 at a longer d never resumes config 1, so nothing sweeps config
 // 1's namespace, and config 2's evictions name partitions about half the
 // numbers of config 1's kept packs. They never reached them, and the kept bytes

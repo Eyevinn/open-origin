@@ -29,7 +29,7 @@ import (
 // profile that log lives in the process: a restarted node reads an empty one,
 // concludes the channel has never run, and answers ConfigID 1 — whatever the
 // operator edited in between, and however much of the previous run's media is
-// still on the volume under `1/`. That is #40, and the fix is a floor read back
+// still on the volume under `1/`. That is dev-40, and the fix is a floor read back
 // off the spill directory's own names.
 //
 // Both tests below run over a real segdir because the floor is a fact about a
@@ -68,7 +68,7 @@ func spilledStore(t *testing.T, dir string) *store.Memory {
 // where it thinks it wrote would agree with a run that wrote somewhere else.
 //
 // Directories only. A namespace is a directory — packPath writes one per
-// ConfigID — and the channel's resumption record (`.configuration`, #116) is a
+// ConfigID — and the channel's resumption record (`.configuration`, dev-116) is a
 // regular file sitting beside them, describing the numbering rather than being
 // one of its numbers. Listing it here would make every count below one higher
 // than the namespaces it is asking about.
@@ -157,7 +157,7 @@ func editedTrunkRun(t *testing.T, segments *store.Memory, events *timeline.InPro
 	return trunkRun{sink: sink, segments: segments, events: events}
 }
 
-// TestAStandaloneRestartMintsAboveTheNamespacesOnTheVolume is #40's defect,
+// TestAStandaloneRestartMintsAboveTheNamespacesOnTheVolume is dev-40's defect,
 // closed.
 //
 // TestARestartWithAnEditedDeclarationMintsANewConfiguration (coldstart_test.go)
@@ -206,7 +206,7 @@ func TestAStandaloneRestartMintsAboveTheNamespacesOnTheVolume(t *testing.T) {
 	if got := second.ConfigID(); got <= first.ConfigID() {
 		t.Errorf("the restarted run opened Configuration %d over a segdir already holding "+
 			"namespace %d; an empty log cannot tell a restarted node what numbering the volume is "+
-			"already using, so the floor has to come off the directory names (#40)",
+			"already using, so the floor has to come off the directory names (dev-40)",
 			got, first.ConfigID())
 	}
 	if after := spilledPacks(t, dir, "1"); !maps.Equal(before, after) {
@@ -283,7 +283,7 @@ func TestARestartOverASurvivingLogResumesItsConfigIDDespiteTheFloor(t *testing.T
 // from a channel that has never run, so the mint path was taken, the floor
 // raised it, and a node nobody had touched came back under a namespace no
 // manifest referenced — the whole of the previous window stranded on the volume,
-// once per restart (#116).
+// once per restart (dev-116).
 //
 // What makes the resumption decidable without a log is a record beside segdir:
 // the latest ConfigurationOpened, which api.TimingLockAt turns back into exactly
@@ -322,7 +322,7 @@ func TestAStandaloneRestartResumesItsNamespaceWhenNothingChanged(t *testing.T) {
 			"segdir holding namespace %d and a resumption record describing it; nothing about "+
 			"the declaration changed, so this is the same Configuration continuing and the whole "+
 			"of the previous window is otherwise stranded under a number no manifest mentions "+
-			"again (#116)", got, first.ConfigID(), first.ConfigID())
+			"again (dev-116)", got, first.ConfigID(), first.ConfigID())
 	}
 	if names := spilledNamespaces(t, dir); len(names) != 1 || names[0] != "1" {
 		t.Errorf("the volume holds namespaces %v after the restart, want exactly [1]; a second "+
@@ -470,7 +470,7 @@ func TestADeclarationThatChangesAndChangesBackMintsAThirdNamespace(t *testing.T)
 // spillingStore is spilledStore as a whole node starts it, which is what the
 // tests below need and the four above do not: the tier chain *and* the startup
 // sweep, in cmd/open-origin's own order, with the disk tier handed back so a test
-// can also do the thing a node does on the way out — seal the open packs (#57),
+// can also do the thing a node does on the way out — seal the open packs (dev-57),
 // which is what makes the last partition a run wrote readable by the next
 // process at all.
 //
@@ -505,7 +505,7 @@ func resumedStore(t *testing.T, dir string) *store.Memory {
 
 // sealed is what a run leaves on the volume when it stops on purpose: every
 // open pack footered, which is what makes the partition it was writing readable
-// by the next process at all (#57).
+// by the next process at all (dev-57).
 func sealed(t *testing.T, spill *store.Spill) {
 	t.Helper()
 
@@ -566,9 +566,9 @@ func handoverOf(t *testing.T, run trunkRun) int64 {
 	return position
 }
 
-// TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume is #119.
+// TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume is dev-119.
 //
-// After #116 a restart that resumes its namespace has the previous run's packs
+// After dev-116 a restart that resumes its namespace has the previous run's packs
 // under the live ConfigID: decodable by anyone holding a URL, and listed by
 // nobody — both manifests restart at the live edge and refill one segment per
 // duration. The positions are on the volume, in the packs' own indexes, so the
@@ -607,7 +607,7 @@ func TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume(t *testing.T) {
 	if got := handoverOf(t, second); got != adoptedLow {
 		t.Errorf("the resumed Configuration hands over at position %d and the volume holds media "+
 			"from %d; a playlist is floored at the handover and an MPD's depth is clamped by it, so "+
-			"a handover at the live edge is the whole previous window listed by nobody (#119)",
+			"a handover at the live edge is the whole previous window listed by nobody (dev-119)",
 			got, adoptedLow)
 	}
 
@@ -644,7 +644,7 @@ func TestAResumedRestartRebuildsTheAdvertisedWindowFromTheVolume(t *testing.T) {
 // An edited declaration mints a namespace of its own. There is nothing under it
 // on the volume, the previous run's packs belong to a Configuration this one is
 // not, and both manifests correctly begin where this process began — which is
-// exactly what OUT-8 said about every restart before #119 and goes on saying
+// exactly what OUT-8 said about every restart before dev-119 and goes on saying
 // about this one.
 func TestAMintedRestartStillStartsAtTheLiveEdge(t *testing.T) {
 	t.Parallel()
@@ -679,8 +679,8 @@ func TestAMintedRestartStillStartsAtTheLiveEdge(t *testing.T) {
 //
 // A node killed mid-partition is restarted seconds later, into the partition it
 // was writing. That is where createLocked used to open the previous run's own
-// pack with O_TRUNC — which #116 measured and accepted, because nothing
-// published referenced those positions. #119 publishes them, so the same
+// pack with O_TRUNC — which dev-116 measured and accepted, because nothing
+// published referenced those positions. dev-119 publishes them, so the same
 // truncate would take listed media off the volume: a position advertised in
 // both manifests, fetched, and 404ing. The resumed run writes beside it.
 func TestAResumedRestartLandingInTheSamePartitionWritesBesideItsOwnPack(t *testing.T) {
@@ -742,7 +742,7 @@ func partitionOfPosition(seg int64) int64 {
 	return seg / width
 }
 
-// TestTheInheritedWindowStatesEveryShapeAVolumeCanBeIn is the arithmetic #119
+// TestTheInheritedWindowStatesEveryShapeAVolumeCanBeIn is the arithmetic dev-119
 // rests on, over the four shapes a volume produces rarely and a table produces
 // at will.
 //
@@ -781,7 +781,7 @@ func TestTheInheritedWindowStatesEveryShapeAVolumeCanBeIn(t *testing.T) {
 
 // TestAWindowInheritedWithNoOutageStatesNoHole is the case a rolling deploy
 // actually produces, and the one the arithmetic has to be careful about: a
-// graceful stop seals the partition it was filling (#57), so the previous run's
+// graceful stop seals the partition it was filling (dev-57), so the previous run's
 // last position is committed and this run's first is the next one. There is no
 // outage, and a half-open span with To == From would be a gap over nothing —
 // which internal/timing reads as a span still open and extends to the frontier,
@@ -875,7 +875,7 @@ func TestAResumedRestartGapsARenditionTheVolumeDoesNotHold(t *testing.T) {
 // began rather than being pulled back to the volume's oldest position, and the
 // only span it records is the outage the restart itself is — never a hole read
 // off a pack index, which is what a rebuild would seed and what would state the
-// window twice. That one span is the obligation #123 and #124 filed: the run
+// window twice. That one span is the obligation dev-123 and dev-124 filed: the run
 // before this one either left a span open at its teardown or left the cell it
 // ended in to a successor that never came, and a resumer of the same ConfigID
 // is not a successor (see unsettled). The scripted clock
@@ -940,7 +940,7 @@ func TestARestartOverASurvivingLogDoesNotRebuildItsWindowFromTheVolume(t *testin
 		if closed[track] < 2 {
 			t.Errorf("%s: the restarted run recorded the outage between the runs with %d row(s); a "+
 				"span carried by one row is one still open, and every renderer extends an open span "+
-				"over the positions this run goes on to produce (#123, timing.MissingSegments)",
+				"over the positions this run goes on to produce (dev-123, timing.MissingSegments)",
 				track, closed[track])
 		}
 	}

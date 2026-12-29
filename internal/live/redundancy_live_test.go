@@ -66,7 +66,7 @@ import (
 // a failover on this transport costs a short filler span, and the lane asserts
 // the positions under it are whole rather than pretending they are not there.
 // A connection-oriented door switches on the close instead and costs none;
-// that is #156's lane, not this one.
+// that is dev-156's lane, not this one.
 func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "redundancy")
@@ -76,10 +76,10 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 		"open: 634 to 653 units in the run that first counted it")
 	h.expectsReanchorDiscards(anyAmount, "every switch between the two live encoders is a re-anchor, and each can discard what the "+
 		"pacer held ahead of the clock for the old anchor as well as what maps below the new one: "+
-		"1700 units over the twenty cycles in the run that first counted it (#645)")
+		"1700 units over the twenty cycles in the run that first counted it (dev-645)")
 	h.declareDiscards("ts-ingest", eachReanchor, boundedByEvents, "the two encoders' timestamps never meet, so a failover "+
 		"continues nothing, and what the standby held from the active's last unit to the switch is counted on its door "+
-		"(#920): a loss timeout of media and the arbiter's lag, about one position on this grid, a failover and almost "+
+		"(dev-920): a loss timeout of media and the arbiter's lag, about one position on this grid, a failover and almost "+
 		"nothing a switch-back, so one position a switch, each a re-anchor, bounds a cycle: 1027 units on v720 and 2057 "+
 		"on a-main over the twenty cycles in the run that first counted it")
 	waitForLive(t, h, "v720", "a-main")
@@ -90,7 +90,7 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 		segment = 2 * time.Second
 	)
 	h.expectsReanchors("ladder", 2*cycles, "input switch", requiredAtEvents, "every switch and every return opens "+
-		"an Interval on the other encoder's timeline, which the lane asserts below and the survey of #1674 showed")
+		"an Interval on the other encoder's timeline, which the lane asserts below and the survey of dev-1674 showed")
 
 	// Forty switches are forty WARN lines, and the teardown sweep holds a
 	// scenario to the warnings it declared. It is a warning rather than an info
@@ -188,7 +188,7 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 
 	// **No position is lost on either track, and any that were would be
 	// declared.** The bound was one lost audio position per re-anchor until
-	// #176, and both halves of that — the one and the audio — are worth keeping
+	// dev-176, and both halves of that — the one and the audio — are worth keeping
 	// written down, because the mechanism was not what it looked like.
 	//
 	// It was never the mux's interleaving. Instrumented over this lane: what a
@@ -238,7 +238,7 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	}
 	if gaps != 0 {
 		t.Errorf("%d gapped positions across %d re-anchors, want none: a re-anchor leaves a track "+
-			"behind the live edge and the fill reaches back to the backstop's frontier for it (#176)",
+			"behind the live edge and the fill reaches back to the backstop's frontier for it (dev-176)",
 			gaps, 2*cycles)
 	}
 
@@ -254,8 +254,8 @@ func TestTwentyFailoverCyclesSwitchAndReturnWithNoRefusedSegment(t *testing.T) {
 	h.Close()
 }
 
-// TestAnActiveThatNeverArrivesBringsTheChannelUpOnItsStandby is #554's cold
-// start as #599 refined it. Before the active has delivered, a standby takes
+// TestAnActiveThatNeverArrivesBringsTheChannelUpOnItsStandby is dev-554's cold
+// start as dev-599 refined it. Before the active has delivered, a standby takes
 // the channel once it has delivered for a full loss timeout with the active
 // silent, measured from the later of the channel's start and the standby's
 // first unit, and not before. So a channel started while its active's encoder
@@ -283,12 +283,12 @@ func TestAnActiveThatNeverArrivesBringsTheChannelUpOnItsStandby(t *testing.T) {
 		"the restarted node starts with its active cut, so the standby takes the channel a loss timeout after its first unit, "+
 			"and the restored active returns under preferred")
 	h.expectsReanchors("ladder", 1, "switch back to the restored active", boundedByEvents, "the switch back "+
-		"re-anchors on the active's timeline: one in the one archived run, the survey of #1674")
+		"re-anchors on the active's timeline: one in the one archived run, the survey of dev-1674")
 	h.expectsReanchorDiscards(boundedByEvents, "the restored active returns under preferred, each switch is a re-anchor, and the audio "+
 		"re-map at the switch back can discard what maps below the new anchor, when the phase against the grid "+
-		"allows (runbook A7, #233, #645): 11 units on a-main in the run that first counted it (#892)")
+		"allows (runbook A7, dev-233, dev-645): 11 units on a-main in the run that first counted it (dev-892)")
 	h.expectsDiscards("ts-ingest", "the cold start's switch discards what the standby delivered before it, which the channel "+
-		"carried nothing for, and counts it on the door (#920): a loss timeout of media and the arbiter's lag, just over the "+
+		"carried nothing for, and counts it on the door (dev-920): a loss timeout of media and the arbiter's lag, just over the "+
 		"one position the timeline's single re-anchor allows, so no event bounds it: 51 units on v720 and 77 on a-main in "+
 		"the run that first counted it")
 
@@ -382,16 +382,16 @@ func countSwitches(t *testing.T, h *Harness) (away, back int) {
 	return away, back
 }
 
-// TestALockedPairWhoseSetsDifferPublishesEachLegUnderItsOwnSets is #718's lane
-// (#762): a redundancy pair whose standby describes its video differently,
+// TestALockedPairWhoseSetsDifferPublishesEachLegUnderItsOwnSets is dev-718's lane
+// (dev-762): a redundancy pair whose standby describes its video differently,
 // which no other lane has. Every other pair in this suite runs two encoders with
 // the same arguments, so their SPS and PPS are byte-identical and a restatement
-// after a switch (#605, #651) equals the sets the channel already holds: one that
+// after a switch (dev-605, dev-651) equals the sets the channel already holds: one that
 // went missing, or carried the wrong leg's, changed nothing a lane could see, and
-// the #605 mutant passed all three redundancy lanes.
+// the dev-605 mutant passed all three redundancy lanes.
 //
-// So the pair here is #718's: two encoders locked on one timeline whose SPS
-// differ by the level alone, as the probe that found #719 ran it. Both legs are
+// So the pair here is dev-718's: two encoders locked on one timeline whose SPS
+// differ by the level alone, as the probe that found dev-719 ran it. Both legs are
 // pinned to libx264 because its sets are a function of its arguments and it
 // honours -level, so the difference is the same on every machine; the lane
 // encodes one frame with each leg's own arguments and refuses to run if the two
@@ -400,22 +400,22 @@ func countSwitches(t *testing.T, h *Harness) (away, back int) {
 //
 // One timeline makes every switch a Configuration change and not a re-anchor,
 // and the lane cycles failover and switch-back under the template's hysteresis
-// and under zero, the second being #651's arm. After every switch it holds three
+// and under zero, the second being dev-651's arm. After every switch it holds three
 // things:
 //
 //  1. the Configuration in force carries the SPS of the leg carrying the
 //     channel, in its configuration.opened row and in the init its EXT-X-MAP
-//     serves (#605, #651);
+//     serves (dev-605, dev-651);
 //  2. every segment the HLS playlists or the SegmentTimeline MPD list answers
-//     200, a gap 200 or 404 (#719);
+//     200, a gap 200 or 404 (dev-719);
 //  3. after a switch-back, the Configuration it opened starts on an IDR: its
 //     first position is a segment and not a gap, and that segment's first sample
-//     is a sync sample (#825's make-before-break).
+//     is a sync sample (dev-825's make-before-break).
 //
 // Failover stays immediate by design, so it opens its Configuration on whatever
 // unit the standby sends next and may lose that position's head to a gap; 1 and
-// 2 are what it is held to. Since #825 it is also the only switch that reaches
-// a lost head, so it is the failovers that hold #719: with #719's fix reverted,
+// 2 are what it is held to. Since dev-825 it is also the only switch that reaches
+// a lost head, so it is the failovers that hold dev-719: with dev-719's fix reverted,
 // a failover's position is listed bare and answers 404.
 func TestALockedPairWhoseSetsDifferPublishesEachLegUnderItsOwnSets(t *testing.T) {
 	t.Parallel()
@@ -441,28 +441,28 @@ func runLockedPair(t *testing.T, body []byte) {
 		"the lane cuts and restores the active, and each switch is announced once")
 	h.expectsFillerReturnDiscards(anyAmount, "each failover fills before the switch, and the standby arrives into filled positions")
 	h.expectsTruncationDiscards(anyAmount, "a switch is a Configuration change, and the leg left behind can leave its last position short")
-	h.declareDiscards("ts-ingest", eachReanchor, boundedByEvents, "a failover whose sets differ replays nothing (#855), "+
-		"so what the standby held after its copy of the active's last unit is counted on its door (#920): a loss timeout "+
+	h.declareDiscards("ts-ingest", eachReanchor, boundedByEvents, "a failover whose sets differ replays nothing (dev-855), "+
+		"so what the standby held after its copy of the active's last unit is counted on its door (dev-920): a loss timeout "+
 		"of media and the arbiter's lag, about one position on this grid, a failover and almost nothing a switch-back, so "+
 		"one position a switch, each opening a Configuration, bounds a cycle: 97 units on v720 and 180 on a-main over "+
 		"two cycles in the run that first counted it")
 	h.expectsReanchorDiscards(boundedByEvents, "each switch opens a Configuration, which closes the Interval and "+
 		"anchors the next one on the new leg's unit, so audio that decodes below that anchor is discarded as at any "+
-		"re-anchor (#645): 15 units on a-main in 1 of 4 hysteresis=3s runs at 80989148, 0 in the others (#935)")
+		"re-anchor (dev-645): 15 units on a-main in 1 of 4 hysteresis=3s runs at 80989148, 0 in the others (dev-935)")
 	// The pair is on one timeline, so no switch breaks the anchor's timeline:
 	// the bound is the Configuration change's, a position a switch, and a
 	// re-anchor past it would mean the lane had stopped running its case.
 
-	// Two cycles, and not one, because the #605 mutant's first missed
+	// Two cycles, and not one, because the dev-605 mutant's first missed
 	// restatement is cycle 2's failover: each leg restates on the first switch
 	// that hands it the channel and forgets its sets after that, so one cycle
 	// passes the mutant. Two cycles are also four failovers across the arms, and
-	// #719 is reached per failover (one that lands on an IDR loses no head).
+	// dev-719 is reached per failover (one that lands on an IDR loses no head).
 	const cycles = 2
 	segment := templateDuration(t, body, "segmentDuration")
 	lossTimeout := templateDuration(t, body, "lossTimeout")
 	hysteresis := templateDuration(t, body, "hysteresis")
-	// The longest a switch-back waits for the returning leg's IDR (#825).
+	// The longest a switch-back waits for the returning leg's IDR (dev-825).
 	gop := legGOP(t, h)
 	// From the unit a switch is made on to a playlist naming its Configuration:
 	// the position that unit lands in, the next one (on a failover the fill's
@@ -508,7 +508,7 @@ func runLockedPair(t *testing.T, body []byte) {
 				step, config.id, config.init, whose(got), leg)
 		}
 
-		// 2. Every segment either document lists answers 200 (#719): HLS's
+		// 2. Every segment either document lists answers 200 (dev-719): HLS's
 		// positions other than gaps, and every S the SegmentTimeline MPD lists,
 		// since it omits a gap rather than marking it. A gap answers 200 or 404.
 		for _, track := range []string{"v720", "a-main"} {
@@ -521,14 +521,14 @@ func runLockedPair(t *testing.T, body []byte) {
 					continue
 				}
 				if result.Status != http.StatusOK {
-					t.Errorf("%s: %s lists position %d (gap=%t) and it answers %d (0 is no response; #719)",
+					t.Errorf("%s: %s lists position %d (gap=%t) and it answers %d (0 is no response; dev-719)",
 						step, track, result.Number, result.Gap, result.Status)
 				}
 			}
 		}
 		for _, listed := range dashListedSegments(t, h) {
 			if _, status, err := h.get(h.public, listed); err != nil || status != http.StatusOK {
-				t.Errorf("%s: timeline.mpd lists %s and it answers %d (%v; #719)", step, listed, status, err)
+				t.Errorf("%s: timeline.mpd lists %s and it answers %d (%v; dev-719)", step, listed, status, err)
 			}
 		}
 
@@ -540,9 +540,9 @@ func runLockedPair(t *testing.T, body []byte) {
 				t.Errorf("%s: the v720 playlist lists no position of Configuration %s", step, config.id)
 			case first.Gap:
 				t.Errorf("%s: Configuration %s's first position %d is a gap: the switch-back opened it on a "+
-					"unit that is not an IDR and lost its head (#825)", step, config.id, first.Number)
+					"unit that is not an IDR and lost its head (dev-825)", step, config.id, first.Number)
 			case !opensOnSyncSample(t, h, first):
-				t.Errorf("%s: Configuration %s's first position %d does not start on a sync sample (#825)",
+				t.Errorf("%s: Configuration %s's first position %d does not start on a sync sample (dev-825)",
 					step, config.id, first.Number)
 			default:
 				t.Logf("%s: Configuration %s opens on an IDR at position %d", step, config.id, first.Number)
@@ -779,7 +779,7 @@ func opensOnSyncSample(t *testing.T, h *Harness, position Position) bool {
 	return mp4.IsSyncSampleFlags(samples[0].Flags)
 }
 
-// TestAOneEncoderPairOnTwoPathsSwitchesWithoutCuttingAPosition is #763's lane:
+// TestAOneEncoderPairOnTwoPathsSwitchesWithoutCuttingAPosition is dev-763's lane:
 // a redundancy pair fed by one encoder over two network paths, which is a
 // redundant path and not a redundant encoder. Both legs carry the same bytes and
 // the same timestamps, so a switch continues the anchor in force (no Interval
@@ -799,27 +799,27 @@ func opensOnSyncSample(t *testing.T, h *Harness, position Position) bool {
 // What it holds, and what it only logs:
 //
 //   - **No Interval opens** in either arm: one encoder is one clock. Before
-//     #763 a switch-back with the standby ahead stepped the trunk's DTS back to
+//     dev-763 a switch-back with the standby ahead stepped the trunk's DTS back to
 //     the returning leg's IDR, and one of four switches re-anchored.
 //   - **A switch-back with the standby ahead cuts nothing.** The trunk already
 //     carries the instant of the returning leg's IDR and the next, so the leg
-//     continues after them (#825's switch-back is made on the IDR, and with the
-//     sets the trunk already carries it opens no Configuration). Before #763
+//     continues after them (dev-825's switch-back is made on the IDR, and with the
+//     sets the trunk already carries it opens no Configuration). Before dev-763
 //     both switch-backs cut v720's position at the IDR: 1.92 s and 1.96 s short,
 //     50 units on the packager edge each, and a-main 229 ms short in one.
 //   - A switch-back with the standby behind is logged. Its video starts at the
-//     returning leg's IDR and replays nothing the leg sent before it (#825), so
+//     returning leg's IDR and replays nothing the leg sent before it (dev-825), so
 //     a video unit the standby had not delivered yet when the IDR arrived stays
-//     a hole: one frame of v720 at the boundary, counted on ts-ingest (#920),
+//     a hole: one frame of v720 at the boundary, counted on ts-ingest (dev-920),
 //     when the phase lets the IDR arrive first. Its audio is replayed past the
-//     trunk's like a failover's. Before #763 it measured v720 40 ms short in
+//     trunk's like a failover's. Before dev-763 it measured v720 40 ms short in
 //     one cycle and a-main 464 ms in the other.
 //   - A failover is logged. On this transport the cut is a tap that stops, so
 //     the switch waits out the loss timeout, and the filler covers it when its
 //     tick judges the trunk starved before the standby arrives (the redundancy
-//     template's header; not every time, #964): the rows are the cut's and the
+//     template's header; not every time, dev-964): the rows are the cut's and the
 //     fill's.
-//     Before #763: v720 1.4 s to 1.64 s and a-main 1.65 s to 1.93 s short at
+//     Before dev-763: v720 1.4 s to 1.64 s and a-main 1.65 s to 1.93 s short at
 //     every failover, in both arms.
 func TestAOneEncoderPairOnTwoPathsSwitchesWithoutCuttingAPosition(t *testing.T) {
 	t.Parallel()
@@ -845,12 +845,12 @@ func runOneEncoderPair(t *testing.T, lead time.Duration) {
 		"the lane cuts and restores the active, and each switch is announced once")
 	h.expectsFillerReturnDiscards(anyAmount, "a failover that fills before the switch has the standby arrive into filled positions")
 	// Per switch the node logged, not per return from filler: a failover need
-	// not fill (#964). The arbiter and the channel's fill judge the same loss
+	// not fill (dev-964). The arbiter and the channel's fill judge the same loss
 	// timeout on different clocks, the arbiter on each standby unit and the fill
 	// on the sink's tick, so a switch that delivers the standby before the tick
 	// has judged the trunk starved opens no span.
 	h.declareDiscards("ts-ingest", eachSwitch, boundedByEvents, "with the standby behind, the video unit before the "+
-		"returning leg's IDR that the standby had not sent yet is a hole, counted on the active's door (#920): one frame "+
+		"returning leg's IDR that the standby had not sent yet is a hole, counted on the active's door (dev-920): one frame "+
 		"a switch-back, 1 unit on v720 in the run that first counted it")
 	segment := templateDuration(t, template, "segmentDuration")
 	lossTimeout := templateDuration(t, template, "lossTimeout")
@@ -871,7 +871,7 @@ func runOneEncoderPair(t *testing.T, lead time.Duration) {
 			func() { h.restoreLeg("hi") })
 		if lead > 0 && len(back.cut) != 0 {
 			t.Errorf("cycle %d: the switch-back with the standby ahead cut %v; the trunk already carried the "+
-				"returning leg's IDR instant, so the leg continues after it (#763)", cycle, back.cut)
+				"returning leg's IDR instant, so the leg continues after it (dev-763)", cycle, back.cut)
 		}
 	}
 	if away, back := countSwitches(t, h); away != cycles || back != cycles {
@@ -897,7 +897,7 @@ type switchCost struct {
 // switch was seen, so the position the switch landed in is complete and judged.
 func measureSwitch(t *testing.T, h *Harness, step, leg string, bound time.Duration, act func()) switchCost {
 	t.Helper()
-	// Summed over the edge's per-track series (#768).
+	// Summed over the edge's per-track series (dev-768).
 	dropped := func(edge string) float64 {
 		body, err := h.metrics()
 		if err != nil {

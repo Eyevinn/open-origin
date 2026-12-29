@@ -1,8 +1,8 @@
-// The contract the console's modules build to (#1507, #1550): each panel
+// The contract the console's modules build to (dev-1507, dev-1550): each panel
 // exports mount(element, channel) returning its unmount, the node panel
 // mountNode(element), and channel.js and app.js link against them. The
 // timeline is mount(element): it reads nothing, and channel.js hands it its
-// reads (#1602). An export renamed or dropped fails module linking here rather
+// reads (dev-1602). An export renamed or dropped fails module linking here rather
 // than blanking the whole console in a browser.
 import { test } from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';

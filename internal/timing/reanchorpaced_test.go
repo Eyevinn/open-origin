@@ -10,14 +10,14 @@ import (
 )
 
 // Concern: a paced feed, and a burst that ends before the reference's first
-// keyframe, across a reference re-anchor (#1872, #1914): that keyframe comes
+// keyframe, across a reference re-anchor (dev-1872, dev-1914): that keyframe comes
 // late and re-anchors it, and no track has a unit refused.
 
 // reanchorRefusals runs two video legs (the lower one, and the reference, whose
 // first keyframe comes late and re-anchors it) and AAC at 29.97 fps over 900
 // frames, and returns the units refused on every track and the reference's
 // Boundaries, which say it re-anchored. delivered gives the arrival instant of
-// a frame (#1872).
+// a frame (dev-1872).
 func reanchorRefusals(t *testing.T, clock, referenceIDR int64, delivered func(frame int64) time.Duration) (refused, boundaries int) {
 	t.Helper()
 	const gop, frames = 15, 900
@@ -53,9 +53,9 @@ func reanchorRefusals(t *testing.T, clock, referenceIDR int64, delivered func(fr
 
 // TestPacedFeedRefusesNothingAcrossAReferenceReanchor: at live pace (one frame
 // per frame interval) no track loses anything to the refusal when the
-// reference re-anchors, on a millisecond and a 90 kHz clock (#1872). Delivery
+// reference re-anchors, on a millisecond and a 90 kHz clock (dev-1872). Delivery
 // faster than real time across the re-anchor (a burst that crosses it) is the
-// documented limit (#1872, runbook A26), not asserted here.
+// documented limit (dev-1872, runbook A26), not asserted here.
 func TestPacedFeedRefusesNothingAcrossAReferenceReanchor(t *testing.T) {
 	for _, clock := range []int64{1000, MPEG2TSTimescale} {
 		refused, boundaries := reanchorRefusals(t, clock, 150, func(frame int64) time.Duration {
@@ -72,8 +72,8 @@ func TestPacedFeedRefusesNothingAcrossAReferenceReanchor(t *testing.T) {
 
 // TestABurstEndingBeforeTheReferenceKeyframeRefusesNothing: every frame before
 // the reference's first keyframe arrives at one instant, the rest at live pace,
-// and no track loses anything when the reference re-anchors (#1914). A burst
-// that runs past that keyframe can refuse; that is the documented limit (#1872),
+// and no track loses anything when the reference re-anchors (dev-1914). A burst
+// that runs past that keyframe can refuse; that is the documented limit (dev-1872),
 // not asserted here.
 func TestABurstEndingBeforeTheReferenceKeyframeRefusesNothing(t *testing.T) {
 	const referenceIDR = 150

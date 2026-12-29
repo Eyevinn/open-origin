@@ -8,13 +8,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file holds the stage's half of #471 to the flag it was decided for. A
+// This file holds the stage's half of dev-471 to the flag it was decided for. A
 // session's first unit after a lost one has the run it opens judged on the
 // anchor to its end (StageOptions.Resumed, holdingTorn); every other source of
 // api.MediaUnit.Discontinuity — a continuity-counter break, a signalled PCR
-// discontinuity, an arrival gap inside one session (#252) — is judged on its
+// discontinuity, an arrival gap inside one session (dev-252) — is judged on its
 // own unit, as before. The runs below carry no Resumed at all, so they are the
-// stage as it behaved before #471 and must stay that way. It is one of three
+// stage as it behaved before dev-471 and must stay that way. It is one of three
 // rebind_test.go files (same basename): internal/ingest's proves the stamp is
 // made, and internal/packager's runs a stamped return through the packager.
 
@@ -42,7 +42,7 @@ func tornBurstFeed(audio bool, flagged api.TrackID, at int) []api.MediaUnit {
 	return units
 }
 
-// TestAContinuityBreakOnABurstDeliveredFeedOpensNoInterval (#476): a
+// TestAContinuityBreakOnABurstDeliveredFeedOpensNoInterval (dev-476): a
 // burst-delivered feed's units sit far ahead of their arrival by design
 // (TestABurstDeliveredFeedIsNotADiscontinuity), so a flagged unit on one fails
 // the anchor — and when the whole run it opened was judged on the anchor,
@@ -88,9 +88,9 @@ func TestAContinuityBreakOnABurstDeliveredFeedOpensNoInterval(t *testing.T) {
 	}
 }
 
-// TestAReceiverCatchingUpAfterAStallOpensNoInterval (#476): a live input
+// TestAReceiverCatchingUpAfterAStallOpensNoInterval (dev-476): a live input
 // stalls for five seconds inside one session and then catches up at ten times
-// real time. The arrival-gap rule (#252) flags the first unit after the stall,
+// real time. The arrival-gap rule (dev-252) flags the first unit after the stall,
 // which is late by the whole stall, and the units after it are late by less
 // and less. Judged on its own unit, the stall is concealed; judged on the
 // anchor to the end of the run, the first debounce of catch-up corroborated

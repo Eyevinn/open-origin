@@ -27,15 +27,15 @@ type scheduleEntry struct {
 }
 
 // scheduleRoute is GET /api/channels/{id}/schedule?from=&to=, the entries of a
-// channel's planned schedule (#1291) that overlap [from, to): the console
-// timeline's future half (#1550), where the events route answers the past. Its
+// channel's planned schedule (dev-1291) that overlap [from, to): the console
+// timeline's future half (dev-1550), where the events route answers the past. Its
 // entries are answered as the feed plans them, of two with the same start the
-// first in the file (#1422): one that overlaps another is answered beside it
-// (#1559), where now/next still shows one at a time.
+// first in the file (dev-1422): one that overlaps another is answered beside it
+// (dev-1559), where now/next still shows one at a time.
 //
 // Both bounds are RFC 3339. from defaults to now and to to historyWindow after
 // from, the most the route answers: a span longer than historyWindow is a 400
-// naming the bound, as the events route's is (#1534). A channel whose schedule
+// naming the bound, as the events route's is (dev-1534). A channel whose schedule
 // has not been read good, or holds nothing in the span, answers no entries.
 func (h *controlHandler) scheduleRoute(w http.ResponseWriter, r *http.Request) {
 	channel := api.ChannelID(chi.URLParam(r, "id"))
@@ -55,7 +55,7 @@ func (h *controlHandler) scheduleRoute(w http.ResponseWriter, r *http.Request) {
 	cfg, _ := h.store.Current()
 	if plan, _, _, read := observedSchedule(h.schedules, cfg, channel, from); read {
 		// Every entry the feed plans in the span, one that overlaps another
-		// beside it, not NowNext's one-at-a-time view of them (#1559). The
+		// beside it, not NowNext's one-at-a-time view of them (dev-1559). The
 		// schedule is asked again from the last start added, since the hourly
 		// default holds only the hour at the instant asked and the next; a
 		// file's entries are the same at every instant, so it is read twice.

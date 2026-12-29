@@ -9,11 +9,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAPairLostFillsEveryTrackOfThePair is #1723 at the sink. A redundant pair
+// TestAPairLostFillsEveryTrackOfThePair is dev-1723 at the sink. A redundant pair
 // says one SourceLost when no leg carries, and it names the pair's declared
 // active, which need not be the input that owns a track: ownership goes to the
 // sorted-first declarer, and on a pair every leg declares every track. Scoped
-// to the named input's tracks as #349 scopes a lone input's loss, the pair's
+// to the named input's tracks as dev-349 scopes a lone input's loss, the pair's
 // loss filled only the tracks that leg happened to own and left the rest open
 // with nothing arriving on any leg.
 func TestAPairLostFillsEveryTrackOfThePair(t *testing.T) {

@@ -6,10 +6,10 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// This file is #205: #188's completeness guard, pointed one level below the
+// This file is dev-205: dev-188's completeness guard, pointed one level below the
 // composition root.
 //
-// #188 measured the class at the root and closed it there — 78 option fields
+// dev-188 measured the class at the root and closed it there — 78 option fields
 // across 12 structs, 65 of them guarded by nothing — and the guard it added
 // covers `cmd/open-origin` and nothing else. This package assembles wires one
 // level down, and nothing measured those at all. `Stages` builds the composite
@@ -19,10 +19,10 @@ import (
 //
 // The measurement that filed the issue: drop `Refusals: refusals` from
 // stages.go — give the local a second reader so the deletion compiles, which is
-// exactly the caveat #188 attached to its own four "caught by the compiler"
-// cells — and `make check` is **green**. That wire is the path #191 made the two
+// exactly the caveat dev-188 attached to its own four "caught by the compiler"
+// cells — and `make check` is **green**. That wire is the path dev-191 made the two
 // transport-stream doors' refusals reach `ingest_refusals_total` by. Breaking it
-// silently returns the tree to the state #191 was filed for, and the reason the
+// silently returns the tree to the state dev-191 was filed for, and the reason the
 // break is silent is local and small: `socket_test.go` builds a `monitor.Health`
 // and never reads it.
 //
@@ -77,16 +77,16 @@ var deliberatelyZero = map[string]string{
 		"footing exactly: an ING-12 bound with no schema field behind it.",
 
 	"timing.StageOptions.MaxLead": "zero is internal/timing's defaultMaxLead, on MaxHeld's " +
-		"footing exactly. It is the thirty seconds #185 measured a legitimate opening-burst " +
+		"footing exactly. It is the thirty seconds dev-185 measured a legitimate opening-burst " +
 		"lead inside, and it is the pacer's hardening bound rather than an operator's knob.",
 
 	// This entry is the guard's first catch, and it is worth saying where it
-	// came from: #199 added MaxPaced to timing.StageOptions while this test was
+	// came from: dev-199 added MaxPaced to timing.StageOptions while this test was
 	// being written, and the first run at the rebased base named it. Nothing
 	// else in `make check` would have — which is the whole claim this file
 	// makes, arriving as a measurement two hours after it was written down.
 	"timing.StageOptions.MaxPaced": "zero is internal/timing's defaultMaxPaced, on MaxHeld's " +
-		"footing exactly: the memory half of ING-12's bound on the pacing queue (#199), with no " +
+		"footing exactly: the memory half of ING-12's bound on the pacing queue (dev-199), with no " +
 		"schema field behind it.",
 }
 
@@ -101,7 +101,7 @@ var mustBeWired = []string{
 	"output.WriterOptions",
 }
 
-// TestTheStagesWireEveryFieldOfEveryOptionStructTheyBuild is #205.
+// TestTheStagesWireEveryFieldOfEveryOptionStructTheyBuild is dev-205.
 func TestTheStagesWireEveryFieldOfEveryOptionStructTheyBuild(t *testing.T) {
 	t.Parallel()
 	testsupport.Wiring{

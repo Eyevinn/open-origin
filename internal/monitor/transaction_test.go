@@ -193,7 +193,7 @@ func (n *mutableNode) handler(t *testing.T) http.Handler {
 // than called, because that function belongs to the composition root and this
 // package has no dependency on cmd/.
 //
-// The adopt is the step this file is about. Before #143 the signal path had the
+// The adopt is the step this file is about. Before dev-143 the signal path had the
 // first, second, third and fifth of these and not the fourth, so a node that had
 // been edited behind its back stayed refused whatever an operator did to it.
 //
@@ -203,7 +203,7 @@ func (n *mutableNode) handler(t *testing.T) http.Handler {
 // tested where the behaviour is, in cmd/open-origin/reapply_test.go.
 //
 // It runs through ControlPlane.Reload, under the transaction's lock, as the
-// signal path does (#451).
+// signal path does (dev-451).
 func (n *mutableNode) reload(t *testing.T) {
 	t.Helper()
 	n.plane(t).Reload(func(adopt func(*config.Document, error)) ([]config.FieldError, []string) {
@@ -407,7 +407,7 @@ func TestTheRouteWalksOwnRequestsTouchNothing(t *testing.T) {
 			t.Errorf("%s answered 401, which breaks the walk's other half", route)
 		}
 	}
-	// MON-9's five API transactions. It was seven from #144 until #1512 removed
+	// MON-9's five API transactions. It was seven from dev-144 until dev-1512 removed
 	// MON-3's two page forms; the console saves through these five.
 	if walked != 5 {
 		t.Errorf("the walk found %d mutating routes, want 5; this test is not seeing them", walked)
@@ -488,7 +488,7 @@ func TestIfMatchIsRequiredAndIsNotAWildcard(t *testing.T) {
 	}
 }
 
-// TestTheETagCoversBothMembersOfTheBody is #142's corrected contract seen from
+// TestTheETagCoversBothMembersOfTheBody is dev-142's corrected contract seen from
 // the surface that consumes it. GET /api/config answers with a generation and an
 // effective configuration; a tag over the effective bytes alone would let a
 // reload that moved only the generation answer with a second representation
@@ -577,7 +577,7 @@ func TestAGridEditIsARestart(t *testing.T) {
 	}
 }
 
-// TestTheWrittenDocumentIsTheOperatorsOwnText is #142's trap seen from this
+// TestTheWrittenDocumentIsTheOperatorsOwnText is dev-142's trap seen from this
 // side. What reaches the disk is the operator's file with one channel's body
 // replaced — not Config.Effective(), which carries every built-in default and,
 // worse, every template's fields already merged into the channels that named
@@ -841,7 +841,7 @@ func TestAnEditMadeBehindTheNodesBackIsRefused(t *testing.T) {
 	}
 
 	// The remedy, performed. Asserting that the sentence contains the word
-	// "SIGHUP" is not a test of anything: before #143 that sentence was in this
+	// "SIGHUP" is not a test of anything: before dev-143 that sentence was in this
 	// refusal, SIGHUP moved neither the document nor the bytes it is compared
 	// against, and this node answered 409 to every transaction for the rest of
 	// its life — the refusal naming a remedy that did nothing. A refusal is only
@@ -1408,7 +1408,7 @@ func TestADocumentLargerThanTheRouteAcceptsIsRefusedAndStillAudited(t *testing.T
 	}
 }
 
-// TestADrainingNodeRefusesEveryTransactionAndStillAnswersTheDryRun is #573's
+// TestADrainingNodeRefusesEveryTransactionAndStillAnswersTheDryRun is dev-573's
 // first guard. A transaction that reconciled during the drain started again
 // every channel the drain had just stopped, so a draining node takes no
 // configuration change: 503, with the reason, and the audit line every other
@@ -1456,7 +1456,7 @@ func TestADrainingNodeRefusesEveryTransactionAndStillAnswersTheDryRun(t *testing
 	}
 }
 
-// TestADrainingNodeRefusesAReload is #606, the reload's half of the guard above.
+// TestADrainingNodeRefusesAReload is dev-606, the reload's half of the guard above.
 // A reload that takes the transaction lock once the drain has begun — one queued
 // behind a transaction when SIGTERM landed — is refused as a transaction is:
 // its body never runs, so nothing is loaded, swapped or reconciled, and the
@@ -1474,7 +1474,7 @@ func TestADrainingNodeRefusesAReload(t *testing.T) {
 	node.options.Readiness.BeginDrain()
 	plane.Reload(reload)
 	if ran != 1 {
-		t.Errorf("a reload on a draining node ran: the drain stops the channels it would rebuild (#606)")
+		t.Errorf("a reload on a draining node ran: the drain stops the channels it would rebuild (dev-606)")
 	}
 	if !strings.Contains(node.log.String(), "reload refused: "+drainingRefusal) {
 		t.Errorf("the refused reload logged no refusal:\n%s", node.log)
@@ -1484,7 +1484,7 @@ func TestADrainingNodeRefusesAReload(t *testing.T) {
 	}
 }
 
-// TestATakeoverRefusesEveryTransactionUntilItEnds is #2684. The taker runs the
+// TestATakeoverRefusesEveryTransactionUntilItEnds is dev-2684. The taker runs the
 // configuration it loaded at its start, so a transaction this node applied
 // during a takeover was undone at the hand-over, or answered 200 and never
 // applied. While Options.TakingOver says one is under way a transaction is
@@ -1533,8 +1533,8 @@ func TestATakeoverRefusesEveryTransactionUntilItEnds(t *testing.T) {
 	}
 }
 
-// TestQuiesceWaitsForTheLockNoLongerThanTheDrainDeadline is the bound on #573's
-// second guard (#577). The drain stops the channels under the transaction lock,
+// TestQuiesceWaitsForTheLockNoLongerThanTheDrainDeadline is the bound on dev-573's
+// second guard (dev-577). The drain stops the channels under the transaction lock,
 // and a holder can be stuck short of the reconcile the deadline cuts — a reload
 // still reading its sources. Past the deadline the stop runs anyway, and the
 // lock is still handed on when the holder lets it go.
@@ -1551,7 +1551,7 @@ func TestQuiesceWaitsForTheLockNoLongerThanTheDrainDeadline(t *testing.T) {
 	case <-time.After(testsupport.WaitCap(t)):
 		transactions.mu.Unlock()
 		t.Fatal("Quiesce was still waiting for the transaction lock long past a 50ms drain deadline: " +
-			"a holder stuck outside its reconcile would hold the drain open forever (#577)")
+			"a holder stuck outside its reconcile would hold the drain open forever (dev-577)")
 	}
 
 	transactions.mu.Unlock()

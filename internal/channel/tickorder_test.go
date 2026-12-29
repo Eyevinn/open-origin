@@ -10,7 +10,7 @@ import (
 
 // TestTheFillClosesTheLandedPositionOnTheTickItsDeadlineFalls is what the GEN-4
 // ordering in the deadline poll buys (sink.go: fillLost before CheckDeadlines),
-// pinned by its outcome rather than its call order (#1046).
+// pinned by its outcome rather than its call order (dev-1046).
 //
 // The position a track's loss landed in holds real media and is the ingest's.
 // Its ordinary closure is the next position's first unit, and on a fillable

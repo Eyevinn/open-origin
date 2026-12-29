@@ -296,7 +296,7 @@ func TestALiveLadderServesConsistentPlaylists(t *testing.T) {
 }
 
 // assertThePreviewIsTheSmallestRendition is ADR-0010's O8 seen from outside
-// (#487): /preview.jpg shows the declared video track with the smallest picture,
+// (dev-487): /preview.jpg shows the declared video track with the smallest picture,
 // which on this ladder is v540, declared last. The size it must have is read off
 // the multivariant playlist's RESOLUTION, which is the Configuration's own
 // reading of the same parameter sets, so the assertion holds whatever sizes the

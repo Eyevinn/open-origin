@@ -1,8 +1,8 @@
-// The channel page (#1550's visual spec §3, §4, §9) over /api/streams and
+// The channel page (dev-1550's visual spec §3, §4, §9) over /api/streams and
 // events bodies the Go tests record (internal/monitor/testdata) and a schedule
-// answer in the shape internal/monitor's schedule route writes (#1553): the
+// answer in the shape internal/monitor's schedule route writes (dev-1553): the
 // layout, the header's part, and each folded section's summary, flags and
-// body, with the facts the server-rendered detail page showed until #1512.
+// body, with the facts the server-rendered detail page showed until dev-1512.
 // Run by `make console-check`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,7 +39,7 @@ test('the layout: player, timeline, trends, then the four sections folded in ord
   assert.deepEqual([...html.matchAll(/<details data-key="(\w+)"( open)?><summary><h2>([^<]+)<\/h2>/g)].map((m) => [m[1], Boolean(m[2]), m[3]]),
     [['programme', false, 'Programme and service'], ['inputs', false, 'Inputs and tracks'],
       ['recent', false, 'Recent events'], ['details', false, 'Details']]);
-  // No health block and no picture panel (#1550).
+  // No health block and no picture panel (dev-1550).
   assert.doesNotMatch(html, /status|picture/);
   // The open state this viewer left is kept.
   assert.match(layout('ch-a', { recent: true }), /<details data-key="recent" open>/);
@@ -152,13 +152,13 @@ test('recent events: how many in 12 h and the newest, then the newest forty, new
   assert.equal(recent.sum, `${past.events.length} in the last 12h · newest 10:59:52Z ${sentence}`);
   assert.match(recent.body, /^<div class="scroll"><table class="recent"><tbody><tr><td>2026-08-14 10:59:52Z<\/td><td class="kind">missing<\/td>/);
   assert.equal(sections(one, 'ch-a', { recent: { ...past, events: [] } }).recent.sum, 'nothing in the last 12h');
-  // The route left older ones out (?limit=, #1636): the count says so.
+  // The route left older ones out (?limit=, dev-1636): the count says so.
   assert.equal(sections(one, 'ch-a', { recent: { ...past, truncated: true } }).recent.sum,
     `${past.events.length}+ in the last 12h · newest 10:59:52Z ${sentence}`);
   assert.equal(sections(one, 'ch-a', { recentError: 'Failed to fetch' }).recent.body, '<p class="explain">Failed to fetch</p>');
 });
 
-test('the page reads the events route twice: the timeline without concealed, the list its newest 40 (#1636)', () => {
+test('the page reads the events route twice: the timeline without concealed, the list its newest 40 (dev-1636)', () => {
   const paths = extrasPaths('ch a', Date.parse('2026-08-14T11:00:00Z'));
   const span = 'from=2026-08-13T23%3A00%3A00.000Z&to=2026-08-14T11%3A00%3A00.000Z';
   assert.equal(paths.past, `/api/channels/ch%20a/events?${span}&exclude=concealed`);

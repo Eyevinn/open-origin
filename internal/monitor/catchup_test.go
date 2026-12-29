@@ -12,7 +12,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The catch-up route (#1551): over windowEvents, each programme the
+// The catch-up route (dev-1551): over windowEvents, each programme the
 // programmes route lists gets the timeline's counts inside its own span, over
 // the whole window, and nothing outside it.
 
@@ -40,7 +40,7 @@ func getCatchUp(t *testing.T, handler http.Handler, target string) catchUpRespon
 // and Sportnytt's 32 s. Sportnytt holds the re-anchor at -30 s and a concealed
 // position at -25 s.
 //
-// Missing counts the positions inside each programme (#1596), on
+// Missing counts the positions inside each programme (dev-1596), on
 // configuration 1's grid of 1 s positions from -200 s: Rapport holds [110,
 // 160) and Sportnytt [160, 200), position 200 being now. a-en's seeded hole
 // [100, 106), two identical rows at -8 s, lies before both and counts in
@@ -52,7 +52,7 @@ func getCatchUp(t *testing.T, handler http.Handler, target string) catchUpRespon
 func TestTheCatchUpRouteCountsEachProgrammesSpan(t *testing.T) {
 	handler, deps, events := eventsFixture(t, "")
 	now := deps.Clock.Now()
-	// One Configuration: the window's format change (#1643) would end
+	// One Configuration: the window's format change (dev-1643) would end
 	// Configuration 1 at its handover and bound the stalls this test counts.
 	written := slices.DeleteFunc(windowEvents(now), func(e api.TimelineEvent) bool {
 		opened, ok := e.(api.ConfigurationOpened)
@@ -119,9 +119,9 @@ func TestTheCatchUpRouteRefusesWhatItCannotAnswer(t *testing.T) {
 	}
 }
 
-// TestTheRoutesLeaveOutARowATakeoverWithdrew (#2491): a taker's held
+// TestTheRoutesLeaveOutARowATakeoverWithdrew (dev-2491): a taker's held
 // segment.concealed row for a position it serves as the volume holds it
-// (timeline.InProcess.Release, #2489) is in neither the events route's rows
+// (timeline.InProcess.Release, dev-2489) is in neither the events route's rows
 // nor Sportnytt's segments_concealed; the row it kept is in both.
 func TestTheRoutesLeaveOutARowATakeoverWithdrew(t *testing.T) {
 	handler, deps, events := eventsFixture(t, "")

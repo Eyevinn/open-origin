@@ -41,7 +41,7 @@ func (r *recordingReporter) JumpWithinNoise(track api.TrackID) {
 var oneMillisecondJitter = time.Duration(math.Sqrt(2.0/3.0) * float64(time.Millisecond))
 
 // TestTheResidualIsTheFramesSignedDistanceFromItsLatticeSlot pins the arithmetic
-// (#1259): early negative, late positive, a whole frame off reads 0, and a tie at
+// (dev-1259): early negative, late positive, a whole frame off reads 0, and a tie at
 // half a frame reads late, at 25 fps and at 29.97, where a frame is not a whole
 // number of milliseconds.
 func TestTheResidualIsTheFramesSignedDistanceFromItsLatticeSlot(t *testing.T) {
@@ -80,7 +80,7 @@ func TestTheResidualIsTheFramesSignedDistanceFromItsLatticeSlot(t *testing.T) {
 
 // TestACleanFeedHasNoResidualAndNoNoise: with every frame on its slot, σ is 0
 // and the shadow counter counts nothing. The gauge is reported at 0 before the
-// first frame, for every declared video track and no audio one (#1259).
+// first frame, for every declared video track and no audio one (dev-1259).
 func TestACleanFeedHasNoResidualAndNoNoise(t *testing.T) {
 	t.Parallel()
 	report := &recordingReporter{}
@@ -171,7 +171,7 @@ func TestTheShadowCounterCountsOnlyJumpsInsideTheBand(t *testing.T) {
 	})
 }
 
-// TestTheNoiseAlarmFiresAtHalfAFrame (#1259): one WARN when 3σ reaches half a
+// TestTheNoiseAlarmFiresAtHalfAFrame (dev-1259): one WARN when 3σ reaches half a
 // frame and one when it falls back, and none for a track whose 3σ stays below.
 // Residuals alternating ±a have σ → a√2, so at 25 fps (half a frame 20 ms) a =
 // 4.8 ms reaches it and a = 4.6 ms never does.

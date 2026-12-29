@@ -1,4 +1,4 @@
-// The streamids that load (#505). A listener input's must route to itself, in
+// The streamids that load (dev-505). A listener input's must route to itself, in
 // either spelling the door parses: the bare <channel>/<input>, or the SRT
 // access-control form with it as the resource. A caller's streamid is what the
 // peer it dials expects, so it stays free text.

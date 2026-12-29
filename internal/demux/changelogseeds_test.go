@@ -12,7 +12,7 @@ import (
 
 // TestTheFuzzTargetsSeedEveryMp4ffChangelogShape pins, by name, the seeds that put
 // the mp4ff changelog's shapes into the fuzzers. The mp4ff v0.56.0 changelog
-// bounded four allocations in malformed parameter sets, and the bump (#100)
+// bounded four allocations in malformed parameter sets, and the bump (dev-100)
 // carried mp4ff's own regression vector for each into the three targets that read
 // parameter sets off a transport stream: the two elementary-stream targets in
 // internal/demux/es and FuzzSessionFeed here. Each is an inline f.Add, so dropping

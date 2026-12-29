@@ -20,20 +20,20 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// This file is #559's lane: a running channel reloaded onto a larger
+// This file is dev-559's lane: a running channel reloaded onto a larger
 // segmentDuration. d is a restart field, so the reapply rebuilds the channel
 // over the in-process log that survives it, and the rebuilt channel mints a
 // Configuration on a new grid. Its predecessor's handover is a position on the
 // old grid, and compared raw with a position on the new one it pushed the new
 // Interval to 2083: the channel went on running and wrote nothing, filler
 // included, until the process restarted. The only other lane that changes d is
-// #602's spill lane, which reads only the Configuration its reload mints.
+// dev-602's spill lane, which reads only the Configuration its reload mints.
 //
-// It goes up and back down (#760): one window after the reload to 4 s it
+// It goes up and back down (dev-760): one window after the reload to 4 s it
 // reloads to 2 s again, so the run holds an increase, a decrease and a
 // three-Configuration chain, and from the first reload until one window after
 // the second it holds every document to the grid retro's invariants I1–I3 every
-// second (#720). The invariants and their exemptions are internal/testsupport's
+// second (dev-720). The invariants and their exemptions are internal/testsupport's
 // Checker, which internal/channel's unit matrix (dchangeinvariants_test.go)
 // uses too, so the lane and the matrix cannot disagree about what a violation
 // is.
@@ -68,9 +68,9 @@ func TestASegmentDurationReloadKeepsWritingNearTheWallClock(t *testing.T) {
 		return err == nil && len(positions) >= 3, body, err
 	})
 	h.expectsDiscards("timing", "the reload rebuilds the ladder, so the old pipeline's stage is cancelled with "+
-		"media still held ahead of the clock, and the rebuilt one starts again on the live feed (#658)")
+		"media still held ahead of the clock, and the rebuilt one starts again on the live feed (dev-658)")
 	h.expectsDiscards("ts-ingest", "the reload cancels the ladder's UDP branches with the feed running, so a "+
-		"branch caught holding a datagram's units the trunk had not yet taken counts them on its door (#827)")
+		"branch caught holding a datagram's units the trunk had not yet taken counts them on its door (dev-827)")
 
 	sampler := startReloadSampler(t, h, ladderWindow)
 	up := reloadSegmentDuration(t, h, ladderSegmentDuration, reloadedSegmentDuration, 1, 0)
@@ -96,7 +96,7 @@ func TestASegmentDurationReloadKeepsWritingNearTheWallClock(t *testing.T) {
 		t.Errorf("the documents described Configurations %v; an increase and a decrease are three", configs)
 	}
 	// The timed SIGHUP is meant to leave the Configuration the increase retires
-	// a tail (#721); a stop that overran one old d wrote the cell instead, and
+	// a tail (dev-721); a stop that overran one old d wrote the cell instead, and
 	// the run never reached the case.
 	tail := 0
 	for config, n := range sampler.checker.Tail {
@@ -106,7 +106,7 @@ func TestASegmentDurationReloadKeepsWritingNearTheWallClock(t *testing.T) {
 	}
 	if tail == 0 {
 		t.Errorf("no closed Period of a Configuration the reload to 4 s retired implied a position above what it "+
-			"wrote (tail reads by Configuration: %v): the reload missed #721's tail, so this run did not test it",
+			"wrote (tail reads by Configuration: %v): the reload missed dev-721's tail, so this run did not test it",
 			sampler.checker.Tail)
 	}
 	for i, violation := range violations {
@@ -141,7 +141,7 @@ type reloadOutcome struct {
 
 // reloadSegmentDuration edits the scenario from one d to another, signals the
 // node, waits for the n-th rebuild, and holds the Configuration the rebuild
-// mints above previous to #559's assertions: anchored near the reload, listed
+// mints above previous to dev-559's assertions: anchored near the reload, listed
 // and served by HLS up to the wall clock, and its newest MPD Period served one d
 // behind it.
 func reloadSegmentDuration(t *testing.T, h *Harness, from, to time.Duration, n int, previous int64) reloadOutcome {
@@ -162,9 +162,9 @@ func reloadSegmentDuration(t *testing.T, h *Harness, from, to time.Duration, n i
 	if to > from {
 		// An increase is signalled just after the boundary that opens the second
 		// old cell of a new one, so the old Configuration stops before anything
-		// reaches that cell and #611 pushes the new one to the next new
+		// reaches that cell and dev-611 pushes the new one to the next new
 		// boundary: the cell between is the predecessor's to rule and nobody
-		// writes it, which is #721's case. Signalled at a random phase it is
+		// writes it, which is dev-721's case. Signalled at a random phase it is
 		// that case about one reload in two, and a lane that only sometimes
 		// reaches the defect it guards is not a guard. The lane asserts the
 		// tail was there: a stop slower than one old d still misses it.
@@ -265,7 +265,7 @@ func reloadSegmentDuration(t *testing.T, h *Harness, from, to time.Duration, n i
 			return err == nil && status == 200, fmt.Sprintf("GET %s = %d\n%s", fetched, status, period), err
 		})
 	// TIME-1: a new d is a new grid on the same origin, so the document whose
-	// newest Period is on it still counts from the epoch (#980).
+	// newest Period is on it still counts from the epoch (dev-980).
 	if attribute := availabilityStartTimeAttribute.FindString(string(document)); attribute != epochGridAvailabilityStartTime {
 		t.Fatalf("the MPD describing Configuration %d on d=%s states %s, want the epoch literal %s\n%s",
 			configID, to, attribute, epochGridAvailabilityStartTime, document)

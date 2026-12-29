@@ -28,7 +28,7 @@ import (
 // the composite had that closed the source's media with a live context was a
 // panic contained on a trunk-edge forwarder: it closed that leg's source, and
 // when that leg was the last one forwarding, the merge returned and the
-// composite closed its output with nothing said (#1989). The forwarder now ends
+// composite closed its output with nothing said (dev-1989). The forwarder now ends
 // the branch's session instead, so the branch reports the panic and rebinds,
 // and this test holds that. The merge's own guard adds no exit of its own with
 // a live context: the only code it covers outside the forwarders runs after
@@ -46,7 +46,7 @@ import (
 // defect. It is exact, as timingshapes.ExpectedRed is: a transport listed here
 // whose chain holds fails the test, so a fix removes its entry in the same
 // change. Every row runs the same branch, so the rows go red and green
-// together; #1989 removed the six it held.
+// together; dev-1989 removed the six it held.
 var giveUpExpectedRed = map[string]string{}
 
 // liveSession is a healthy input: it produces one unit when it opens and one
@@ -251,7 +251,7 @@ func holdsSH2(t *testing.T, row string, more chan struct{}, dials *atomic.Int32,
 		// The leg forwards again with the one unit it was forwarding
 		// when the reporter panicked counted off: one leg, one unit at
 		// a time, so the trunk's deepest reading is one. And the media
-		// is a new session's, the shape decided on #1989: a fix that
+		// is a new session's, the shape decided on dev-1989: a fix that
 		// reported and forwarded on the session that fed the panicking
 		// unit would dial once. A pair's two legs can both be forwarding
 		// at the instant of the switch, and its standby can carry before
@@ -259,7 +259,7 @@ func holdsSH2(t *testing.T, row string, more chan struct{}, dials *atomic.Int32,
 		if !pair {
 			if n := dials.Load(); n < 2 {
 				t.Errorf("the media after the report came from the session that fed the panicking unit "+
-					"(%d dial): the decided shape ends that session and rebinds (#1989)", n)
+					"(%d dial): the decided shape ends that session and rebinds (dev-1989)", n)
 			}
 			reporter.mu.Lock()
 			deepest := reporter.depths[trunkEdge]

@@ -179,7 +179,7 @@ func writeTrackFrom(t *testing.T, writer api.SegmentWriteSession, track api.Trac
 
 	// Each rolled pack lands before the next segment opens, as one does on a
 	// disk that keeps up: the ring keeps a partition whose commit is still in
-	// flight (#2307), and a test writing faster than its commits would see the
+	// flight (dev-2307), and a test writing faster than its commits would see the
 	// hot tail one partition deeper than a node does. A test about a lagging
 	// commit holds one and writes without this helper.
 	var spill *Spill
@@ -336,7 +336,7 @@ func TestATruncatedPackWithNoFooterIsDiscarded(t *testing.T) {
 			// have left the ring or Read never reaches the pack at all.
 			writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
 			// The cut is measured back from the committed tail, so the commit has to
-			// have landed: one still in flight writes its footer after the cut (#2284).
+			// have landed: one still in flight writes its footer after the cut (dev-2284).
 			spill.Settle()
 
 			pack := packPathIn(dir, 0)
@@ -368,7 +368,7 @@ func TestACommittedPackThatDoesNotReadBackIsNotAMiss(t *testing.T) {
 	memStore, spill, dir := spilling(t, 40*time.Second, 0, nil)
 	writeSegments(t, openSession(t, memStore, 0), 3*testPartition)
 	// The index is found from the end of a committed pack, so the commit has to
-	// have landed: read before it, the offset falls in the media (#2284).
+	// have landed: read before it, the offset falls in the media (dev-2284).
 	spill.Settle()
 
 	// Corrupt one byte of the index, leaving the footer — and therefore the
@@ -446,7 +446,7 @@ func TestAFullQuotaRefusesThePackAndKeepsTheChannelPackaging(t *testing.T) {
 	}
 }
 
-// TestARollNeverCommitsPastTheQuota (#666): a pack's commit writes an index
+// TestARollNeverCommitsPastTheQuota (dev-666): a pack's commit writes an index
 // entry per segment, a footer and an mfra entry per sync sample, and the quota
 // was once asked only about the segment bytes, so a pack filled to exactly the
 // quota committed past it by its tail. Put now charges each segment with the
@@ -638,7 +638,7 @@ func TestADeepReadDoesNotWaitForTheLiveEdge(t *testing.T) {
 	readers.Wait()
 }
 
-// TestSealingAnOpenPackKeepsAPartlyFilledPartitionAcrossARestart is #57 in the
+// TestSealingAnOpenPackKeepsAPartlyFilledPartitionAcrossARestart is dev-57 in the
 // unit lane: the defect is not that a footerless pack is discarded — it is that
 // a process which stopped on purpose left one at all.
 //
@@ -736,7 +736,7 @@ func TestSealingIsIdempotentAndSaysNothingAboutARefusedPartition(t *testing.T) {
 		t.Fatalf("%s is still on the volume; a refused partition is unlinked at the refusal",
 			packPathIn(dir, 1))
 	}
-	// Nor does the seal's bound count it (#2462): it has nothing to commit, so
+	// Nor does the seal's bound count it (dev-2462): it has nothing to commit, so
 	// the seal does not wait for it. Partition 0's roll has landed.
 	spill.Settle()
 	if bound, _, packs := spill.SealBound(time.Second); packs != 0 || bound != time.Second {
@@ -775,7 +775,7 @@ func TestSealingStopsWaitingWhenTheDeadlineIsGone(t *testing.T) {
 
 // deadContext reports a dead deadline through Err only: its Done channel never
 // fires, so CommitOpenPacks's select can reach nothing but the goroutine's own
-// answer. It is the window #779 names, made certain: the seal goroutine returned
+// answer. It is the window dev-779 names, made certain: the seal goroutine returned
 // early on ctx.Err() before the select was reached.
 type deadContext struct{ context.Context }
 
@@ -783,7 +783,7 @@ func (deadContext) Done() <-chan struct{} { return nil }
 func (deadContext) Err() error            { return context.DeadlineExceeded }
 
 // TestCancelledSealNeverAnswersNil pins that a seal that stopped on the context
-// answers with the context's error, whichever select case reports it (#779).
+// answers with the context's error, whichever select case reports it (dev-779).
 func TestCancelledSealNeverAnswersNil(t *testing.T) {
 	memStore, spill, _ := spilling(t, 40*time.Second, 0, nil)
 	session := openSession(t, memStore, 0)
@@ -795,7 +795,7 @@ func TestCancelledSealNeverAnswersNil(t *testing.T) {
 	}
 }
 
-// trialShape opens one pack on each track of the #2359 trial's node, five
+// trialShape opens one pack on each track of the dev-2359 trial's node, five
 // channels of three tracks, each partway into its first partition, and answers
 // the fifteen tracks.
 func trialShape(t *testing.T, spill *Spill) []api.TrackRef {
@@ -840,7 +840,7 @@ func rollTrialShape(t *testing.T, spill *Spill, refs []api.TrackRef) {
 	spill.Settle()
 }
 
-// TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor (#2359): the
+// TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor (dev-2359): the
 // seal's bound is the cost per pack this run measured times the packs a seal
 // waits for, never below drainTimeout.
 func TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor(t *testing.T) {
@@ -865,7 +865,7 @@ func TestSealBoundIsTheSlowestCommitTimesThePacksNeverBelowTheFloor(t *testing.T
 	}
 }
 
-// TestTheSealBoundForgetsAStallAtTheTracksNextCommit (#2409): each track
+// TestTheSealBoundForgetsAStallAtTheTracksNextCommit (dev-2409): each track
 // remembers only its latest commit's cost, so a stall is gone once that track
 // rolls again; a commit the fence refused writes nothing and leaves the cost
 // alone; a released track takes its cost with it.
@@ -933,9 +933,9 @@ func TestTheSealBoundForgetsAStallAtTheTracksNextCommit(t *testing.T) {
 }
 
 // TestTheSealBoundTakesTheSlowestTrackAndCountsARollStillCommitting pins the
-// two halves of #2359's bound that a self-consistent product cannot see: the
+// two halves of dev-2359's bound that a self-consistent product cannot see: the
 // cost is the slowest track's commit, not whichever the map yields last, and a
-// roll still committing is a pack the seal waits for (#2442).
+// roll still committing is a pack the seal waits for (dev-2442).
 func TestTheSealBoundTakesTheSlowestTrackAndCountsARollStillCommitting(t *testing.T) {
 	const stall = 300 * time.Millisecond // per sync; a commit is two
 	spill := newSpillIn(t, t.TempDir())
@@ -984,7 +984,7 @@ func TestTheSealBoundTakesTheSlowestTrackAndCountsARollStillCommitting(t *testin
 	}
 }
 
-// TestADrainSealsEveryOpenPackOfAFiveChannelNodeWithinItsBound is #2359's
+// TestADrainSealsEveryOpenPackOfAFiveChannelNodeWithinItsBound is dev-2359's
 // shape: fifteen open packs, sealed on the bound derived from the commits the
 // run timed alone (no floor), all commit and read back through the next process.
 func TestADrainSealsEveryOpenPackOfAFiveChannelNodeWithinItsBound(t *testing.T) {

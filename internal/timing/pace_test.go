@@ -33,7 +33,7 @@ import (
 //
 // The one exception is a session whose arrivals have stopped, which leaves no
 // newest arrival to read: there the stage reads the clock the channel injects
-// (StageOptions.Clock), and pacelost_test.go is that half (#889).
+// (StageOptions.Clock), and pacelost_test.go is that half (dev-889).
 
 // burstEpoch is stageEpoch: 11:00:00.6, six tenths past a two-second boundary, so
 // the anchor snaps down to 11:00:00 and a healthy feed's grid instants run six
@@ -178,11 +178,11 @@ func TestPacingHoldsNothingBackOnAFeedArrivingAtItsOwnRate(t *testing.T) {
 // TestAFeedFurtherAheadThanTheBoundIsRefusedRatherThanPublishedEarly is the
 // lead bound, and it replaces an assertion of the opposite behaviour.
 //
-// Until #196 the bound's answer was to hand the oldest unit downstream early, on
+// Until dev-196 the bound's answer was to hand the oldest unit downstream early, on
 // the reasoning that this is what an unpaced stage does with every unit and the
 // degradation is therefore backwards rather than new. That reasoning was wrong
 // about which of the two costs is the larger. Publishing a position the wall
-// clock has not reached is the mechanism behind #173's live edge in 1970 and the
+// clock has not reached is the mechanism behind dev-173's live edge in 1970 and the
 // restart loop it caused, and it is the very state PaceToArrival exists to
 // prevent — a restart's anchor is snapped from an arrival (ADR-0002), so it
 // lands behind anything published ahead of the clock and the two Intervals
@@ -216,7 +216,7 @@ func TestAFeedFurtherAheadThanTheBoundIsRefusedRatherThanPublishedEarly(t *testi
 	}
 
 	// What it costs, counted. A refusal nothing records is what made this cost
-	// two investigations to find (#184, #196).
+	// two investigations to find (dev-184, dev-196).
 	if len(report.implausible) == 0 {
 		t.Error("the stage refused nothing past a one-second bound on a feed four times real time")
 	}
@@ -270,7 +270,7 @@ func pacer(options StageOptions) *stage {
 	return built
 }
 
-// TestAUnitWaitingOnOneTrackDoesNotHoldAnother is #199 and #184's cross-track
+// TestAUnitWaitingOnOneTrackDoesNotHoldAnother is dev-199 and dev-184's cross-track
 // half, stated as the one property per-track queues exist for.
 //
 // Before it, s.paced was one FIFO for the whole stage and drainPaced tested only
@@ -304,7 +304,7 @@ func TestAUnitWaitingOnOneTrackDoesNotHoldAnother(t *testing.T) {
 	}
 }
 
-// TestTheBoundFiresOnAUnitPastItAtTheHeadOfTheQueue is #196 itself.
+// TestTheBoundFiresOnAUnitPastItAtTheHeadOfTheQueue is dev-196 itself.
 //
 // The bound used to be paced[last].at − paced[0].at, a span between two queued
 // positions. When the head is the unit in the future that span is *negative*, so
@@ -314,7 +314,7 @@ func TestAUnitWaitingOnOneTrackDoesNotHoldAnother(t *testing.T) {
 //
 // The queue is built by hand, which is what this test is for. emit refuses such
 // a unit on the way in, so the only way to be in this state is to have got here
-// some other way — and #184 and #186 each closed one upstream route only for the
+// some other way — and dev-184 and dev-186 each closed one upstream route only for the
 // defect to return through another, so the queue's own guard has to work on a
 // queue it did not vet.
 func TestTheBoundFiresOnAUnitPastItAtTheHeadOfTheQueue(t *testing.T) {
@@ -419,7 +419,7 @@ func TestOneTracksQueueIsBoundedInUnitsAndNotOnlyInTime(t *testing.T) {
 }
 
 // TestTheUnitBoundIsDerivedFromTheLeadAtTheFastestLegalRate pins
-// defaultMaxPaced at two settings of its source (#2677): ceil(maxLead ×
+// defaultMaxPaced at two settings of its source (dev-2677): ceil(maxLead ×
 // 187.5) + 1, E-AC-3's one-block units at 48 kHz being the most a second any paced
 // track carries. At the default 30 s lead that is 5626, past the 5625 units a
 // legal E-AC-3 track holds 30 s ahead; at a 10 s lead it is 1876. Both are

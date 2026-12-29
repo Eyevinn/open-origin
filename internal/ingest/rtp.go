@@ -141,7 +141,7 @@ func Depacketize(datagram []byte) (RTPPacket, error) {
 // Everything in it is per session, and a session is not a sender. A redial
 // builds a new reader, but on a bound UDP socket a sender that restarts causes
 // no redial at all, so the window tells a new sender from reordering itself, by
-// SSRC and by how far the sequence jumped (window.probation, #294).
+// SSRC and by how far the sequence jumped (window.probation, dev-294).
 type rtpReader struct {
 	*datagramSocket
 
@@ -245,7 +245,7 @@ func (r *rtpReader) depacketize(datagram []byte, arrival time.Time) [][]byte {
 // sender's RTCP is the companion of the stream, not a stray: every RFC 3550
 // sender sends it to the media port plus one, and one that multiplexes sends it
 // to the media port itself, so an RTP input on either port receives it from a
-// healthy encoder on a clean network (#797). Counted, it would climb
+// healthy encoder on a clean network (dev-797). Counted, it would climb
 // ingest-demux and name a payload type the encoder never sent; metered, it
 // would keep the arrival-age gauge young after the encoder stopped.
 func isRTCP(datagram []byte) bool {
@@ -258,7 +258,7 @@ func isRTCP(datagram []byte) bool {
 // it sent the report, so the difference is the report's own transit under
 // TIME-10's NTP-synced hosts. Anything else, a receiver report, a header whose
 // length does not hold the sender info, a zero or a future NTP time, reports
-// nothing and counts nothing (#1663).
+// nothing and counts nothing (dev-1663).
 //
 // Only an SR on the media port is seen: a sender that keeps RFC 3550's default
 // sends its RTCP to the port above, which no input binds (rtcpport_test.go), so

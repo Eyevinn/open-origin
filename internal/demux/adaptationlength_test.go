@@ -16,7 +16,7 @@ import (
 // §2.4.3.4), and the byte after it is payload. A muxer writes such a field
 // whenever a PES packet's last transport packet is one byte short of full.
 // gots reads the flags from byte 5 whatever the length says, so the session
-// checks the length first (#1431). Read as flags, a payload byte of 0xF4 is a
+// checks the length first (dev-1431). Read as flags, a payload byte of 0xF4 is a
 // discontinuity_indicator and a PCR_flag. On the PCR PID that latched a
 // signalled break for every declared track. A real ffmpeg feed got two of them
 // in 12 s, each one restarting the GOP cadence measurement, so a 3 s GOP was

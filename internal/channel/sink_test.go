@@ -40,7 +40,7 @@ import (
 // so the segment numbers in the goldens are the arithmetic and not the snap.
 var sinkEpoch = time.Date(2026, time.August, 14, 11, 0, 0, 0, time.UTC)
 
-// TestASinkWithNoSegmentDurationIsRefused is #2675: every channel a stage is
+// TestASinkWithNoSegmentDurationIsRefused is dev-2675: every channel a stage is
 // built for has a d, so a sink built without one is a caller's mistake, and it
 // is refused rather than run on a d the channel never declared.
 func TestASinkWithNoSegmentDurationIsRefused(t *testing.T) {

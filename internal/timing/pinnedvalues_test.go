@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Values no other test holds (#2673): each
+// Values no other test holds (dev-2673): each
 // test below fails if the value it names moves in either direction, and states
 // the source the value comes from as a literal, so a test that read the symbol on
 // both sides would not do.
@@ -37,7 +37,7 @@ func (r *noiseSeries) FrameNoise(track api.TrackID, sigma time.Duration) {
 // reads s/√512 on the frame after it. With nothing more moving it then falls as
 // variance falls, by 255/256 a frame, so σ falls by √(255/256) a frame: 256
 // frames on, it stands at (255/256)^128 = 0.606 of where it was. Both numbers
-// are noiseWeight's 256 (#1254, #1259), written here as the literals they
+// are noiseWeight's 256 (dev-1254, dev-1259), written here as the literals they
 // derive from.
 //
 // The feed is clean 25 fps with one −10 ms step at frame 301, mid-GOP: σ rises

@@ -140,7 +140,7 @@ func TestTheProgrammeListNamesRecordedAiringAndNext(t *testing.T) {
 
 // TestTheProgrammeListKeepsTheLastRowPerProgrammeID: a programme with two rows
 // is listed once, from the row appended last, which its documents render over
-// too, and a last row the floor excludes drops the programme (#1563).
+// too, and a last row the floor excludes drops the programme (dev-1563).
 func TestTheProgrammeListKeepsTheLastRowPerProgrammeID(t *testing.T) {
 	revised := recorded
 	revised.To, revised.Title = originEpoch.Add(6*time.Second), "Recorded again"
@@ -380,7 +380,7 @@ func TestAHeldProgrammeDocumentAnswers404AtItsBound(t *testing.T) {
 	}
 }
 
-// TestAProgrammesLadderIsWhatEveryOverlappingConfigurationCarries (#1503):
+// TestAProgrammesLadderIsWhatEveryOverlappingConfigurationCarries (dev-1503):
 // cfg-2 adds v1080 at +6s, so a programme across the change names a-main and
 // v720 only, and its v1080 playlist is a 404, while a programme inside cfg-2
 // and the live ladder name v1080.
@@ -436,7 +436,7 @@ func TestAProgrammesLadderIsWhatEveryOverlappingConfigurationCarries(t *testing.
 	}
 }
 
-// TestAProgrammeDescribedByARetiredConfigurationStatesNoMeasurement (#1503):
+// TestAProgrammeDescribedByARetiredConfigurationStatesNoMeasurement (dev-1503):
 // the node keeps no measurement of a retired Configuration, so a programme
 // that ended before cfg-2 took over, described by cfg-1, is handed no
 // measured bitrate, while a programme cfg-2 describes is handed the live one.

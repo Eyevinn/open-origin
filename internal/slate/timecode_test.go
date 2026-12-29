@@ -435,7 +435,7 @@ func TestAGridFasterThanNFramesCanStateIsRefused(t *testing.T) {
 // all.
 //
 // A live HEVC stream reaches the grey degrade — hi265's pattern encoder codes
-// 16-sample coding tree units and x265 writes 64 at every preset (#101) — and a
+// 16-sample coding tree units and x265 writes 64 at every preset (dev-101) — and a
 // degraded slate has no overlay to compare the SEI against. So the pairing is
 // testable exactly on hi265-synthesised parameter sets, which is what GEN-5's
 // cold start opens a Configuration on, and the second half of this test pins
@@ -495,7 +495,7 @@ func TestTheOverlayClockAndTheTimeCodeSEIAgree(t *testing.T) {
 		t.Fatalf("preparing the degraded backend: %v", err)
 	}
 	if degraded.drawn {
-		t.Error("a real encoder's parameter sets drew a legend, and #101 measured that they cannot")
+		t.Error("a real encoder's parameter sets drew a legend, and dev-101 measured that they cannot")
 	}
 }
 

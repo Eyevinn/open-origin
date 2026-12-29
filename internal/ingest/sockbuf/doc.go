@@ -1,5 +1,5 @@
 // Package sockbuf owns the size of a socket's kernel buffers: the ask, the two
-// ways a kernel clamps it, and what it reports it took (ING-16, #1359, #2266).
+// ways a kernel clamps it, and what it reports it took (ING-16, dev-1359, dev-2266).
 //
 // It is a package of its own because two owners of sockets that share nothing
 // else ask the same question: internal/ingest's SRT and UDP doors of the sockets

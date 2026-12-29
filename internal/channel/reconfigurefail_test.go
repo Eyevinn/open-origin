@@ -30,7 +30,7 @@ func (s namespaceRefusingStore) OpenWrite(ctx context.Context, scope api.WriteSc
 	return s.Memory.OpenWrite(ctx, scope)
 }
 
-// TestAReconfigurationWhoseOpenFailsReportsTheChannelStopped is #1720: a
+// TestAReconfigurationWhoseOpenFailsReportsTheChannelStopped is dev-1720: a
 // reconfiguration closes the old Configuration and then fails to open the new
 // one, so no Configuration is open and the channel's content is STOPPED. The
 // gauge and the durable log both have to say so before the sink returns, or a
@@ -125,7 +125,7 @@ func (s closeRefusingSession) Close() error {
 	return errors.Join(s.SegmentWriteSession.Close(), errCloseRefused)
 }
 
-// TestAReconfigurationWhoseCloseFailsReportsTheChannelStopped is #1978, the
+// TestAReconfigurationWhoseCloseFailsReportsTheChannelStopped is dev-1978, the
 // close-side twin of the test above: the old Configuration fails to close, so
 // the sink returns before it opens the next one and no Configuration is open.
 // The gauge and the durable log both have to say STOPPED, and the old Interval

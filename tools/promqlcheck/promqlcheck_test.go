@@ -1,5 +1,5 @@
 // Package promqlcheck reads the queries the node's series routes send with
-// Prometheus's own parser (MON-16, #1645).
+// Prometheus's own parser (MON-16, dev-1645).
 //
 // It is in the tools' module and not in internal/monitor because the parser
 // brings the Prometheus module and what that requires, none of it the node's.
@@ -23,7 +23,7 @@ const goldenPath = "../../internal/monitor/testdata/TestEverySeriesQueryIsInTheP
 // TestEverySeriesTemplateParsesAndGroupsByLabelsItsMetricCarries: Prometheus
 // refuses a template it cannot parse and the series answers only its error, and
 // a by or without label its metric does not carry folds every line into one or
-// drops nothing, with nothing red either way (#1645). Every query parses, and
+// drops nothing, with nothing red either way (dev-1645). Every query parses, and
 // every label it groups by, drops or matches on is one its metric carries.
 func TestEverySeriesTemplateParsesAndGroupsByLabelsItsMetricCarries(t *testing.T) {
 	body, err := os.ReadFile(goldenPath)

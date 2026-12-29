@@ -161,11 +161,11 @@ func dialSRT(door *ingest.SRTDoor, channel, passphrase string) (srt.Conn, error)
 	return srt.Dial("srt", door.Addr(), config)
 }
 
-// The two ways a generation arrives after startup (#450). Each test below runs
+// The two ways a generation arrives after startup (dev-450). Each test below runs
 // against both, because the defect was that neither refreshed the keys.
 var generationArrivals = []string{"SIGHUP", "control API"}
 
-// TestAnSRTInputAddedAfterStartupIsServedItsOwnKey is #450: a channel whose SRT
+// TestAnSRTInputAddedAfterStartupIsServedItsOwnKey is dev-450: a channel whose SRT
 // listener input declares a passphraseRef, added once the node is running, is
 // served that key.
 //
@@ -196,7 +196,7 @@ func TestAnSRTInputAddedAfterStartupIsServedItsOwnKey(t *testing.T) {
 }
 
 // TestAnSRTCallerInputAddedAfterStartupDialsWithItsOwnKey is the caller half of
-// #450: a caller-mode input added once the node is running dials its peer with
+// dev-450: a caller-mode input added once the node is running dials its peer with
 // its own passphraseRef. A caller reads its key from the installed settings at
 // every dial (ingest's dialSRTCaller), so before the fix it dialled with none,
 // and a peer that demands one refused it as unsecured.
@@ -231,7 +231,7 @@ func TestAnSRTCallerInputAddedAfterStartupDialsWithItsOwnKey(t *testing.T) {
 }
 
 // TestAnSRTInputRemovedByAGenerationKeepsItsKeyUntilItHasStopped is the window
-// between the swap and the reconcile's stop (#450). The generation that removes a
+// between the swap and the reconcile's stop (dev-450). The generation that removes a
 // channel installs its keys before the reconcile runs, and the stop that takes
 // the removed input's route off the door runs inside the reconcile. Installing
 // the new generation's keys alone at that point took the removed input's key away
@@ -309,7 +309,7 @@ func TestAnSRTInputRemovedByAGenerationKeepsItsKeyUntilItHasStopped(t *testing.T
 }
 
 // TestAnSRTInputKeyThatDoesNotResolveRefusesTheGeneration is the other half of
-// #450's fix: a reference that cannot be read refuses the generation before the
+// dev-450's fix: a reference that cannot be read refuses the generation before the
 // swap, the way srtPassphrases' error refuses a startup, and the node keeps the
 // generation it has (ADR-0011). A transaction refused for it leaves the file as
 // it was, too, and the dry run says what the transaction would.
@@ -346,7 +346,7 @@ func TestAnSRTInputKeyThatDoesNotResolveRefusesTheGeneration(t *testing.T) {
 	}
 }
 
-// TestAnSRTInputsEditedStreamIDOrKeyIsPlannedAsARestart is #449 through the
+// TestAnSRTInputsEditedStreamIDOrKeyIsPlannedAsARestart is dev-449 through the
 // node: an operator changes a running SRT input's streamid, or points its
 // passphraseRef at another secret, and the reconcile must rebuild the channel.
 // Before the fix neither leaf was in the config hash, so the plan called the
@@ -362,7 +362,7 @@ func TestAnSRTInputsEditedStreamIDOrKeyIsPlannedAsARestart(t *testing.T) {
 		leaf string
 		to   func(channel string) string
 	}{
-		// A listener's streamid must route to its own input (#505), so the
+		// A listener's streamid must route to its own input (dev-505), so the
 		// edit is the other spelling of the same route: a different leaf the
 		// hash must still see.
 		{"streamid", func(channel string) string {

@@ -188,7 +188,7 @@ func TestTheVideoBucketsSwitchAtTheirStatedBitrates(t *testing.T) {
 // transport registry in both directions, because the table above cannot: the
 // eRTMP and UDP weights are both 1, so an eRTMP input that fell through to the
 // default would be priced right by accident and every Weigh case would pass
-// (#457). The registry is what the loader admits a transport against, so it is
+// (dev-457). The registry is what the loader admits a transport against, so it is
 // the set of transports a validated document can price.
 //
 // An implemented transport with no row is priced as UDP silently, which is the
@@ -341,7 +341,7 @@ func TestOccupancySumsEveryAdmittedLifecycleAndNoRejectedOne(t *testing.T) {
 }
 
 // TestTheRunbookCarriesTheTableTheConstantsRender: the weights
-// are recalibrated from time to time (#147); a runbook table an operator sizes a node from,
+// are recalibrated from time to time (dev-147); a runbook table an operator sizes a node from,
 // left behind by such a change, is worse than no table at all — so the committed
 // block is generated and this is what fails when it goes stale.
 func TestTheRunbookCarriesTheTableTheConstantsRender(t *testing.T) {
@@ -411,7 +411,7 @@ func weightTable() string {
 }
 
 // mbit renders a bucket floor in bits per second as the table's Mbit/s label,
-// with no trailing zeros, so a moved floor moves its row's words (#2677).
+// with no trailing zeros, so a moved floor moves its row's words (dev-2677).
 func mbit(bits int) string {
 	return strconv.FormatFloat(float64(bits)/1e6, 'f', -1, 64)
 }

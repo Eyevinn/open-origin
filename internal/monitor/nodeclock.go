@@ -11,7 +11,7 @@ import (
 )
 
 // nodeClockCollector exports how fast this host's wall clock is running against
-// its monotonic clock (#193, MON-11's clock-skew family, MON-12).
+// its monotonic clock (dev-193, MON-11's clock-skew family, MON-12).
 //
 // It exists because every drift reading this node publishes is taken on the wall
 // clock and none of them said so in a series. `timing.Grid.TicksSince`
@@ -23,7 +23,7 @@ import (
 // node's own series, to tell an encoder that needs fixing from a time daemon
 // on this machine doing its job. The two call for opposite actions.
 //
-// That is not a theoretical margin. Measured on the machine #182 ran on, across
+// That is not a theoretical margin. Measured on the machine dev-182 ran on, across
 // four 1500 s lanes: a background slew of +9 to +27 ppm, which is 20 to 44 % of
 // the ±50 ppm signal those lanes ran at, with hundred-second excursions to +83,
 // +155, +185 and **−621**. One lane averaged −21.45 ppm over the run and +31.76
@@ -34,7 +34,7 @@ import (
 // clock (ADR-0008's 2026-10-12 addendum), so it is a reading for an operator
 // and an input to no decision (see docs/runbook.md A16).
 //
-// The arithmetic is the one #182 validated rather than a new one: a Go
+// The arithmetic is the one dev-182 validated rather than a new one: a Go
 // `time.Time` carries a wall reading and a monotonic one, `Round(0)` strips the
 // monotonic reading, and `Clock.Since` measures on it — so one instant read both
 // ways gives two elapsed times whose difference is the slew. The live drift
@@ -80,7 +80,7 @@ type nodeClockSample struct {
 //
 // Bounded at all — rather than fitted over the whole uptime — because what an
 // operator needs is what the time daemon is doing *now*. A lifetime average is
-// the reading #182 measured hiding a sign change: −21.45 ppm over a run whose
+// the reading dev-182 measured hiding a sign change: −21.45 ppm over a run whose
 // reported window was +31.76.
 const nodeSlewWindow = 600 * time.Second
 
@@ -97,7 +97,7 @@ const nodeSlewMinimumSpan = 60 * time.Second
 
 // nodeSlewSampleSpacing is the least time between two samples the fit keeps, so
 // the history is bounded by the window and not by the scrapers: at most
-// nodeSlewWindow / nodeSlewSampleSpacing + 1 samples, 4097, at any cadence (#2677).
+// nodeSlewWindow / nodeSlewSampleSpacing + 1 samples, 4097, at any cadence (dev-2677).
 //
 // Bounded at all because the scrape interval is the scraper's choice and not this
 // node's: one scraper per second fills the window with 600, and nothing stops ten
@@ -174,7 +174,7 @@ func (c *nodeClockCollector) prune() {
 // worth publishing.
 //
 // A fit and not a difference of the two endpoints, which is the same choice
-// #182's lane made after measuring what the alternative costs: a step of S
+// dev-182's lane made after measuring what the alternative costs: a step of S
 // seconds in the middle of the window moves a fitted slope by 1.5·S/T and an
 // endpoint difference by S/T, so the two disagree by half of every correction
 // the time daemon makes — 21 ppm for the −62 ms step one lane measured. A fit

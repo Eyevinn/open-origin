@@ -35,7 +35,7 @@ var xmltvTimes = []string{"20060102150405 -0700", "20060102150405"}
 // read fails the whole document, so a half-understood file never replaces a
 // good one; other channels' programmes are skipped unread.
 //
-// Three cases the DTD leaves open are decided here (#1292, #1422, and stated
+// Three cases the DTD leaves open are decided here (dev-1292, dev-1422, and stated
 // in docs/user-guide.md): a programme with no stop ends where the next one
 // starts, and the last one with none is dropped, since its end is unknown; of
 // two with the same start, the first in the file is kept, since both would

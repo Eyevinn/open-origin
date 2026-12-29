@@ -236,7 +236,7 @@ func TestARegularMidGOPIDRIsTheRealCadence(t *testing.T) {
 	}
 }
 
-// TestAnIDRIntervalTornByALossIsNotACadence is #73: a periodic outage leaves the
+// TestAnIDRIntervalTornByALossIsNotACadence is dev-73: a periodic outage leaves the
 // random-access points that survive it the outage's period apart, twice in a
 // row, and the sink failed a channel for an 8 s GOP its encoder never had. An
 // interval with a transport break inside it says nothing about the encoder, so
@@ -271,12 +271,12 @@ func TestAnIDRIntervalTornByALossIsNotACadence(t *testing.T) {
 	}
 }
 
-// TestAMillisecondJitteredCadenceLocksInWholeFrames is #1392: on a feed whose
+// TestAMillisecondJitteredCadenceLocksInWholeFrames is dev-1392: on a feed whose
 // timestamps are jittered by whole milliseconds (tsfeed --jitter 1, an encoder
 // on a millisecond clock), two IDR steps in a row a millisecond long agreed, so
 // the stage locked a cadence a millisecond off and PKG-6 refused it; and a
 // jittered frame step read as the track's frame tore honest IDR steps, so no
-// cadence locked at all. The cadence is counted in frames instead (#1257): the
+// cadence locked at all. The cadence is counted in frames instead (dev-1257): the
 // jittered 2 s GOP locks as 50 frames, and a GOP that truly does not divide d,
 // 48 frames, still locks as 1.92 s and is still refused.
 func TestAMillisecondJitteredCadenceLocksInWholeFrames(t *testing.T) {
@@ -327,7 +327,7 @@ func TestAMillisecondJitteredCadenceLocksInWholeFrames(t *testing.T) {
 	}
 }
 
-// TestAMillisecondClockLocksNoCadenceBeforeTheGrid is #1392 on an encoder with
+// TestAMillisecondClockLocksNoCadenceBeforeTheGrid is dev-1392 on an encoder with
 // a millisecond clock (the RTMP doors), rate undeclared: the rate fit builds
 // the grid only after 60 frames, so a 25-frame GOP at 29.97 fps has two IDR
 // steps before it, and both quantise to 834 ms. Taken in ticks, they locked
@@ -366,10 +366,10 @@ func TestAMillisecondClockLocksNoCadenceBeforeTheGrid(t *testing.T) {
 }
 
 // TestAMillisecondClockCadenceIsCountedFromTheFirstFrame is the other side of
-// the row above (#1395): the steps taken before the grid are not thrown away
+// the row above (dev-1395): the steps taken before the grid are not thrown away
 // but counted in its frames once it exists, so a short GOP on a millisecond
 // clock carries its cadence from the first placed unit, as it did before
-// #1392 wherever the quantised steps happened to be exact (GOP 30 is 1001
+// dev-1392 wherever the quantised steps happened to be exact (GOP 30 is 1001
 // ms). Thrown away, a GOP of 30 frames had none for its first 90 units, and
 // misplaced, blind while there is no cadence, missed a step there.
 func TestAMillisecondClockCadenceIsCountedFromTheFirstFrame(t *testing.T) {
@@ -416,7 +416,7 @@ var segmentDurationTable = []time.Duration{
 	10 * time.Second,
 }
 
-// TestWhichRateAndSegmentDurationPairsHoldWholeFrames is #179's family, as a
+// TestWhichRateAndSegmentDurationPairsHoldWholeFrames is dev-179's family, as a
 // table rather than as the one case that found it.
 //
 // The one case was 29.97 fps against 2 s, which is the default combination of the
@@ -489,10 +489,10 @@ func TestWhichRateAndSegmentDurationPairsHoldWholeFrames(t *testing.T) {
 // An IDR is a frame, so an encoder's cadence is a whole number of frame durations;
 // GOPDividesSegment accepts a cadence only when d is a whole number of *it*. So a
 // d that is not a whole number of frames is one no cadence can divide, for any
-// encoder, at any GOP length — which is why #179's symptom was a missing filler
+// encoder, at any GOP length — which is why dev-179's symptom was a missing filler
 // and its cause is a grid the live media could not have been packaged on either.
 //
-// It is also the argument #189 acted on: a check that can only ever refuse is not
+// It is also the argument dev-189 acted on: a check that can only ever refuse is not
 // a check the grid should be built to wait for. The grid below is therefore one
 // NewGrid no longer returns, assembled by unbuildableGridWith — which asserts the
 // refusal — so this stays the reason the refusal exists rather than becoming a

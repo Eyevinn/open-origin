@@ -1,10 +1,10 @@
 package output
 
-// Where a programme's media stops (#1532): under /programmes/{from}/ no track's
+// Where a programme's media stops (dev-1532): under /programmes/{from}/ no track's
 // media runs past the programme's stated end. endAt's trim of a segment's
 // samples presented past an end, and the origin's programme paths: a 404 past
 // the programme's last position, that position trimmed at To on audio and, when
-// To is off the grid, on video (#1577), on the stored path and the regenerated
+// To is off the grid, on video (dev-1577), on the stored path and the regenerated
 // one, with the live paths unchanged. Derived tracks too: the I-frame
 // position's one sample shortened at To, and no thumbnail sheet starting at or
 // past To.
@@ -213,7 +213,7 @@ func reorderedSegment(t *testing.T, seg int64, chunks ...int) []byte {
 	return out.Bytes()
 }
 
-// TestEndAtCutsReorderedVideoAtADecodeOrderPrefix (#1577): on video with
+// TestEndAtCutsReorderedVideoAtADecodeOrderPrefix (dev-1577): on video with
 // B-frames the cut is the decode-order prefix before the first frame presented
 // past the end, so what is kept decodes, presents with no hole from the
 // position's start, ends by the end and at most the two B-frames between
@@ -270,7 +270,7 @@ func TestEndAtCutsReorderedVideoAtADecodeOrderPrefix(t *testing.T) {
 
 // TestEndAtKeepsTheBytesBeforeWhatItTrims: endAt encodes only the fragment it
 // trims, and every byte before it is the stored segment's, the prft the
-// packager puts after the styp included (#1564). A segment left with no sample
+// packager puts after the styp included (dev-1564). A segment left with no sample
 // keeps its styp and prft.
 func TestEndAtKeepsTheBytesBeforeWhatItTrims(t *testing.T) {
 	const seg = 7
@@ -304,12 +304,12 @@ func TestEndAtKeepsTheBytesBeforeWhatItTrims(t *testing.T) {
 	}
 }
 
-// TestAProgrammesPathsServeNoMediaPastItsEnd is #1532: under
+// TestAProgrammesPathsServeNoMediaPastItsEnd is dev-1532: under
 // /programmes/{from}/ no track's media runs past the programme's stated end.
 // A position at or past To's is a 404, by number and by time, and the last
 // audio position drops the frame that runs over To; on the grid, video's
 // last position is served as stored. The live paths answer as they did. The
-// path alone decides the cut (#1626): it holds once the programme's From,
+// path alone decides the cut (dev-1626): it holds once the programme's From,
 // and then its To, has fallen below the window's floor, where its document
 // is a 404 (OUT-12) but a player that loaded it earlier still requests its
 // segments.
@@ -354,7 +354,7 @@ func TestAProgrammesPathsServeNoMediaPastItsEnd(t *testing.T) {
 	}
 
 	// The view instant at each step: both ends in the window, at To + 3·d, from
-	// which a refusal is answered at once (#1899); From below the floor (+1m4s);
+	// which a refusal is answered at once (dev-1899); From below the floor (+1m4s);
 	// To below it as well.
 	for _, view := range []struct {
 		name string
@@ -418,11 +418,11 @@ func servesNoMediaPastItsEnd(t *testing.T, origin *Origin, whole api.ProgrammeEn
 	}
 }
 
-// TestAProgrammeOffTheGridServesNoMediaPastTo is #1577: with To off the grid
+// TestAProgrammeOffTheGridServesNoMediaPastTo is dev-1577: with To off the grid
 // the position holding it is the programme's last, served trimmed at To on
 // video as well as audio, and the position after it is a
 // 404. The live path's position is the stored segment. The path alone decides
-// the cut (#1626): it holds with the programme's From, and then its To, below
+// the cut (dev-1626): it holds with the programme's From, and then its To, below
 // the window's floor.
 func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 	_, written := fixture(t)
@@ -464,7 +464,7 @@ func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 	programme := func(rest string) string { return programmePath(offGrid, "1/"+rest) }
 
 	// In the window at To + 3·d, from which a refusal is answered at once
-	// (#1899), then with From below the floor, then with To below it.
+	// (dev-1899), then with From below the floor, then with To below it.
 	for _, at := range []time.Duration{15 * time.Second, 66 * time.Second, 70 * time.Second} {
 		clock.Advance(originEpoch.Add(at).Sub(clock.Now()))
 		for _, path := range []string{
@@ -501,7 +501,7 @@ func TestAProgrammeOffTheGridServesNoMediaPastTo(t *testing.T) {
 	}
 }
 
-// TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo (#1577): #1532's
+// TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo (dev-1577): dev-1532's
 // rule holds for derived tracks too. On a programme path the I-frame
 // position holding an off-grid To has its one sample shortened at To, so the
 // body matches the EXTINF its playlist lists, and a thumbnail sheet starting
@@ -587,8 +587,8 @@ func TestAProgrammesDerivedTracksServeNothingPastAnOffGridTo(t *testing.T) {
 		}
 		return codes
 	}
-	// The path alone decides the cut (#1626): in the window at To + 3·d, from
-	// which a refusal is answered at once (#1899), then with From below the
+	// The path alone decides the cut (dev-1626): in the window at To + 3·d, from
+	// which a refusal is answered at once (dev-1899), then with From below the
 	// floor, then with To below it as well.
 	to := uint64(timing.VideoTimescale * (2*firstSegment + 9))
 	for _, at := range []time.Duration{15 * time.Second, 66 * time.Second, 70 * time.Second} {
@@ -696,7 +696,7 @@ func (l *countedLog) QueryChannel(channel api.ChannelID, from, to time.Time) ([]
 	return l.ChannelTimeline.QueryChannel(channel, from, to)
 }
 
-// TestAProgrammePathReadsTheLogOncePerRequest is #1627: a programme path's
+// TestAProgrammePathReadsTheLogOncePerRequest is dev-1627: a programme path's
 // segment or sheet GET reads the channel's log once, addressed by $Number$ or
 // $Time$, before the programme's last position, at it and past it. The row's
 // To and the path's grid come from that one read, whose cost grows with the

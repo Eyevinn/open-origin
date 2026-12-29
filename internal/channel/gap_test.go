@@ -31,7 +31,7 @@ import (
 // playlist` CRITICAL, and a client that was told to skip a position is never
 // told to come back for it.
 //
-// All three were reachable at once (#21). The seam is three files agreeing
+// All three were reachable at once (dev-21). The seam is three files agreeing
 // about one number, timing.DeadlineGraceSegments: the backstop waits it out
 // before ruling on a position, the renderers extend a still-open span no
 // further than it, and fillFrom refuses to write below it. Each of the three
@@ -136,7 +136,7 @@ func (g *gapModes) poll(t *testing.T, origin *output.Origin, run *starvedRun) {
 		body := response.Body.String()
 		if response.Code == http.StatusNotFound && strings.Contains(body, "nothing is complete yet") {
 			// Before the first segment completes the playlist advertises nothing,
-			// as a 404 (#338).
+			// as a 404 (dev-338).
 			continue
 		}
 		if response.Code != http.StatusOK {
@@ -197,12 +197,12 @@ func probeCode(t *testing.T, origin *output.Origin, track api.TrackID, seg int64
 	return response.Code
 }
 
-// TestAPositionIsRuledBeforeAnythingIsPublishedAboveIt is #27: the window in
+// TestAPositionIsRuledBeforeAnythingIsPublishedAboveIt is dev-27: the window in
 // which a position is listed with nothing said about it, 404s, and is marked
 // EXT-X-GAP on the client's next reload.
 //
 // The shape that reaches it is a cut that takes a position's boundary IDR. The
-// frames after it open nothing (#70's lost head), so the position is reached by
+// frames after it open nothing (dev-70's lost head), so the position is reached by
 // the ingest but never opened by the packager: the fill starts above it, and the
 // packaged-through watermark moves the moment the fill's first chunk lands
 // (internal/output's Append), which lists the position below. What ruled it was
@@ -301,8 +301,8 @@ func lostHeadLadder(t *testing.T, at time.Duration) []fixtureUnit {
 //	(ii)  the next position's tfdt minus this one's, against this EXTINF
 //	(iii) for video, sample count over EXTINF, against the declared frame rate
 //
-// #86 failed the third — a picture stretched to the boundary read as 1.5 fps
-// against 25 on both neighbours — and #89 the second, because a video tfdt is
+// dev-86 failed the third — a picture stretched to the boundary read as 1.5 fps
+// against 25 on both neighbours — and dev-89 the second, because a video tfdt is
 // grid-locked at d·N whatever the position holds, so a short EXTINF and the next
 // segment's decode time disagree by the shortfall. Neither was visible to any
 // hermetic assertion in this tree; both are MUSTs.
@@ -340,7 +340,7 @@ func trackTimescale(track api.TrackID) float64 {
 // The last position the document lists is excluded. It is the live edge: the
 // window's upper bound is the newest position the *clock* says is over, and on a
 // capture that stops the packager has not ruled on it yet — DeadlineGraceSegments
-// later it will. Reading it is reading the frontier, which is #27's subject and
+// later it will. Reading it is reading the frontier, which is dev-27's subject and
 // not this one's.
 func TestEveryListedPositionReadsAsTheDocumentSaysItDoes(t *testing.T) {
 	t.Parallel()
@@ -398,7 +398,7 @@ func TestEveryListedPositionReadsAsTheDocumentSaysItDoes(t *testing.T) {
 					// tfdt. A position the document lists short is `short`'s own
 					// hole and is asserted from the other side: the grid does
 					// not move for it, so the next decode time is a whole d away
-					// and the difference is precisely what #89 named — which is
+					// and the difference is precisely what dev-89 named — which is
 					// why pad, not short, is the default. Asserting the two
 					// agree there would be asserting that short is safe.
 					next, spacing := i+1, 0.0
@@ -414,7 +414,7 @@ func TestEveryListedPositionReadsAsTheDocumentSaysItDoes(t *testing.T) {
 						if diff(spacing, want) > tolerance {
 							t.Errorf("%s position %d is listed EXTINF %.3f and the next position's"+
 								" tfdt is %.3fs past this one's, wanted %.3f;\n"+
-								"  the difference is a hole no HLS tag states (#89)",
+								"  the difference is a hole no HLS tag states (dev-89)",
 								track, row.seg, row.extinf, spacing, want)
 						}
 					}
@@ -425,7 +425,7 @@ func TestEveryListedPositionReadsAsTheDocumentSaysItDoes(t *testing.T) {
 						if diff(float64(len(samples)), rate*row.extinf) > 1 {
 							t.Errorf("%s position %d holds %d samples over EXTINF %.3f, which reads as"+
 								" %.2f fps against the declared %.2f;\n"+
-								"  that is `Framerate change without discontinuity tag`, a MUST (#86)",
+								"  that is `Framerate change without discontinuity tag`, a MUST (dev-86)",
 								track, row.seg, len(samples), row.extinf,
 								float64(len(samples))/row.extinf, rate)
 						}
@@ -448,7 +448,7 @@ func TestEveryListedPositionReadsAsTheDocumentSaysItDoes(t *testing.T) {
 					" the relations were read over a ladder with no damage in it", shortened)
 			case policy != "short" && shortened != 0:
 				t.Errorf("%s left %d positions listed under d; a covering policy covers"+
-					" a position its input died inside (#89)", policy, shortened)
+					" a position its input died inside (dev-89)", policy, shortened)
 			}
 			if checked < 12 {
 				t.Fatalf("only %d listed positions were read; the relations proved almost nothing", checked)
@@ -512,7 +512,7 @@ const (
 // one after it.
 //
 // It guards what it cuts the way lostHeadLadder's opposite number does: the unit
-// the leg resumes on has to *be* a sync sample, or this is #70's lost head and
+// the leg resumes on has to *be* a sync sample, or this is dev-70's lost head and
 // not an input that stopped. One leg only, so the other two renditions and the
 // audio are the undamaged control the relations are also read over.
 func dieMidPositionLadder(t *testing.T) []fixtureUnit {

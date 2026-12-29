@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestEachIntervalRecordsThePeriodPolicyInForceWhenItOpened is #1063's write
+// TestEachIntervalRecordsThePeriodPolicyInForceWhenItOpened is dev-1063's write
 // half: the writer reads periodPolicy as each Interval opens and stamps the
 // answer on that Interval's row. An edit between two Intervals reaches the
 // next one only, and the rows already written keep what they said, so the DASH

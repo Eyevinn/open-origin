@@ -11,7 +11,7 @@ import (
 )
 
 // A writer opened for a Configuration a restart *resumed* states what the
-// volume already holds under it (#119), and the two statements it makes are the
+// volume already holds under it (dev-119), and the two statements it makes are the
 // two a renderer reads: a packaged-through watermark, so the adopted positions
 // are listed rather than predicted away, and a closed missing span per hole, so
 // the ones no bytes cover are marked instead of 404ing.

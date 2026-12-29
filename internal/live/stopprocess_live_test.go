@@ -14,7 +14,7 @@ import (
 
 // This file is one assertion about the harness rather than about the product,
 // and it is here because the harness defect it pins cost a lane fourteen
-// minutes and was worked around rather than fixed (#183).
+// minutes and was worked around rather than fixed (dev-183).
 //
 // `stopProcess` used to signal, and then kill, *the child*. A child that has
 // exec'd a child of its own is then two problems: the grandchild goes on
@@ -81,7 +81,7 @@ func TestStoppingAProcessStopsTheTreeItStarted(t *testing.T) {
 		// this test reading a harness still stopping this one.
 		t.Fatalf("stopProcess has not returned %s after being asked to stop a `go run`; it signalled the "+
 			"compiler driver, the program below it kept the stdout pipe open, and cmd.Wait cannot "+
-			"return (#183)", time.Since(begun).Round(time.Millisecond))
+			"return (dev-183)", time.Since(begun).Round(time.Millisecond))
 	}
 	if elapsed := time.Since(begun); elapsed >= stopProcessGrace {
 		t.Errorf("stopProcess took %s, reaching the %s grace it gives a tree before it kills it: a tree "+
@@ -94,6 +94,6 @@ func TestStoppingAProcessStopsTheTreeItStarted(t *testing.T) {
 	// whether a pid is still there.
 	if err := syscall.Kill(grandchild, 0); err == nil {
 		t.Errorf("the program %d `go run` started is still running after stopProcess returned; what a "+
-			"lane stops is the tree it started, not the one pid it was handed (#183)", grandchild)
+			"lane stops is the tree it started, not the one pid it was handed (dev-183)", grandchild)
 	}
 }

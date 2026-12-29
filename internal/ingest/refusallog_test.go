@@ -16,7 +16,7 @@ import (
 )
 
 // One rule for the refusal lines of the SRT, eRTMP and CMAF-Ingest doors
-// (#1153, ING-Q2): the first refusal of each (reason, declared route or
+// (dev-1153, ING-Q2): the first refusal of each (reason, declared route or
 // "undeclared") pair is logged, then a reason speaks at most once a minute,
 // carrying sinceLast and total, and the counter counts every refusal.
 //

@@ -13,7 +13,7 @@ import (
 // resolved, and the two checked against each other. It is everything a bind
 // does with a static tls block before it builds the *tls.Config, and nothing
 // more, so terminationConfig calls it at bind and the composition root calls it
-// for every generation a reload, a transaction or a dry run brings (#641): a
+// for every generation a reload, a transaction or a dry run brings (dev-641): a
 // generation whose pair a start would refuse is refused while the node runs, by
 // the same check.
 //

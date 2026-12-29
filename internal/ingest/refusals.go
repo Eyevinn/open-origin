@@ -22,7 +22,7 @@ const (
 
 	// RefusedIdle is a source a door let go because it delivered nothing for the
 	// door's idle bound (the eRTMP door's is listeners.rtmp.idleTimeout): a
-	// wedged encoder rather than a rejected one (#236). It is counted under the same series as every other refusal
+	// wedged encoder rather than a rejected one (dev-236). It is counted under the same series as every other refusal
 	// because what it records is the same fact — a connection a door will
 	// not go on holding — and an operator watching for sources that wedge has
 	// no other number to watch: a source that freezes rather than disconnects
@@ -47,9 +47,9 @@ const (
 	// sees this one looks at what their encoder puts in the sequence header; an
 	// operator who sees the other one changes codec.
 	//
-	// **Both reasons are the whole package's and not one door's** (#180). An
+	// **Both reasons are the whole package's and not one door's** (dev-180). An
 	// eRTMP sequence header internal/paramsets refuses is this reason too, and
-	// was RefusedUnsupportedCodec until #180 — so an operator counting either
+	// was RefusedUnsupportedCodec until dev-180 — so an operator counting either
 	// label across doors was adding two different failures together. Which door
 	// met the fact is on the `transport` label; the reason is the fact. The
 	// absent-parameter-set shapes are this reason rather than the other
@@ -61,7 +61,7 @@ const (
 	// where the detail goes — the reader's own words travel into it unwrapped.
 	//
 	// An avcC or hvcC declaring NAL unit lengths other than 4 bytes is this
-	// reason too (#408, refuseNALLengthSize): a conformant decoder configuration
+	// reason too (dev-408, refuseNALLengthSize): a conformant decoder configuration
 	// this build cannot package, fixed on the encoder with the codec left alone.
 	// It was fragment-malformed until then, by way of mp4ff's decoder.
 	RefusedInitUnpackageable = "init-unpackageable"
@@ -69,7 +69,7 @@ const (
 	// RefusedUnsupportedCodec is a codec this build does not package, at any
 	// door: a CMAF header whose sample entry names one, or an Enhanced RTMP
 	// publisher that declares or sends one. The eRTMP door spelled it "fourcc"
-	// until #180, after the field it reads it off — a transport's word for the
+	// until dev-180, after the field it reads it off — a transport's word for the
 	// fact rather than the fact.
 	RefusedUnsupportedCodec = "unsupported-codec"
 )

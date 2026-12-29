@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// Every door drains the same way (NFR-13, SM3, #1724): from the drain on, a new
+// Every door drains the same way (NFR-13, SM3, dev-1724): from the drain on, a new
 // session is refused as RefusedDraining on the door's own refusal path, and a
 // live one keeps delivering until its channel stops. These are the three
 // doors' halves of that sentence; the node's order of phases is

@@ -23,7 +23,7 @@ import (
 )
 
 // A pulled channel's first playlist read, as the node applies it across loads
-// (#1248). internal/hub's firstread_test.go (same basename) proves a channel
+// (dev-1248). internal/hub's firstread_test.go (same basename) proves a channel
 // awaiting that read is held out of admission.
 
 // firstReadOrigin is an HLS origin of two video renditions, 4 and 1 Mb/s, each
@@ -135,12 +135,12 @@ func awaitReapply(t *testing.T, reapplied <-chan bool) bool {
 	}
 }
 
-// TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited is #1248: a
+// TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited is dev-1248: a
 // channel with an hls-pull input loads held out until its first read; the read
 // writes the source's d and drops the track the cap leaves out; every load
 // after it applies that, so a reload never loads the channel unresolved again;
 // and an edit of the pulled half reads the origin again: its inputs, and its
-// window, anchor or d (#1248, pulledKey), each on its own, and once the node
+// window, anchor or d (dev-1248, pulledKey), each on its own, and once the node
 // runs the edit, it asks the origin again.
 func TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited(t *testing.T) {
 	origin, masters := firstReadOrigin(t, 4, "3.200")
@@ -223,7 +223,7 @@ func TestAFirstReadIsAppliedAtEveryLaterLoadUntilThePulledHalfIsEdited(t *testin
 	})
 }
 
-// TestALoadTheNodeNeverRunsLeavesAWaitingChannelReading is #1284: a transaction
+// TestALoadTheNodeNeverRunsLeavesAWaitingChannelReading is dev-1284: a transaction
 // or a SIGHUP refused after its load (at resolve, at the write) must not end
 // the read of a channel the running generation still holds out, and a re-apply
 // that is refused leaves the read going until one applies.
@@ -254,7 +254,7 @@ func TestALoadTheNodeNeverRunsLeavesAWaitingChannelReading(t *testing.T) {
 	}
 }
 
-// TestAReadIsReappliedFromTheChainTheNodeRunsNotFromTheDisk is #1248: what a
+// TestAReadIsReappliedFromTheChainTheNodeRunsNotFromTheDisk is dev-1248: what a
 // resolved read re-applies is the chain the running generation was loaded from,
 // held in memory, so an edit of the file nobody has applied does not land with
 // it.
@@ -277,7 +277,7 @@ func TestAReadIsReappliedFromTheChainTheNodeRunsNotFromTheDisk(t *testing.T) {
 	}
 }
 
-// TestTheDryRunsLoadAppliesAHeldRead is #1635 at the load the dry run is given
+// TestTheDryRunsLoadAppliesAHeldRead is dev-1635 at the load the dry run is given
 // (check): a candidate config.Load accepts with d unresolved is refused on the
 // 3.2 s a kept read writes, in the transaction's sentence.
 func TestTheDryRunsLoadAppliesAHeldRead(t *testing.T) {
@@ -295,7 +295,7 @@ func TestTheDryRunsLoadAppliesAHeldRead(t *testing.T) {
 	}
 }
 
-// TestADryRunDuringATransactionVoidsNotItsCommit is the premise #1635's dispatch
+// TestADryRunDuringATransactionVoidsNotItsCommit is the premise dev-1635's dispatch
 // corrected: the dry run takes no lock a transaction holds, so one that lands
 // between a transaction's load and the commit of its generation (applied) must
 // not replace what that load staged, or the generation the node then runs
@@ -319,11 +319,11 @@ func TestADryRunDuringATransactionVoidsNotItsCommit(t *testing.T) {
 	}
 }
 
-// TestAnArrivalTimeChannelOnAnOffGridOriginStarts is #1284: an arrival-time
+// TestAnArrivalTimeChannelOnAnOffGridOriginStarts is dev-1284: an arrival-time
 // channel with d written as 2 s, on an origin of 3.2 s segments (SVT's shape),
 // is resolved and re-applied, since a written d is its own there. With none
 // written it takes the source's 3.2 s at the read, as the PDT anchor does
-// (#2362).
+// (dev-2362).
 func TestAnArrivalTimeChannelOnAnOffGridOriginStarts(t *testing.T) {
 	for written, want := range map[string]time.Duration{`segmentDuration: "2s"`: 2 * time.Second,
 		"": 3200 * time.Millisecond} {
@@ -346,7 +346,7 @@ func TestAnArrivalTimeChannelOnAnOffGridOriginStarts(t *testing.T) {
 	}
 }
 
-// TestARemovedChannelForgetsItsRead is #1284: a channel removed and declared
+// TestARemovedChannelForgetsItsRead is dev-1284: a channel removed and declared
 // again reads its origin again rather than reuse a read kept for it before.
 func TestARemovedChannelForgetsItsRead(t *testing.T) {
 	origin, _ := firstReadOrigin(t, 4, "3.200")
@@ -365,11 +365,11 @@ func TestARemovedChannelForgetsItsRead(t *testing.T) {
 	}
 }
 
-// TestAStandbyTheCapLeavesPartOfTheVideoSetIsRefusedByName is #1284: a read
+// TestAStandbyTheCapLeavesPartOfTheVideoSetIsRefusedByName is dev-1284: a read
 // whose selection leaves a standby part of its actives' video set is refused
 // with the loader's own words, the channel keeps waiting, and the read is
 // retried at T/2 like the read's own refusals. The channel takes one hls-pull
-// input (#1379), so the standby is the pulled one and the active is a udp
+// input (dev-1379), so the standby is the pulled one and the active is a udp
 // input; both are 90 kHz, which arrival-time admits.
 func TestAStandbyTheCapLeavesPartOfTheVideoSetIsRefusedByName(t *testing.T) {
 	origin, masters := firstReadOrigin(t, 6, "3.200")
@@ -434,7 +434,7 @@ channels: news: {
 	}
 }
 
-// TestAHeldOutChannelHoldsItsReadsLastFailureUntilAReadIsKept is #1639: a
+// TestAHeldOutChannelHoldsItsReadsLastFailureUntilAReadIsKept is dev-1639: a
 // channel waiting for its first read holds the read's last failure for
 // /api/streams' reason, a refusal without its "ingest: hls-pull refused"
 // prefix and a dead origin's as its error says it, and holds none once a read
@@ -584,7 +584,7 @@ func TestAHeldOutChannelHoldsItsReadsLastFailureUntilAReadIsKept(t *testing.T) {
 }
 
 // TestAFailedFirstReadOfARedirectedMasterNamesTheFetchWithoutTheCDNsPath is
-// #2444, in the format of #2405: a master redirected to a CDN that carries a
+// dev-2444, in the format of dev-2405: a master redirected to a CDN that carries a
 // token in its path, whose media playlist answers 404, leaves its channel
 // awaiting_first_read holding a failure, and logging a WARN, that name the
 // fetch relative to the URL the master was read from, beside the configured

@@ -531,7 +531,7 @@ func assertOnlyFile(t *testing.T, dir, name string) {
 	}
 }
 
-// TestETagCoversBothMembersOfTheBodyTheControlAPIReturns pins what #143's
+// TestETagCoversBothMembersOfTheBodyTheControlAPIReturns pins what dev-143's
 // If-Match compares against. GET /api/config sends configResponse{Generation,
 // Effective}, so a tag over the effective document alone would let a reload
 // that moved only the generation answer with a different body under the same
@@ -620,7 +620,7 @@ func TestTheETagDescribesTheLoadedGenerationAndNotTheDisk(t *testing.T) {
 		t.Error("Document.Original hands out the document's own slice")
 	}
 
-	// And that is the comparison #143 makes: the file on disk is no longer what
+	// And that is the comparison dev-143 makes: the file on disk is no longer what
 	// this document was derived from.
 	current, err := os.ReadFile(path)
 	if err != nil {
@@ -762,7 +762,7 @@ channels: {
 	}
 }
 
-// TestAMemberIsEditedInTheTopLevelFieldThatDeclaresIt is #1544. CUE unifies
+// TestAMemberIsEditedInTheTopLevelFieldThatDeclaresIt is dev-1544. CUE unifies
 // `channels: ladder: {...}` and `channels: cut: {...}` (the user guide's
 // one-per-line style) and the loader runs both, so the editor reads, replaces and
 // deletes a member in the field that holds it, adds a new one to the first field,

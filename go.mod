@@ -5,7 +5,7 @@
 // go1.26.7 builds this module with go1.26.7, and the toolchain a run used is an
 // ambient property of that machine unless GOTOOLCHAIN names one.
 //
-// This comment said the opposite until the #100 dependency bump measured it:
+// This comment said the opposite until the dev-100 dependency bump measured it:
 // `make check` and both oracle lanes ran under go1.26.7 against this line, then
 // go1.26.6, and every lane was green. Recorded rather than fixed, because pinning
 // the environment (GOTOOLCHAIN=go1.26.6 in the Makefile, or a checked-in

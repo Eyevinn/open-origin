@@ -4,7 +4,7 @@
 //
 // **Why this is a second template and not an edit to rtmp.cue.tmpl.** The
 // difference from that document is one field, `segmentDuration`, and it is the
-// field the two rates disagree about. #189 made timing.NewGrid refuse a grid
+// field the two rates disagree about. dev-189 made timing.NewGrid refuse a grid
 // whose segment is not a whole number of frames, because such a d admits no IDR
 // cadence at all and so no stream could ever have been packaged on it. At
 // 240000 units a second a 30000/1001 frame is 8008 units; a 2 s segment is

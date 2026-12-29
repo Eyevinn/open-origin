@@ -34,7 +34,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// hls-pull's unit tests (#1248): the host rule, the bounds, the selection, the
+// hls-pull's unit tests (dev-1248): the host rule, the bounds, the selection, the
 // first read, the fetch policy and a session against an origin this file
 // serves. The fixture origin of the live lanes is test/cmafposter -serve hls;
 // this one is the smallest shape that exercises the same code: one-second
@@ -214,7 +214,7 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.close()
-	wait := testsupport.WaitCap(t) // the product's refusal ends this, not a budget (#1433)
+	wait := testsupport.WaitCap(t) // the product's refusal ends this, not a budget (dev-1433)
 	_, err = p.get(t.Context(), p.master, FetchedPlaylist, wait, time.Now().Add(wait), RefusedPlaylistTooLarge)
 	if reason, _ := RefusedReason(err); reason != RefusedPlaylistTooLarge {
 		t.Errorf("a playlist past the budget: got %v, want %s", err, RefusedPlaylistTooLarge)
@@ -232,7 +232,7 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 		t.Errorf("ten segments against a bound of ten: %v", err)
 	}
 	// The refusal names the window that admits all ten: the inverse of the
-	// bound's window/d + 3, (10 − 3)·d, not the listed span 10·d (#2362).
+	// bound's window/d + 3, (10 − 3)·d, not the listed span 10·d (dev-2362).
 	_, _, err = parseMedia([]byte(long.String()), 5, 6006*time.Millisecond)
 	if !hasReason(err, RefusedPlaylistTooLarge) || !strings.Contains(err.Error(), "lists 10 segments") ||
 		!strings.Contains(err.Error(), "a window of 42.042s admits them") {
@@ -262,7 +262,7 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 	}
 	// Past the bound the scan only counts: what a refusal costs does not grow
 	// with how many segments the playlist lists. Counted outside -race only,
-	// whose detector allocates on its own (#2458): make check counts it.
+	// whose detector allocates on its own (dev-2458): make check counts it.
 	allocs := func(segments int) float64 {
 		var b strings.Builder
 		b.WriteString("#EXTM3U\n#EXT-X-TARGETDURATION:1\n")
@@ -273,7 +273,7 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 		return testing.AllocsPerRun(5, func() { _, _ = scanPlaylist(body, 33, time.Second) })
 	}
 	if raceEnabled {
-		t.Log("allocation count not compared under -race (#2458)")
+		t.Log("allocation count not compared under -race (dev-2458)")
 	} else if short, long := allocs(1_000), allocs(100_000); long > short {
 		t.Errorf("refusing 100000 segments against a bound of 33 took %.0f allocations, 1000 took %.0f: "+
 			"the scan holds what it refuses", long, short)
@@ -299,9 +299,9 @@ func TestAnOversizedOrMalformedPlaylistIsRefusedAndGrowsNoMemory(t *testing.T) {
 	}
 }
 
-// TestAnUnusableURIIsRefusedWithoutItsQueryOrCredentials is #2462: a
+// TestAnUnusableURIIsRefusedWithoutItsQueryOrCredentials is dev-2462: a
 // target whose String() does not parse again is refused playlist-malformed,
-// printed as every fetch detail prints a URI (#2405), never with its query.
+// printed as every fetch detail prints a URI (dev-2405), never with its query.
 // The loader admits such a master: url.Parse takes an IPv6 zone that is not
 // ASCII, and String() escapes it into a form that does not parse, so every
 // fetch on that host, the master's and each playlist's it names, reaches the
@@ -330,7 +330,7 @@ func TestAnUnusableURIIsRefusedWithoutItsQueryOrCredentials(t *testing.T) {
 
 // TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason goes through
 // the follower's own segment request, so the reason is the one that request
-// names (#1336), counted once and not retried.
+// names (dev-1336), counted once and not retried.
 func TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason(t *testing.T) {
 	var requests atomic.Int32
 	big := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -343,7 +343,7 @@ func TestAFetchedSegmentOverTheDoorsBudgetIsRefusedWithTheDoorsReason(t *testing
 	s.branch.options.Refusals = refusals
 	f := &follower{s: s, track: "v", target: time.Second}
 	at, _ := url.Parse(big.URL + "/v/0.m4s")
-	wait := testsupport.WaitCap(t) // the product's refusal ends this, not a budget (#1433)
+	wait := testsupport.WaitCap(t) // the product's refusal ends this, not a budget (dev-1433)
 	if _, ok := f.fetch(t.Context(), at, time.Now().Add(wait), false); ok {
 		t.Fatal("a segment of the budget plus one byte was fetched")
 	}
@@ -468,7 +468,7 @@ func TestAFailedRequestNamesWhereItStoppedAndOnWhichConnection(t *testing.T) {
 // which answers it, even past a redirect; one answered in time is sent once;
 // one the origin answers late with a failure fails at once, as unhedged; and
 // when both hang, the shared one's failure is the one returned. "At once" is an
-// order, not an elapsed time (#1826): the late failure comes once the hedge is
+// order, not an elapsed time (dev-1826): the late failure comes once the hedge is
 // at the origin, and is returned while the hedge still hangs there with an hour
 // of its deadline left.
 func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T) {
@@ -613,7 +613,7 @@ func TestARequestWithNoHeadersAfterHalfTIsSentAgainOnANewConnection(t *testing.T
 	}
 }
 
-// TestAPullerKeepsOneIdleConnectionPerTrack is #1616: every track's follower
+// TestAPullerKeepsOneIdleConnectionPerTrack is dev-1616: every track's follower
 // fetches at the same instant, so the shared pool keeps as many idle
 // connections per host as the input has tracks, and rounds of concurrent
 // fetches against an HTTP/1.1 origin reuse them rather than opening new ones
@@ -743,7 +743,7 @@ func TestTheCapSelectsTracksAndEveryDeclaredTrackBindsToOneRendition(t *testing.
 }
 
 // TestAudioFromAGroupOnlyAnOverCapRenditionNamesIsNotPulled is ADR-0015's "What
-// it pulls" for audio (#1336): an audio track is selected only when a video
+// it pulls" for audio (dev-1336): an audio track is selected only when a video
 // rendition at or under the cap names its AUDIO group, so the high group's
 // audio goes with the rendition the cap excludes.
 func TestAudioFromAGroupOnlyAnOverCapRenditionNamesIsNotPulled(t *testing.T) {
@@ -778,8 +778,8 @@ func TestAudioFromAGroupOnlyAnOverCapRenditionNamesIsNotPulled(t *testing.T) {
 // from the selected video renditions' EXTINF, extinf-unequal and
 // segment-duration-off-grid (ADR-0015, "Refused at the first read"), on the
 // inherited timeline only: on arrival-time a written d is the channel's own, so
-// neither refusal applies there (#1248), and extinf-unequal does when it takes
-// the source's (#2362).
+// neither refusal applies there (dev-1248), and extinf-unequal does when it takes
+// the source's (dev-2362).
 func TestTheFirstReadTakesTheSourcesSegmentDurationAndRefusesWhatCannotBeTimed(t *testing.T) {
 	origin := newPullOrigin(t)
 	server := httptest.NewServer(origin)
@@ -822,7 +822,7 @@ func TestTheFirstReadTakesTheSourcesSegmentDurationAndRefusesWhatCannotBeTimed(t
 	}
 	// On arrival-time a written d is the channel's own, so unequal EXTINFs are
 	// not refused; with none written the channel takes the source's, and they
-	// are, asking for segmentDuration (#2362).
+	// are, asking for segmentDuration (dev-2362).
 	if _, err := ReadFirst(t.Context(), []InputSpec{pulledInput(unequal.URL)}, time.Second,
 		timing.SystemClock{}); err != nil {
 		t.Errorf("EXTINFs of 1 and 2 on arrival-time with d written: %v, want no refusal", err)
@@ -899,7 +899,7 @@ func TestASegmentCompletedAfterItsDeadlineIsCountedOnTheEdgeAndNeverOffered(t *t
 	}
 }
 
-// The hls-pull door's ArrivalTS rule (DS1, #1711): one instant per fetched
+// The hls-pull door's ArrivalTS rule (DS1, dev-1711): one instant per fetched
 // object, taken once the fetch is complete, shared by every fragment in it. The
 // clock moves on every read, so a stamp taken per fragment would differ.
 func TestEveryUnitOfOneFetchedObjectCarriesOneArrivalInstant(t *testing.T) {
@@ -953,9 +953,9 @@ func (c readAdvancingClock) Now() time.Time {
 // newest listed segment, every later segment delivered, a segment the origin
 // answers 404 retried, counted per request and given up, with no loss
 // reported and the segments after it delivered. On the PDT anchor each segment
-// is placed on its PDT by a fixed offset; on the arrival anchor (#1247) its
+// is placed on its PDT by a fixed offset; on the arrival anchor (dev-1247) its
 // tfdt is left as the origin wrote it. The session and the origin run on a
-// session clock (#1874), so the silence the missing segment costs is the
+// session clock (dev-1874), so the silence the missing segment costs is the
 // session's own retries and loads, whatever the runner's round trips take, and
 // is measured against the 3·T idle bound.
 func TestAPulledInputDeliversItsSegmentsAndAMissingOneCostsOnlyItself(t *testing.T) {
@@ -1030,7 +1030,7 @@ func TestAPulledInputDeliversItsSegmentsAndAMissingOneCostsOnlyItself(t *testing
 	}
 }
 
-// TestASegmentPastItsDeadlineIsRequestedOnceAndNeverBlamedOnTheOrigin is #1286:
+// TestASegmentPastItsDeadlineIsRequestedOnceAndNeverBlamedOnTheOrigin is dev-1286:
 // a segment whose deadline has passed before its first request is requested
 // once, its headers within T/2, and a failure of that request is counted; no
 // failure is counted for a request never sent.
@@ -1046,7 +1046,7 @@ func TestASegmentPastItsDeadlineIsRequestedOnceAndNeverBlamedOnTheOrigin(t *test
 		case "/served":
 			_, _ = io.WriteString(w, "served")
 		case "/late-headers":
-			// Past T/2 and inside T: only the headers bound cuts it (#1326).
+			// Past T/2 and inside T: only the headers bound cuts it (dev-1326).
 			time.Sleep(3 * target / 4)
 			_, _ = io.WriteString(w, "late")
 		default:
@@ -1083,7 +1083,7 @@ func TestASegmentPastItsDeadlineIsRequestedOnceAndNeverBlamedOnTheOrigin(t *test
 }
 
 // TestOnThePDTAnchorASegmentListedPastItsDeadlineIsCountedLateOnTheEdge is
-// #1286 end to end: an origin whose PDT runs a minute behind the node's clock
+// dev-1286 end to end: an origin whose PDT runs a minute behind the node's clock
 // lists every segment past its position's deadline. Each is fetched once and
 // its units counted on the hls-pull edge as offered late, never offered, and
 // the origin, which served every request, is counted no failure.
@@ -1127,13 +1127,13 @@ func TestOnThePDTAnchorASegmentListedPastItsDeadlineIsCountedLateOnTheEdge(t *te
 	}
 }
 
-// TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline is #1286's
-// revised order (#1288): one PDT-anchor load lists segment 1 past its deadline
+// TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline is dev-1286's
+// revised order (dev-1288): one PDT-anchor load lists segment 1 past its deadline
 // and segment 2 with about 250 ms left. Segment 2 is fetched first and
 // delivered; segment 1 after it, counted late on the hls-pull edge. Fetched in
 // listed order, a slow origin's answer to segment 1 spent segment 2's slack and
 // lost it as a timeout. The order is the origin's record of the requests, not a
-// race of its latency against the slack (#1826).
+// race of its latency against the slack (dev-1826).
 func TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline(t *testing.T) {
 	const grid = 900 // 10 ms in delivered ticks, so a deadline sits within 10 ms of where it is put
 	origin := newPullOrigin(t)
@@ -1187,7 +1187,7 @@ func TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline(t *testi
 		t.Errorf("segment 1, past its deadline, counted %d on the hls-pull edge, want its 25", got)
 	}
 	// Segment 1 lies behind what segment 2 offered because it was fetched
-	// after it, not because the origin repeated it: it is told as late (#2410).
+	// after it, not because the origin repeated it: it is told as late (dev-2410).
 	if log := logged.String(); !strings.Contains(log, "an hls-pull segment completed after its position's deadline") ||
 		strings.Contains(log, "repeats media") {
 		t.Errorf("segment 1, fetched late after segment 2, was not told as late alone; the log holds:\n%s", log)
@@ -1195,7 +1195,7 @@ func TestALoadsSegmentsStillInTimeAreFetchedBeforeOnesPastTheirDeadline(t *testi
 }
 
 // pdtSession is a follower on the PDT anchor at d = 1 s with its track's header
-// delivered, for the tests that place segments by hand (#1249). Segment n is
+// delivered, for the tests that place segments by hand (dev-1249). Segment n is
 // one second of video at tfdt n·90000 and is placed by the PDT it is handed.
 type pdtSession struct {
 	t        *testing.T
@@ -1251,7 +1251,7 @@ func (p *pdtSession) at(n int64, step time.Duration) int64 {
 
 // TestAPulledSegmentBehindTheWallClockIsNotWarnedAbout: an origin may stand any
 // distance behind this node's clock, and its channel is judged on the origin's
-// own edge (#1342). So a segment 100 s behind the wall clock and inside its
+// own edge (dev-1342). So a segment 100 s behind the wall clock and inside its
 // deadline is delivered without the warning the CMAF-Ingest door gives a
 // fragment that far behind (itemCaller.judgesLateness).
 func TestAPulledSegmentBehindTheWallClockIsNotWarnedAbout(t *testing.T) {
@@ -1265,7 +1265,7 @@ func TestAPulledSegmentBehindTheWallClockIsNotWarnedAbout(t *testing.T) {
 }
 
 // TestEverySegmentsOffsetIsJudgedAndMediaFollowsAStepOfWholeSegments is
-// ADR-0015's behaviour 1 below the live lanes (#1249): each segment's offset,
+// ADR-0015's behaviour 1 below the live lanes (dev-1249): each segment's offset,
 // PDT − tfdt, is judged against the track's. A forward step of two segments
 // places the media two positions on, leaving them to the filler, and a backward
 // step of one places it over media the track already offered, whose units are
@@ -1313,7 +1313,7 @@ func TestEverySegmentsOffsetIsJudgedAndMediaFollowsAStepOfWholeSegments(t *testi
 	}
 }
 
-// TestASegmentThatPanicsTheDecoderIsCountedMalformedAndLoggedAtError is #1617:
+// TestASegmentThatPanicsTheDecoderIsCountedMalformedAndLoggedAtError is dev-1617:
 // a segment whose box decoder panics is contained by deliver's guard, counted
 // fragment-malformed on hls-pull each time, and logged at ERROR once for its
 // route, as the CMAF-Ingest door answers the same panic; the next good segment
@@ -1356,7 +1356,7 @@ func TestASegmentThatPanicsTheDecoderIsCountedMalformedAndLoggedAtError(t *testi
 	}
 }
 
-// TestAnOffsetOffTheGridIsRefusedAndMovesNothing (#1249): an offset that is not
+// TestAnOffsetOffTheGridIsRefusedAndMovesNothing (dev-1249): an offset that is not
 // a whole number of the track's ticks, or a step that is not a whole number of
 // d, each beyond the PDT text's printed resolution, is refused and the track's
 // offset does not move. The fixture's half-segment fault is the second; a PDT a
@@ -1395,7 +1395,7 @@ func TestAnOffsetOffTheGridIsRefusedAndMovesNothing(t *testing.T) {
 }
 
 // TestAStepIsJudgedInMediaSequenceOrder: a segment fetched after a later one
-// (#1286 fetches a load's late segments last) tells nothing, so the order the
+// (dev-1286 fetches a load's late segments last) tells nothing, so the order the
 // origin served the load in tells no step.
 func TestAStepIsJudgedInMediaSequenceOrder(t *testing.T) {
 	p := newPDTSession(t)
@@ -1407,7 +1407,7 @@ func TestAStepIsJudgedInMediaSequenceOrder(t *testing.T) {
 	}
 }
 
-// TestAVideoPDTWithinRCountsAsAWholeD (#1314): a video segment whose PDT is
+// TestAVideoPDTWithinRCountsAsAWholeD (dev-1314): a video segment whose PDT is
 // within R, the PDT text's printed resolution plus one tick, of a whole d is
 // placed on that d, decided by the segment alone. The first segment of a
 // session is judged the same way, and text rounding tells nothing.
@@ -1431,7 +1431,7 @@ func TestAVideoPDTWithinRCountsAsAWholeD(t *testing.T) {
 	}
 }
 
-// TestAStepOfWholeSegmentsPlacesVideoOnExactlyThem (#1249, under #1314's rule):
+// TestAStepOfWholeSegmentsPlacesVideoOnExactlyThem (dev-1249, under dev-1314's rule):
 // a step whose PDT is printed to the millisecond places the video on the whole
 // d nearest its PDT, not on the PDT the text gives, so it stays on the grid the
 // door judges, and is told as exactly k·d.
@@ -1457,13 +1457,13 @@ func (p *pdtSession) scripted() *timing.ScriptedClock {
 	return clock
 }
 
-// TestAnOffDFaultIsRefusedForExactlyAsLongAsItLasts is #1314's off-d fault: the
+// TestAnOffDFaultIsRefusedForExactlyAsLongAsItLasts is dev-1314's off-d fault: the
 // origin's PDT is half a segment late for five segments, longer than the
 // track's 3·T idle bound, then right again. Each faulted segment is refused
 // pdt-off-grid, a refusal is something the origin served, so the track is
 // never idle, and the first corrected segment is offered at its PDT: no state
 // is left for a refusal to lock in. Counted idle, the track would have joined
-// its playlist again (#1249's rule, which #1314 supersedes).
+// its playlist again (dev-1249's rule, which dev-1314 supersedes).
 func TestAnOffDFaultIsRefusedForExactlyAsLongAsItLasts(t *testing.T) {
 	p := newPDTSession(t)
 	clock := p.scripted()
@@ -1494,11 +1494,11 @@ func TestAnOffDFaultIsRefusedForExactlyAsLongAsItLasts(t *testing.T) {
 	}
 }
 
-// TestATfdtResetUnderAContinuousPDTPlaysAtOnce is #1314's tfdt reset: a
+// TestATfdtResetUnderAContinuousPDTPlaysAtOnce is dev-1314's tfdt reset: a
 // packager restarts its tfdt half a segment off under a PDT that runs on. Every
 // segment's PDT is still on the grid, so the segment after the reset is offered
 // at its PDT at once, with no refusal and no idle, and the offset it moved by
-// is told once. Under #1308's rule it was refused pdt-off-grid for 3·T.
+// is told once. Under dev-1308's rule it was refused pdt-off-grid for 3·T.
 func TestATfdtResetUnderAContinuousPDTPlaysAtOnce(t *testing.T) {
 	p := newPDTSession(t)
 	clock := p.scripted()
@@ -1530,12 +1530,12 @@ func TestATfdtResetUnderAContinuousPDTPlaysAtOnce(t *testing.T) {
 }
 
 // probeDrift is 0.2 ms a second of PDT drift at segment n, printed to the
-// millisecond (#1307).
+// millisecond (dev-1307).
 func probeDrift(n int64) time.Duration {
 	return (time.Duration(n) * 200 * time.Microsecond).Round(time.Millisecond)
 }
 
-// TestUnderADriftVideoIsOutUntilTheDriftAddsUpToAWholeD is #1314's drift, an
+// TestUnderADriftVideoIsOutUntilTheDriftAddsUpToAWholeD is dev-1314's drift, an
 // accepted edge case: the origin's PDT drifts 0.2 ms a second against tfdt,
 // printed to the millisecond, at d = 1 s, so R is 1 ms and one 90 kHz tick.
 // Video is placed while the printed drift is within R: segments 0 to 7 (1.4 ms
@@ -1543,7 +1543,7 @@ func probeDrift(n int64) time.Duration {
 // is refused pdt-off-grid, until the drift is within R of a whole d: segment
 // 4993, whose 998.6 ms rounds to 999 ms. It is placed on the next whole d and
 // told as a step of +d. Audio is placed at its own PDT moved by the latest
-// placed video's move (#2354), and never refused. Nothing is moved onto the
+// placed video's move (dev-2354), and never refused. Nothing is moved onto the
 // grid but video within R. Only the segments around the two edges are
 // delivered: no state between them decides a video position, so the ones
 // between change nothing.
@@ -1603,7 +1603,7 @@ func TestUnderADriftVideoIsOutUntilTheDriftAddsUpToAWholeD(t *testing.T) {
 	}
 }
 
-// TestTwoNodesStartedAtDifferentSequencesPlaceEverySegmentAlike is #1314's key
+// TestTwoNodesStartedAtDifferentSequencesPlaceEverySegmentAlike is dev-1314's key
 // row: two followers of the same playlist, one from media sequence 0 and one
 // from 25, place every segment both see at the same positions, through a PDT
 // drift, a tfdt reset under a PDT corrected back onto the grid, a forward step
@@ -1613,10 +1613,10 @@ func TestUnderADriftVideoIsOutUntilTheDriftAddsUpToAWholeD(t *testing.T) {
 // Both nodes join before both steps. A node that joins after a backward step
 // offers the overlap that a node which saw the media before the step drops.
 // That is ADR-0015 behaviour 1's drop, not a position decided by history. Audio
-// is moved by its session's latest placed video (#2354), the one thing carried:
+// is moved by its session's latest placed video (dev-2354), the one thing carried:
 // while the drift refuses every video both nodes see (25 to 29), the node from
 // 0 moves its audio by the move it holds from before 25 and the node from 25,
-// which has placed no video, leaves its audio on its PDT. That is #2354's
+// which has placed no video, leaves its audio on its PDT. That is dev-2354's
 // accepted cost, asserted as such; everywhere else the nodes agree.
 func TestTwoNodesStartedAtDifferentSequencesPlaceEverySegmentAlike(t *testing.T) {
 	// script is segment n's video and audio tfdt and its PDT from the base.
@@ -1742,7 +1742,7 @@ func (p *pdtSession) audioUnits(n int64, tfdt uint64, pdt time.Time, timescale u
 	return offered
 }
 
-// TestAudioIsJudgedAgainstNoD is #1314's audio rule: an audio segment is
+// TestAudioIsJudgedAgainstNoD is dev-1314's audio rule: an audio segment is
 // placed at its own PDT, judged against no d, so at d = 1.001 s, which is no
 // whole number of 44.1 kHz ticks, neither a PDT drifting 0.2 ms a second nor a
 // step of one d is refused, and the step is told at its size.
@@ -1805,7 +1805,7 @@ func TestAVideoTrackWhoseDIsNoWholeNumberOfItsTicksIsRefused(t *testing.T) {
 	}
 }
 
-// TestASegmentWithNoPDTIsRefusedUnfetchedAndToldOncePerTransition (#1249): on
+// TestASegmentWithNoPDTIsRefusedUnfetchedAndToldOncePerTransition (dev-1249): on
 // the PDT anchor a segment listed with no PDT is refused before any request,
 // counted per segment, and pdt.missing is told once when the PDT goes missing
 // and again only after it has come back.
@@ -1840,7 +1840,7 @@ func TestASegmentWithNoPDTIsRefusedUnfetchedAndToldOncePerTransition(t *testing.
 }
 
 // TestATrackIdleForThreeTargetDurationsIsCountedAndTheInputIsLostOnlyWhenEveryTrackIs
-// is ADR-0015's idle and loss for hls-pull (#1249), below its live lane: a track the
+// is ADR-0015's idle and loss for hls-pull (dev-1249), below its live lane: a track the
 // origin served nothing for 3·T is counted idle once per silence and joins its
 // playlist again; the input is reported SourceLost, "playlist.unreachable", only when
 // every track is, once; and a track that delivers again reports SourceReconnected,
@@ -1897,7 +1897,7 @@ func TestATrackIdleForThreeTargetDurationsIsCountedAndTheInputIsLostOnlyWhenEver
 	}
 }
 
-// TestAnIdleRejoinOnAFrozenPlaylistFetchesNothingAgain (#1614): a playlist
+// TestAnIdleRejoinOnAFrozenPlaylistFetchesNothingAgain (dev-1614): a playlist
 // frozen at segment 7 for 16 s at T = 1 s. The track fetches 7 once, is counted
 // idle once, and its rejoin keeps what it fetched, so 7's IDR is offered once
 // on arrival-time and none of its units repeats on the PDT anchor (ADR-0015,
@@ -1969,11 +1969,11 @@ func TestAnIdleRejoinOnAFrozenPlaylistFetchesNothingAgain(t *testing.T) {
 	}
 }
 
-// TestAnIdleRejoinDuringACatchUpJoinsAtTheNewest is SM7.C11 (#2666): on a
+// TestAnIdleRejoinDuringACatchUpJoinsAtTheNewest is SM7.C11 (dev-2666): on a
 // resumed hls-program-date-time channel whose catch-up still runs, a track's
 // join after idle is at the newest listed, as on any channel (ADR-0015's
 // accepted limit), not at the catch-up's start: only a session's first join
-// catches up (#2520). The first join on the same origin is the control, which
+// catches up (dev-2520). The first join on the same origin is the control, which
 // starts behind the newest. The idle track had fetched to newest − 21.
 func TestAnIdleRejoinDuringACatchUpJoinsAtTheNewest(t *testing.T) {
 	const newest = 600_000_000
@@ -2115,10 +2115,10 @@ func TestAnHLSPullInputsLossAndRecoveryAreNamedByTheirEvents(t *testing.T) {
 	}
 }
 
-// TestAnHLSPullBranchShowsItsMasterWithNoQueryOrUserPart is #2538 through the
+// TestAnHLSPullBranchShowsItsMasterWithNoQueryOrUserPart is dev-2538 through the
 // real composite: a master whose URL carries a token in its query and a user
 // part reaches neither the branch's log lines, whose "address" every line of the
-// branch carries, nor the SourceConnected's Detail (OPS-5, #2405), and its
+// branch carries, nor the SourceConnected's Detail (OPS-5, dev-2405), and its
 // description is its host alone.
 func TestAnHLSPullBranchShowsItsMasterWithNoQueryOrUserPart(t *testing.T) {
 	const token, password = "secret-token", "secret-password"
@@ -2175,14 +2175,14 @@ func TestAnHLSPullBranchShowsItsMasterWithNoQueryOrUserPart(t *testing.T) {
 	t.Logf("bound: %s", bound[strings.Index(bound, "level="):])
 	t.Logf("SourceConnected Detail: %s", connected.Detail)
 
-	// /api/streams' endpoint is the master's host alone (#2538).
+	// /api/streams' endpoint is the master's host alone (dev-2538).
 	info, err := Describe(CompositeOptions{}, input)
 	if want := "hls-pull://" + strings.TrimPrefix(server.URL, "http://"); err != nil || info.Endpoint != want {
 		t.Errorf("the input describes its endpoint as %q (%v), want %q", info.Endpoint, err, want)
 	}
 }
 
-// TestAReasonShowsEachPulledMasterAsItsHost is #2538 for /api/streams' reason:
+// TestAReasonShowsEachPulledMasterAsItsHost is dev-2538 for /api/streams' reason:
 // each master, as an address or as a URI, is its host alone, one whose path
 // extends another's included, and the rest of the text is kept.
 func TestAReasonShowsEachPulledMasterAsItsHost(t *testing.T) {
@@ -2196,14 +2196,14 @@ func TestAReasonShowsEachPulledMasterAsItsHost(t *testing.T) {
 	}
 }
 
-// TestABackwardStepsRepeatGivenUpAtItsDeadlineIsExpected is #1361 below the
+// TestABackwardStepsRepeatGivenUpAtItsDeadlineIsExpected is dev-1361 below the
 // live lane: on the PDT anchor at d = 1 s, a track offered media up to its edge
 // E, and its next segment's PDT steps 2·d back, to E − 2 s, so all of it
 // repeats what the track offered. Its position's deadline is E − 2 s + d + 2·d
 // = E + 1 s, and a sibling track that has not listed the step yet holds the
 // channel's Frontier on E, so the lag moves it by no more than the sibling's
 // listing delay. An origin that answers 1.5 s later has the request given up
-// at that deadline (#1325). That is expected: the segment's units would be
+// at that deadline (dev-1325). That is expected: the segment's units would be
 // dropped as overlap anyway, so no fetch failure is counted, no WARN line is
 // said and nothing is dropped or offered.
 func TestABackwardStepsRepeatGivenUpAtItsDeadlineIsExpected(t *testing.T) {
@@ -2225,8 +2225,8 @@ func TestABackwardStepsRepeatGivenUpAtItsDeadlineIsExpected(t *testing.T) {
 	}
 }
 
-// TestABackwardStepsRepeatInTimeOnASlowOriginIsWaitedFor (#1363): a step of one
-// d on #1325's slow origin (answers at 3/4·T, past T/2, T = d = 1 s). The
+// TestABackwardStepsRepeatInTimeOnASlowOriginIsWaitedFor (dev-1363): a step of one
+// d on dev-1325's slow origin (answers at 3/4·T, past T/2, T = d = 1 s). The
 // repeat is in time by about d, so it is waited for until its deadline like any
 // segment, and its units are dropped as overlap.
 func TestABackwardStepsRepeatInTimeOnASlowOriginIsWaitedFor(t *testing.T) {
@@ -2241,11 +2241,11 @@ func TestABackwardStepsRepeatInTimeOnASlowOriginIsWaitedFor(t *testing.T) {
 	}
 }
 
-// TestABackwardStepsRepeatDeliveredPastItsDeadlineIsToldAsARepeat (#2438): a step
+// TestABackwardStepsRepeatDeliveredPastItsDeadlineIsToldAsARepeat (dev-2438): a step
 // of 4·d at T = 4 s moves the repeat's deadline into the past before its first
 // request, so it is fetched on the late path and delivered late. No later
 // sequence was offered before it: it is a repeat, and told as one, whatever its
-// deadline (#1342), not as late (#2410 tells only a segment behind a later one
+// deadline (dev-1342), not as late (dev-2410 tells only a segment behind a later one
 // so). Its 25 units are counted on the edge as before.
 func TestABackwardStepsRepeatDeliveredPastItsDeadlineIsToldAsARepeat(t *testing.T) {
 	s, reporter, logged := backwardStepRepeat(t, 4*time.Second, 4, answerAfter(0))
@@ -2260,7 +2260,7 @@ func TestABackwardStepsRepeatDeliveredPastItsDeadlineIsToldAsARepeat(t *testing.
 	}
 }
 
-// TestABackwardStepsRepeatsEarlierFailedAttemptsAreCounted (#1361): only the
+// TestABackwardStepsRepeatsEarlierFailedAttemptsAreCounted (dev-1361): only the
 // attempt that gives a repeat up at its deadline is silent. On a step of 2·d at
 // T = d = 1 s the repeat's deadline is about E + 1.1 s. The origin answers its
 // first attempt, at about E + 0.1 s, with a 503: a real fault with a retry
@@ -2296,13 +2296,13 @@ func TestABackwardStepsRepeatsEarlierFailedAttemptsAreCounted(t *testing.T) {
 	}
 }
 
-// TestARepeatAfterAnIdleRejoinOnARestartedSequenceIsToldAsARepeat is #2462's
+// TestARepeatAfterAnIdleRejoinOnARestartedSequenceIsToldAsARepeat is dev-2462's
 // item 3: a track that offered up to sequence 10 goes idle, and its origin
 // restarts its sequence at 7, listing one segment stepped back 4·d from what
 // was offered, at T = 4 s, so it is fetched and delivered past its deadline.
 // The rejoin lands below what the track offered, so nothing it offered is a
-// later sequence fetched first (#2410): the segment is a repeat, told as one
-// whatever its deadline (#1342), not as late. Its 25 units are counted on the
+// later sequence fetched first (dev-2410): the segment is a repeat, told as one
+// whatever its deadline (dev-1342), not as late. Its 25 units are counted on the
 // edge either way.
 func TestARepeatAfterAnIdleRejoinOnARestartedSequenceIsToldAsARepeat(t *testing.T) {
 	s, reporter, logged := backwardStepRepeat(t, 4*time.Second, 4, answerAfter(0), func(f *follower) {
@@ -2378,7 +2378,7 @@ func backwardStepRepeat(t *testing.T, step time.Duration, target int,
 	return s, reporter, logged.String()
 }
 
-// TestTheRunbookTellsEveryReasonAnHLSPullInputIsRefusedFor (#1336): every
+// TestTheRunbookTellsEveryReasonAnHLSPullInputIsRefusedFor (dev-1336): every
 // Refused* reason hlspull.go names, the ten it declares and the door's it
 // passes, has a row in the runbook's hls-pull reason table.
 func TestTheRunbookTellsEveryReasonAnHLSPullInputIsRefusedFor(t *testing.T) {
@@ -2429,7 +2429,7 @@ func TestTheRunbookTellsEveryReasonAnHLSPullInputIsRefusedFor(t *testing.T) {
 	}
 }
 
-// TestASegmentWithNoPDTTakesTheStampBeforeItInTheSameRead (#2360): on the PDT
+// TestASegmentWithNoPDTTakesTheStampBeforeItInTheSameRead (dev-2360): on the PDT
 // anchor a playlist stamping one segment of six places every segment after the
 // stamp at stamp + ΣEXTINF, and the two listed before it, with no stamp before
 // them in the read, are refused pdt-missing unfetched.
@@ -2484,7 +2484,7 @@ func TestASegmentWithNoPDTTakesTheStampBeforeItInTheSameRead(t *testing.T) {
 	}
 }
 
-// TestTwoReadsOfOnePlaylistDeriveTheSamePDT (#2360): a PDT is derived from its
+// TestTwoReadsOfOnePlaylistDeriveTheSamePDT (dev-2360): a PDT is derived from its
 // read alone, so two reads of a well-behaved origin at different moments,
 // stamped on different segments, derive the same PDT for each segment both
 // list.
@@ -2525,7 +2525,7 @@ func TestTwoReadsOfOnePlaylistDeriveTheSamePDT(t *testing.T) {
 	}
 }
 
-// TestADerivedAudioRunTellsNoStepAtTheNextStamp (#2360): AAC cut at the frame
+// TestADerivedAudioRunTellsNoStepAtTheNextStamp (dev-2360): AAC cut at the frame
 // nearest each 2 s, its EXTINFs printed to the ms and so rounded, stamped
 // exactly once every few segments, to the ms or to the µs (TV5Monde's origin).
 // Each derived PDT carries the rounding of the EXTINFs summed into it, which
@@ -2594,7 +2594,7 @@ func TestADerivedAudioRunTellsNoStepAtTheNextStamp(t *testing.T) {
 }
 
 // TestAOneSegmentStepUnderWholeSecondExtinfsIsToldWithTheRCappedAtHalfD is
-// #2360's cap: EXTINFs printed to the whole second (#EXTINF:1,) add half a
+// dev-2360's cap: EXTINFs printed to the whole second (#EXTINF:1,) add half a
 // second of slack each, so after a few derived segments R would pass d and a
 // forward step of one d at the next stamp would be told as none. A derived R is
 // capped at d/2, so that step is told as one d, which the channel fills.
@@ -2645,7 +2645,7 @@ func TestAOneSegmentStepUnderWholeSecondExtinfsIsToldWithTheRCappedAtHalfD(t *te
 	}
 }
 
-// TestADerivationStopsAtAnExtinfThatDoesNotReadExactly (#2360): an EXTINF that
+// TestADerivationStopsAtAnExtinfThatDoesNotReadExactly (dev-2360): an EXTINF that
 // seconds cannot read exactly (here written with an exponent) ends the
 // derivation, so the segments after it keep no PDT, and are refused
 // pdt-missing, until the next stamp, rather than taking the parser's float with
@@ -2683,7 +2683,7 @@ func TestADerivationStopsAtAnExtinfThatDoesNotReadExactly(t *testing.T) {
 }
 
 // TestADerivedRIsCappedAtHalfDSoAStepUnderItIsNotToldAndOnePastItIsAWholeD pins
-// the cap's value (#2360, #2390): at d = 2 s, after five segments derived
+// the cap's value (dev-2360, dev-2390): at d = 2 s, after five segments derived
 // across whole-second EXTINFs (half a second of slack each), R is capped at
 // d/2, one second. An audio stamp stepped 0.8 s against its derivation is
 // within it and told as nothing; one stepped 1.2 s is past it, and within R of
@@ -2737,11 +2737,11 @@ func TestADerivedRIsCappedAtHalfDSoAStepUnderItIsNotToldAndOnePastItIsAWholeD(t 
 }
 
 // TestAChangeOfTheVideoMoveIsToldOnTheAudioAndAudioAheadOfItsVideoTakesTheLatest
-// is #2354's two rules on a move that changes (#2390): the audio follows its
+// is dev-2354's two rules on a move that changes (dev-2390): the audio follows its
 // session's latest placed video move, so a change of that move moves the audio
 // against its own PDT and is told as an audio step; and an audio segment placed
 // before its video takes the move placed latest, not its own position's nor the
-// session's first. On #2354's shape (d = 4 s, video PDT in whole seconds): the
+// session's first. On dev-2354's shape (d = 4 s, video PDT in whole seconds): the
 // video moves 1 s, 1 s, then 0 s at segment 2 and 1 s again from 3, whose audio
 // is delivered before its video.
 func TestAChangeOfTheVideoMoveIsToldOnTheAudioAndAudioAheadOfItsVideoTakesTheLatest(t *testing.T) {

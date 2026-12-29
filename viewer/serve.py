@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve the viewer page (#1504), and proxy what it reads, from one HTTP origin.
+"""Serve the viewer page (dev-1504), and proxy what it reads, from one HTTP origin.
 
   ./viewer/serve.py [--delivery http://127.0.0.1:8081] [--port 8001]
   open http://127.0.0.1:8001/
@@ -8,14 +8,14 @@ GET /, /index.html, /viewer.mjs
                     the page, and its logic as a module
 GET /vendor/hls.js/dist/hls.min.js, /vendor/dashjs/dist/modern/umd/dash.all.min.js
                     the two players test/player pins, from its node_modules
-GET /probe.mjs      the harness's probe, test/player's own module (#2420)
+GET /probe.mjs      the harness's probe, test/player's own module (dev-2420)
 GET /channels, /channels/*
                     proxied from the delivery listener: the channel list, the programme
                     list, the live and programme documents, and their media
-HEAD /channels/*    the same, proxied: dash.js times itself by a HEAD of the MPD (#2626)
+HEAD /channels/*    the same, proxied: dash.js times itself by a HEAD of the MPD (dev-2626)
 
 Every other path is 404, /api/streams among them: the page reads the node's public listener
-only, never its control listener (MON-10, #2394). The proxy is test/player/serve.py's. It holds
+only, never its control listener (MON-10, dev-2394). The proxy is test/player/serve.py's. It holds
 no credential: it forwards only range, accept, accept-encoding and user-agent. Python 3 stdlib only.
 """
 import argparse
@@ -66,7 +66,7 @@ class Handler(player.Handler):
 
     def do_HEAD(self):
         # The live and programme documents answer HEAD, as the node does: dash.js
-        # times itself by a HEAD of the MPD (UTCTiming http-head, #2626).
+        # times itself by a HEAD of the MPD (UTCTiming http-head, dev-2626).
         path = self.path.split("?", 1)[0]
         if path.startswith("/channels/"):
             self.proxy(self.server.delivery, method="HEAD")

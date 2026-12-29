@@ -166,7 +166,7 @@ var (
 	}
 )
 
-// TestTheRTPDoorIgnoresItsSendersRTCP is #797: an RTP sender's RTCP reaches the
+// TestTheRTPDoorIgnoresItsSendersRTCP is dev-797: an RTP sender's RTCP reaches the
 // input on a multiplexed port, or on the next input's port when a broadcaster
 // numbers its inputs one after another (RFC 3550 §11 sends it to port + 1). RFC
 // 5761 §4 tells it from RTP by its second byte, and the door drops it before the
@@ -218,7 +218,7 @@ func TestTheRTPDoorIgnoresItsSendersRTCP(t *testing.T) {
 				},
 				report: report{to: recorder},
 				log:    slog.New(slog.NewTextHandler(&logged, nil)),
-				// The short-buffer WARN a stock Linux rmem_max draws is #2787's,
+				// The short-buffer WARN a stock Linux rmem_max draws is dev-2787's,
 				// asserted in udp_test.go; this test counts RTCP's warnings.
 				said:                  map[string]bool{"receive-buffer": true},
 				reportedFormatChanges: map[api.TrackID]int{},
@@ -293,12 +293,12 @@ func senderReportAt(ntp uint64) []byte {
 }
 
 // TestAnRTCPSenderReportGivesTheRTPInputsOneWayLatency is MON-17 on RTP
-// (#1663): a sender report on the media port reports its arrival less the NTP
-// time it carries, under source rtcp-sr. Nothing else does (#1663's decision:
+// (dev-1663): a sender report on the media port reports its arrival less the NTP
+// time it carries, under source rtcp-sr. Nothing else does (dev-1663's decision:
 // no sender report or no NTP sync, nothing): a zero stamp, a stamp ahead of the
 // arrival, a receiver report as long as a sender report, and a sender report
 // whose length does not hold the sender info. The arrival is the scripted
-// clock less the report's real wait in the socket's queue (#2290), so the
+// clock less the report's real wait in the socket's queue (dev-2290), so the
 // latency is half a second less at most as long as the test has run.
 func TestAnRTCPSenderReportGivesTheRTPInputsOneWayLatency(t *testing.T) {
 	clock := timing.NewScriptedClock(time.Date(2026, 10, 9, 0, 0, 0, 0, time.UTC))

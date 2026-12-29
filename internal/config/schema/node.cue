@@ -82,8 +82,8 @@ package schema
 	// breaks: open_origin_timing_invariant_violations_total{channel,invariant},
 	// and one WARN per invariant, not logged again while this anchor is in
 	// force, since a broken invariant is judged again on every unit and a WARN
-	// per unit floods (#1467). Nothing
-	// else changes: no unit is refused or moved (#1678).
+	// per unit floods (dev-1467). Nothing
+	// else changes: no unit is refused or moved (dev-1678).
 	//
 	// It is node-level because a lane or a trial turns it on for every channel
 	// it runs; it is off by default, and so in release and in the demo, because

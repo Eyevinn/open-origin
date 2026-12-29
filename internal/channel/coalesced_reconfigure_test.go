@@ -337,12 +337,12 @@ func TestASingleLadderLegChangingAloneStillReconfigures(t *testing.T) {
 }
 
 // TestALadderReferenceRestartingAloneLeavesItsSiblingsOffConfigurationTwo pins
-// the shape the test above no longer reaches (#2042): ReferenceVideo (v1080)
+// the shape the test above no longer reaches (dev-2042): ReferenceVideo (v1080)
 // restarts its PTS and moves its SPS while v720 and v540 keep counting, which one
-// mux never does and separate encoders per leg can. Under ADR-0012's #1262 note
+// mux never does and separate encoders per leg can. Under ADR-0012's dev-1262 note
 // only the reference moves the channel's map, so the siblings now sit two
 // positions ahead of it and their corroborated run cannot move it: missing data,
-// not media placed under Configuration 2. This is intended (#2042), so the test
+// not media placed under Configuration 2. This is intended (dev-2042), so the test
 // asserts the shape and the operator's signal for it: A26's counter moves for
 // each sibling and for no other track, and the log names each once, with the
 // reference.
@@ -350,7 +350,7 @@ func TestASingleLadderLegChangingAloneStillReconfigures(t *testing.T) {
 // The refusal comes from the evidence buffer: the siblings' run is refused once
 // it has been held to its bound (defaultMaxSuspect, 256 units, about 10 s at 25
 // fps), and this run is 300 units past the restart. A feed that ends before that
-// is refused at end of input the same way, counted and named (#2090):
+// is refused at end of input the same way, counted and named (dev-2090):
 // TestALadderReferenceRestartingAloneUnderTheBoundIsRefusedWhenTheInputEnds.
 func TestALadderReferenceRestartingAloneLeavesItsSiblingsOffConfigurationTwo(t *testing.T) {
 	t.Parallel()
@@ -366,7 +366,7 @@ func TestALadderReferenceRestartingAloneLeavesItsSiblingsOffConfigurationTwo(t *
 	for _, leg := range []api.TrackID{"v720", "v540"} {
 		if got := storedSegmentsUnderConfig(t, run.segments, 2, leg); len(got) != 0 {
 			t.Errorf("Configuration 2 holds %s segments %v, want none: a sibling the reference's restart "+
-				"leaves off the map is missing data (ADR-0012, #1262)", leg, got)
+				"leaves off the map is missing data (ADR-0012, dev-1262)", leg, got)
 		}
 		if report.refused[leg] == 0 {
 			t.Errorf("A26 refused none of %s's units: the drop is not visible on open_origin_units_unanchorable_total", leg)
@@ -383,10 +383,10 @@ func TestALadderReferenceRestartingAloneLeavesItsSiblingsOffConfigurationTwo(t *
 }
 
 // TestALadderReferenceRestartingAloneUnderTheBoundIsRefusedWhenTheInputEnds is
-// #2090 in the shape it was reported in: the test above with the input ending 75
+// dev-2090 in the shape it was reported in: the test above with the input ending 75
 // units after the reference's restart, short of the evidence buffer's bound. The
 // siblings' run was judged refused, and the input's end refuses it as the bound
-// would have; before #2090 it was concealed onto Configuration 2, uncounted and
+// would have; before dev-2090 it was concealed onto Configuration 2, uncounted and
 // unnamed. Every check is an Errorf, so a regression shows all three.
 func TestALadderReferenceRestartingAloneUnderTheBoundIsRefusedWhenTheInputEnds(t *testing.T) {
 	t.Parallel()

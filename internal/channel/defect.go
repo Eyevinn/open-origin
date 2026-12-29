@@ -66,7 +66,7 @@ func misalignedGOP(track api.TrackID, cause error) error {
 // an encoder misses every boundary — it cannot do otherwise — so a run of them is
 // exactly the evidence the classification claims to rest on.
 //
-// One segment is not that evidence, and reading it as if it were is what #58 was: a
+// One segment is not that evidence, and reading it as if it were is what dev-58 was: a
 // channel died forever, restarts_total 0, on a single sample that a foreign stream
 // on a reused UDP port had disturbed. ADR-0012's mid-stream posture is to continue
 // degraded rather than take a channel off air, and a lost IDR, a corrupt frame or a
@@ -118,12 +118,12 @@ func misalignedTracks(cause error) error { return permanentDefect{cause.Error()}
 // makes it worth a defect of its own is where it is reached from: a channel that
 // declared its format is already on air on slate when this happens, so without a
 // stated reason it goes off air looking exactly like a channel somebody stopped
-// (#75). The stage's own words carry the cause; this adds the one thing the stage
+// (dev-75). The stage's own words carry the cause; this adds the one thing the stage
 // cannot know, which is that a channel was serving when it happened.
 //
 // The stage gives up the same way when the stream did state a grid and this
 // channel refused it: d is not a whole number of the stream's frames, or of a
-// track's ticks (#744), or it starts a position at no whole nanosecond (#1239).
+// track's ticks (dev-744), or it starts a position at no whole nanosecond (dev-1239).
 // "No video" would then be false — the stream named its rate — and would send the
 // operator to the encoder rather than to the document, so that cause says
 // segmentDuration instead. The sentence names no refusal, since ErrSegmentMisfit
@@ -131,12 +131,12 @@ func misalignedTracks(cause error) error { return permanentDefect{cause.Error()}
 // others; the cause after it names the one and the duration to type.
 //
 // "No video" is said only when no video unit was held (timing.ErrHeldBeforeVideo);
-// a hold with video in it is video that states no grid (#2528). And on a pulled
+// a hold with video in it is video that states no grid (dev-2528). And on a pulled
 // input no video held is not a defect but the one case here that trying again
 // helps: its followers deliver each track a segment at a time in the order their
 // fetches complete, so its audio can fill the hold before its first video arrives,
 // and a new join is a new order. That cause is returned as a plain error for the
-// hub's restart path to retry (#2528).
+// hub's restart path to retry (dev-2528).
 func unanchorableStream(cause error, pulled bool) error {
 	switch {
 	case errors.Is(cause, timing.ErrSegmentMisfit):
@@ -184,7 +184,7 @@ func absentInputs(absent []trackSpec, after time.Duration) error {
 		//
 		// A paired track was waited on at every leg that declares it, so each
 		// is named, the active first: it is the leg an operator looks at first
-		// (#2754). A standby is said to have given nothing in time rather than
+		// (dev-2754). A standby is said to have given nothing in time rather than
 		// nothing at all, because that is all the deadline knows: a standby
 		// that delivered is switched to a lossTimeout after its first unit, and
 		// a track counts only once its parameter sets reach the sink, at the

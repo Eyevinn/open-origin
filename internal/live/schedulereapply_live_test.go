@@ -15,19 +15,19 @@ import (
 )
 
 // A concern file: a channel's `schedule` edited on a running node, through the
-// control plane, is applied in place (#1423). Adding a channel's schedule,
+// control plane, is applied in place (dev-1423). Adding a channel's schedule,
 // moving it to another file and removing it are each planned as an update, the
 // channel's restart count and lifecycle instant do not move, and within one poll
 // of each edit /api/streams says the new schedule's Programme is on air and the
 // sink records it on the timeline. The teardown sweep holds the run to no
 // discard and no WARN line, which a restart with the feed running would leave
-// (#658, #885).
+// (dev-658, dev-885).
 //
 // The two files' Programmes start at different instants, and neither on the
 // hour, so each has an id of its own and the hourly default's: a row the sink
 // records for one is a row no other source could have put there.
 
-// TestAScheduleEditAppliesWithoutARestart is #1423 on a running node.
+// TestAScheduleEditAppliesWithoutARestart is dev-1423 on a running node.
 func TestAScheduleEditAppliesWithoutARestart(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, "ladder")

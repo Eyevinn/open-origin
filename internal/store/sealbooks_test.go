@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #2514's shape 2, a concern of reclaim.go and takeover.go: a
+// This file is dev-2514's shape 2, a concern of reclaim.go and takeover.go: a
 // taker's sweep after the seal keeps each track's committed positions, so
 // Memory.Yield and Spill.Release answer from them rather than reading every
 // pack's index again. Each guard that keeps those positions equal to the
@@ -155,7 +155,7 @@ func TestATrackTheSweepDidNotReadWholeIsAnsweredFromTheVolume(t *testing.T) {
 
 	// writing holds v1/2.pack's lock only while it is reachable: a collection
 	// closes the pack's descriptor and with it the flock, and the sweep rightly
-	// reads a pack nobody holds (#2659, as #2329). One is forced here so that the
+	// reads a pack nobody holds (dev-2659, as dev-2329). One is forced here so that the
 	// KeepAlive below, and not the scheduler, decides it.
 	runtime.GC()
 	reads := countIndexReads(t)

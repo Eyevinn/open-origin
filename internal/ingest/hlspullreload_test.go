@@ -13,7 +13,7 @@ import (
 )
 
 // TestTheNextReloadAimsAtTheNextSegmentsEndAndIsClampedToT is ADR-0015's reload
-// pacing (#1336), one load at a time on a scripted clock, so each wait is
+// pacing (dev-1336), one load at a time on a scripted clock, so each wait is
 // exact: a load that fetched a new segment waits until the next segment's
 // expected end, the newest listed PDT plus two EXTINF, clamped to [0, T]; a
 // load that fetched nothing waits T/2. Before T is known a request is bounded

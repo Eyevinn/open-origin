@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// The identical-`tfdt` pair (ING-13, ING-14, PKG-15), which #162 stated in code
+// The identical-`tfdt` pair (ING-13, ING-14, PKG-15), which dev-162 stated in code
 // and this lane asserts.
 //
 // **The claim.** A hot/standby pair whose two publishers hand the channel
@@ -24,7 +24,7 @@ import (
 // fragment lands exactly where the anchor already maps it, nothing breaks the
 // anchor, and nothing opens.
 //
-// **It is the complement of #162's lane and not a duplicate of it.** That lane
+// **It is the complement of dev-162's lane and not a duplicate of it.** That lane
 // is two independent encoders on arrival-time — two clocks, so every switch is a
 // genuine re-anchor, and it counts forty of them across twenty cycles. The two
 // lanes together are the whole statement: a switch costs an Interval when the
@@ -32,9 +32,9 @@ import (
 // two a deployment gets is a property of the anchor rather than of the
 // redundancy.
 //
-// **Why neither issue asserts it.** #159 owns the inherited anchor and #162
+// **Why neither issue asserts it.** dev-159 owns the inherited anchor and dev-162
 // owns the arbiter; the claim is about the two together, and each could only
-// have asserted it by reaching into the other's subject. #162 wrote the
+// have asserted it by reaching into the other's subject. dev-162 wrote the
 // expectation and its reason into `internal/channel/switch_test.go`'s header
 // instead, which is what this lane closes.
 //
@@ -50,13 +50,13 @@ import (
 //
 // So it is two processes, and the guarantee is recovered rather than assumed.
 // `-wallclock` counts decode times from `time.Now()` floored to a multiple of
-// eight seconds, so two independent starts could land one bucket apart (#1304).
+// eight seconds, so two independent starts could land one bucket apart (dev-1304).
 // The standby is therefore started with `-base` set to the base the active
 // poster printed, which makes the two equal by construction. Each poster still
 // prints the base it counts from, and this lane reads both lines and **fails if
 // they differ**, rather than passing on a premise it did not check: a mismatch
 // now means the `-base` flag was not honoured, and two legs on two clocks are
-// #162's scenario and would produce #162's answer.
+// dev-162's scenario and would produce dev-162's answer.
 var cmafPosterBase = regexp.MustCompile(`counting decode times from (\d+) seconds since the epoch`)
 
 // The two publishing points the template declares, and the two roles they are
@@ -81,7 +81,7 @@ const (
 // at `harness_live_test.go`'s `<-p.done`, until the run was killed by hand.
 //
 // `stopProcess` now signals the process *group*, so a `go run` feeder would
-// stop here too (#183, stopprocess_live_test.go). The poster is still built and
+// stop here too (dev-183, stopprocess_live_test.go). The poster is still built and
 // exec'd directly, because that is the better lane either way: the process this
 // one signals is then the process that is posting, and what the scenario
 // measures is a publisher going away rather than a tree going away.
@@ -140,9 +140,9 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 	h.expectsFillerReturnDiscards(boundedByEvents, "the active publisher is killed and the channel fills until the pair switches, and the "+
 		"media that arrives for the filled positions is dropped: 143 units in the run that first counted it. Not required: the "+
 		"switch is made inside a tick, and a run whose fill has not closed on the timeline by the sweep has no return to "+
-		"require it at (1 of 3 on a Mac, #955)")
+		"require it at (1 of 3 on a Mac, dev-955)")
 	h.expectsDiscards("sink", "unbounded until a timeline of this lane shows its fill closing before the "+
-		"sweep: the lane ends six seconds after the switch, and no archived run kept its node log (#769)")
+		"sweep: the lane ends six seconds after the switch, and no archived run kept its node log (dev-769)")
 
 	// The arbiter announces the switch, and the announcement is this lane's
 	// subject rather than a surprise — declared here so the teardown sweep does
@@ -161,7 +161,7 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 	// The node is the side that binds on this door, so both publishers join
 	// after it. The standby is given the active poster's base, so the bases are
 	// equal by construction rather than by landing in one eight-second bucket
-	// (#1304) — and still checked below.
+	// (dev-1304) — and still checked below.
 	poster := buildThePoster(h)
 	active, activeBase := tfdtPairPoster(h, poster, "active", tfdtPairActivePath, "")
 	standby, standbyBase := tfdtPairPoster(h, poster, "standby", tfdtPairStandbyPath, activeBase)
@@ -256,7 +256,7 @@ func TestACMAFIngestPairWithIdenticalTfdtsSwitchesWithoutOpeningAnInterval(t *te
 
 	// An inherited timeline's arrivals are object arrivals, so its A/V drift
 	// would read the phase between the two tracks' POSTs: the node exports no
-	// such series there (#1672), and A17 cannot fire on this channel.
+	// such series there (dev-1672), and A17 cannot fire on this channel.
 	if drift, present, _, err := h.metric(`open_origin_av_drift_seconds{channel="ladder"}`); err != nil {
 		t.Errorf("reading the A/V drift series: %v", err)
 	} else if present {

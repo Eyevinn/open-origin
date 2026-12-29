@@ -17,7 +17,7 @@ import (
 )
 
 // The sequence and picture parameter sets of one x264 (core 165) IDR each, from
-// the measurement of #1157, where every one of them failed in hi264 three runs
+// the measurement of dev-1157, where every one of them failed in hi264 three runs
 // of three: High 10 panicked, High 4:2:2 failed in CABAC, 4:2:2 10-bit and the
 // two MBAFF pictures came back incomplete. Only the parameter sets are carried:
 // the refusal is taken on them, before any slice.
@@ -43,7 +43,7 @@ func unhex(t *testing.T, s string) []byte {
 }
 
 // TestAnAVCStreamHi264CannotReconstructIsRefusedByNameAndNotAsADecodeError is the
-// HEVC test of the same name over the other codec (#1157): a standing property of
+// HEVC test of the same name over the other codec (dev-1157): a standing property of
 // the feed is a 422 that names it, not a decode error or a panic per tile.
 func TestAnAVCStreamHi264CannotReconstructIsRefusedByNameAndNotAsADecodeError(t *testing.T) {
 	for _, unsupported := range hi264CannotReconstruct {
@@ -72,7 +72,7 @@ func TestAnAVCStreamHi264CannotReconstructIsRefusedByNameAndNotAsADecodeError(t 
 // TestAFakeInterlacedAVCPictureStillDecodes holds the MBAFF refusal to MBAFF: x264
 // --fake-interlaced codes a progressive picture with frame_mbs_only_flag cleared
 // and no MBAFF, hi264 reconstructs it, and refusing every frame_mbs_only_flag of
-// zero would cost such a broadcast feed its pictures (#1157).
+// zero would cost such a broadcast feed its pictures (dev-1157).
 func TestAFakeInterlacedAVCPictureStillDecodes(t *testing.T) {
 	records, payload := annexBIDR(t, "x264-fake-interlaced-1080p-idr.h264")
 	sps, err := avc.ParseSPSNALUnit(records[0], false)

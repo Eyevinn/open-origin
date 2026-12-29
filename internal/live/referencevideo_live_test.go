@@ -9,10 +9,10 @@ import (
 	"time"
 )
 
-// Concern: a declared reference video that is not the first declared (#1664,
+// Concern: a declared reference video that is not the first declared (dev-1664,
 // TIME-8's note), on a real two-rendition feed.
 
-// TestADeclaredReferenceNotFirstAnchorsTheChannel is #1664 on the two-encoder
+// TestADeclaredReferenceNotFirstAnchorsTheChannel is dev-1664 on the two-encoder
 // ladder: lo's v540, the second video the channel declares (inputs in name
 // order), is marked `reference: true`. One ffmpeg writes both legs frame by
 // frame together (startLadderEncoder), so the legs' first keyframes arrive
@@ -24,8 +24,8 @@ import (
 // of lo's keyframes, none on hi's, which sit 10 ms off them: only the reference
 // opens an Interval. Under today's rule, the field ignored, v1080 is the
 // reference: the anchor sits on hi's keyframes, and lo, 10 ms early on that
-// map, is placed at the anchor (#1451's early-sibling case, fixed for the
-// anchor by #1938), so the anchors' instants, not a lost GOP, tell the two
+// map, is placed at the anchor (dev-1451's early-sibling case, fixed for the
+// anchor by dev-1938), so the anchors' instants, not a lost GOP, tell the two
 // apart. No jitter and no step, so the teardown sweep holds the channel to no
 // re-anchor, nothing refused, filled or dropped on either leg.
 func TestADeclaredReferenceNotFirstAnchorsTheChannel(t *testing.T) {

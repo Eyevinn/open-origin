@@ -11,11 +11,11 @@ import (
 	"github.com/Eyevinn/open-origin/internal/hub"
 )
 
-// /readyz on a node with a token configured (#798): a probe is never refused
+// /readyz on a node with a token configured (dev-798): a probe is never refused
 // and gets the status and one bare word, the reason naming channels goes only
 // to the token, and a wrong token is treated as no token and logged.
 
-// TestReadyzAnswersItsStatusToAnyoneAndItsReasonOnlyWithTheToken is #798's
+// TestReadyzAnswersItsStatusToAnyoneAndItsReasonOnlyWithTheToken is dev-798's
 // rule on a node with a token configured: a readiness probe needs no credential
 // and is told the status code and one bare word, and the reason, which names
 // this node's channels, is written only for the token. A wrong token is no

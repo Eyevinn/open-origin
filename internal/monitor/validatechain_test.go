@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// These are #497: POST /api/config/validate is the pre-flight for a PUT, so it
+// These are dev-497: POST /api/config/validate is the pre-flight for a PUT, so it
 // loads the candidate through the chain the PUT loads — this node's sources,
 // flag layer included, with the writable slot holding the candidate — and not
 // the candidate alone.
@@ -85,7 +85,7 @@ listeners: public: port: 70000
 			status, dry.Valid, dry.Errors)
 	}
 	if dry.Replaced != node.path {
-		t.Errorf("the dry run says it replaced %q, want the writable file %q (#778)", dry.Replaced, node.path)
+		t.Errorf("the dry run says it replaced %q, want the writable file %q (dev-778)", dry.Replaced, node.path)
 	}
 	put := result(t, node.send(t, http.MethodPut, "/api/config", candidate, "If-Match", node.etag(t)))
 	if put.Status != http.StatusOK {
@@ -93,7 +93,7 @@ listeners: public: port: 70000
 	}
 }
 
-// These are #778: a node that may write none of its files — a ConfigMap
+// These are dev-778: a node that may write none of its files — a ConfigMap
 // symlink, or a configuration split across files with none marked — takes its
 // changes by SIGHUP, and its dry run is the gate a config repository's CI puts
 // in front of that SIGHUP. So it loads the chain the reload loads, flag layer
@@ -199,7 +199,7 @@ func TestTheDryRunOfASplitNodeSeesTheTemplateInTheOtherFile(t *testing.T) {
 
 // TestTheDryRunOfASplitNodeRefusesAnInputOnTheSRTDoorsPort: the candidate
 // channels.cue puts a udp input on base.cue's SRT door port. The reload refuses
-// it (#524); the dry run, which never saw the door, reported it valid.
+// it (dev-524); the dry run, which never saw the door, reported it valid.
 func TestTheDryRunOfASplitNodeRefusesAnInputOnTheSRTDoorsPort(t *testing.T) {
 	handler, sources, _, channels := splitNode(t)
 	candidate := []byte(`channels: news: inputs: main: {

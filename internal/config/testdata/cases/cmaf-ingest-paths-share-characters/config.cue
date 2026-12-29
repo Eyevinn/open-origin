@@ -1,7 +1,7 @@
 // /live/ch1 is a prefix of /live/ch10 as a string and not as a path. The door
 // matches at a "/" boundary, so the two are two publishing points and a
 // fragment for one can never reach the other; the loader matches the same way
-// (#290).
+// (dev-290).
 listeners: cmafIngest: {host: "127.0.0.1", port: 9000}
 channels: news: inputs: {
 	one: {

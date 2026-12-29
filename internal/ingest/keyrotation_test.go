@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// These are #781's door mechanics under a rotated key, at unit level: what the
+// These are dev-781's door mechanics under a rotated key, at unit level: what the
 // composition root's tests (cmd/open-origin/keyrotation_test.go) cannot pin down,
 // because a real peer does not stall its close or leave a connection queued on
 // demand.
@@ -94,7 +94,7 @@ func TestARotatedERTMPKeyHangsUpEachPublishOnItsOwn(t *testing.T) {
 // rotation can still sit in its route's arrivals while the branch waits out its
 // redial delay. A new publish that drains it must not hang it up under the
 // router's lock, or an install's CloseRotatedERTMP and a resolve's RotatedERTMP
-// wait on that close (#751).
+// wait on that close (dev-751).
 func TestADeliveryHangsUpAStalePublishOutsideTheRouterLock(t *testing.T) {
 	r := newERTMPRouter()
 	id := ertmpRouteID{channel: "stale", input: "hi"}
@@ -172,7 +172,7 @@ func TestARotatedSRTKeyFreesTheQueueForTheNewKeysDial(t *testing.T) {
 	}
 }
 
-// TestAnSRTKeyRotatedDuringAdmissionEndsTheSession (#1149): an install that
+// TestAnSRTKeyRotatedDuringAdmissionEndsTheSession (dev-1149): an install that
 // swaps the key and sweeps between admit's read of the key and its locked
 // handover finds no live session to cut, so the handover itself must see the
 // new key, close the connection admitted on the old one and count it as the
@@ -219,7 +219,7 @@ func TestAnSRTKeyRotatedDuringAdmissionEndsTheSession(t *testing.T) {
 	}
 }
 
-// TestAnERTMPKeyRotatedDuringTheHandoverRefusesThePublish (#1149): the same
+// TestAnERTMPKeyRotatedDuringTheHandoverRefusesThePublish (dev-1149): the same
 // gap on eRTMP, between routeForKey and the router's handover. The publish is
 // refused as the old key's next publish would be, under stream-key.
 func TestAnERTMPKeyRotatedDuringTheHandoverRefusesThePublish(t *testing.T) {

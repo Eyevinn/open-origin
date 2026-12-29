@@ -51,7 +51,7 @@ type hevcBackend struct {
 	// grey says the appearance was degraded to a flat mid-grey IDR with no
 	// overlay, because the live parameter sets describe a picture hi265's
 	// pattern encoder cannot render. The capability is unaffected: a grey slate
-	// on the grid, sharing the live init, is a filled position, and #24's rule
+	// on the grid, sharing the live init, is a filled position, and dev-24's rule
 	// is that a track claims FILLER only when it can deliver one.
 	grey bool
 
@@ -79,7 +79,7 @@ type hevcBackend struct {
 // Every refusal wraps api.ErrUnsupportedCodec, and the set of them is wider than
 // AVC's because HEVC's parameter sets have more ways to describe a picture hi265
 // cannot follow. The refusals and the degrades are two different answers and the
-// difference matters at the channel: a refusal makes the track DEGRADED (#24),
+// difference matters at the channel: a refusal makes the track DEGRADED (dev-24),
 // while a degrade fills the position with a plainer picture.
 func prepareHEVC(o Options, target api.SlateTarget) (*hevcBackend, error) {
 	// The video parameter set is split off and never read again. It codes
@@ -121,7 +121,7 @@ func prepareHEVC(o Options, target api.SlateTarget) (*hevcBackend, error) {
 	// it fits, and HEVC has a second door to the same room — the coded width is
 	// an unbounded exponential-Golomb value truncated to uint32 — so the two
 	// numbers here are as attacker-influenced as anything else the demux
-	// captured (#48). What comes back is the *displayed* size.
+	// captured (dev-48). What comes back is the *displayed* size.
 	width, height, err := paramsets.VideoDimensions(target.ParamSets)
 	if err != nil {
 		return nil, fmt.Errorf("slate: %w: %w", err, api.ErrUnsupportedCodec)
@@ -182,7 +182,7 @@ func prepareHEVC(o Options, target api.SlateTarget) (*hevcBackend, error) {
 // original by TestTheHEVCRefusalsAreTheOnesHi265Makes, which puts the
 // same parameter sets through both and fails if they ever disagree. That is how
 // weighted prediction left the list: hi265 v0.6.0 writes the pred_weight_table a
-// P slice owes when weighted_pred_flag is set (#111), so x265's default sets,
+// P slice owes when weighted_pred_flag is set (dev-111), so x265's default sets,
 // which have it from the veryfast preset upward, are filled.
 func supportedHEVC(sps *hevc.SPS, pps *hevc.PPS) error {
 	ptl := sps.ProfileTierLevel
@@ -440,7 +440,7 @@ func (b *hevcBackend) encodeIDR(overlay string) ([]byte, error) {
 // synthesised a Configuration this package cannot fill would be a channel that
 // opened in order to serve nothing. What comes back is the one parameter-set
 // shape hi265's pattern encoder can draw bars and a clock against, which is the
-// happier half of #101's finding: every *live* HEVC stream reaches the grey
+// happier half of dev-101's finding: every *live* HEVC stream reaches the grey
 // degrade, and a cold-started one does not.
 //
 // It is a derivation and never a guess. Both inputs are values an operator

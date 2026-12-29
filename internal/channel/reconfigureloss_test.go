@@ -14,7 +14,7 @@ import (
 // A Configuration boundary and an input loss at the same instant is the one
 // combination that used to leave a channel reporting LIVE while producing
 // nothing — a failure found in a live run at 1-in-13 and reproduced here in
-// scripted time (#63).
+// scripted time (dev-63).
 //
 // # What made it reachable
 //
@@ -432,7 +432,7 @@ func TestAPushedHandoverIsDegradedForAPollAndNoLonger(t *testing.T) {
 	}
 
 	// What the push dropped below the handover is counted rather than silent
-	// (#658).
+	// (dev-658).
 	if got := run.states.droppedOn(monitor.EdgeSink); got == 0 {
 		t.Errorf("a pushed handover dropped the media below it and nothing was counted on %q",
 			monitor.EdgeSink)
@@ -471,7 +471,7 @@ func degradedSpan(t *testing.T, run *starvedRun) (time.Time, time.Time) {
 // boundary, whose presence tracker has real arrival stamps and correctly reports
 // nothing; every instant this file measures is relative to the far side. Without
 // this barrier all three tests here failed a few runs in fifteen, which is the
-// same shape of flake #20 fixed in starve and for the same reason: a wait for a
+// same shape of flake dev-20 fixed in starve and for the same reason: a wait for a
 // send is not a wait for the work the send causes.
 func waitForConfigurations(t *testing.T, run *starvedRun, n int) {
 	t.Helper()
@@ -519,7 +519,7 @@ func intervalAnchors(t *testing.T, run *starvedRun) []time.Time {
 }
 
 // TestAConfigurationOpeningBetweenPollsIsNotCalledSilentEarly is the unit-level
-// guard #63's seed did not have, and #64 is the reason it could not (its own
+// guard dev-63's seed did not have, and dev-64 is the reason it could not (its own
 // mutation round: `presence.lastSeen = time.Time{}` passed every scripted test).
 //
 // # Why no existing test sees it

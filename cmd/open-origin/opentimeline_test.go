@@ -13,9 +13,9 @@ import (
 )
 
 // A concern file: the node's timeline as the database under segdir, and what a
-// start does with a file it cannot open or a newer binary wrote (#2259, HA-1).
+// start does with a file it cannot open or a newer binary wrote (dev-2259, HA-1).
 
-// TestTheNodesTimelineIsTheDatabaseUnderSegdir is #2259's wiring: with segdir
+// TestTheNodesTimelineIsTheDatabaseUnderSegdir is dev-2259's wiring: with segdir
 // the log is the database at <segdir>/.state/timeline.db, which a second open
 // reads back; a file that will not open costs the history with a warning,
 // never the start; without segdir the log is in memory.

@@ -27,7 +27,7 @@ const PacketSize = packet.PacketSize
 const syncByte = 0x47
 
 // MaxArrivalSilence is how long an input may say nothing before the next packet
-// on it is evidence that media was lost (#252).
+// on it is evidence that media was lost (dev-252).
 //
 // The continuity counter is four bits wide, so a cut that loses an exact
 // multiple of sixteen payload packets on a PID advances it exactly as an
@@ -54,7 +54,7 @@ const syncByte = 0x47
 // — so a tear is stamped on the media that resumes rather than arriving after
 // something upstream has declared the input down and built this session again.
 //
-// So it is written as that derivation (#2677): twice patInterval, 1 s. It is
+// So it is written as that derivation (dev-2677): twice patInterval, 1 s. It is
 // exported for that refusal.
 const MaxArrivalSilence = 2 * patInterval
 
@@ -138,7 +138,7 @@ type Session struct {
 
 	// pmtArrival is when a packet last arrived on pmtPID: whether the program
 	// this session follows is still being sent, which is what a PAT naming
-	// another PMT PID is weighed against (#737).
+	// another PMT PID is weighed against (dev-737).
 	pmtArrival time.Time
 
 	// program is that program's program_number, or -1 before a PAT arrived. It
@@ -147,7 +147,7 @@ type Session struct {
 	program int
 
 	// listed is the program numbers the PAT in force lists, so a PMT section on a
-	// shared PMT PID can be told from a mislabelled one (#1150).
+	// shared PMT PID can be told from a mislabelled one (dev-1150).
 	listed map[int]bool
 
 	// The service information last published for that program, and whether any
@@ -198,12 +198,12 @@ type Session struct {
 	unsupported int
 
 	// continuityDrops counts the frames a continuity break discarded: one for
-	// each break that found a frame in progress on a declared track (#2279).
+	// each break that found a frame in progress on a declared track (dev-2279).
 	continuityDrops int
 
 	// tearDrops counts the frames an arrival gap's tear discarded: one for each
 	// declared track that had a frame in progress when the input went silent
-	// (#2286).
+	// (dev-2286).
 	tearDrops int
 
 	// pending is a discontinuity detected on the transport that has not yet been
@@ -211,7 +211,7 @@ type Session struct {
 	pending map[int]bool
 
 	// signalled is the PCR PID's discontinuity_indicator, latched for each
-	// declared PID until that PID's next PES start carries it (#1124).
+	// declared PID until that PID's next PES start carries it (dev-1124).
 	signalled map[int]bool
 
 	formatSeen map[api.TrackID]int
@@ -239,7 +239,7 @@ type stream struct {
 
 	// arrived is when a packet last arrived on this PID: whether the stream a
 	// track is bound to is still being sent, which is what a PMT withdrawing it
-	// is weighed against (#846).
+	// is weighed against (dev-846).
 	arrived time.Time
 
 	// started is the arrival instant of the packet that opened the frame in
@@ -339,7 +339,7 @@ func (s *Session) Feed(pkt []byte, arrival time.Time, out *[]api.MediaUnit) erro
 	// that this packet's continuity counter may jump, so it reaches no unit.
 	// An adaptation_field_length of 0 is one stuffing byte and no flags byte
 	// (§2.4.3.4), but gots reads the flags from byte 5 regardless: that byte is
-	// then payload, read as a break the encoder never signalled (#1431).
+	// then payload, read as a break the encoder never signalled (dev-1431).
 	flagged := packet.ContainsAdaptationField(&tsPacket) && adaptationfield.Length(&tsPacket) >= 1 &&
 		adaptationfield.IsDiscontinuous(&tsPacket)
 	if flagged && pid == s.pcrPID {
@@ -530,7 +530,7 @@ func (s *Session) resetStream(pid int) {
 }
 
 // latch holds the PCR PID's discontinuity_indicator for the next PES start of
-// every declared PID (#1124). The time base is the program's, so each track's
+// every declared PID (dev-1124). The time base is the program's, so each track's
 // next unit is on the new one, and the packet that says so need open no PES:
 // most PCR-bearing packets continue one, and many carry no payload at all.
 func (s *Session) latch() {
@@ -558,7 +558,7 @@ func (s *Session) observePCR(pid int, pkt *packet.Packet, discontinuity bool) {
 		s.havePCR = false
 	}
 	// Seven bytes hold the flags byte and the PCR; a shorter field's byte 5 is
-	// not a PCR flag (#1431, as at Feed's flagged).
+	// not a PCR flag (dev-1431, as at Feed's flagged).
 	if !packet.ContainsAdaptationField(pkt) || adaptationfield.Length(pkt) < 7 ||
 		!adaptationfield.HasPCR(pkt) {
 		return
@@ -639,7 +639,7 @@ func (s *Session) feedPAT(payload []byte, start bool, arrival time.Time) error {
 			// The program in force is still being sent, so this PAT is a second
 			// sender's on the same input. Following each PAT in turn spliced the two
 			// into one track every PSI interval, and the splice's misplaced IDRs
-			// took the channel off air for good (#737). The sender already followed
+			// took the channel off air for good (dev-737). The sender already followed
 			// keeps the input until its PMT goes as quiet as MaxArrivalSilence says
 			// a live input cannot.
 			s.announceOnce("second-program",
@@ -690,13 +690,13 @@ func (s *Session) feedPMT(payload []byte, start bool, arrival time.Time) error {
 		if s.havePMT && int(parsed.Version) == s.pmtVersion && s.sameStreams(parsed) {
 			// A repeat. The streams are compared as well as the version because an
 			// encoder restarted onto other PIDs starts again at the version the old
-			// one had, and a version-only check never followed it (#846).
+			// one had, and a version-only check never followed it (dev-846).
 			continue
 		}
 		if pid, sending := s.withdrawsASendingTrack(parsed, arrival); sending {
 			// Two senders on one PMT PID with other elementary PIDs: following each
 			// PMT in turn moved every track between them each PSI interval, the
-			// splice #737 took off air when the PMT PIDs differed. A track keeps the
+			// splice dev-737 took off air when the PMT PIDs differed. A track keeps the
 			// PID it is bound to until that PID goes as quiet as MaxArrivalSilence
 			// says a live input cannot.
 			s.announceOnce("second-pmt",
@@ -908,11 +908,11 @@ func (s *Session) unsupportedOnce(st *stream, track TrackBinding) {
 // back-pressure answer to carry one integer. It is also why this package still
 // knows nothing about doors — the fact here is "a track was dropped", and
 // whether that is also a door's refusal is internal/ingest's translation to
-// make (#191).
+// make (dev-191).
 func (s *Session) UnsupportedCodecs() int { return s.unsupported }
 
 // ContinuityDrops is how many frames in progress a continuity break discarded
-// (#2279): the reset continuityBroken makes drops the open frame rather than
+// (dev-2279): the reset continuityBroken makes drops the open frame rather than
 // splicing it, and this counts one per break that tore a frame, read off the
 // session for UnsupportedCodecs' reason. It is a lower bound on frames lost: a
 // lost packet that held a frame's start loses the frame held before it and the
@@ -922,7 +922,7 @@ func (s *Session) UnsupportedCodecs() int { return s.unsupported }
 func (s *Session) ContinuityDrops() int { return s.continuityDrops }
 
 // TearDrops is how many frames in progress an arrival gap's tear discarded
-// (#2286): one per declared track that held a frame when the input went silent
+// (dev-2286): one per declared track that held a frame when the input went silent
 // for longer than MaxArrivalSilence. A video PES without a length is held until
 // the next one starts, so almost every such silence drops the video track's last
 // frame, complete or not. A counter that also jumps across the silence finds the
@@ -963,7 +963,7 @@ func (s *Session) feedElementary(
 	// The PCR PID's latched indicator opens this PID's next frame: the
 	// encoder's own word that its timeline breaks here, which travels apart from
 	// the breaks this demuxer only detects (api.MediaUnit.SignalledDiscontinuity,
-	// #1062) and joins them in Discontinuity.
+	// dev-1062) and joins them in Discontinuity.
 	signalled := start && s.signalled[pid]
 	if start {
 		st.previous, st.started = st.started, arrival

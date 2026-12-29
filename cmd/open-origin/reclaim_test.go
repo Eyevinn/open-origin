@@ -228,7 +228,7 @@ func TestTheSweepIsToldWhichChannelsAreConfigured(t *testing.T) {
 	}
 }
 
-// TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart is #1660,
+// TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart is dev-1660,
 // on the node's own wiring: the sweep's retention comes from the live snapshot
 // (channelRetention), and at startup an hls-program-date-time channel that
 // leaves segmentDuration to its source has no d yet, since its first playlist
@@ -237,7 +237,7 @@ func TestTheSweepIsToldWhichChannelsAreConfigured(t *testing.T) {
 // committed packs and resumption record alike, so the restart minted
 // Configuration 1 afresh and both manifests began at the live edge. A channel
 // beside it that declares its d was kept. The sweep is called without a pending
-// list, so the gate alone keeps the channel (#2202).
+// list, so the gate alone keeps the channel (dev-2202).
 func TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart(t *testing.T) {
 	const pulled, relayed api.ChannelID = "svt1", "svt1-relay"
 	d := 3200 * time.Millisecond
@@ -305,7 +305,7 @@ func TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart(t *test
 		if err != nil || !found || record.ConfigID != 1 {
 			t.Errorf("%s: after the restart's sweep the resumption record reads (%d, %t, %v), want "+
 				"Configuration 1: without it the channel mints a new namespace at its first read "+
-				"and its window restarts at the live edge (#1660)", channel, record.ConfigID, found, err)
+				"and its window restarts at the live edge (dev-1660)", channel, record.ConfigID, found, err)
 		}
 		positions, err := restarted.CommittedPositions(api.TrackRef{Channel: channel, ConfigID: 1, Track: "v1080"})
 		if err != nil || !slices.Equal(positions, written) {
@@ -320,7 +320,7 @@ func TestAnHLSPullChannelWhoseDIsTheSourcesKeepsItsWindowThroughARestart(t *test
 // An hls-pull channel awaiting its first playlist read has no d yet. The root
 // names it pending, and only it: a channel whose first read is applied, or
 // with no hls-pull input, is not. The sweep keeps such a channel on its window
-// alone, so the name changes nothing for a config that loads (#2201).
+// alone, so the name changes nothing for a config that loads (dev-2201).
 func TestTheSweepIsToldWhichChannelsAwaitTheirFirstRead(t *testing.T) {
 	logger, _ := captureLog(t)
 	sweeper := &stubSweeper{}
@@ -340,7 +340,7 @@ func TestTheSweepIsToldWhichChannelsAwaitTheirFirstRead(t *testing.T) {
 }
 
 // TestAFooterlessPackWarnsWhatWasKeptAndWhatWasDropped holds the wording of the
-// footerless WARN once the sweep recovers (#2261): still a WARN, since the
+// footerless WARN once the sweep recovers (dev-2261): still a WARN, since the
 // previous run did not finish draining, and it says what was kept, with the
 // segments recovered and the bytes dropped as fields. The sentence holds when a
 // pack held no whole segment and was deleted (segments_recovered=0).

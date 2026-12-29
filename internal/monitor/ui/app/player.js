@@ -1,4 +1,4 @@
-// player.js is the channel page's player (operator console FR-5, SC-4; #1550's
+// player.js is the channel page's player (operator console FR-5, SC-4; dev-1550's
 // visual spec §5): the channel's HLS through hls.js or its DASH through
 // dash.js, one at a time behind a protocol toggle, played live through the
 // delivery origin the control port mounts at /origin/ (origin.go), with a seek
@@ -8,7 +8,7 @@
 // How far back HLS seeks is the HLS media window, EffectiveHLSWindow
 // (hlsWindow, 15·d by default), not the channel's window: that is what the
 // media playlists list, and a console-only playlist would be a second HLS
-// document (lead decision on #1511). The range is read off the playlist and
+// document (lead decision on dev-1511). The range is read off the playlist and
 // not off the element: with hls.js's defaults a live stream's MediaSource
 // duration only grows, so video.seekable is [0, duration] and reaches back to
 // the first second this page played. DASH seeks back the MPD's
@@ -22,7 +22,7 @@
 // playlist's EXT-X-TILES itself; dash.js reads the MPD's thumbnail
 // AdaptationSet (PKG-4) through provideThumbnail.
 //
-// A recorded or airing programme plays in catch-up mode (#1551): its own
+// A recorded or airing programme plays in catch-up mode (dev-1551): its own
 // documents under /origin/channels/{id}/programmes/{from}/ (OUT-12), from its
 // start, with a bar from the programme's start to its end, the time into it,
 // a pause button and no LIVE button, and a way back to live above the video.
@@ -116,7 +116,7 @@ export function depth(seconds, protocol = 'HLS') {
 }
 
 // PROTOCOLS are the toggle's choices, the first the default (lead default,
-// #1550 §5).
+// dev-1550 §5).
 export const PROTOCOLS = ['HLS', 'DASH'];
 
 // behind is how far time is behind the point the protocol's library plays
@@ -138,7 +138,7 @@ export function rendition(height, bits) {
   return height && bits ? `${height}p · ${(bits / 1e6).toFixed(1)} Mbit/s` : '';
 }
 
-// dock is the IntersectionObserver's callback on the screen's place (#1550
+// dock is the IntersectionObserver's callback on the screen's place (dev-1550
 // sitting 2): while none of the place is in view the same screen, video and
 // all, docks in a corner and plays on; it returns once any of it is. A browser
 // may pause a muted video scrolled out of view; a docked one is in view.
@@ -394,7 +394,7 @@ export function mount(element, channel, onMode = () => {}) {
   });
   $('.pause').addEventListener('click', () => (video.paused ? video.play() : video.pause()));
   $('.live-btn').addEventListener('click', () => engine?.live());
-  // Muted so the browser autoplays it (#1535); one button lets the operator hear it.
+  // Muted so the browser autoplays it (dev-1535); one button lets the operator hear it.
   $('.sound').addEventListener('click', (event) => {
     video.muted = !video.muted;
     event.currentTarget.textContent = video.muted ? '🔇' : '🔊';
@@ -467,7 +467,7 @@ async function hlsEngine(video, origin, fail, start) {
   const hls = new Hls(hlsConfig(start));
   let details = null;
   // The instant currentTime 0 stands for: the first listed segment's
-  // EXT-X-PROGRAM-DATE-TIME less its start (viewer's, #1579).
+  // EXT-X-PROGRAM-DATE-TIME less its start (viewer's, dev-1579).
   let zero = NaN;
   hls.on(Hls.Events.LEVEL_LOADED, (_, data) => {
     const first = data.details.fragments[0];
@@ -479,7 +479,7 @@ async function hlsEngine(video, origin, fail, start) {
   let note = 'thumbnails: reading the multivariant playlist';
 
   // LEVEL_UPDATED alone: hls.js fires it with the details aligned to the
-  // previous playlist, after its own LEVEL_LOADED handler (#1535 review).
+  // previous playlist, after its own LEVEL_LOADED handler (dev-1535 review).
   hls.on(Hls.Events.LEVEL_UPDATED, (_, data) => { details = data.details; });
   hls.on(Hls.Events.ERROR, (_, data) => {
     if (!data.fatal) return;

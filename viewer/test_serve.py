@@ -1,4 +1,4 @@
-"""viewer/serve.py: what it serves, what it proxies where, and what it refuses (#1504)."""
+"""viewer/serve.py: what it serves, what it proxies where, and what it refuses (dev-1504)."""
 import http.client
 import inspect
 import os
@@ -70,7 +70,7 @@ class ViewerServer(unittest.TestCase):
         self.assertIn(b"export function documentURL", body)
 
     def test_the_probe_is_the_harnesss_module_served_as_javascript(self):
-        # #2420: one probe for both pages; a module served as anything else does not run.
+        # dev-2420: one probe for both pages; a module served as anything else does not run.
         status, ctype, body = self.get("/probe.mjs")
         self.assertEqual((status, ctype), (200, "text/javascript"))
         with open(os.path.join(serve.PLAYER_DIR, "probe.mjs"), "rb") as f:
@@ -87,7 +87,7 @@ class ViewerServer(unittest.TestCase):
             self.assertEqual((status, body), (200, f"delivery {path}".encode()), path)
 
     def test_the_documents_answer_head_with_the_nodes_one_date(self):
-        # #2626: dash.js times itself by a HEAD of the MPD (UTCTiming http-head)
+        # dev-2626: dash.js times itself by a HEAD of the MPD (UTCTiming http-head)
         # and reads Date; a second Date beside the node's joins into a value no
         # clock parses, and a refused HEAD leaves it the stale direct source.
         for method in ("HEAD", "GET"):
@@ -104,7 +104,7 @@ class ViewerServer(unittest.TestCase):
         self.assertEqual([p for p, _ in self.delivery.seen].count("/channels/svt1/dash/manifest.mpd"), 2)
 
     def test_an_empty_listener_is_refused_not_proxied_elsewhere(self):
-        # An empty delivery listener is the viewer's to be wrong about (#1566): its
+        # An empty delivery listener is the viewer's to be wrong about (dev-1566): its
         # proxy has nowhere to fetch from, so it fetches nothing.
         viewer = _start(serve.make_server("127.0.0.1", 0, ""))
         viewer.handle_error = lambda *args: None  # the refusal's traceback is not the test's output
@@ -125,7 +125,7 @@ class ViewerServer(unittest.TestCase):
         self.assertNotIn("cookie", sent)
 
     def test_there_is_no_control_listener_to_reach(self):
-        # #2394: the page reads the public listener only (MON-10), so a node
+        # dev-2394: the page reads the public listener only (MON-10), so a node
         # with a control token lists its channels to it.
         self.assertEqual(list(inspect.signature(serve.make_server).parameters), ["bind", "port", "delivery"])
         self.assertFalse(hasattr(self.viewer, "control"))

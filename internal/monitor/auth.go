@@ -21,7 +21,7 @@ import (
 //
 // It holds a digest, not the token. The token is bound once — see NewAuth; the
 // composition root reads its reference again for every generation, only to
-// judge it and to name a rotation that waits for a restart (#669) — and
+// judge it and to name a rotation that waits for a restart (dev-669) — and
 // what survives into the running process is a SHA-256 of it, because the
 // comparison a request performs is a digest comparison anyway (see Verify) and
 // a process that never keeps the plaintext cannot leak it through a core dump,
@@ -144,7 +144,7 @@ func NewAuth(cfg config.ListenerConfig, logger *slog.Logger) (*Auth, error) {
 // That the comparison is constant-time is held by `make conventions`, not by a
 // test: swapping subtle.ConstantTimeCompare for bytes.Equal over the same two
 // digests leaves every test in this repository green, because constant time is
-// a timing property Go's testing cannot observe (#65). The rule refuses, in this
+// a timing property Go's testing cannot observe (dev-65). The rule refuses, in this
 // file, a variable-time comparison helper, a == or != over a credential or its
 // digest, and a Verify that does not call subtle.ConstantTimeCompare at all. If
 // you are here to change this line, change the rule in the same commit or the
@@ -213,7 +213,7 @@ func (a *Auth) middleware(next http.Handler) http.Handler {
 // and logging it would write a line per probe per node. One that presents a
 // credential which does not verify is a misconfigured probe or a guess at the
 // one bit this route answers differently, and is logged as the middleware logs
-// a rejection, which is the only trace either leaves (#798).
+// a rejection, which is the only trace either leaves (dev-798).
 func (a *Auth) reveals(r *http.Request) bool {
 	ok, reason := a.Verify(r)
 	if !ok && r.Header.Get("Authorization") != "" {
@@ -234,13 +234,13 @@ func (a *Auth) rejected(r *http.Request, reason string) {
 // **Constant**, because Verify's reason must not reach the client: whether a
 // caller got the header shape wrong or the token wrong is one more bit than an
 // unauthenticated caller has earned, so every rejection this middleware writes
-// is byte-identical (#29, SEC-1).
+// is byte-identical (dev-29, SEC-1).
 //
 // **Not empty**, because of what an empty one does to the other caller. MON-3
 // puts an operator UI on this listener, and a human who types the node's address
 // into a browser arrives here: `Bearer` is not a scheme any browser prompts for,
 // so the response *is* the page. With no body that page is blank, which is the
-// one outcome that tells a person neither what happened nor what to do (#68).
+// one outcome that tells a person neither what happened nor what to do (dev-68).
 //
 // Saying so discriminates nothing. That this is a control listener is in the
 // port; that it wants a bearer token is already in the header above; the access

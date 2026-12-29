@@ -60,9 +60,9 @@ type Options struct {
 	// one the new generation removed (ReconcileStop) or one it no longer admits
 	// (ReconcileReject). It is called once the channel has stopped, so the
 	// composition root can drop what other packages hold under its id — the
-	// health store's series and the preview cell (#572). A channel whose stop
+	// health store's series and the preview cell (dev-572). A channel whose stop
 	// the reapply's deadline cut is forgotten when its leftover pipeline ends,
-	// and that call runs with the hub's lock held (awaitLeftover, #771), so
+	// and that call runs with the hub's lock held (awaitLeftover, dev-771), so
 	// Forget must not call back into the Hub: it would deadlock. Optional.
 	Forget func(api.ChannelID)
 
@@ -71,14 +71,14 @@ type Options struct {
 	// defect, the restart-storm limit, a demotion, a source that closed. The
 	// channel stays configured, so what Forget drops — its health series, its
 	// preview — stays too; what Release is for is the store, which ages the
-	// channel's window, packs and quota share out one window later (#785,
-	// #568). A re-admitted pipeline's write session takes the mark back.
+	// channel's window, packs and quota share out one window later (dev-785,
+	// dev-568). A re-admitted pipeline's write session takes the mark back.
 	//
 	// It is not told a channel a reapply stops: a stop or a reject is Forget's,
 	// and a restart's replacement opens its own write session. Nor is it told
 	// while any pipeline under the id is still running, a leftover a reapply's
 	// deadline cut included: a mark the store acts on while something still
-	// writes there would seal a live writer's open pack (#586). Such a channel
+	// writes there would seal a live writer's open pack (dev-586). Such a channel
 	// is released when the last leftover under its id ends. Nor is it told
 	// once Stop has closed the hub: the drain seals its own packs
 	// (releaseLocked). It runs with the hub's lock held, so it must not call
@@ -106,13 +106,13 @@ type Hub struct {
 	// stage blocked in a write to a stalled volume that cannot hear the
 	// cancellation. A leftover leaves the map when its pipeline ends. Stop
 	// waits for them beside the set, so a drain that says "drained" did not
-	// pass a pipeline still holding its goroutines and its open pack (#771).
+	// pass a pipeline still holding its goroutines and its open pack (dev-771).
 	leftovers map[*Channel]struct{}
 
 	// closed is set by Stop and never cleared. A hub that has stopped its
 	// channels installs no other: a Reconcile after it, or one still running
 	// beside it, would start a channel the drain has already passed and that
-	// nothing will stop (#573).
+	// nothing will stop (dev-573).
 	closed bool
 
 	// lifetime is the context every channel runs under. It is held here, rather
@@ -122,12 +122,12 @@ type Hub struct {
 	lifetime context.Context
 
 	// betweenPutAndStart runs between put and Channel.Start, and is nil outside
-	// the test that puts a Stop there (#619).
+	// the test that puts a Stop there (dev-619).
 	betweenPutAndStart func()
 
 	// betweenLeftoverEndAndForget runs after a leftover's pipeline ended and
 	// before awaitLeftover decides whether to forget it, and is nil outside the
-	// test that re-installs the id there (#771).
+	// test that re-installs the id there (dev-771).
 	betweenLeftoverEndAndForget func()
 }
 
@@ -222,7 +222,7 @@ func (h *Hub) startChannel(ctx context.Context, id api.ChannelID, chCfg config.C
 //
 // A non-nil wait defers the admitted channel's Start to a goroutine that runs
 // wait first; the channel is in the set meanwhile, so a Stop or a later
-// reapply finds it there and stops it before it starts (#619, #971).
+// reapply finds it there and stops it before it starts (dev-619, dev-971).
 func (h *Hub) installChannel(
 	ctx context.Context, id api.ChannelID, chCfg config.ChannelConfig, rejection *Rejection, wait func(),
 ) {
@@ -247,7 +247,7 @@ func (h *Hub) installChannel(
 		}
 		// The planned hold-out of a channel waiting for its first read is the
 		// ordinary start of every hls-pull channel, not a fault: INFO, and every
-		// other rejection WARN (#1248).
+		// other rejection WARN (dev-1248).
 		level := slog.LevelWarn
 		if rejection.Reason == ReasonAwaitingFirstRead {
 			level = slog.LevelInfo
@@ -301,10 +301,10 @@ func (h *Hub) describeInputs(chCfg config.ChannelConfig) []InputDescription {
 //
 // It installs nothing on a hub Stop has closed, and says so by returning false,
 // under the same lock Stop closes it under: so a channel is either in the set
-// Stop drains or never started (#573). A Stop that lands after put and before
+// Stop drains or never started (dev-573). A Stop that lands after put and before
 // installChannel's Start finds the channel admitted and never started, marks it
 // stopped with nothing to drain, and Start then starts nothing (Channel.Start,
-// #619).
+// dev-619).
 func (h *Hub) put(id api.ChannelID, channel *Channel) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -323,7 +323,7 @@ func (h *Hub) put(id api.ChannelID, channel *Channel) bool {
 // remove drops a channel from the set. Only reconcile calls it: a channel the
 // configuration no longer mentions should disappear from /api/streams, unlike a
 // rejected one, which stays visible precisely because it is still configured,
-// except while a leftover still runs under its id (Snapshot, #2663).
+// except while a leftover still runs under its id (Snapshot, dev-2663).
 func (h *Hub) remove(id api.ChannelID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -346,7 +346,7 @@ func (h *Hub) removeLocked(id api.ChannelID) {
 // node is, but for one window: while Snapshot shows a running leftover's record
 // in place of a record that never started, the gauge counts the leftover's
 // weight and this counts the record's, which differ when a restart changed the
-// weight (#2663).
+// weight (dev-2663).
 func (h *Hub) occupancyLocked() (running, used int) {
 	states := make([]State, 0, len(h.channels))
 	for _, channel := range h.channels {
@@ -360,11 +360,11 @@ func (h *Hub) occupancyLocked() (running, used int) {
 // for the node, not per channel: fifty channels draining one after another would
 // need fifty times the deadline to mean the same thing.
 //
-// It closes the hub: nothing is installed after it, whoever asks (#573).
+// It closes the hub: nothing is installed after it, whoever asks (dev-573).
 //
 // It waits under the same ctx for the leftovers, the pipelines a reapply's
 // deadline cut, and names each one that does not end in time: those were
-// cancelled already, so there is nothing to ask them, only the wait (#771).
+// cancelled already, so there is nothing to ask them, only the wait (dev-771).
 func (h *Hub) Stop(ctx context.Context) error { return h.stop(ctx, true, nil) }
 
 // StopAtOnce is Stop with every channel cancelled rather than asked to finish
@@ -372,17 +372,17 @@ func (h *Hub) Stop(ctx context.Context) error { return h.stop(ctx, true, nil) }
 // taken over: from the answer on the taker writes, and this node's writes are
 // dropped, so no position is finished for anyone. A graceful stop there waited
 // on a channel whose input closed at the answer until its fill reached a
-// boundary, and the taker's doors with it (#2264).
+// boundary, and the taker's doors with it (dev-2264).
 //
 // Each channel is cancelled with ErrTakenOver, so its sink abandons the
-// position it holds rather than completing it concealed (#2770).
+// position it holds rather than completing it concealed (dev-2770).
 func (h *Hub) StopAtOnce(ctx context.Context) error { return h.stop(ctx, false, ErrTakenOver) }
 
 // ErrTakenOver is the cause Hub.StopAtOnce cancels each channel with. A stage
 // that reads it off its context (context.Cause) knows the position it holds is
 // finished for no one: the sink abandons it as a drain the deadline cut does
-// (#2318), so a reader parked on it is released with an error and retries
-// against the taker, never served a copy concealed here (#2770). A reapply's
+// (dev-2318), so a reader parked on it is released with an error and retries
+// against the taker, never served a copy concealed here (dev-2770). A reapply's
 // stop at once (Channel.StopAtOnce) does not carry it, and completes.
 var ErrTakenOver = errors.New("hub: the node was taken over")
 
@@ -429,9 +429,9 @@ func (h *Hub) stop(ctx context.Context, atBoundary bool, cause error) error {
 // While a leftover under an id is still running, and the set's channel under
 // the id has never started a pipeline, the content keyed by the id is still
 // the leftover's, and a rejected, admitted or stopped word beside it breaks
-// SM1.I1 (#2663). So a rejected record has no row, and an admitted and waiting
+// SM1.I1 (dev-2663). So a rejected record has no row, and an admitted and waiting
 // or a stopped-before-start one reads the leftover's stopping record, all of
-// it (#2663). That lasts until the leftover's pipeline ends, which nothing
+// it (dev-2663). That lasts until the leftover's pipeline ends, which nothing
 // bounds (awaitLeftover). A channel that started keeps its own record,
 // restarting and failed included.
 func (h *Hub) Snapshot() []State {

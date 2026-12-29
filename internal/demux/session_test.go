@@ -79,7 +79,7 @@ func mappedTracks(s *Session) map[api.TrackID]int {
 
 // Two programs share one PMT PID (13818-1 allows several program_map_sections on
 // one PID). The session follows the PAT's lowest-numbered program, so program 2's
-// section, arriving first, describes a program it is not following (#1150).
+// section, arriving first, describes a program it is not following (dev-1150).
 func TestAForeignProgramsPMTOnASharedPIDIsNotFollowed(t *testing.T) {
 	session, err := New(Options{Input: "crafted", Tracks: []TrackBinding{
 		{ID: videoTrack, Kind: KindVideo}, {ID: audioTrack, Kind: KindAudio}}})
@@ -117,7 +117,7 @@ func TestAForeignProgramsPMTOnASharedPIDIsNotFollowed(t *testing.T) {
 
 // A PMT announcing more elementary streams than MaxPIDsPerProgram is refused
 // whole, before the session allocates per-PID state for any of them (ING-12's
-// PID flood); one announcing exactly the bound is adopted (#2788).
+// PID flood); one announcing exactly the bound is adopted (dev-2788).
 func TestAPMTOverThePIDBoundIsRefusedBeforeAnyStreamIsHeld(t *testing.T) {
 	bound := DefaultLimits().MaxPIDsPerProgram
 	for _, tc := range []struct {
@@ -629,7 +629,7 @@ func TestACorruptPMTIsNotANewTruth(t *testing.T) {
 	}
 }
 
-// TestEveryStreamDroppedForAnUnpackagedCodecIsCountedOnce is #191's half of the
+// TestEveryStreamDroppedForAnUnpackagedCodecIsCountedOnce is dev-191's half of the
 // fact inside this package: the line that names a codec this build cannot
 // package now also moves a number, so the two doors that carry MPEG-2 TS can be
 // counted beside the two that answer a connection.

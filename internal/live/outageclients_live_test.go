@@ -106,7 +106,7 @@ func pauseProcess(t *testing.T, p *Process) time.Time {
 // stopped process, so stopProcess would wait out its three seconds and SIGKILL
 // it, and the run would pay that per lane. A thawed one is worse: it sends
 // again, its media lands in the fill the lane has just measured, and the sink
-// edge drops it before the teardown sweep reads the counters (#1736). The
+// edge drops it before the teardown sweep reads the counters (dev-1736). The
 // lane's measurement ends at the fill, so the feeder ends there, by the one
 // signal a stopped process does not wait to receive.
 func killFrozenProcess(t *testing.T, p *Process) {
@@ -196,7 +196,7 @@ func refusalReasons(body string) []string {
 // The split is what makes the flap a *connection* flapping rather than an
 // encoder restarting. ffmpeg replays loopableCapture's copy of `capture.ts`
 // with `-c copy`, so the timestamps are continuous across every cycle and every
-// lap (#1394), and the channel's anchor survives the whole flap; the SRT
+// lap (dev-1394), and the channel's anchor survives the whole flap; the SRT
 // connection is this process's, so a cut is
 // one `Close` and a return is one `Dial` — which is also what makes the
 // attempt accounting exact, since every attempt the door sees is one this type
@@ -236,7 +236,7 @@ const srtRelayTimelineOffset = 10 * time.Second
 // The UDP port is the harness's `Hi`, adopted from the reservation rather than
 // bound: the reservation has held it since the kernel picked it, and taking the
 // socket means there is no window in which the number is free for another
-// harness's `:0` to be handed (#58). This template names no UDP input, so the
+// harness's `:0` to be handed (dev-58). This template names no UDP input, so the
 // node never wanted it.
 func newSRTFlapper(t *testing.T, h *Harness) *srtFlapper {
 	t.Helper()
@@ -263,14 +263,14 @@ func newSRTFlapper(t *testing.T, h *Harness) *srtFlapper {
 	// and would spend a core per flap on a box already running four harnesses.
 	//
 	// Offset by srtRelayTimelineOffset, because this replay is a second encoder
-	// and must not read as the first one continued (#469). Both begin where
+	// and must not read as the first one continued (dev-469). Both begin where
 	// every ffmpeg does, 1.4 s, and a matrix sender stopped 1.6 s into its run
 	// leaves its timeline a fraction of a second behind where this replay's
 	// stands when it dials, so the node took the replay for the sender carrying
 	// on — a step inside DriftTolerance — on the sender's anchor, 1.6 s of
 	// outage later than its timestamps say. Audio then arrived 4.1 s behind its
 	// grid positions, past the backstop's 2·d, and the archive refused each tail
-	// the backstop had already completed short (#471). Since #476 a return like
+	// the backstop had already completed short (dev-471). Since dev-476 a return like
 	// that re-anchors instead, and latereturn_live_test.go is the lane that
 	// asserts it; the offset stays, because what this lane measures is a flap
 	// under one encoder and not a splice of two.

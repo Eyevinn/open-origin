@@ -15,7 +15,7 @@ import (
 //
 // One implementation for three doors: SRT, Enhanced RTMP and CMAF-Ingest each
 // writing a limiter is three limiters with three sets of bounds, three counters
-// and three off-by-ones. Each door constructs one of these (#163) — srt.go,
+// and three off-by-ones. Each door constructs one of these (dev-163) — srt.go,
 // ertmp.go and cmafingest.go.
 //
 // It bounds three things, because the three costs a hostile source can impose on
@@ -33,8 +33,8 @@ import (
 //     hostile, and either way the cost lands on this node's CPU rather than on
 //     the wire. On SRT and Enhanced RTMP one connection is one source; on
 //     CMAF-Ingest a source makes a request per fragment, so its requests share
-//     one budget (Connection.Share, #492). It is an average with a burst the
-//     composition root sizes (budget, #455).
+//     one budget (Connection.Share, dev-492). It is an average with a burst the
+//     composition root sizes (budget, dev-455).
 //
 // Every bound is zero by default and zero means **no limit**, not "refuse
 // everything". A bound whose unset value refused every connection would make
@@ -63,8 +63,8 @@ var ErrDoorLimit = errors.New("ingest: a door limit is reached")
 // hlspull.go, with cmafread.go for the fragments the last two read — and
 // refusals.go declares the ones several doors share. The label's values are the
 // union, fifty-one Refused* constants in this package at this tip (hls-pull's
-// ten, #1248 and #1249, are counted under transport="hls-pull" only; the
-// fifty-first, RefusedDraining, #1724, costs up to three series,
+// ten, dev-1248 and dev-1249, are counted under transport="hls-pull" only; the
+// fifty-first, RefusedDraining, dev-1724, costs up to three series,
 // reason="draining" under transport "srt", "ertmp" and "cmaf-ingest").
 // What MON-12 asks for is the property that survives that number:
 // every value is a constant this package declares, so the label's cardinality
@@ -123,22 +123,22 @@ type Limits struct {
 	BytesPerSecond int
 
 	// Burst is how much of BytesPerSecond a budget may deliver at once, as a
-	// duration at that rate (#455). It is not a declared bound: the
+	// duration at that rate (dev-455). It is not a declared bound: the
 	// composition root sizes it from the document and moves it once per
 	// applied generation, and every budget reads it, so a reload re-sizes the
 	// connections already open as well as the next ones. Nil is one second,
-	// which is what the streaming doors run on (#492). There it is coupled to
+	// which is what the streaming doors run on (dev-492). There it is coupled to
 	// redialDelay: a connection starts with a full bucket, so a source cut on
 	// its rate earns one burst per reconnect, and only a redial no shorter
 	// than the burst keeps it at its average
 	// (TestTheRedialDelayIsNoShorterThanAStreamingDoorsBurst).
 	//
 	// CMAF-Ingest is handed one Burst for the whole door, the document's
-	// longest segmentDuration. Since #492 the door picks a source's budget
+	// longest segmentDuration. Since dev-492 the door picks a source's budget
 	// after routing, so it could key a burst per route; it keeps one because
 	// one per door is simple, and because a longer burst lets a compliant
 	// encoder ride out a network pause: replaying a 2 s channel's encoder through
-	// a 3 s pause (#731), the smallest bytesPerSecond that never cut it over the
+	// a 3 s pause (dev-731), the smallest bytesPerSecond that never cut it over the
 	// replay was 0.81x its stream rate on a 6 s burst and 1.70x on its own 2 s.
 	// That is a short window's margin, not a setting: the average is the rate
 	// either way. The edge is a reload: the settle step's shrink clamps every
@@ -148,7 +148,7 @@ type Limits struct {
 }
 
 // Burst is a byte budget's capacity, as the time its rate takes to fill it
-// (#455), shared by every connection a door's limiter admits.
+// (dev-455), shared by every connection a door's limiter admits.
 //
 // It is a duration and not a byte count because the unit a contribution feed
 // bursts in is a segment: an encoder that POSTs, or writes, a whole segment at
@@ -214,7 +214,7 @@ type Limiter struct {
 	// nothing and there is no goroutine to stop.
 	attempts map[string][]time.Time
 
-	// budgets is each source's shared byte budget (Connection.Share, #492),
+	// budgets is each source's shared byte budget (Connection.Share, dev-492),
 	// under the attempt table's lifetime: pruned on every share, an entry
 	// going once no connection has held it for a window, and the table
 	// bounded by maxTrackedSources.
@@ -258,7 +258,7 @@ func (l *Limiter) Admit(source string) (*Connection, error) {
 // publishing into this node*: it takes the connection slot and hands back the
 // byte budget exactly as Admit does, and charges no attempt.
 //
-// **It exists because "an attempt" is not the same unit at every door (#249).**
+// **It exists because "an attempt" is not the same unit at every door (dev-249).**
 // On SRT and Enhanced RTMP one connection carries a whole publish, so a
 // connection and an attempt are the same thing and neither of those doors calls
 // this — their semantics are untouched. On CMAF-Ingest an encoder opens a
@@ -267,7 +267,7 @@ func (l *Limiter) Admit(source string) (*Connection, error) {
 // made a two-track encoder spend its own budget on itself: the observed failure
 // was one track declaring its format while the other went on being refused
 // under `attempts` until its feeder gave up, which leaves a channel running on
-// audio alone — the condition #233's media loss is reached through.
+// audio alone — the condition dev-233's media loss is reached through.
 //
 // What it does not do is weaken the bound for anyone who is not already being
 // served: a source with no session on this door is charged by Admit, before
@@ -384,7 +384,7 @@ type sourceBudget struct {
 }
 
 // Share makes this connection deliver against source's byte budget rather
-// than its own, so every connection of one source spends one budget (#492).
+// than its own, so every connection of one source spends one budget (dev-492).
 //
 // It exists for the door whose connection is not its source. On SRT and
 // Enhanced RTMP one connection carries a whole publish and neither calls this.
@@ -509,7 +509,7 @@ func (c *Connection) open() bool {
 
 // budget is a token bucket whose capacity is its Burst's worth of its rate: one
 // second unless the composition root has sized it, which it does on
-// CMAF-Ingest to the longest segment the document declares (#455, #492).
+// CMAF-Ingest to the longest segment the document declares (dev-455, dev-492).
 //
 // A bucket rather than a fixed window, because a fixed window admits twice the
 // bound across its boundary — a burst at the end of one second and another at

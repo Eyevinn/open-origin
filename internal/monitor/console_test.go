@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/monitor/ui"
 )
 
-// TestTheConsoleIsServedWholeFromTheBinary (#1507): / is the console's shell,
+// TestTheConsoleIsServedWholeFromTheBinary (dev-1507): / is the console's shell,
 // every file it names is served from the binary under ui.AppPrefix, and it
 // names nothing anywhere else.
 func TestTheConsoleIsServedWholeFromTheBinary(t *testing.T) {

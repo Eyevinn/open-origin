@@ -69,20 +69,20 @@ type Reporter interface {
 	SegmentMissed(track api.TrackID, seg int64)
 
 	// DroppedOn reports n units of a track this stage discarded, always on
-	// StageEdge (#768).
+	// StageEdge (dev-768).
 	DroppedOn(edge string, track api.TrackID, n int)
 
 	// OutputIdentityViolated reports a position that broke one of the output's
-	// identities with no row recording why (identity.go, #1259).
+	// identities with no row recording why (identity.go, dev-1259).
 	OutputIdentityViolated(track api.TrackID, identity string)
 }
 
 // StageEdge is the open_origin_dropped_units_total edge the packager counts the
-// units it discards on (#658): the rest of a position GEN-8 cut short at a hole
+// units it discards on (dev-658): the rest of a position GEN-8 cut short at a hole
 // or at a re-anchored IDR, and the units of a position whose head was lost.
 // Each is a decision taken with a timeline row or a policy beside it, and the
 // counter is what says how much media the decision cost. Audio overlapping a
-// sample already held (#264) is counted too (#765): only at a failover was that
+// sample already held (dev-264) is counted too (dev-765): only at a failover was that
 // span presented once already; at a quick encoder restart the dropped frames are
 // the restarted encoder's own first 0.2–0.7 s of audio, never presented.
 // internal/monitor names it in its edge vocabulary from here, so the string is
@@ -104,7 +104,7 @@ type MissingRecorder interface {
 
 // ResolvedRecorder is where the backstop's ruling is published: the newest
 // position of a track it ruled missing, as the resolved-through checkpoint
-// (api.Timeline.PublishResolved, #1343; positions produced are the
+// (api.Timeline.PublishResolved, dev-1343; positions produced are the
 // watermark's). It is asked of the MissingRecorder
 // structurally, for MissingRecorder's own reason, and *output.Writer publishes
 // it on an hls-program-date-time channel alone.
@@ -128,7 +128,7 @@ type Options struct {
 	// the track. Both renderers list every track from the handover, so a track
 	// whose first unit opens a later position owes a ruling on the ones it never
 	// reached: that track's expected starts here, and the jump-over rule records
-	// them missing (#859). A track with no entry, which is every track of a
+	// them missing (dev-859). A track with no entry, which is every track of a
 	// box-level test or of internal/output's one-position regeneration, leaves
 	// expected unset until its first completion.
 	Handover map[api.TrackID]int64
@@ -156,7 +156,7 @@ type Options struct {
 
 	// GOPPolicy is what a segment whose media stopped short of its boundary is
 	// completed with (GEN-8). The zero value is PolicyShort, the answer a caller
-	// that has said nothing wants; the schema's default is pad (#89), and a
+	// that has said nothing wants; the schema's default is pad (dev-89), and a
 	// declared channel states it.
 	GOPPolicy Policy
 
@@ -168,7 +168,7 @@ type Options struct {
 
 	// Logger is where the one thing this package has to say goes: a unit
 	// arriving for a position at or below the one already open, which push
-	// refuses rather than acting on (#121). It is not a Reporter method,
+	// refuses rather than acting on (dev-121). It is not a Reporter method,
 	// deliberately -- a counted surface would mean widening that interface, a
 	// metric and a runbook row for a path that is unreachable except through a
 	// defect upstream of here. If a silent drop ever needs alerting, the metric
@@ -321,11 +321,11 @@ func (p *Packager) Push(gu timing.GridUnit) error {
 	// that first sample and nothing after it.
 	//
 	// Neither condition is belt and braces. A unit that opens a position and is
-	// not a sync sample is a position whose head was lost (#70), which the parent
+	// not a sync sample is a position whose head was lost (dev-70), which the parent
 	// drops through loseHead, and an I-frame track must not be the one place in
 	// the tree that publishes a picture that does not decode. And a unit *below*
 	// the open position names one already settled, which push refuses rather than
-	// acts on (#121) — forwarding it would have the sibling refuse it a second
+	// acts on (dev-121) — forwarding it would have the sibling refuse it a second
 	// time and say so in the log a second time.
 	opens := gu.Segment > track.openSeg && gu.Unit.RandomAccess
 
@@ -379,7 +379,7 @@ func (p *Packager) OpenPosition(track api.TrackID) (int64, bool) {
 // OpenUnits reports, per track, how many pushed units the packager holds that
 // it has not yet written to the archive: those in the chunk not yet flushed,
 // and the sample held for a duration it has not yet been given. It is what a
-// caller that abandons the Configuration rather than closing it drops (#2318);
+// caller that abandons the Configuration rather than closing it drops (dev-2318);
 // the open position's flushed chunks were already appended. Like
 // OpenPosition, asking changes nothing. A slate frame is not a pushed
 // unit's loss, so a filled position's frames are not in it, and a derived
@@ -406,11 +406,11 @@ func (p *Packager) OpenUnits() map[api.TrackID]int {
 // not yet ruled on: every position below it is closed, complete or recorded
 // missing, and none at or above it is. It is the backstop's frontier as it
 // stands, not as the clock says it could, which is the bound internal/channel's
-// fill reaches back to (#2303). A track this Configuration does not carry, or
+// fill reaches back to (dev-2303). A track this Configuration does not carry, or
 // one that has written nothing for the backstop to rule on yet, answers false.
 // So does a track with a missing span open: its renderers already extend that
 // span to the clock's frontier, past the ruling, and a position they listed as
-// a gap is never written afterwards (#21).
+// a gap is never written afterwards (dev-21).
 func (p *Packager) Unruled(track api.TrackID) (int64, bool) {
 	fragmenter, declared := p.tracks[track]
 	if !declared || fragmenter.missingFrom != noSegment {
@@ -477,8 +477,8 @@ func (f *fragmenter) reporter() Reporter {
 	return f.packager.report
 }
 
-// discarded counts one unit this track dropped on StageEdge (#658), under its
-// own track (#768). A derived track has no reporter, so the I-frame sibling
+// discarded counts one unit this track dropped on StageEdge (dev-658), under its
+// own track (dev-768). A derived track has no reporter, so the I-frame sibling
 // never has a series of its own.
 func (f *fragmenter) discarded() {
 	if report := f.reporter(); report != nil {
@@ -501,7 +501,7 @@ const noSegment int64 = math.MinInt64
 
 // DeadlineBackstop bounds how many overdue positions one CheckDeadlines call
 // resolves before giving up: the positions the channel's window holds,
-// ceil(window / d) (#2677), 30 at the defaults. A poll that runs every fraction
+// ceil(window / d) (dev-2677), 30 at the defaults. A poll that runs every fraction
 // of a segment duration never sees more than a handful at once; a backlog past
 // the window is a caller that stopped polling for longer than anything the
 // channel still lists, and failing loudly, which restarts the channel, beats
@@ -573,7 +573,7 @@ type fragmenter struct {
 
 	// chunkUnits is how many of chunk's samples are pushed units rather than
 	// concealing or slate frames: what OpenUnits says abandoning the chunk
-	// unwritten would drop (#2318).
+	// unwritten would drop (dev-2318).
 	chunkUnits int
 
 	// held is the sample whose duration is not yet known. A sample's duration is
@@ -588,7 +588,7 @@ type fragmenter struct {
 	// filledSeg is the position MarkFilled last named, and heldFilled is
 	// whether the held sample was pushed into it: a slate frame. A filled
 	// position's last sample ends on the slate's own cadence, never on the step
-	// to real media that follows it (#693). The step depends on the returning
+	// to real media that follows it (dev-693). The step depends on the returning
 	// feed's phase — a 2 s position holds 93.75 AAC frames — while a node that
 	// regenerates the position packages it alone and can only end it on the
 	// nominal frame, so a measured step made one URL two byte sequences. A real
@@ -625,7 +625,7 @@ type fragmenter struct {
 	// then locked for the Configuration. It is not the most recent step, and the
 	// difference is load-bearing: a step *shorter* than a frame is two units
 	// closer together than one frame decodes — an overlap at a seam — and letting
-	// one redefine the cadence latches lostFrames permanently (#84). Every
+	// one redefine the cadence latches lostFrames permanently (dev-84). Every
 	// nominal step after it is then twice the remembered duration, so every
 	// position is truncated after a single sample and truncate's own emitHeld(0)
 	// writes the contaminated value straight back. The track never recovers, and
@@ -652,8 +652,8 @@ type fragmenter struct {
 	// stepSum and stepCount are the running mean of the measured steps that were
 	// not holes: the cadence the stream actually keeps, which on a clock coarser
 	// than the frame (whole milliseconds under 48 kHz AAC) is not the first step
-	// frameDuration froze (#1737). Only conceal reads it: its head judgement, and
-	// whether the clock is exact enough to end a spliced tail's run (#1820).
+	// frameDuration froze (dev-1737). Only conceal reads it: its head judgement, and
+	// whether the clock is exact enough to end a spliced tail's run (dev-1820).
 	stepSum, stepCount int64
 
 	// configID and grid are the identity CheckDeadlines needs to compute a
@@ -697,7 +697,7 @@ type fragmenter struct {
 	// truncation half of GEN-8. Units keep arriving for a position after the
 	// hole that ended it — a segment is many units — and every one of them
 	// references a picture the hole removed, so they are dropped rather than
-	// written. Since #70 it also names a position whose head the hole took
+	// written. Since dev-70 it also names a position whose head the hole took
 	// (loseHead), where the same reading applies from the first unit. It is
 	// noSegment on every position that is not currently damaged, which is all
 	// of them on a healthy channel.
@@ -705,7 +705,7 @@ type fragmenter struct {
 
 	// reorderedSeg is the position of the last unit push refused for arriving at
 	// or below the open one, so a run of them says so once rather than once per
-	// unit (#121). noSegment when nothing has been refused.
+	// unit (dev-121). noSegment when nothing has been refused.
 	reorderedSeg int64
 
 	// segEnd is the latest instant anything already in the open *segment* is
@@ -718,7 +718,7 @@ type fragmenter struct {
 
 	// segStart is the earliest instant anything in the open segment is
 	// presented at. With segEnd it is what a shortfall is measured from: a
-	// position that opened late is short at its head as well as its tail (#70).
+	// position that opened late is short at its head as well as its tail (dev-70).
 	segStart int64
 
 	// segTFDT and segAnchor are the open segment's tfdt and the anchor its
@@ -731,7 +731,7 @@ type fragmenter struct {
 	// segReanchored says a unit of the open segment came on an anchor an
 	// Interval opened on after its opener's, and lastAnchor is the anchor of
 	// the last unit written, whatever its segment opened on. The output
-	// identities' inputs (identity.go), and lastAnchor loseHead's (#1831).
+	// identities' inputs (identity.go), and lastAnchor loseHead's (dev-1831).
 	segTFDT       int64
 	segAnchor     timing.Anchor
 	segReanchored bool
@@ -746,7 +746,7 @@ type fragmenter struct {
 	// concealed is the segment.concealed row conceal settled for the open
 	// segment, held until the archive has accepted the completion — a row for
 	// bytes the archive then refused would describe a position the origin serves
-	// other bytes for (#70).
+	// other bytes for (dev-70).
 	concealed *api.SegmentConcealed
 
 	// lastPayload is the final sample the open segment received — the picture
@@ -758,7 +758,7 @@ type fragmenter struct {
 	// latestStart is when it is shown. It is lastPayload on a stream that does
 	// not reorder. On one that does, a tail cut mid-reorder decodes last a
 	// B-frame that is shown before the P-frame it follows, and a pad's picture
-	// order count has to continue the P-frame's (#340).
+	// order count has to continue the P-frame's (dev-340).
 	latestPayload []byte
 	latestStart   int64
 
@@ -780,7 +780,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	if !f.pushed && f.handover != noSegment && f.handover < gu.Segment {
 		// This track's first unit, past the handover: the positions between are
 		// listed for it and hold nothing, so they are this track's to rule on
-		// before the one this unit opens (#859). It is #719's rule for a lost
+		// before the one this unit opens (dev-859). It is dev-719's rule for a lost
 		// head, from the handover rather than the head.
 		f.expected = f.handover
 	}
@@ -792,7 +792,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		return nil
 	}
 	if f.damagedSeg == gu.Segment {
-		// Still inside the position GEN-8 truncated — or, since #70, the one
+		// Still inside the position GEN-8 truncated — or, since dev-70, the one
 		// whose head it lost — for the same reading: the decision was taken when
 		// the hole was seen, and every unit after it references a picture that is
 		// not in the segment. A sync sample arriving later in a lost-head position
@@ -817,7 +817,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// sets it to noSegment: the branch below answers for that.
 		//
 		// Each refused unit is counted on the packager edge, as the lost-head
-		// branch above counts its own; the WARN stays once per position (#869).
+		// branch above counts its own; the WARN stays once per position (dev-869).
 		f.discarded()
 		if f.reorderedSeg != gu.Segment {
 			f.reorderedSeg = gu.Segment
@@ -831,12 +831,12 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// open: the backstop concluded it, or a completion did. The paced stage
 		// holds units its clock has not reached, the clock stands still through
 		// a silence, and the return's first arrival releases them past the
-		// deadline the backstop has just concluded their position at (#818).
+		// deadline the backstop has just concluded their position at (dev-818).
 		// Reopened, the position's bytes differ from the ones the store holds
 		// and it is refused (runbook A7): an audio unit, a sync sample, did
 		// exactly that, where a video one lost its head and was dropped. So
 		// each is dropped and counted here, beside the position's
-		// segment.concealed row or missing span. Not on #52's re-arm path,
+		// segment.concealed row or missing span. Not on dev-52's re-arm path,
 		// which waits only on a position nothing has resolved.
 		f.discarded()
 		return nil
@@ -862,7 +862,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	if f.holding && dts <= f.heldDTS && f.spec.Kind == paramsets.KindAudio {
 		// An audio unit decoding at or before the one already held: two maps of one
 		// timeline meeting inside a position, the later one behind the earlier
-		// (#264). A failover does this — the standby's audio is placed on a
+		// (dev-264). A failover does this — the standby's audio is placed on a
 		// per-track anchor until its video breaks the channel's, and the two
 		// disagree by the snap — and emitHeld would give the held sample its
 		// nominal duration across the overlap, so the position carries the same
@@ -870,13 +870,13 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// The overlap can be presented once, so the units inside it are dropped
 		// and the timeline resumes on the first unit past the held one. At a
 		// quick encoder restart the same seam drops the new run's first audio,
-		// which nothing presented, so each is counted (#765).
+		// which nothing presented, so each is counted (dev-765).
 		//
 		// At the held one's time too: video and audio stepped back by a whole
 		// AAC frame, to within the clock's quantum, land the stepped frame on its
 		// predecessor's decode time, and kept at its nominal duration it held the
-		// position one frame past its EXTINF (#1474). Dropped, the step costs a
-		// step's worth of audio, as ADR-0008's #1156 correction states.
+		// position one frame past its EXTINF (dev-1474). Dropped, the step costs a
+		// step's worth of audio, as ADR-0008's dev-1156 correction states.
 		//
 		// Unit by unit for audio alone, because every audio unit is a sync
 		// sample and dropping one costs that frame alone. Video is below.
@@ -886,7 +886,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 
 	if f.holding && f.heldSeg == gu.Segment && dts <= f.heldDTS {
 		// A video unit decoding before the one already held is the IDR of an
-		// Interval that re-anchored into the open position (#271, and #253
+		// Interval that re-anchored into the open position (dev-271, and dev-253
 		// before it): ADR-0002 snaps the new anchor down to the cell containing
 		// the resumed IDR's arrival, and an encoder that comes back inside the
 		// cell its predecessor's tail is still open in lands its first GOP
@@ -896,7 +896,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// the last 0.92 s of them again by the next position.
 		//
 		// A video unit decoding *at* the held one's time is the same IDR
-		// (#323): the old run got no further into the position than its own
+		// (dev-323): the old run got no further into the position than its own
 		// IDR, so the new IDR, pinned to the same d·N, decodes exactly where the
 		// held one does. Appended, the new GOP lay one frame late behind the
 		// old IDR — 51 samples, the last presented again by the next position,
@@ -922,7 +922,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// The drops are counted on the packager edge and the position's
 		// segment.concealed row is INFO, so this WARN is what puts the hole in
 		// the log: once per position, since truncate settles the rest of it
-		// (#2267). A derived track counts nothing, and its source track warns.
+		// (dev-2267). A derived track counts nothing, and its source track warns.
 		if f.spec.DerivedFrom == "" {
 			f.packager.log.Warn("packager: a hole inside a position; its media ends at the hole",
 				"track", f.spec.ID, "position", gu.Segment, "step_ticks", dts-f.heldDTS, "frame_ticks", f.frameDuration)
@@ -931,7 +931,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	}
 
 	// A unit that would open a position and is not a sync sample is a position
-	// whose head was lost (#70) — see loseHead, which answers for it once the
+	// whose head was lost (dev-70) — see loseHead, which answers for it once the
 	// position before it is closed below.
 	lostHead := f.openSeg != gu.Segment && !gu.Unit.RandomAccess
 
@@ -943,7 +943,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 	// hole and over the boundary into the next position.
 	//
 	// A lost head is one such hole, and the other is an input that simply stops
-	// inside a position (#86). The truncation above only sees a hole whose next
+	// inside a position (dev-86). The truncation above only sees a hole whose next
 	// unit lands in the *same* position, and that is not where an input dies:
 	// the next unit it ever gets is the first of a later position — the filler's
 	// slate, or the resumed encoder's IDR — so the step is judged here too, by
@@ -995,7 +995,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// lists the positions below it; a position listed with nothing said
 		// about it that then gains EXT-X-GAP is Apple's `gap mode not match
 		// previous playlist`, and a client told to skip a position is never
-		// told to come back for it. Before #27 the span opened when this
+		// told to come back for it. Before dev-27 the span opened when this
 		// position *completed* — a whole poll later when a fill wrote one
 		// position on a tick — or at the backstop's deadline, whichever came
 		// first, and a client refreshing between the two read the position
@@ -1012,8 +1012,8 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 		// by nobody otherwise: expected only ever moves forward, so the
 		// backstop would never look at them again. Measured live before the
 		// row existed at all as fourteen consecutive filled audio positions
-		// behind an EXT-X-GAP (#21), and before it moved here as one position
-		// un-marked for one poll and marked the next (#27).
+		// behind an EXT-X-GAP (dev-21), and before it moved here as one position
+		// un-marked for one poll and marked the next (dev-27).
 		if err := f.ruleSkipped(gu.Segment); err != nil {
 			return err
 		}
@@ -1064,7 +1064,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 
 // completeAtStatedEnd completes the open position on the held sample when the
 // source stated that sample's duration and it ends where the next position
-// begins, instead of holding it for the next position's first unit (#1266).
+// begins, instead of holding it for the next position's first unit (dev-1266).
 //
 // The deadline is d·(N+1) plus timing.DeadlineGraceSegments·d, counted from
 // the position's end. A source that delivers whole segments — a puller of an
@@ -1072,7 +1072,7 @@ func (f *fragmenter) push(gu timing.GridUnit) error {
 // position's first unit a whole segment after this position's last, so a
 // position that waited for it had only d past its end, not 2·d: a pull of
 // SVT's 3.2 s segments missed 47–60 % of its positions with every one of them
-// produced (#1245). Completed here, a whole-segment fragment arriving up to
+// produced (dev-1245). Completed here, a whole-segment fragment arriving up to
 // 2·d after its end is in time, which is the bound the renderers, the fill and
 // the door's warning already state.
 //
@@ -1167,7 +1167,7 @@ func (f *fragmenter) close() error {
 // any span left open here at its own handover, or the renderers will extend it
 // over the positions it goes on to produce. It is discharged in
 // internal/channel's unsettled, which states the outage the restart itself is as
-// a closed span and so closes this one at its own From (#123).
+// a closed span and so closes this one at its own From (dev-123).
 func (f *fragmenter) closeMissingSpan() error {
 	now := f.packager.clk.Now()
 	through := f.endingAt(now)
@@ -1203,14 +1203,14 @@ func (f *fragmenter) closeMissingSpan() error {
 // A process that resumes this same ConfigID is not that successor — it opens
 // after a supervisor's backoff or a reconcile's stop and start, and its own
 // media begins wherever it begins — so the cell excluded here, and every cell up
-// to its handover, is its to rule (internal/channel's unsettled, #124).
+// to its handover, is its to rule (internal/channel's unsettled, dev-124).
 //
-// Nor does a minted successor always open in this cell: on a coarser grid #611
+// Nor does a minted successor always open in this cell: on a coarser grid dev-611
 // pushes it past this Configuration's last complete position, and after any gap
 // it anchors cells later. The end of what this Configuration leaves unruled is
 // that successor's handover, which nothing here can know, so the successor
 // records it on this Configuration's namespace when it opens (internal/channel's
-// retiredTail, #721).
+// retiredTail, dev-721).
 //
 // A fragmenter that has never seen a unit has no grid to ask, and returns
 // noSegment — which is below any expected and so settles nothing, the same
@@ -1339,7 +1339,7 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 			// serves it. Recording it missing would put an EXT-X-GAP over bytes
 			// a client can fetch, which is the shape closeSegment's own comment
 			// records as fatal to hls.js, and it was reachable from here on any
-			// track whose media stopped mid-position (#21). A span that was
+			// track whose media stopped mid-position (dev-21). A span that was
 			// already open has just been closed by the completion, at this
 			// position, which is the honest extent.
 			continue
@@ -1367,7 +1367,7 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 	// After the row, so a renderer that reads the ruling finds the span it
 	// extends. On an hls-program-date-time channel this checkpoint is the
 	// extent: its renderers extend an open span to it rather than to a
-	// frontier on their own clock, which runs ahead of this one (#1343).
+	// frontier on their own clock, which runs ahead of this one (dev-1343).
 	if recorder, ok := f.recorder().(ResolvedRecorder); ok {
 		recorder.RecordResolved(f.spec.ID, resolvedThrough)
 	}
@@ -1376,7 +1376,7 @@ func (f *fragmenter) checkDeadline(now time.Time) error {
 
 // ruleSkipped opens a missing span over the positions between expected and the
 // one about to open, which nobody ruled on: push's jump-over rule, and loseHead's
-// under splice, which opens its position itself (#859).
+// under splice, which opens its position itself (dev-859).
 func (f *fragmenter) ruleSkipped(opening int64) error {
 	if f.missingFrom != noSegment || f.expected == noSegment || f.expected >= opening {
 		return nil
@@ -1430,7 +1430,7 @@ func (f *fragmenter) completeOverdue(target int64) (bool, error) {
 	}
 	// A position loseHead opened for splice and the generator then declined is
 	// released unpublished with nothing in it (closeSegment), so nothing serves
-	// it either (#719). A completed one keeps its sample count until the next
+	// it either (dev-719). A completed one keeps its sample count until the next
 	// openSegment.
 	return f.segSamples > 0, nil
 }
@@ -1555,7 +1555,7 @@ func (f *fragmenter) leadOf(gu timing.GridUnit) int64 {
 	}
 	lead := trackGrid.PresentationStart(gu.Segment) - f.gridDecodeTime(gu)
 	if lead < 0 && f.shifted(gu, lead) {
-		// An IDR the stage placed up to half a frame late (the cut rule, #1254):
+		// An IDR the stage placed up to half a frame late (the cut rule, dev-1254):
 		// its position is laid that much earlier, so it still decodes at d·N and
 		// normOf moves its presentation there too.
 		return lead
@@ -1588,7 +1588,7 @@ func (f *fragmenter) shifted(gu timing.GridUnit, ticks int64) bool {
 // states and what a slate position beside it presents over. Decode times are the
 // encoder's, verbatim.
 //
-// This is #317, and it is TIME-3 read the way #304 read it for every other
+// This is dev-317, and it is TIME-3 read the way dev-304 read it for every other
 // anchor: tfdt = d·N and the first picture at d·N. Kept verbatim instead, every
 // such position read as a head lost by o — a SegmentConcealed row, an EXTINF
 // short by o, a manifest o early — and a slate seam overlapped or gapped by o.
@@ -1614,7 +1614,7 @@ func (f *fragmenter) normOf(gu timing.GridUnit) int64 {
 	}
 	if !f.packager.inherited {
 		// On an arrival anchor, an IDR the stage placed up to half a frame off d·N,
-		// early or late (the cut rule, #1254): the position presents that much later
+		// early or late (the cut rule, dev-1254): the position presents that much later
 		// or earlier, so its first picture is at d·N and its timestamps are the
 		// source's (TIME-3).
 		if off := f.gridPresentationTime(gu) - trackGrid.PresentationStart(gu.Segment); f.shifted(gu, off) {
@@ -1663,7 +1663,7 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 	// it. Only a measured step may establish the cadence and the stride below: a
 	// unit whose duration was carried or invented describes no rate, and locking
 	// one to the invented 1 would make every nominal step twice the remembered
-	// duration — the same silence #84 is, reached through the other door.
+	// duration — the same silence dev-84 is, reached through the other door.
 	measured := duration > 0
 
 	if duration <= 0 {
@@ -1679,7 +1679,7 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 	}
 	// An unmeasured duration ends the position's media: every caller closes the
 	// position next. A tail cut mid-reorder decodes short of where it presents
-	// (#327). Cut after I, P4, B2 it decodes to three frames and presents to
+	// (dev-327). Cut after I, P4, B2 it decodes to three frames and presents to
 	// five; cut before a GOP's last B-frames it presents to the boundary and
 	// decodes one to three frames short of it. The lost pictures' slots are held
 	// on screen by the pictures before them, so the lag is decode time alone:
@@ -1750,7 +1750,7 @@ func (f *fragmenter) emitHeld(duration int64, nextPresentation int64) error {
 
 // declaredFrame is one frame of this track, in its timescale, as the track
 // declares it rather than as the stream measured it: what a sample lasts when
-// nothing measured the track's cadence yet, which was one tick (#2678). Audio's
+// nothing measured the track's cadence yet, which was one tick (dev-2678). Audio's
 // is its codec's frame: AAC-LC's 1024 samples (ISO/IEC 14496-3), and 256 per
 // audio block for the Dolby pair, six to an AC-3 syncframe and numblkscod's
 // count, read from payload, to an E-AC-3 one (ETSI TS 102 366 E.1.2.2).
@@ -1917,7 +1917,7 @@ func (f *fragmenter) chunkDuration() uint64 {
 // unit that maps before the instant its own Interval opened.
 //
 // The other road to it — a track that loses the head of a cell to datagram loss and
-// opens its segment late by however much it lost — was measured next, by #70: a
+// opens its segment late by however much it lost — was measured next, by dev-70: a
 // 500 ms flap took every boundary IDR, each position opened at .48 on a P-frame with
 // eleven undecodable frames ahead of the slate's IDR, and both players stalled on the
 // hole at every boundary. It, too, is not this function's to answer: push never
@@ -1983,7 +1983,7 @@ func (f *fragmenter) closeSegment(next int64) error {
 	}
 	if f.segSamples == 0 {
 		// Nothing was ever laid in this position: a lost head the generator then
-		// declined to cover (#70). The writer's BeginSegment created nothing in
+		// declined to cover (dev-70). The writer's BeginSegment created nothing in
 		// the store and completing nothing is ErrNotFound, so the position is
 		// released unpublished, and expected is left where it is so the backstop
 		// or the next completion judges it missing like any position that never

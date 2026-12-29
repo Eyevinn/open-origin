@@ -84,7 +84,7 @@ func (p *Pipeline) WatchSourceEvents(fn func(api.SourceEvent)) *Pipeline {
 
 // WatchDiscards registers the count for what the shutdown discards: each unit
 // still sent on the sink's input after the sink has returned, which drain reads
-// so the sender can finish and nothing ever reaches the sink (#885). A unit the
+// so the sender can finish and nothing ever reaches the sink (dev-885). A unit the
 // sink took and then dropped is the sink's own to count, so it never arrives
 // here. Like the tap, fn runs on the pipeline's goroutine and must not block,
 // and it must be called before Run.
@@ -224,7 +224,7 @@ func (p *Pipeline) markStarted() {
 
 // drain empties a media channel until its owner closes it. The point is to
 // unblock a sender, not to look at what it sent; each unit is only counted, so
-// a discard is never silent (#885).
+// a discard is never silent (dev-885).
 func drain(media <-chan api.MediaUnit, discarded func(api.MediaUnit)) {
 	for unit := range media {
 		if discarded != nil {

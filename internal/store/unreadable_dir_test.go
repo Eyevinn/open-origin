@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// TestAnUnreadableSpillDirectoryIsNamedOnceNotOncePerPartition (#1165, #1190):
+// TestAnUnreadableSpillDirectoryIsNamedOnceNotOncePerPartition (dev-1165, dev-1190):
 // a track directory whose listing or search fails is a directory failure, not
 // a pack that does not read back. Reads of several partitions count each
 // failure and write one WARN, which names the directory. A pack the volume
@@ -28,7 +28,7 @@ func TestAnUnreadableSpillDirectoryIsNamedOnceNotOncePerPartition(t *testing.T) 
 		warns      int
 	}{{
 		// Search kept, listing removed: opening an absent pack is a clean miss
-		// and the directory read after it fails (#1165).
+		// and the directory read after it fails (dev-1165).
 		name: "listing removed",
 		unreadable: func(t *testing.T, dir string) (string, func(int64) string) {
 			trackDir := removePacksAndChmod(t, dir, 0o300)
@@ -37,7 +37,7 @@ func TestAnUnreadableSpillDirectoryIsNamedOnceNotOncePerPartition(t *testing.T) 
 		warns: 1,
 	}, {
 		// Search and listing removed: opening the partition's pack fails with
-		// a permission error that is the directory's, not the pack's (#1190).
+		// a permission error that is the directory's, not the pack's (dev-1190).
 		name: "search and listing removed",
 		unreadable: func(t *testing.T, dir string) (string, func(int64) string) {
 			trackDir := removePacksAndChmod(t, dir, 0o000)

@@ -57,7 +57,7 @@ import (
 // upward, so ffmpeg's own default `medium` has it set and only `ultrafast`
 // escapes, and a P slice against such a picture parameter set owes a
 // `pred_weight_table` (ISO/IEC 23008-2 7.3.6.1). hi265 v0.5.0 wrote none, so
-// this set pinned `weightp=0` to keep the HEVC lanes fillable at all (#111).
+// this set pinned `weightp=0` to keep the HEVC lanes fillable at all (dev-111).
 // v0.6.0 writes the table, and the flag now turns weighted prediction on at
 // `ultrafast` so that every HEVC filler lane codes its P-skips against the PPS
 // a real encoder writes rather than the one only `ultrafast` writes.
@@ -313,7 +313,7 @@ func TestTheHEVCChoiceTurnsWeightedPredictionOn(t *testing.T) {
 	// about which picture parameter set the filler is coded against.
 	//
 	// x265 sets weighted prediction from `veryfast` upward and hi265 codes a
-	// P-skip against a weighted-pred PPS only since v0.6.0 (#111). An HEVC
+	// P-skip against a weighted-pred PPS only since v0.6.0 (dev-111). An HEVC
 	// filler lane at `ultrafast` without the flag would fill against a PPS no
 	// default encode carries and stay green if that support regressed. The
 	// check is written against the value and not merely the key, because
@@ -326,7 +326,7 @@ func TestTheHEVCChoiceTurnsWeightedPredictionOn(t *testing.T) {
 	params := args[i+1]
 	if !strings.Contains(params, "weightp=1") {
 		t.Fatalf("the libx265 set does not pin weightp=1, so an HEVC channel fed by this lane is filled "+
-			"against a PPS without weighted prediction and #111 goes unexercised: %q", params)
+			"against a PPS without weighted prediction and dev-111 goes unexercised: %q", params)
 	}
 	if strings.Contains(params, "weightp=0") {
 		t.Errorf("the libx265 set pins weightp=0: %q", params)

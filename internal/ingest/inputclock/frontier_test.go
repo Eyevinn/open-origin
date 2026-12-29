@@ -12,7 +12,7 @@ import (
 // follower and the redundancy arbiter that read a Frontier, and
 // internal/channel's the sink.
 
-// The channel clock's own arithmetic (#1342), with every instant scripted. The
+// The channel clock's own arithmetic (dev-1342), with every instant scripted. The
 // grid is d = 2 s, the playlist's T = 2 s and the window 60 s, so the cap is
 // min(3·T, window − 2·d) = 6 s and a track's edge stops counting 12 s after it.
 const (
@@ -275,7 +275,7 @@ func TestAStandbysViewSetsNoClock(t *testing.T) {
 	}
 }
 
-// TestAnInputsViewAnswersTheChannelsCountsAndTarget is ING-7 of #1613: an
+// TestAnInputsViewAnswersTheChannelsCountsAndTarget is ING-7 of dev-1613: an
 // input's view forwards counts and Target to its channel's Frontier as it does
 // read and Listed, and does not answer from the empty map of its own.
 func TestAnInputsViewAnswersTheChannelsCountsAndTarget(t *testing.T) {
@@ -347,7 +347,7 @@ func TestASegmentInTimeForItsFollowerIsNeverOneTheBackstopConcluded(t *testing.T
 }
 
 // TestArrivalsLagTheWallClockByTheOldestWaitAndNoMoreThanWindowLessTwoD is
-// Arrivals' arithmetic (#2265): the clock is the wall clock less the longest
+// Arrivals' arithmetic (dev-2265): the clock is the wall clock less the longest
 // wait any socket reports, nothing waiting is no lag whatever age a socket
 // states, and a wait past window − 2·d (the bound) is judged at that bound.
 func TestArrivalsLagTheWallClockByTheOldestWaitAndNoMoreThanWindowLessTwoD(t *testing.T) {

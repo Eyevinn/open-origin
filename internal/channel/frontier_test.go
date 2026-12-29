@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The sink on an hls-program-date-time channel's own clock (#1342): the
+// The sink on an hls-program-date-time channel's own clock (dev-1342): the
 // backstop, the fill's floor and ceiling, and the silence clauses all read
 // inputclock.Frontier through one view, and these are the pairs that have to meet
 // at timing.DeadlineGraceSegments on it, each on a scripted clock. The grid is
@@ -123,7 +123,7 @@ func frontierMissing(events []api.TimelineEvent) []api.SegmentsMissing {
 	return out
 }
 
-// TestABackwardPDTStepIsWaitedOutOnTheChannelsClock is #1342 at unit level: a
+// TestABackwardPDTStepIsWaitedOutOnTheChannelsClock is dev-1342 at unit level: a
 // backward PDT step of 2 on a prompt origin. The input drops the two repeats,
 // so the sink hears nothing new for 3·d: past presence's 2.5·d and the loss
 // timeout on the wall clock, which filled the next position, put the channel on
@@ -234,7 +234,7 @@ func TestAForwardStepAfterABackwardOneFillsExactlyItsLength(t *testing.T) {
 			run.starve(pollStep)
 			// The video tracks' stepped units first: with audio's first, its
 			// straddled position opens the span one position up and video's
-			// first skipped position is a gap whatever the clock (#1344).
+			// first skipped position is a gap whatever the clock (dev-1344).
 			second := run.units(run.feed[run.half:], lag)
 			slices.SortStableFunc(second, func(a, b api.MediaUnit) int {
 				return cmp.Compare(audioLast(a), audioLast(b))
@@ -473,7 +473,7 @@ func TestALaggedChannelsStopRecordsUpToTheWallClockMissingOnItsOwnNamespace(t *t
 }
 
 // TestAChannelWithNoFrontierIsJudgedOnTheTicksOwnInstant is the other
-// transports' half of #1342: no Frontier, and every instant the sink judges at
+// transports' half of dev-1342: no Frontier, and every instant the sink judges at
 // is the one it was handed.
 func TestAChannelWithNoFrontierIsJudgedOnTheTicksOwnInstant(t *testing.T) {
 	t.Parallel()

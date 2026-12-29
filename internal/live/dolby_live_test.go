@@ -8,9 +8,9 @@ import (
 	"time"
 )
 
-// This file is the filler lane's Dolby arm (#108).
+// This file is the filler lane's Dolby arm (dev-108).
 //
-// #108 committed an AC-3 and an E-AC-3 silence syncframe and a backend that
+// dev-108 committed an AC-3 and an E-AC-3 silence syncframe and a backend that
 // matches a live `dac3` or `dec3` record field for field before it will use one.
 // What it could not do is drive that backend from a live encoder, because
 // `internal/live` had no Dolby arm — so the whole of DOLBY's live half rested on
@@ -28,7 +28,7 @@ import (
 //
 // The consequence for a lane is that a Dolby arm fed with the wrong flags does
 // not fail loudly — it produces a channel that is simply not fillable, goes
-// DEGRADED at the first outage (#24), and satisfies every assertion that only
+// DEGRADED at the first outage (dev-24), and satisfies every assertion that only
 // counts things. So the feed below is pinned to the exact shape the committed
 // E-AC-3 frame carries and the lane asserts the fill *advanced*, per cycle,
 // rather than that the channel reached a state.
@@ -45,7 +45,7 @@ import (
 // argument list gen_dolby.go derives the committed frame from.
 //
 // If the two ever drift apart the channel stops being fillable rather than
-// starting to sound wrong, which is the subtler failure #108's head comment
+// starting to sound wrong, which is the subtler failure dev-108's head comment
 // warns about. Keeping them spelled identically is not a guarantee — nothing
 // here can import that tool — but it makes the drift visible in a diff.
 var eac3FeedArgs = []string{"-c:a", "eac3", "-b:a", "384k", "-ac", "6", "-ar", "48000"}
@@ -103,7 +103,7 @@ func waitForAudioOnlyFill(t *testing.T, h *Harness, before map[string]float64, s
 	return opened
 }
 
-// TestAnEAC3ChannelFillsItsAudioWithSilence is #108's live half: the audio leg
+// TestAnEAC3ChannelFillsItsAudioWithSilence is dev-108's live half: the audio leg
 // of a 5.1 E-AC-3 channel cut and restored, with the picture left alone.
 func TestAnEAC3ChannelFillsItsAudioWithSilence(t *testing.T) {
 	t.Parallel()
@@ -193,7 +193,7 @@ func TestAnEAC3ChannelFillsItsAudioWithSilence(t *testing.T) {
 		t.Fatalf("the video track was filled %.0f times across %d audio-only outages", filled["v720"], dolbyCycles)
 	}
 
-	// The wholeness invariants on the audio track specifically: #84 was a single
+	// The wholeness invariants on the audio track specifically: dev-84 was a single
 	// 11 ms audio frame left in a position for an hour, and it satisfied every
 	// "EXTINF equals the media present" reading in this tree.
 	assertHealthyPositionsAreWhole(t, h, records, 2*time.Second, "a-main", "v720")

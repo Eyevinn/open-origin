@@ -12,7 +12,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/ingest"
 )
 
-// This file is #733 (#732, #752): two Enhanced RTMP inputs
+// This file is dev-733 (dev-732, dev-752): two Enhanced RTMP inputs
 // that share an app and resolve to one stream key hold one routing pair, and the
 // door routes every publish for either to the first (routeForKey). The loader
 // refuses the pair by reference (internal/config's ertmp-pair-* cases). Here is
@@ -21,7 +21,7 @@ import (
 // A start refuses it. A SIGHUP, a PUT and a dry run refuse a
 // generation whose edit introduces it, and the running routing stays; one that
 // is pre-existing, or comes from values rotated behind unchanged references, is
-// a warning that the next start will refuse it, as #648 does for a reference.
+// a warning that the next start will refuse it, as dev-648 does for a reference.
 
 // ertmpPairKey is the one value both inputs' key files hold.
 const ertmpPairKey = "one-stream-key-for-two"
@@ -116,7 +116,7 @@ func TestTwoERTMPInputsResolvingToOneKeyOnOneAppFailTheStart(t *testing.T) {
 
 // TestAnEditThatSharesAnERTMPRoutingPairIsRefused is a generation that
 // introduces the pair, refused by every arrival, with the node still routing by
-// the table it had. Each edit is one of the ways #733 names: an input added,
+// the table it had. Each edit is one of the ways dev-733 names: an input added,
 // its app moved, its streamKeyRef pointed at another file holding a's key, or
 // the door's streamKeyRef, which b falls back to, pointed at one.
 func TestAnEditThatSharesAnERTMPRoutingPairIsRefused(t *testing.T) {

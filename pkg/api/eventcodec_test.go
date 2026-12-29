@@ -287,7 +287,7 @@ func TestAnUnknownEventTypeIsAnError(t *testing.T) {
 }
 
 // TestAFillerRowWrittenBeforeItNamedTracksStillDecodes is the other half of
-// Tracks being an additive field (#566): a filler.opened row an earlier build
+// Tracks being an additive field (dev-566): a filler.opened row an earlier build
 // wrote, byte for byte as TestTheWireFormatIsStable pinned it then, decodes with
 // no tracks, which a reader takes as every track of the Configuration.
 func TestAFillerRowWrittenBeforeItNamedTracksStillDecodes(t *testing.T) {
@@ -303,7 +303,7 @@ func TestAFillerRowWrittenBeforeItNamedTracksStillDecodes(t *testing.T) {
 }
 
 // TestAFillerCloseWrittenBeforeItNamedTracksStillDecodes is the other half of
-// FillerClosed's Tracks being an additive field (#664): a filler.closed row an
+// FillerClosed's Tracks being an additive field (dev-664): a filler.closed row an
 // earlier build wrote, byte for byte as TestTheWireFormatIsStable pinned it
 // then, decodes with no tracks, which a reader takes as the whole span closing.
 func TestAFillerCloseWrittenBeforeItNamedTracksStillDecodes(t *testing.T) {
@@ -360,7 +360,7 @@ func sortedSampleNames() []string {
 	return names
 }
 
-// TestAConfigurationsReferenceVideoIsOnTheWireOnlyWhenDeclared is #1664 for the
+// TestAConfigurationsReferenceVideoIsOnTheWireOnlyWhenDeclared is dev-1664 for the
 // codec: a row stating a reference carries it and decodes with it, and a row
 // that states none writes the bytes it wrote before the field existed, so every
 // row on disk and every golden stay as they were.

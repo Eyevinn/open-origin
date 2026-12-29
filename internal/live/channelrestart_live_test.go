@@ -16,12 +16,12 @@ import (
 )
 
 // A channel restarted under a connected encoder admits that encoder's return on
-// every transport (#792, #730): the route takeover of #452, #495 and #556
+// every transport (dev-792, dev-730): the route takeover of dev-452, dev-495 and dev-556
 // end to end, with the outage bounded by the encoder. The clauses are held at
 // unit level by internal/ingest's routetakeover_test.go. Live tag only.
 
 // TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport is the user
-// guide's "a restart disconnects a door's encoder" (#792, #730), on every
+// guide's "a restart disconnects a door's encoder" (dev-792, dev-730), on every
 // transport and every sender that can carry it.
 //
 // **The claim:** a channel restarted under a connected encoder, here by a reload
@@ -32,7 +32,7 @@ import (
 // sender's GOPs of the return, with no fill and no more EXT-X-GAP positions than
 // the outage covers.
 //
-// This is the route takeover of #452, #495 and #556 end to end. The four
+// This is the route takeover of dev-452, dev-495 and dev-556 end to end. The four
 // clauses are held at unit level on every door by
 // TestTheRouteTakeoverClausesHoldOnEveryDoor (internal/ingest); this lane is the
 // clause an operator sees, a restart that does not cost the encoder its route.
@@ -51,32 +51,32 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 			d := matrixSegment
 			r.expectsPipelineEndDiscards("the reload rebuilds the channel under its running encoder")
 			r.expectsDiscards("timing", "the reload cancels the old pipeline's stage with media still held, "+
-				"and the rebuilt one anchors again on the encoder's return (#658)")
+				"and the rebuilt one anchors again on the encoder's return (dev-658)")
 			switch arm.transport {
 			case "udp", "srt":
 				r.declareDiscards("ts-ingest", eachPipelineEnd, boundedByEvents, "the reload cancels the "+
 					"branch with the feed running, and a datagram's units the trunk had not taken are "+
-					"counted on its door (#827)")
+					"counted on its door (dev-827)")
 			case "ertmp":
 				r.declareDiscards("ertmp-ingest", eachPipelineEnd, boundedByEvents, "the reload cancels the "+
 					"branch with the publish running, and a unit the trunk had not taken is counted on "+
-					"its door (#827)")
+					"its door (dev-827)")
 			case "cmaf-ingest":
 				if arm.feed.chunked {
 					// cmafingest_live_test.go's TestACMAFIngestChannelRestartedMidPostCountsTheFragmentItDrops:
 					// the stop closes the session under the poster's open POST, whose next fragment is
 					// read into it and counted whole, every time; the reload below is aimed as that
-					// lane aims its restart, so the bound is one fragment and not #766's two.
+					// lane aims its restart, so the bound is one fragment and not dev-766's two.
 					r.declareDiscards("cmaf-ingest", eachPipelineEnd, requiredAtEvents, "the reload closes "+
 						"the session under the poster's open POST, whose next fragment is read into it and "+
-						"counted whole (#658, #830)")
+						"counted whole (dev-658, dev-830)")
 				} else {
 					r.declareDiscards("cmaf-ingest", eachPipelineEnd, boundedByEvents, "the reload closes "+
 						"the session under ffmpeg's streamed segment, and whether a chunk is in its buffer "+
-						"at the stop is the stop's phase (#658, #766)")
+						"at the stop is the stop's phase (dev-658, dev-766)")
 					r.expectsWarning("transport=cmaf-ingest reason=no-init", "a reload that lands between "+
 						"two of ffmpeg's uploads lets its next reach the successor, which asks for the header "+
-						"(412); the lane holds every such refusal to before the let-go (encoderReturn, #1087)")
+						"(412); the lane holds every such refusal to before the let-go (encoderReturn, dev-1087)")
 				}
 			}
 
@@ -192,7 +192,7 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 			// seconds after the reconnect and the Interval opens at once after it.
 			// On CMAF-Ingest the return is the first header the successor accepted,
 			// and a no-init refusal before the let-go was the let-go encoder's next
-			// upload, not the return (encoderReturn, #1087).
+			// upload, not the return (encoderReturn, dev-1087).
 			returned, strays, ok := encoderReturn(processText(r.node), arm.transport, t0, letGo)
 			if !ok {
 				t.Fatalf("%s: the successor never took the encoder's return\n%s", arm.name,
@@ -216,7 +216,7 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 
 			// The outage is the encoder's: one held position, the one the
 			// successor holds until the return's first IDR, and the sender's GOP, which
-			// puts that IDR at most one GOP away (#955). The GOP is read off the
+			// puts that IDR at most one GOP away (dev-955). The GOP is read off the
 			// sender's own command, not assumed to be d.
 			outage, bound := opened.Logged.Sub(returned), d+r.senderGOP(arm.feed)
 			if outage > bound {
@@ -230,7 +230,7 @@ func TestARestartedChannelAdmitsItsReconnectingEncoderOnEveryTransport(t *testin
 				}
 			}
 			// The restarted channel reads its log back before it records the
-			// Programme on air, so the restart adds no second row for it (#1293).
+			// Programme on air, so the restart adds no second row for it (dev-1293).
 			programmes := map[any]int{}
 			for _, record := range recordsOfType(timelineRecords(t, r.Harness), "programme.entry") {
 				programmes[record.Payload["programmeID"]]++
@@ -277,7 +277,7 @@ func durationSince(at, since time.Time) string {
 // relaunchingSender is the rig's reconnecting encoder: it relaunches the arm's
 // sender once it has exited and stayed gone for delay. A delay of zero is the
 // best case, an encoder that reconnects at once; a real encoder's own retry
-// delay is a non-zero one (#756 measures those against the start grace).
+// delay is a non-zero one (dev-756 measures those against the start grace).
 //
 // poll is called from the test goroutine, because launchFeed can fail the test.
 // A sender that never exits, the chunked CMAF-Ingest poster that reconnects by
@@ -295,7 +295,7 @@ type relaunchingSender struct {
 }
 
 // senderGOP is the GOP of the arm's sender, read off the command that encodes
-// it as legGOP reads the redundant legs' (#955): ffmpeg's -g or GStreamer's
+// it as legGOP reads the redundant legs' (dev-955): ffmpeg's -g or GStreamer's
 // key-int-max, over the feed's rate. tsduck replays a file, so its GOP is read
 // off the Makefile recipe that encodes that file. The chunked poster replays a
 // capture cut into fragments of d, each opening on an IDR, so its GOP is at

@@ -1,7 +1,7 @@
 // Package ui holds the operator console (App, under app/): plain ES modules and
 // one stylesheet, embedded in the binary with no build step, that render the
 // control listener's own JSON routes in the browser. It is MON-3's page since
-// #1512 removed the server-rendered one. Its logic is tested under Node by
+// dev-1512 removed the server-rendered one. Its logic is tested under Node by
 // `make console-check`.
 //
 // It owns the page and does not own a route, a handler or a transaction. internal/monitor serves

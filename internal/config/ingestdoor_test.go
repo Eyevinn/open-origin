@@ -28,7 +28,7 @@ func TestADocumentThatDeclaresNoContributionDoorHasNone(t *testing.T) {
 // that may be absent. And the limiter's bounds default to zero, which means "no
 // limit" rather than "refuse everything" — declaring a door must not be a way to
 // break it. The one exception is the CMAF-Ingest door on every interface, which
-// also needs a credential (#364); TestAnUnguardedCMAFIngestDoorIsAdmittedOnlyOnLoopback
+// also needs a credential (dev-364); TestAnUnguardedCMAFIngestDoorIsAdmittedOnlyOnLoopback
 // is that rule and its default.
 func TestADeclaredDoorNeedsAPortAndNothingElse(t *testing.T) {
 	cfg, err := Load(FromBytes("config.cue", []byte(`
@@ -73,7 +73,7 @@ channels: {}
 }
 
 // An unguarded CMAF-Ingest door is admitted exactly where an unguarded control
-// listener starts (#364, MON-10): "none" is a door on a closed network, and only
+// listener starts (dev-364, MON-10): "none" is a door on a closed network, and only
 // a loopback bind proves one. The hosts are internal/monitor/auth_test.go's own,
 // so the two doors cannot come to disagree about what loopback is — the empty
 // host binds every interface, and a name is not resolved.
@@ -269,7 +269,7 @@ func TestALiteralCredentialOnADoorIsRefusedWithoutEchoingIt(t *testing.T) {
 // own report is that no branch matched — about transport, naming the four
 // transports whose branches are still standing, which the verification record
 // kept as a known sharp edge. The loader reports the block against the branch
-// its transport selects instead (#300), so the refusal is the #SecretRef one,
+// its transport selects instead (dev-300), so the refusal is the #SecretRef one,
 // at the field the operator wrote.
 func TestALiteralCredentialOnAnInputIsRefusedWithoutEchoingItAndNamesTheField(t *testing.T) {
 	const secret = "per-input-secret-key"
@@ -362,7 +362,7 @@ lo: {
 // used to demonstrate at the document level has no reachable subject left.
 //
 // That is the retirement the previous version of this test and its testdata case
-// both anticipated in writing: "when #158's reader lands, the schema's whole
+// both anticipated in writing: "when dev-158's reader lands, the schema's whole
 // vocabulary is implemented and this case has no reachable subject left — the
 // rule is then only reachable from a hand-built Address, which internal/ingest's
 // own registry test already covers with a name outside the vocabulary." So the
@@ -386,7 +386,7 @@ func TestEveryTransportTheSchemaCarriesNowHasAReader(t *testing.T) {
 		`{transport: "cmaf-ingest", path: "/ch1"}`,
 	} {
 		// Each door block, since a listener-mode SRT, eRTMP or CMAF-Ingest
-		// input with none is refused (#776).
+		// input with none is refused (dev-776).
 		document := "listeners: {srt: {host: \"127.0.0.1\", port: 6000}, rtmp: {host: \"127.0.0.1\", port: 1935}, " +
 			"cmafIngest: {host: \"127.0.0.1\", port: 9000}}\n" +
 			"channels: c: inputs: main: {\n\taddress: " + address +
@@ -411,7 +411,7 @@ func TestEveryTransportTheSchemaCarriesNowHasAReader(t *testing.T) {
 //
 // The same field name means a different mechanism per transport. On a multicast
 // group allowSources is a source-specific join and the kernel filters senders;
-// on a unicast UDP or RTP input it is a comparison the read makes (#826). On an
+// on a unicast UDP or RTP input it is a comparison the read makes (dev-826). On an
 // SRT listener there is no join at all — the door is one UDP socket the node
 // binds — so it is a comparison internal/ingest makes in the accept path, before
 // a connection is admitted and before a payload byte is read, and a
@@ -439,7 +439,7 @@ channels: c: inputs: main: {
 }
 
 // TestAUnicastUDPInputMayNameItsSourcesAndAnEntryThatDoesNotParseIsRefused is
-// #826's loader half. On a unicast UDP or RTP input the allowlist is a
+// dev-826's loader half. On a unicast UDP or RTP input the allowlist is a
 // comparison the read makes, so the field loads and is carried, and an entry
 // ingest.PeerAddr does not parse is refused by index: the read would compare it
 // with no sender and drop the encoder it was written for. It is asserted here as
@@ -481,7 +481,7 @@ channels: c: inputs: main: {
 }
 
 // The CMAF-Ingest door's idle bound has a default a document need not write, and
-// zero is a value rather than an omission (#235, #237).
+// zero is a value rather than an omission (dev-235, dev-237).
 //
 // The pair is asserted together because the default is what makes the fix reach
 // a node nobody reconfigured, and the zero is what makes "this door keeps no

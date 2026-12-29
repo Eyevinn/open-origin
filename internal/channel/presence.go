@@ -25,7 +25,7 @@ import (
 // segments behind it has missed a whole segment while its neighbours were
 // producing. It needs no clock, which is why it works under a ScriptedClock that
 // never advances, and it is what carries every mid-stream rendition loss on
-// every anchor but hls-program-date-time. It does not apply there (#2515; see
+// every anchor but hls-program-date-time. It does not apply there (dev-2515; see
 // ownClauses): an origin may list one rendition a segment or more after its
 // siblings, so a track on that anchor is missing only by the absolute clause, a
 // missed deadline or its fill.
@@ -39,7 +39,7 @@ import (
 // It is here because the relative clause is blind in exactly one case, and the
 // rule for it is this: kill a live channel's input and both
 // segment_freshness_seconds and channel_state move within one segment duration
-// of the last media the channel accepted (#1081). Accepted, not arrived: a
+// of the last media the channel accepted (dev-1081). Accepted, not arrived: a
 // paced stage still releases what it held after the input stops, and a track
 // publishing that media is not missing yet, so the clock starts at the last
 // unit delivered (see delivered and starvationThreshold). When *one*
@@ -86,7 +86,7 @@ import (
 // output, and only the second can say what is going out.
 //
 // The second half is that the decision is not the fill, and reporting the first
-// as though it were the second was the same lie in a smaller place (#24).
+// as though it were the second was the same lie in a smaller place (dev-24).
 // loss.go decides which tracks to reach for the generator over; fill.go then
 // discovers which of them the generator will take, and a Configuration it
 // refuses — an AV1 ladder, a 44.1 kHz audio track, an interlaced HEVC ladder,
@@ -150,7 +150,7 @@ import (
 // fraction of a segment ahead of video puts it a *whole* delivery ahead instead:
 // the batch carrying audio's position N+1 is pushed entire before the batch
 // carrying video's N+1 is pushed at all, and for the milliseconds between them
-// the leading edge is two segments past the video track. #175 measured that
+// the leading edge is two segments past the video track. dev-175 measured that
 // flicker once per fragment for as long as the channel ran — a TrackMissing
 // report and a DEGRADED row in the timeline every two seconds, on a channel that
 // never dropped a fragment and never disconnected.
@@ -161,7 +161,7 @@ import (
 // produced nothing *and* it was more than a delivery behind — which is the
 // sentence missingLag already makes, with the one term this transport adds.
 // That holds at one segment per delivery; a pulled delivery of k segments
-// counts missingLag in deliveries instead (newPresence, #1289).
+// counts missingLag in deliveries instead (newPresence, dev-1289).
 const (
 	missingLag  = 2
 	granularLag = 1
@@ -185,7 +185,7 @@ type presence struct {
 	lag int64
 
 	// ownClauses drops the relative clause, on an hls-program-date-time channel
-	// (#2515). There a segment's fate is its own PDT on the channel clock, never
+	// (dev-2515). There a segment's fate is its own PDT on the channel clock, never
 	// a sibling's position: an origin may list one rendition a segment or more
 	// after the others, and that rendition is starving only by its own silence,
 	// its own missed deadline or its fill. A stopped one is then ruled at the
@@ -206,7 +206,7 @@ type presence struct {
 	// injected clock and includes units already buffered in the pipeline when an
 	// encoder process exits.
 	//
-	// Seeded, and that is the whole of #63. Every declared track has an entry from
+	// Seeded, and that is the whole of dev-63. Every declared track has an entry from
 	// the moment the tracker exists, so the silence clause is measured against
 	// *something* for a track that never produces here at all — which after a
 	// reconfiguration is every track, since a Configuration can open having
@@ -247,7 +247,7 @@ type presence struct {
 	//
 	// Past a lead of one threshold the two halves ping-pong: the poll reads an
 	// arrival stamp older than the bound and stalls the track, and the paced
-	// unit already on its way clears it again. #185 measured that on the eRTMP
+	// unit already on its way clears it again. dev-185 measured that on the eRTMP
 	// lane — a channel that never dropped a frame and never disconnected
 	// reporting DEGRADED at every poll and LIVE about 26 ms later, twice a
 	// second for the life of the run, with whether it happened at all drawn once
@@ -280,7 +280,7 @@ type presence struct {
 	// SegmentsMissing span opens.
 	//
 	// It is withdrawn by a completed segment and not by an arriving unit, and
-	// that is #372. A unit the packager accepts is not a unit it publishes: a
+	// that is dev-372. A unit the packager accepts is not a unit it publishes: a
 	// position whose head was lost has nothing decodable to open on, so under
 	// gopPolicy "short" and "pad" every unit of it is dropped inside Push without
 	// an error (the fragmenter's damagedSeg). A UDP link cut 500 ms in every
@@ -309,9 +309,9 @@ type presence struct {
 //
 // A delivery may carry more than one segment, as starvationThreshold's
 // source is for the silence clause: an hls-pull source whose EXTINF is
-// k = ceil(source / segment) grid positions (#1285). Each rendition has its own follower, so one runs a whole delivery,
+// k = ceil(source / segment) grid positions (dev-1285). Each rendition has its own follower, so one runs a whole delivery,
 // k positions, ahead of another, and the lag is missingLag deliveries plus the
-// one granularLag: 2k + 1, which is the 3 above at k = 1 (#1289).
+// one granularLag: 2k + 1, which is the 3 above at k = 1 (dev-1289).
 func newPresence(report monitor.Reporter, tracks []trackSpec,
 	absent, filled map[api.TrackID]bool, opened time.Time, granular bool,
 	segment, source time.Duration) *presence {
@@ -474,7 +474,7 @@ func (p *presence) fill(filled map[api.TrackID]bool) {
 // that the next position is overdue too, for as long as the track stays dead, and
 // all of that is this one unchanged flag — until the packager completes a
 // segment for the track, which is the one thing that says it is publishing again
-// (#372: units kept arriving while every position was dropped).
+// (dev-372: units kept arriving while every position was dropped).
 //
 // A track the Configuration does not declare cannot invent one, because reassess
 // reads the declared set and never this map's keys.

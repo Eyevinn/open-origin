@@ -490,10 +490,10 @@ var (
 // described: primaries equal to matrix (9/16/9, 1/1/1). A reader that put
 // matrix_coeffs where colour_primaries belongs returns the same Colour for both,
 // and a mutation probe that did exactly that on the HEVC arm passed every test
-// (C3, #366). The HDR set is limited range as well, so the HEVC arm's range was
+// (C3, dev-366). The HDR set is limited range as well, so the HEVC arm's range was
 // never read true either (C2).
 //
-// These two are the committed captures #366 added to break both accidents,
+// These two are the committed captures dev-366 added to break both accidents,
 // copied out of the demuxed epochs of internal/demux/testdata's
 // capture-avc-bt601-matrix.ts and capture-hevc-full-range.ts (the commands are
 // in test/fixtures.md, "The two colour captures"):
@@ -537,7 +537,7 @@ func bt709Sets() api.ParamSets {
 }
 
 // TestTheColourReaderConsultsTheFlagAndNotTheValues is the regression for the
-// trap #103 measured.
+// trap dev-103 measured.
 //
 // capture-hevc.ts is an x265 encode with no colour flags, so its VUI sets
 // video_signal_type_present_flag and leaves colour_description_present_flag
@@ -605,7 +605,7 @@ func TestTheColourReaderReadsWhatTwoRealEncodersDescribed(t *testing.T) {
 	}
 }
 
-// TestOnlyPQAndHLGAreAnHDRTransfer is #557's one definition: the ingest paths
+// TestOnlyPQAndHLGAreAnHDRTransfer is dev-557's one definition: the ingest paths
 // withdraw a carried mdcv and clli on a new SPS this answers false for, so a
 // false here on an HDR stream would strip an HDR10 init, and a true on an SDR
 // one would leave an SDR init tone-mapped as HDR10.
@@ -631,7 +631,7 @@ func TestOnlyPQAndHLGAreAnHDRTransfer(t *testing.T) {
 	}
 }
 
-// TestTheColourReaderKeepsEachCodePointInItsOwnFieldOnBothCodecs is #366's
+// TestTheColourReaderKeepsEachCodePointInItsOwnFieldOnBothCodecs is dev-366's
 // unit half: each arm of VideoColour against a stream whose primaries are not
 // its matrix, and the HEVC arm against a stream that is full range. Probes C2
 // and C3 survived every test until these two sets existed, because no stream
@@ -1005,7 +1005,7 @@ func TestTheSamplingReaderRefusesACodecItCannotRead(t *testing.T) {
 	}
 }
 
-// TestTheSampleAspectRatioIsReadFromBothCodecsVUI is #1160's reader. The first
+// TestTheSampleAspectRatioIsReadFromBothCodecsVUI is dev-1160's reader. The first
 // three sets are real encoder output, one frame of testsrc2 through ffmpeg 8 with
 // -vf setsar=…: libx264 at 720x576 16:11, which it writes as aspect_ratio_idc 4,
 // and at 7:5, which is no Table E-1 entry and goes out as Extended_SAR; libx265
@@ -1096,7 +1096,7 @@ func craftSARSPS(idc, sarWidth, sarHeight uint) []byte {
 	return out.Bytes()
 }
 
-// TestVideoColourBoundsTheHRDLoopThatMp4ffLeavesOpen is #171's regression, and
+// TestVideoColourBoundsTheHRDLoopThatMp4ffLeavesOpen is dev-171's regression, and
 // it is an allocation bound rather than a wall-clock one: the defect is 274 GB
 // of churn, and a machine fast enough to do that in the test's time budget would
 // pass a wall-clock assertion while still being the denial-of-service this
@@ -1135,7 +1135,7 @@ func TestVideoColourBoundsTheHRDLoopThatMp4ffLeavesOpen(t *testing.T) {
 	_ = allocs
 	if used > budget {
 		t.Errorf("VideoColour allocated %d bytes on the hostile SPS, want under %d; "+
-			"the HRD loop mp4ff leaves open is not bounded (#171)", used, budget)
+			"the HRD loop mp4ff leaves open is not bounded (dev-171)", used, budget)
 	}
 
 	// And the refusal names the field, so an operator reading the log knows why.
@@ -1150,7 +1150,7 @@ func TestVideoColourBoundsTheHRDLoopThatMp4ffLeavesOpen(t *testing.T) {
 // bt709 SPS whose VUI is present and whose colour description the guard walks
 // past to reach the (absent) HRD.
 //
-// The three HRD rows are #552's. x264 --nal-hrd writes a NAL HRD and no VCL
+// The three HRD rows are dev-552's. x264 --nal-hrd writes a NAL HRD and no VCL
 // one, and the guard used to take the bit after the NAL block's count as the
 // VCL flag: that bit is bit_rate_scale's top bit, so a scale of 8 or more read
 // as a VCL HRD and the walk refused a count read out of the middle of the NAL
@@ -1183,12 +1183,12 @@ func TestTheHRDBoundRefusesNothingAValidStreamCarries(t *testing.T) {
 	}
 }
 
-// TestAnOutOfSpecHRDCountIsRefusedWhereverTheWalkMeetsIt is #552's other
-// consequence, #171 reopened: a VCL HRD behind a NAL one was never reached,
+// TestAnOutOfSpecHRDCountIsRefusedWhereverTheWalkMeetsIt is dev-552's other
+// consequence, dev-171 reopened: a VCL HRD behind a NAL one was never reached,
 // because the walk stopped at the NAL block's count and read the VCL flag from
 // inside it. With the usual bit_rate_scale below 8 the flag read as clear, the
 // guard returned nil, and mp4ff then looped over the VCL count — 2^28 of which
-// is #171's 274 GB.
+// is dev-171's 274 GB.
 //
 // The second row is the same walk's other way of losing its place: mp4ff
 // v0.56.0 kept chroma_format_idc as a byte, so 259 was 3 to it, and the guard
@@ -1319,7 +1319,7 @@ func errString(err error) string {
 	return err.Error()
 }
 
-// TestAnAudioSpecificConfigThisBuildDoesNotPackageIsRefusedByName is #177's regression,
+// TestAnAudioSpecificConfigThisBuildDoesNotPackageIsRefusedByName is dev-177's regression,
 // and it is three rows because the one reader every init path crosses was
 // missing all three of `internal/demux/es`'s validateADTS bounds — not
 // only the channel count the fuzz target found.
@@ -1328,7 +1328,7 @@ func errString(err error) string {
 // That value is *legal* per ISO/IEC 14496-3 — the layout rides in a
 // program_config_element in the payload — and mp4ff reports it faithfully, so
 // nothing refused it and internal/packager wrote uint16(0) into the mp4a
-// entry. #148 bounded the same field for ADTS in the demux; every other door
+// entry. dev-148 bounded the same field for ADTS in the demux; every other door
 // builds its epoch without crossing the demux.
 func TestAnAudioSpecificConfigThisBuildDoesNotPackageIsRefusedByName(t *testing.T) {
 	for _, tc := range []struct {
@@ -1344,7 +1344,7 @@ func TestAnAudioSpecificConfigThisBuildDoesNotPackageIsRefusedByName(t *testing.
 			mentions: "neither mono nor stereo",
 		},
 		{
-			// Same shape with channelConfiguration 6. #148's defect, arriving
+			// Same shape with channelConfiguration 6. dev-148's defect, arriving
 			// by a door that does not cross the demux.
 			name:     "channel_configuration 6, a 5.1 track the slate cannot fill",
 			asc:      []byte{0x11, 0xB0},

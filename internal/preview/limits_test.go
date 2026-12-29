@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// These are #534: SetLimits is what every generation's install calls, so it runs
+// These are dev-534: SetLimits is what every generation's install calls, so it runs
 // beside requests. A decode already running finishes under the budget it started
 // with, and the swap is race-free (go test -race).
 
@@ -77,7 +77,7 @@ func TestSetLimitsMovesTheNextRequestsBounds(t *testing.T) {
 	}
 }
 
-// TestAZeroBoundIsRefused is #2675: none of the three bounds has a value that
+// TestAZeroBoundIsRefused is dev-2675: none of the three bounds has a value that
 // means "no limit", and a zero cadence would make every request a decode, so a
 // zero is a caller that passed no preview block. New and a reload's SetLimits
 // refuse it rather than fill in a default.
@@ -103,7 +103,7 @@ func TestAZeroBoundIsRefused(t *testing.T) {
 	}
 }
 
-// TestASideNoBudgetCoversIsRefusedByThatBound is #2675: 16888 is a side HEVC
+// TestASideNoBudgetCoversIsRefusedByThatBound is dev-2675: 16888 is a side HEVC
 // level 6.2 reaches, so the refusal names the bound fits applies, the side of
 // the largest preview.maxPixels, rather than saying no level reaches it.
 func TestASideNoBudgetCoversIsRefusedByThatBound(t *testing.T) {

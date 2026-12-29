@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASlatePositionHandsOverToAReorderedFeedWithoutOverlap is #297, on the shape
+// TestASlatePositionHandsOverToAReorderedFeedWithoutOverlap is dev-297, on the shape
 // the sender matrix measured on SRT with tsduck's libx264 feed: an encoder
 // restart that the transport reports as a closed connection, on a stream with
 // B-frames.
@@ -22,13 +22,13 @@ import (
 // it (has_b_frames=2). While the packager wrote that decode time as the tfdt, the
 // live position began at d·N minus the reorder delay, and the slate position
 // before it, laid PTS == DTS, decodes up to d·N exactly: the two overlapped by
-// 19,200 ticks at 25 fps, the reading #271's assertion made on every one of
-// thirteen runs. Since #304 every live position's tfdt is d·N (TIME-3), so the
+// 19,200 ticks at 25 fps, the reading dev-271's assertion made on every one of
+// thirteen runs. Since dev-304 every live position's tfdt is d·N (TIME-3), so the
 // seam meets with no shift on either side. UDP never showed it, because a
 // connectionless restart reports nothing, fills nothing and hands the old run's
 // tail straight to the new one.
 //
-// The assertion is #271's (internal/live's requireOnePositionOfMedia), made
+// The assertion is dev-271's (internal/live's requireOnePositionOfMedia), made
 // between every pair of adjacent stored positions of every video track. The cut
 // lands inside a position and the feed comes back 6.4 s later with its
 // timestamps back at zero, so the positions between are slate and the return
@@ -90,7 +90,7 @@ func TestASlatePositionHandsOverToAReorderedFeedWithoutOverlap(t *testing.T) {
 			this, next := spans[seg], spans[seg+1]
 			if next.frame != 0 && this.end > next.first+this.frame/2 {
 				t.Errorf("track %s: position %d (filled %t) decodes to %d, past position %d's first "+
-					"sample at %d: %d ticks of media are decoded twice (#297)", track, seg,
+					"sample at %d: %d ticks of media are decoded twice (dev-297)", track, seg,
 					slices.Contains(filled, seg), this.end, seg+1, next.first, this.end-next.first)
 			}
 		}

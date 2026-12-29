@@ -114,7 +114,7 @@ func (o *svtOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // positions between the audio's earliest segment and the video's, and the time
 // from the session's opening to the audio's first segment. A segment fetched
 // past its deadline, or a late or repeated WARN, fails the test: its units are
-// dropped (#2428). A silence past zero then fails the audio's playlist for
+// dropped (dev-2428). A silence past zero then fails the audio's playlist for
 // that long after its first segment, and the session is followed until two
 // segments after it ends; the log is returned.
 func svtJoin(t *testing.T, server string, origin *svtOrigin, silence time.Duration) (int64, time.Duration, string) {
@@ -174,7 +174,7 @@ func svtJoin(t *testing.T, server string, origin *svtOrigin, silence time.Durati
 	return a - v, origin.firstAt["a"].Sub(s.opened), logged.String()
 }
 
-// TestAudioAndVideoStartAtTheSamePositionOnEveryDial (#2428): after its wait for
+// TestAudioAndVideoStartAtTheSamePositionOnEveryDial (dev-2428): after its wait for
 // the first video placement, an audio track joins at the segment its video first
 // placed, not at its newest listed, so a restart scheduled from the operator
 // page starts audio and video at the same position. Every start, restart and
@@ -224,7 +224,7 @@ func TestAudioAndVideoStartAtTheSamePositionOnEveryDial(t *testing.T) {
 
 	// A start whose first audio load fails, the video placing before its retry:
 	// the audio's first join in the session is at its video's first position all
-	// the same (#2428).
+	// the same (dev-2428).
 	apart = 0
 	for phase := range phases {
 		clock.Advance(svtD + 100*time.Millisecond)
@@ -240,7 +240,7 @@ func TestAudioAndVideoStartAtTheSamePositionOnEveryDial(t *testing.T) {
 	// An audio that waited, then whose playlist failed for 30 s, past the video's
 	// first position leaving the playlist: it joins at the earliest segment still
 	// deliverable, fetching none past its deadline (svtJoin), not at the oldest
-	// listed (#2428).
+	// listed (dev-2428).
 	clock.Advance(svtD + 100*time.Millisecond)
 	origin.audioFrom, origin.audioUntil = clock.Now().Add(time.Millisecond), clock.Now().Add(30*time.Second)
 	gap, wait, _ := svtJoin(t, server.URL, origin, 0)
@@ -291,8 +291,8 @@ var (
 	pulledAudio = demux.TrackBinding{ID: "a", Kind: demux.KindAudio}
 )
 
-// TestAnAudioWithNoVideoToFollowJoinsOnItsFirstLoad is #2354's "nothing to wait
-// for" (#2390): an audio track waits for its session's first video placement
+// TestAnAudioWithNoVideoToFollowJoinsOnItsFirstLoad is dev-2354's "nothing to wait
+// for" (dev-2390): an audio track waits for its session's first video placement
 // only when the session declares a video track and its playlist lists a PDT. An
 // audio-only session on a PDT playlist joins on its first load; an audio whose
 // playlist lists no PDT, beside a declared video, joins on its first load too,
@@ -346,11 +346,11 @@ func idleWarns(logged *bytes.Buffer, track string) int {
 	return n
 }
 
-// TestAWaitingAudioIsWarnedOfOnlyOnceItsPlaylistFails is #2354's idle rule for a
-// waiting audio (#2390): an audio waiting for its video is served its playlist, so
+// TestAWaitingAudioIsWarnedOfOnlyOnceItsPlaylistFails is dev-2354's idle rule for a
+// waiting audio (dev-2390): an audio waiting for its video is served its playlist, so
 // past its idle bound of 3·T it goes quiet with no idle WARN; an audio that
 // waited, for less than, exactly or more than 3·T, and whose playlist then fails
-// is warned of and counted idle once, as any track is (#2452).
+// is warned of and counted idle once, as any track is (dev-2452).
 func TestAWaitingAudioIsWarnedOfOnlyOnceItsPlaylistFails(t *testing.T) {
 	origin := newPullOrigin(t)
 	server := httptest.NewServer(origin)
@@ -392,7 +392,7 @@ func TestAWaitingAudioIsWarnedOfOnlyOnceItsPlaylistFails(t *testing.T) {
 }
 
 // TestWithNoListedSegmentInTimeTheAudioJoinsAtItsNewest is withVideo's fallback
-// (#2390): an audio whose video has placed joins at the earliest listed segment
+// (dev-2390): an audio whose video has placed joins at the earliest listed segment
 // that ends after the video's first position and is still in time; when every
 // listed segment is past its deadline, none qualifies, and it joins at its
 // newest listed. The origin's playlist is held at one instant while the
@@ -440,7 +440,7 @@ func (s slowSegments) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// TestAnAudiosFirstJoinSkipsASegmentItsFetchCannotReachInTime is #2536 (#2536):
+// TestAnAudiosFirstJoinSkipsASegmentItsFetchCannotReachInTime is dev-2536 (dev-2536):
 // withVideo keeps a segment only if its deadline is more than the session's
 // video's first fetch away, so an audio whose earliest segment from the video's
 // first position is due sooner than that skips it for the next, rather than

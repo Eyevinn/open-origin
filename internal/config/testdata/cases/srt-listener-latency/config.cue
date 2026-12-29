@@ -1,6 +1,6 @@
 // A listener-mode SRT connection negotiates the door's latency: gosrt's accept
 // path has no per-connection setting, so a latency on a listener input would be
-// carried into the effective document and applied to nothing (#285). Refused
+// carried into the effective document and applied to nothing (dev-285). Refused
 // wherever it is written — "0s" included, which the decoded field cannot tell
 // from an absent one — and absent on a listener input it is not defaulted.
 listeners: srt: {host: "127.0.0.1", port: 6000}

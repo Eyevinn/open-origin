@@ -17,7 +17,7 @@ import (
 )
 
 // Concern: a feed whose clock runs 30 ppm off is reported, not corrected
-// (#1259), on a real tsfeed sender.
+// (dev-1259), on a real tsfeed sender.
 
 // tsfeedDone is tsfeed's last line: datagrams sent and the seconds they took at
 // the send rate tsfeed fitted on its own monotonic clock (tsfeed.py's SendRate),
@@ -27,7 +27,7 @@ var tsfeedDone = regexp.MustCompile(`done: (\d+) datagrams sent, (\d+) dropped, 
 // tsfeedPeriod is send_period(0): one 7-packet datagram at MUXRATE_BPS.
 const tsfeedPeriod = 7 * 188 * 8 / 1_500_000.0
 
-// TestAThirtyPpmFeedIsReportedNotCorrected is #1259: a source clock 30 ppm
+// TestAThirtyPpmFeedIsReportedNotCorrected is dev-1259: a source clock 30 ppm
 // fast, and one 30 ppm slow, H.222.0 §2.4.2.2's budget, each on its own node
 // for ten minutes. The node corrects nothing (ADR-0008's 2026-10-12 addendum):
 // no Interval opens, and the skew gauge walks at the source's rate against this
@@ -39,11 +39,11 @@ const tsfeedPeriod = 7 * 188 * 8 / 1_500_000.0
 // its PTS moves with the mux's buffering through each GOP, ±67 ms here. A
 // reading at a fixed cadence lands on a GOP phase that the source's own rate
 // slides, so a fit to the readings walks with whichever frames it happens to
-// sample: on #1420's probe, a 2 Hz fit read anything from 50 ppm under to 66
+// sample: on dev-1420's probe, a 2 Hz fit read anything from 50 ppm under to 66
 // over, by reading phase alone. So the gauge is read once a frame (25 fps,
 // encode25's) and the slope is fitted to each segment's maximum, which is the
 // same frame of every GOP: on the probe, 1.4 ppm or less from the asked rate on
-// all three arms (#1420).
+// all three arms (dev-1420).
 //
 // The slope is held to the tool's accuracy, 2 ppm, widened by three times the
 // slope's scatter over a ten-minute run. That is measured, not the fit's own
@@ -56,7 +56,7 @@ const tsfeedPeriod = 7 * 188 * 8 / 1_500_000.0
 // the two arms always decides, whatever this host's slew. Read once a frame,
 // open_origin_node_clock_slew_ppm keeps samples at least nodeSlewWindow/4096
 // apart, about one read in four, and is fitted over the last 600 s, the run's
-// own span (#2677), so it is the slew the skew walked against over the run. The
+// own span (dev-2677), so it is the slew the skew walked against over the run. The
 // lane's own fit of its clocks over the run is logged beside it, and a gauge
 // that read otherwise moves want with it. A16's 5 s ticket stays quiet: 30 ppm
 // reaches it in 46 h.
@@ -66,7 +66,7 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 		feedFor   = 10 * time.Minute
 		segment   = 2 * time.Second
 		frame     = 40 * time.Millisecond // encode25's 25 fps
-		tolerance = 9.0                   // ppm: tsfeed's realised accuracy, 2 (tsfeed.py:156-158), + 3 × the slope's measured scatter (#1420)
+		tolerance = 9.0                   // ppm: tsfeed's realised accuracy, 2 (tsfeed.py:156-158), + 3 × the slope's measured scatter (dev-1420)
 	)
 	file := filepath.Join(t.TempDir(), "drift.ts")
 	encode25(t, file, int((feedFor+time.Minute)/time.Second))
@@ -75,7 +75,7 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 	t.Run("arms", func(t *testing.T) {
 		// The arms run side by side in this test's own slot. An arm that
 		// called t.Parallel would give the slot back and queue for another
-		// behind every lane still waiting, past make live's timeout (#1777).
+		// behind every lane still waiting, past make live's timeout (dev-1777).
 		var arms sync.WaitGroup
 		alongside := func(name string, f func(*testing.T)) { arms.Go(func() { t.Run(name, f) }) }
 		for _, arm := range []struct {
@@ -171,7 +171,7 @@ func TestAThirtyPpmFeedIsReportedNotCorrected(t *testing.T) {
 				switch {
 				case math.Abs(want) < 2*tolerance:
 					// A node that tracked the source would read a slope near 0, and so does want
-					// when this host's wall clock slews near the source's own rate (#1413).
+					// when this host's wall clock slews near the source's own rate (dev-1413).
 					t.Skipf("inconclusive-harness: want %+.2f ppm is within twice the %.0f ppm tolerance of 0, so a "+
 						"corrected skew would pass too; the other arm decides", want, tolerance)
 				default:

@@ -11,7 +11,7 @@ import "time"
 //   - Now reports wall clock (NTP-assumed). Grid anchoring is written against
 //     it, so it may step when the host's clock is corrected (TIME-8). The prft
 //     each segment carries is not stamped from it but from the grid
-//     (availabilityStartTime + tfdt), so two nodes write the same box (#1064).
+//     (availabilityStartTime + tfdt), so two nodes write the same box (dev-1064).
 //   - Since reports elapsed time. Durations, timeouts, and restart backoff are
 //     written against it, so they survive a clock step (TIME-10).
 //

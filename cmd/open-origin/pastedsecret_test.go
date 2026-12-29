@@ -11,13 +11,13 @@ import (
 	"testing"
 )
 
-// This file is #799. An operator pastes a generated key where a #SecretRef
+// This file is dev-799. An operator pastes a generated key where a #SecretRef
 // wants a variable name: credentialRef: {env: "K7QJ2XWZPM4RT6HBN3QF"}. The
 // paste matches the name pattern, so the schema takes it as a reference, none
-// of the redactions keyed on a pattern failure (#507, #575, #613, #670) apply,
+// of the redactions keyed on a pattern failure (dev-507, dev-575, dev-613, dev-670) apply,
 // and the variable it names is unset. The resolver's refusal named the
 // reference, so the secret reached every answer and log line a refusal does.
-// The rule (#750): the refusal names the field, never the
+// The rule (dev-750): the refusal names the field, never the
 // variable.
 
 // pastedSecret is the paste: upper-case base32, as about 81% of RFC 4648 keys
@@ -61,7 +61,7 @@ func TestAPastedSecretReachesNoAnswerLogLineOrPage(t *testing.T) {
 		// declares; the node runs the door the channel's input needs, and
 		// declares c with a reference it can read, so the console has a
 		// declaration to read back. Its save is the PUT of that channel's own
-		// text (edit.js, #1512), and what the operator typed stays in their
+		// text (edit.js, dev-1512), and what the operator typed stays in their
 		// browser: the node answers the refusal and never the document, and the
 		// declared text it reads back is still the readable reference.
 		_, channel, _ := strings.Cut(declared, "channels: c: ")
@@ -100,7 +100,7 @@ func requireNoPartOfThePaste(t *testing.T, said string) {
 	t.Helper()
 	for i := 0; i+6 <= len(pastedSecret); i++ {
 		if part := pastedSecret[i : i+6]; strings.Contains(said, part) {
-			t.Errorf("%q, part of the pasted secret, reached an answer, a log line or a page (#799):\n%s", part, said)
+			t.Errorf("%q, part of the pasted secret, reached an answer, a log line or a page (dev-799):\n%s", part, said)
 			return
 		}
 	}

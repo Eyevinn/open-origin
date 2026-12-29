@@ -1,7 +1,7 @@
 package main
 
 // Concern file: the order of the running node's steps once the taker has
-// answered (OUT-8, ADR-0017, #2789): its SRT door is free for the taker before
+// answered (OUT-8, ADR-0017, dev-2789): its SRT door is free for the taker before
 // its channels stop, and its channels stop, then delivery drains, then control.
 
 import (

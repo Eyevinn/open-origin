@@ -32,8 +32,8 @@ channels: "ch-a": {
 channels: "ch-b": {}
 `
 
-// TestAPeriodPolicyEditAppliesFromTheNextInterval is #1063's live field read
-// end to end (#1113): a loaded "interval" re-anchors into a Period of its own,
+// TestAPeriodPolicyEditAppliesFromTheNextInterval is dev-1063's live field read
+// end to end (dev-1113): a loaded "interval" re-anchors into a Period of its own,
 // cfg-1-i2, and after a reload to "configuration" the next re-anchor opens
 // Interval 3 with no Period. The channel runs the stages the composition root
 // builds, with the policy read off a config.Store as serve.go reads it, so the

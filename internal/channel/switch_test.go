@@ -14,9 +14,9 @@ import (
 // A redundancy switch is a re-anchor, and this is the measurement that says the
 // event needs no consumer here either (ING-13, TIME-8).
 //
-// It is #157's republish measurement asked about a different event, and it is
+// It is dev-157's republish measurement asked about a different event, and it is
 // asked the same way on purpose: that SourceSwitched must prime the stage so
-// the break is reached without canBreakAnchor refusing it (#162) is measured
+// the break is reached without canBreakAnchor refusing it (dev-162) is measured
 // first and not assumed. The finding is the same. Two encoders feeding one
 // channel are two clocks, so the standby's media genuinely leaves the anchor in
 // force — which is precisely the evidence internal/timing's classify and
@@ -42,7 +42,7 @@ import (
 // agreeing with the old anchor. The refusal is at load time and the fixture
 // below is the admitted shape.
 //
-// # What #164 has to assert, and why it cannot be asserted here
+// # What dev-164 has to assert, and why it cannot be asserted here
 //
 // The other half of the claim is the pair that must *not* open an Interval. On
 // a CMAF-Ingest active/standby pair the two encoders are on the inherited
@@ -55,14 +55,14 @@ import (
 // force and the timeline carries no interval.opened at all.
 //
 // This package cannot assert it, because reaching the CMAF-Ingest anchor needs
-// the inherited-timeline stage (#159). #164 asserts it; this comment is the expectation it asserts against, and the
+// the inherited-timeline stage (dev-159). dev-164 asserts it; this comment is the expectation it asserts against, and the
 // reason the two halves are not the same test: one is about a clock that
 // differs and one is about a clock that does not.
 
 // switchEventsAt is what a failover produces on the composite's event channel:
 // the arbiter's own switch naming both inputs (internal/ingest's redundancy.go),
 // and nothing else. The legs' Connected and the active's Lost stop at the
-// arbiter, which speaks for the pair (#1723), and no pair-level Lost follows
+// arbiter, which speaks for the pair (dev-1723), and no pair-level Lost follows
 // because the standby carries. SourceReconnected is *not* in the sequence and
 // its absence is the difference from a republish — the standby was already
 // connected, which is the whole point of hot/standby.
@@ -182,7 +182,7 @@ func TestASwitchToAStandbyWithItsOwnClockReAnchorsOnce(t *testing.T) {
 	// api.IntervalOpened carries ConfigID, IntervalID, Anchor and Opened and no
 	// reason at all, because the cause belongs to the boundary and the boundary
 	// is what closes. So it is asserted here and not on interval.opened, and it
-	// is the same row #156's SRT restore lane read live
+	// is the same row dev-156's SRT restore lane read live
 	// (reason="anchor-broken", 14 ms after the re-accept).
 	if got := closed[first].Reason; got != api.IntervalAnchorBroken {
 		t.Errorf("Interval %d closed with reason %q, want %q: a switch is a broken anchor",

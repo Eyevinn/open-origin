@@ -56,7 +56,7 @@ func TestResolveSecretReadsBothBranches(t *testing.T) {
 // TestNoResolutionFailureQuotesTheValue is OPS-5 on this path, and it is the
 // assertion that makes the resolver safe to call from a startup log line: no
 // refusal quotes the value. A file's refusal names its path; an unset
-// variable's names nothing, because its name may be the secret (#799).
+// variable's names nothing, because its name may be the secret (dev-799).
 func TestNoResolutionFailureQuotesTheValue(t *testing.T) {
 	dir := t.TempDir()
 	secret := "the-value-that-must-not-be-logged"
@@ -94,7 +94,7 @@ func TestNoResolutionFailureQuotesTheValue(t *testing.T) {
 
 // pastedSecret is a credential pasted where a #SecretRef wants a variable name:
 // upper-case base32, so it passes the name pattern and the schema takes it as a
-// reference to a variable nothing sets (#799).
+// reference to a variable nothing sets (dev-799).
 const pastedSecret = "K7QJ2XWZPM4RT6HBN3QF"
 
 // unsetPaste makes sure no variable is named pastedSecret for the rest of the
@@ -112,16 +112,16 @@ func requireNoPartOf(t *testing.T, said, value string) {
 	t.Helper()
 	for i := 0; i+4 <= len(value); i++ {
 		if strings.Contains(said, value[i:i+4]) {
-			t.Errorf("%q quotes %q, part of the pasted secret (#799)", said, value[i:i+4])
+			t.Errorf("%q quotes %q, part of the pasted secret (dev-799)", said, value[i:i+4])
 			return
 		}
 	}
 }
 
-// TestAStartOnAPastedSecretQuotesNoPartOfIt is #799 at the two messages a
+// TestAStartOnAPastedSecretQuotesNoPartOfIt is dev-799 at the two messages a
 // reference reaches before anything resolves it: the unset variable's, which a
 // start's every #SecretRef position resolves through, and the eRTMP pair rule's
-// in Load, which compares two inputs' references (#733).
+// in Load, which compares two inputs' references (dev-733).
 func TestAStartOnAPastedSecretQuotesNoPartOfIt(t *testing.T) {
 	unsetPaste(t)
 	load := func(t *testing.T, document string) (*Config, error) {
@@ -166,7 +166,7 @@ channels: beta: inputs: main: {
 		t.Run(name, func(t *testing.T) {
 			_, err := load(t, c.document)
 			if err == nil {
-				t.Fatal("two inputs on one app and one key loaded (#733)")
+				t.Fatal("two inputs on one app and one key loaded (dev-733)")
 			}
 			if !strings.Contains(err.Error(), "the one reference "+c.from+" declare") {
 				t.Errorf("the refusal does not name the fields that declare the key, %s:\n%v", c.from, err)

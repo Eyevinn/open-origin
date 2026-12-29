@@ -16,7 +16,7 @@ import (
 // old, for as long as the Interval lasts.
 //
 // presence's absolute clause reads those stamps against the poll's clock, and
-// its recovery reads the packager. #185 is what the two cost when a lead sits
+// its recovery reads the packager. dev-185 is what the two cost when a lead sits
 // between them: on the eRTMP lane a channel that never dropped a frame and never
 // disconnected entered DEGRADED at every poll and left it about 26 ms later,
 // twice a second for the life of the run. Whether a run did that at all was
@@ -43,7 +43,7 @@ func (p *fillProbe) sawWithLead(lead time.Duration, tracks ...api.TrackID) {
 	}
 }
 
-// TestATrackTheStageIsStillDeliveringIsNotCalledSilent is #185, in the smallest
+// TestATrackTheStageIsStillDeliveringIsNotCalledSilent is dev-185, in the smallest
 // place it is true.
 //
 // The channel is healthy by every reading the tracker has: every poll is

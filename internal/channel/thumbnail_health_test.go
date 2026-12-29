@@ -21,12 +21,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The thumbnail track against the node's health (#1005): the stage writes a
+// The thumbnail track against the node's health (dev-1005): the stage writes a
 // sheet a span apart, about thirty seconds, by design, so what is held here is
 // that health reads the media tracks and not the image track. The stage itself
 // is thumbnail_test.go's.
 
-// TestAThumbnailTrackIsNeitherFreshnessNorReadiness is F4 (#1005): the image
+// TestAThumbnailTrackIsNeitherFreshnessNorReadiness is F4 (dev-1005): the image
 // track is not in MON-11's freshness, and so never holds /readyz, which the user
 // guide promises. Its stage writes one sheet every three tiles of about ten
 // seconds, so a -thumbs reading would sweep past the 10s bound between two

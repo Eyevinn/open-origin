@@ -14,7 +14,7 @@ type deadlined struct {
 
 func (d deadlined) Deadline() (time.Time, bool) { return d.at, true }
 
-// TestAWaitCapEndsATenthOfTheTimeLeftBeforeTheRunsDeadline (#1433): a wait
+// TestAWaitCapEndsATenthOfTheTimeLeftBeforeTheRunsDeadline (dev-1433): a wait
 // gives up at the run's deadline less a tenth of the time left when it starts,
 // so its own failure names it before go test's alarm does; with no deadline
 // there is no alarm to beat and no cap.

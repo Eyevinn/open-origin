@@ -9,7 +9,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestEveryRestartOfOneGenerationGetsTheWholeDrainDeadline is #493.
+// TestEveryRestartOfOneGenerationGetsTheWholeDrainDeadline is dev-493.
 //
 // A reapply has one drain deadline (cmd/open-origin's reconcileGeneration), and
 // Reconcile used to spend it on its stops one after another: the first rebuilt
@@ -18,7 +18,7 @@ import (
 // smallest shape where that runs out — the second is cut short and the third
 // gets nothing — so all three draining completely is the property, and the
 // order check below is what the parallel stop must not give up for it: every
-// old pipeline is stopped before its replacement is admitted (#452).
+// old pipeline is stopped before its replacement is admitted (dev-452).
 func TestEveryRestartOfOneGenerationGetsTheWholeDrainDeadline(t *testing.T) {
 	const (
 		deadline = time.Second

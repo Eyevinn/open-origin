@@ -9,7 +9,7 @@ import (
 )
 
 // ownGroupsOnly sets IP_MULTICAST_ALL to 0, so the socket receives only the groups
-// it joined itself (#845).
+// it joined itself (dev-845).
 //
 // Linux defaults it to 1: a socket bound to a port receives a datagram for any
 // group some socket on the host joined, if it arrives on that port. Inputs share

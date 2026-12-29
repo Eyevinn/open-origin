@@ -17,7 +17,7 @@ import (
 // A channel whose inputs *all* die is the case the leading-edge comparison cannot
 // see: kill a live channel's input and both segment_freshness_seconds and
 // channel_state have to move within one segment duration of the last media the
-// channel accepted (#1081): not of the last arrival, which a paced stage's held
+// channel accepted (dev-1081): not of the last arrival, which a paced stage's held
 // media can trail by its lead. One rendition dying moves both; the whole ladder
 // dying used to move only the first.
 //
@@ -60,7 +60,7 @@ type starvedRun struct {
 	// a sink whose d is not sinkSegment's. A step across several of the sink's
 	// ticks leaves the last of them to SettleTicks' redelivery, whose handling
 	// nothing waits for, so a verdict it reaches lands either side of the next
-	// advance (#2278).
+	// advance (dev-2278).
 	step time.Duration
 }
 
@@ -155,7 +155,7 @@ func (r *starvedRun) feedUnits(units []api.MediaUnit) {
 // asking the sink about media it had not seen yet. That is not a theoretical
 // window: it is what made the live-preferred rule look broken on a contended
 // runner, where the fill reached a grid position while the media for it was
-// still in flight between the two goroutines (#20).
+// still in flight between the two goroutines (dev-20).
 //
 // Sink.Units is the observed fact that replaces the guess: it counts placed
 // units on the sink's own goroutine and is read atomically, so this is the same
@@ -188,7 +188,7 @@ func (r *starvedRun) feedPlaced(count int, send func()) {
 // rest, so an advance that crossed several polls would make the channel look
 // slower to react than it is. Waiting for the tick to be processed rather than
 // merely received is the other half of the same care, and it is the fix for
-// #20 — see timing.ScriptedClock.SettleTicks for what the two differ by and for
+// dev-20 — see timing.ScriptedClock.SettleTicks for what the two differ by and for
 // the two ways a runner that descheduled the sink mid-poll made the harness lie
 // about the product.
 //
@@ -217,14 +217,14 @@ func (r *starvedRun) starve(d time.Duration) {
 
 // awaitPoll waits for a sink to have finished the poll the last advance
 // delivered to it, and reports whether it got there before t's deadline, less a
-// tenth (testsupport.WaitCap, #1433).
+// tenth (testsupport.WaitCap, dev-1433).
 //
 // It is two waits and the first is the one no tick barrier can express: a clock
 // whose consumer has not asked for its cadence yet has no pending tick to wait
 // for, so a run that began stepping before Drain reached its loop would advance
 // the whole scripted span before the first tick was ever scheduled. The second
 // is timing.ScriptedClock.SettleTicks, which is where the difference between a
-// tick received and a tick processed is written down (#20).
+// tick received and a tick processed is written down (dev-20).
 //
 // done is the run's Drain channel. A channel that has already stopped has no
 // cadence left to wait for and has had every tick it is going to get, so this
@@ -261,7 +261,7 @@ const (
 
 // The harness's waits for one poll to be processed and for one fed run to be
 // placed are capped by testsupport.WaitCap, the test's own deadline less a tenth
-// (#1433), not by a constant. They are caps on waits for observed facts and not
+// (dev-1433), not by a constant. They are caps on waits for observed facts and not
 // sleeps, so a fast run spends almost none of them and a run under `-race`
 // spends what it needs; they exist so that a sink which has stopped reading
 // fails an assertion rather than hanging the package.
@@ -432,7 +432,7 @@ func loggedState(t *testing.T, events *timeline.InProcess, want api.ChannelState
 	return false
 }
 
-// TestAHealthyLadderIsNeverCalledDegradedOrMissing pins what #122 measured: a
+// TestAHealthyLadderIsNeverCalledDegradedOrMissing pins what dev-122 measured: a
 // four-track ladder fed its own capture, with every track delivering and no stop
 // requested, must publish one state and no missing track.
 //

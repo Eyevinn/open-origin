@@ -124,7 +124,7 @@ func TestAServiceIsStaleJustPastThirtySecondsAndNotBefore(t *testing.T) {
 	}
 }
 
-// TestTheHourlyDefaultIsNowAndNextWithNoEIT (#1294): a channel that declares
+// TestTheHourlyDefaultIsNowAndNextWithNoEIT (dev-1294): a channel that declares
 // no schedule serves the hourly default's now and next, read off nothing its
 // inputs carry — here an SDT and no EIT at all. The default reads nothing, so
 // it is observed at the snapshot's own instant and is never stale.
@@ -210,7 +210,7 @@ func TestAScheduleReadOlderThanTwiceItsRefreshIsStale(t *testing.T) {
 }
 
 // TestABrokenScheduleKeepsNowAndNextWhileItsAgeRisesToStale is one scenario
-// (#1404): the file is read good, then rewritten broken; the failed read keeps
+// (dev-1404): the file is read good, then rewritten broken; the failed read keeps
 // now and next on /api/streams while the clock moves on,
 // open_origin_schedule_age_seconds rises from the good read, and past twice
 // refresh the same block turns stale, still serving the last good read.
@@ -280,7 +280,7 @@ func (b *lockedBuffer) String() string {
 	return b.buf.String()
 }
 
-// TestOnlyAChannelThatHasRunServesItsSchedule pins the narrowing #1402 made:
+// TestOnlyAChannelThatHasRunServesItsSchedule pins the narrowing dev-1402 made:
 // an XMLTV file is read only by the poll loop its channel's stage runs, and the
 // handler reads no file, so a rejected channel and an admitted one whose
 // stages never started serve no programme block and no age series, while one

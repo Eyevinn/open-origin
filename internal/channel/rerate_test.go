@@ -41,7 +41,7 @@ func TestASettledFrameRateMintsAConfigurationAndNoInterval(t *testing.T) {
 }
 
 // TestAFrameRateChangeThatRestatesItsParameterSetsStillMintsAConfiguration is
-// #1864: a real encoder's frame-rate change rewrites its SPS's VUI timing, so
+// dev-1864: a real encoder's frame-rate change rewrites its SPS's VUI timing, so
 // the resumed IDR restates its parameter sets. Under out-of-band carriage that
 // epoch is classified Reconfigured before the rate is read, and the sink
 // absorbs it, since nothing init-defining moved: the timing stage has to carry
@@ -70,7 +70,7 @@ func TestAFrameRateChangeThatRestatesItsParameterSetsStillMintsAConfiguration(t 
 // sink then opens the new Configuration for the rate and replays that IDR into
 // it. If the new Configuration had kept the settled run's sets, the replay would
 // meet the resumed sets a second time and count the same absorption again. That
-// was the frame-rate lane's absorbed=2 on #2020. The new init has to hold the
+// was the frame-rate lane's absorbed=2 on dev-2020. The new init has to hold the
 // encoder's current sets.
 func TestAFrameRateChangeWhoseSetsMovedIsAbsorbedOnceIntoTheNewConfiguration(t *testing.T) {
 	t.Parallel()

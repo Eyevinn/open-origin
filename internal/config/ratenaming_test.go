@@ -6,12 +6,12 @@ import (
 	"testing"
 )
 
-// Concern: the loader's rate-naming refusal (#1873): a millisecond clock with no
+// Concern: the loader's rate-naming refusal (dev-1873): a millisecond clock with no
 // declared rate is refused where the stage would stop, judged at the slowest rate
 // the clock waits for. internal/timing's ratenaming_test.go holds the stage's side.
 
 // The refusal's own text is the golden case ertmp-rate-naming-past-held. This
-// holds where it falls (#1873): a millisecond clock with no declared rate is
+// holds where it falls (dev-1873): a millisecond clock with no declared rate is
 // judged at 23.976 fps, where three video legs and three AAC tracks hold 532,
 // past DefaultMaxHeld's 512, and two hold 415. An audio track that declares
 // ac3 is counted at AC-3's 1536-sample frame, so four hold 493 and load where
@@ -32,7 +32,7 @@ func TestTheRateNamingRefusalFallsWhereTheStageWouldStop(t *testing.T) {
 		{"3v+4a on eRTMP, format declared", `transport: "ertmp", app: "%s"`, 4, true, false, false},
 		{"3v+4a declared ac3 on eRTMP", `transport: "ertmp", app: "%s"`, 4, false, true, false},
 		{"3v+5a declared ac3 on eRTMP", `transport: "ertmp", app: "%s"`, 5, false, true, true},
-		// The decision covers a millisecond clock only; the 90 kHz shape is #1884.
+		// The decision covers a millisecond clock only; the 90 kHz shape is dev-1884.
 		{"3v+4a on SRT", `transport: "srt", mode: "listener", streamid: "news/%s"`, 4, false, false, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {

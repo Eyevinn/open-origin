@@ -10,8 +10,8 @@ import (
 // and refuse in it.
 
 // TestPrometheusURLIsOptionalAndAbsolute: the operator console's trends server
-// (#1507). Absent is a node with no trends; present, it is an absolute http or
-// https URL with no credential, query or fragment in it (#1510), decoded into
+// (dev-1507). Absent is a node with no trends; present, it is an absolute http or
+// https URL with no credential, query or fragment in it (dev-1510), decoded into
 // the generation that internal/monitor reads per request.
 func TestPrometheusURLIsOptionalAndAbsolute(t *testing.T) {
 	if got := requireLoads(t).Prometheus; got != nil {
@@ -26,7 +26,7 @@ func TestPrometheusURLIsOptionalAndAbsolute(t *testing.T) {
 	for _, bad := range []string{"prometheus:9090", "/api/v1", "ftp://prometheus", "http://", "http://:9090",
 		"http:// x", "http://user:s3cret@prometheus:9090", "",
 		// The trends build their calls from the path, so a query or a
-		// fragment would be dropped silently (#1510).
+		// fragment would be dropped silently (dev-1510).
 		"http://prometheus:9090/?x=1", "http://prometheus:9090/?", "http://prometheus:9090/#f", "http://prometheus:9090/#"} {
 		got := refusals(t, FromBytes("config.cue", []byte(`prometheus: url: "`+bad+`"`)))
 		msg, refused := got["prometheus.url"]

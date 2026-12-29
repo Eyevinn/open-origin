@@ -78,7 +78,7 @@ func TestTheSameInputRendersTheSameBytesEveryTime(t *testing.T) {
 
 // TestAnInitSegmentIsServedWithItsLength: an init is complete, so it goes out with a
 // Content-Length — and with the manifests' own no-cache, because the configID in the
-// path is unique within one process lifetime and not across a restart (#114).
+// path is unique within one process lifetime and not across a restart (dev-114).
 func TestAnInitSegmentIsServedWithItsLength(t *testing.T) {
 	origin, written := fixture(t)
 
@@ -189,7 +189,7 @@ func TestAChannelWithNoConfigurationHasNoManifest(t *testing.T) {
 
 // TestEveryDocumentIs404UntilItHasASegmentToList: for up to one segment after a
 // channel's first Configuration opens, no document has anything a client can
-// play (#322, #338): an empty <SegmentTimeline> is what dash.js loads and never
+// play (dev-322, dev-338): an empty <SegmentTimeline> is what dash.js loads and never
 // recovers from, a $Number$ document then names a segment that 404s, and a live
 // HLS playlist with no segment is one Safari fails with MEDIA_ERR_DECODE. A
 // request that pins its view instant there is answered the nothing-listed 404
@@ -901,10 +901,10 @@ func (w writtenChannel) session(t *testing.T) api.SegmentWriteSession {
 	return session
 }
 
-// TestAnOriginWithNoWindowLookupIsRefused is #2675: the window is the
+// TestAnOriginWithNoWindowLookupIsRefused is dev-2675: the window is the
 // configuration's, and an origin that restated the schema's default for every
 // channel would list a channel with a shorter window back past what the store
-// keeps, which is #665's defect by another road.
+// keeps, which is dev-665's defect by another road.
 func TestAnOriginWithNoWindowLookupIsRefused(t *testing.T) {
 	events := timeline.New()
 	t.Cleanup(func() { _ = events.Close() })
@@ -918,7 +918,7 @@ func TestAnOriginWithNoWindowLookupIsRefused(t *testing.T) {
 	}
 }
 
-// TestAChannelTheConfigurationNoLongerDeclaresHasNoManifests (#665): after a
+// TestAChannelTheConfigurationNoLongerDeclaresHasNoManifests (dev-665): after a
 // reapply removes a channel its log rows remain and its last Configuration still
 // projects, but the store ages its namespaces on the window it ran with. The
 // origin once listed it back by a default window, offering segments and inits the
@@ -1183,7 +1183,7 @@ func TestATimeThatIsNotASegmentBoundaryIsNotFound(t *testing.T) {
 var thumbsTrack = api.TrackID("v720" + iframe.ThumbnailSuffix)
 
 // sheetChannel is a channel whose v720 track has a thumbnail track beside it,
-// written the way #481's stage writes one: an init with no bytes, and each
+// written the way dev-481's stage writes one: an init with no bytes, and each
 // sheet s stored once under its last tile's grid position s·3k+2k.
 type sheetChannel struct {
 	origin   *Origin
@@ -1199,7 +1199,7 @@ type sheetChannel struct {
 }
 
 // sheetFixture writes sheets·3k grid positions of v720 on a grid of d, with a
-// sheet every 3k of them. Its k is timing.ThumbnailCadence's, the one #481's
+// sheet every 3k of them. Its k is timing.ThumbnailCadence's, the one dev-481's
 // stage writes by, so the origin is asserted to read by the same k and not by
 // a copy of O2. A non-zero window bounds the store's ring. Each of extra is a
 // track beside v720, on v720's init, written at every position as v720 is.
@@ -1306,7 +1306,7 @@ func sheetBytes(sheet int64) []byte {
 }
 
 // TestEveryListedSheetIsTheOneStoredUnderItsKey is the sheet key stated once
-// and read three ways (#481): the fixture writes each sheet under
+// and read three ways (dev-481): the fixture writes each sheet under
 // timing.SheetPosition, as the stage does, and on every grid of the probe both
 // DASH documents and the HLS image playlist list exactly the sheets written,
 // each of which the origin serves as the bytes stored for that number. A
@@ -1355,7 +1355,7 @@ func TestEveryListedSheetIsTheOneStoredUnderItsKey(t *testing.T) {
 }
 
 // TestAViewNodeRendersTheSameThumbnailDocuments is HA-4 for the image track
-// (#1006): a leader's origin — the channel's window looked up, its slate
+// (dev-1006): a leader's origin — the channel's window looked up, its slate
 // source, its metrics — and a channel-less one given only the store, the log
 // and the same view instant answer every document that lists the thumbnail
 // track with the same bytes. ARC-3 makes a document a function of
@@ -1484,7 +1484,7 @@ func listedHLSSheets(t *testing.T, origin *Origin, path string) []int64 {
 	return numbers
 }
 
-// TestASheetIsServedAsTheJPEGThatWasStored (#482), on both of #481's grids:
+// TestASheetIsServedAsTheJPEGThatWasStored (dev-482), on both of dev-481's grids:
 // the URL's number is the sheet, and the sheet is stored under its last
 // tile's position, so a sheet the store holds is served whole, as image/jpeg,
 // with a media segment's caching.
@@ -1528,7 +1528,7 @@ func TestASheetIsServedAsTheJPEGThatWasStored(t *testing.T) {
 	}
 }
 
-// TestEachTrackKindAnswersOnlyItsOwnRoutes (#482), and the init beside it.
+// TestEachTrackKindAnswersOnlyItsOwnRoutes (dev-482), and the init beside it.
 // Every path below names bytes the store holds, so each 404 is the route
 // refusing the track's kind and not a miss: a thumbnail track's sheet as .m4s
 // would go out as video/mp4, its empty init would be a 200 with no body, and a
@@ -1565,7 +1565,7 @@ func TestEachTrackKindAnswersOnlyItsOwnRoutes(t *testing.T) {
 	}
 }
 
-// TestASheetBehindTheWindowIsAMiss (#482). The origin applies no floor of its
+// TestASheetBehindTheWindowIsAMiss (dev-482). The origin applies no floor of its
 // own: the store's janitor evicts the thumbnail track's partitions by grid
 // position like any track's, and a sheet it evicted is the same 404 an evicted
 // media segment is (ADR-0012).
@@ -1588,7 +1588,7 @@ func TestASheetBehindTheWindowIsAMiss(t *testing.T) {
 	}
 }
 
-// TestTheSheetRouteIsRegistered (#482): internal/testroutes holds no list of
+// TestTheSheetRouteIsRegistered (dev-482): internal/testroutes holds no list of
 // routes, it walks a router, so the walk of the origin's own is what lists
 // the .jpg route, for both methods every origin route answers.
 func TestTheSheetRouteIsRegistered(t *testing.T) {
@@ -1636,7 +1636,7 @@ func TestASheetIsCountedUnderItsOwnKind(t *testing.T) {
 	}
 }
 
-// TestTheHLSWindowCapsTheMediaAndIFramePlaylistsOnly is #1018: hlsWindow is how
+// TestTheHLSWindowCapsTheMediaAndIFramePlaylistsOnly is dev-1018: hlsWindow is how
 // much of the window the HLS media and I-frame playlists list, while DASH's
 // timeShiftBufferDepth and the image playlist keep the whole window, and a
 // segment older than the cap but inside the window is still served by its URL.

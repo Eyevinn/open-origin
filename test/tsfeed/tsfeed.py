@@ -161,9 +161,9 @@ def send_period(ppm=0.0):
     `mach_absolute_time` and is never slewed. The node's reading is not: it
     stamps arrivals from the wall clock, which NTP disciplines, and the two
     differ by tens of ppm as a matter of course -- measured at a steady +21 ppm
-    with excursions to +120 on the machine that settled #182. A lane comparing
+    with excursions to +120 on the machine that settled dev-182. A lane comparing
     this feeder's realised ppm against the node's must account for that
-    difference rather than read it as an instrument error, which is what #182
+    difference rather than read it as an instrument error, which is what dev-182
     was.
     """
     return DGRAM / (MUXRATE_BPS / 8.0) / (1.0 + ppm / 1_000_000.0)
@@ -175,7 +175,7 @@ class SendRate:
 
     The run's wall elapsed is not that. It ends on the last sleep's overshoot,
     1.5 to 3 ms on a macOS host, which over a 660 s run read 2.3 to 4.4 ppm
-    short of the rate the absolute schedule kept (#1420). A fit over every send
+    short of the rate the absolute schedule kept (dev-1420). A fit over every send
     carries each one's lateness alike, so a stationary lateness moves its
     intercept and not its slope.
     """
@@ -205,17 +205,17 @@ class SendRate:
 # and the flip is a step and not a wrap. On a PES carrying a PTS alone, as every
 # PES of the committed capture and every audio PES does, a flip either way of any
 # bit here is refused by the timing stage and counted on pts_implausible_total
-# (#727): the unit's step leaves the timeline its neighbours agree on. On one
+# (dev-727): the unit's step leaves the timeline its neighbours agree on. On one
 # carrying a DTS as well it is refused only when PTS - DTS leaves (-d, d). A
 # bit-18 flip moves PTS - DTS by 2.91 s, so from d = 2.92 s (a little sooner for
 # a flip toward an intact DTS the PTS already led) it stays inside (-d, d) and is
 # placed, not refused, and from 5.83 s so does bit 19: the within-bound edge
-# #727 accepted. Before #727 only the
+# dev-727 accepted. Before dev-727 only the
 # 60 s plausibility clamp and a paced stage's 30 s lead saw it, so upward it was
 # counted from bit 22 (paced) or 23 (unpaced) and downward by a few seconds it
 # landed on a position the store had already completed and was refused there
 # (segments_refused_total). Which bit is the rng's, so no two consecutive flips
-# corroborate each other into a re-anchor (#223).
+# corroborate each other into a re-anchor (dev-223).
 PTS_BITS = range(18, 32)
 
 
@@ -238,7 +238,7 @@ def pts_offset(buf, base):
 
 
 # --pts-start: a feed that crosses the 33-bit PTS wrap in seconds rather than in
-# 26.5 hours (#1061). Every PES timestamp moves by one shift, modulo 2**33, so the
+# 26.5 hours (dev-1061). Every PES timestamp moves by one shift, modulo 2**33, so the
 # file's own steps and its PTS - DTS are kept and only where it sits on the clock
 # changes; the PCR is left alone, because the node reads only its discontinuity
 # bit (internal/demux/doc.go).
@@ -286,7 +286,7 @@ def rebase_pts(data, start, shift=None):
 
 
 # --jitter: sub-frame timestamp jitter, an encoder stamping on a millisecond clock
-# (FLV's integer milliseconds; ±1 ms measured on an RTMP camera, #1255). Every PES
+# (FLV's integer milliseconds; ±1 ms measured on an RTMP camera, dev-1255). Every PES
 # draws one integer from [-ms, +ms] and its PTS and DTS both move by it, so PTS -
 # DTS is kept. The draw is clamped, never past ±ms, so each PID's decode stamp
 # (DTS, else PTS) still moves forward: a stream whose own steps exceed 2 ms never
@@ -315,7 +315,7 @@ def jitter_pts(data, ms, rng):
     return bytes(buf)
 
 
-# --signal-at: an encoder's signalled splice (#1062). The discontinuity_indicator
+# --signal-at: an encoder's signalled splice (dev-1062). The discontinuity_indicator
 # goes on one video PES-start packet, the encoder's word that its timeline breaks
 # there, and every PES timestamp from that packet on moves by one step, which
 # reuses --pts-start's rewrite. A step inside the drift tolerance is concealed
@@ -370,7 +370,7 @@ def pcr_packet(buf, after, before):
     PCR rides on. The packet carries an adaptation field with a flags byte and
     is either adaptation-only or a PES continuation carrying a PCR: the two
     shapes on which the node must latch the indicator for the next PES start of
-    every track, since neither opens one (#1124).
+    every track, since neither opens one (dev-1124).
     """
     pcr = found = None
     for base in range(0, before, PKT):
@@ -412,7 +412,7 @@ def flip_pts_bit(buf, off, bit):
 # Every plan mode above damages random packets of every PID, so the demux drops
 # and counts what it hits, and no plan can damage *one* picture: what a decoder
 # of IDRs (the thumbnail stage, /preview.jpg) sees fail while every media count
-# stays where it was (#485). This rots the second half of each H.264 IDR slice
+# stays where it was (dev-485). This rots the second half of each H.264 IDR slice
 # (nal_unit_type 5) of chosen access units in place. The TS and PES headers, the
 # NAL headers, the slice header and the parameter sets are untouched, and no
 # byte becomes 0x00 to 0x03, so no start code or emulation-prevention pattern

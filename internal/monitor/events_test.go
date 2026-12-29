@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The events route (#1509) over a scripted timeline: the span it answers, what
+// The events route (dev-1509) over a scripted timeline: the span it answers, what
 // was in force when it began, the order, the codec's payload and the sentence
 // per event, the newest-N bound, and the refusals. The window golden is also
 // the fixture timeline.test.mjs lays its bar out from.
@@ -69,7 +69,7 @@ func windowSchedule(t *testing.T, now time.Time) string {
 // 60 s window and the channel goes DEGRADED; inside the window a second track
 // joins the span, the state goes FILLER, the channel re-anchors, one track
 // leaves the span and joins it again, a format change opens configuration 2
-// (#1643), the span closes, and a closed missing span is written as its two
+// (dev-1643), the span closes, and a closed missing span is written as its two
 // identical rows. The state change at the window's end instant is left out by
 // [from, to).
 func windowEvents(now time.Time) []api.TimelineEvent {
@@ -180,7 +180,7 @@ func TestTheEventsRouteAnswersTheWindowByDefault(t *testing.T) {
 	}
 	testgolden.Assert(t, "window", response.Body.Bytes())
 	// The last 30 s of the window, which timeline.test.mjs cuts from the
-	// window's answer as the console's timeline does (zoomed, #1602).
+	// window's answer as the console's timeline does (zoomed, dev-1602).
 	testgolden.Assert(t, "last-30s", do(t, handler, http.MethodGet,
 		"/api/channels/ch-a/events?from="+url.QueryEscape(at(now, -30).Format(time.RFC3339)), nil).Body.Bytes())
 
@@ -277,7 +277,7 @@ func TestTheEventsRouteAnswersTheSpanItIsAskedFor(t *testing.T) {
 	}
 }
 
-// TestTheEventsRouteBoundsAConcealingChannelsAnswer (#1636): a channel that
+// TestTheEventsRouteBoundsAConcealingChannelsAnswer (dev-1636): a channel that
 // concealed every 2 s position of one track for 12 h holds 21,600
 // segment.concealed rows besides the window's. The timeline's call excludes
 // concealed and answers none of them; the list's call, limit=40, answers the
@@ -378,10 +378,10 @@ func TestTheStateInForceIsTheContentStateWhenNoChangeIsInTheLookBack(t *testing.
 
 // TestTheEventsRouteRefusesWhatItCannotAnswer: 404 names the channel or the
 // missing timeline, and 400 names what is wrong with the span, the limit or the
-// kinds excluded, a span longer than the 12 h bound (#1509) among them, where
+// kinds excluded, a span longer than the 12 h bound (dev-1509) among them, where
 // exactly 12 h is answered. Any positive limit is answered: above the list's 40
-// it is still smaller than asking for none (#1534). A name that is not a kind
-// is refused naming the kinds, as a long span is (#1636).
+// it is still smaller than asking for none (dev-1534). A name that is not a kind
+// is refused naming the kinds, as a long span is (dev-1636).
 func TestTheEventsRouteRefusesWhatItCannotAnswer(t *testing.T) {
 	handler, now := eventsHandler(t, "")
 	stamp := func(d time.Duration) string { return url.QueryEscape(now.Add(d).Format(time.RFC3339)) }
@@ -415,7 +415,7 @@ func TestTheEventsRouteRefusesWhatItCannotAnswer(t *testing.T) {
 		{"/api/channels/ch-a/events?exclude=concealed,", http.StatusBadRequest, `exclude names no event kind: ""`},
 		{"/api/channels/ch-a/events?exclude=concealed,missing", http.StatusOK, `"channel": "ch-a"`},
 		// A repeated parameter drops no value: limit is refused, exclude's values
-		// are read together (#1636).
+		// are read together (dev-1636).
 		{"/api/channels/ch-a/events?limit=40&limit=41", http.StatusBadRequest, "limit is given more than once"},
 		{"/api/channels/ch-a/events?exclude=state&exclude=segment.concealed", http.StatusBadRequest,
 			`exclude names no event kind: "segment.concealed"`},

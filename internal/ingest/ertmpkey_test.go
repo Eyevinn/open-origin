@@ -10,20 +10,20 @@ import (
 )
 
 // A concern file: how the eRTMP door compares a stream key, read from the
-// source because it is a timing property no test can measure (#65, #612,
-// #777). The door's behaviour on a right or a wrong key is ertmp_test.go's;
+// source because it is a timing property no test can measure (dev-65, dev-612,
+// dev-777). The door's behaviour on a right or a wrong key is ertmp_test.go's;
 // the digest comparison itself, credentialMatches, is cmafcredential_test.go's.
 
 // The eRTMP stream key is compared over SHA-256 digests, through
-// credentialMatches, and never raw (#612, OPS-5); the configured keys' digests
+// credentialMatches, and never raw (dev-612, OPS-5); the configured keys' digests
 // are the ones the table was installed with, and every key on the door is
-// compared, whatever the presented app (#777).
+// compared, whatever the presented app (dev-777).
 //
 // subtle.ConstantTimeCompare returns at once on a length mismatch, so over the
 // raw keys a refusal's timing is the configured key's length; hashing each
 // configured key per publish made it the key's length in 64-byte blocks; and
 // skipping the keys of other apps made it whether the app is declared and how
-// many inputs it has. No test can time any of that on a loaded machine (#65),
+// many inputs it has. No test can time any of that on a loaded machine (dev-65),
 // so this reads the source, as TestTheCMAFIngestCredentialIsComparedOverDigests
 // does for the CMAF-Ingest door; that test holds what credentialMatches itself
 // does.
@@ -135,7 +135,7 @@ func TestTheStreamKeyIsComparedOverItsDigest(t *testing.T) {
 }
 
 // A stream key routes a publish only to an input on the app the publish names,
-// though every key on the door is compared (#777): the app is matched inside
+// though every key on the door is compared (dev-777): the app is matched inside
 // the loop, not dropped from it.
 func TestAStreamKeyRoutesOnlyToAnInputOnThePresentedApp(t *testing.T) {
 	key := func(channel api.ChannelID, app, value string) ERTMPKey {

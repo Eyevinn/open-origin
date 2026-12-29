@@ -172,13 +172,13 @@ func TestAReorderedSegmentsFragmentsDoNotOverlapInPresentation(t *testing.T) {
 // zero, and the pictures reordered around it carry signed trun v1 offsets.
 //
 // This reverses a decision this test used to record, and it is a decision rather
-// than an edit (#304). The packager used to write the first sample's decode
+// than an edit (dev-304). The packager used to write the first sample's decode
 // time, d·N less the reorder depth, following GPAC's CMAF writer, which on a
 // B-frame capture writes tfdt 126000 with a +7200 leading offset and states the
 // 133200 it presents at in @presentationTimeOffset. Slate is laid PTS == DTS
 // from d·N, so on a B-frame feed every slate↔live seam overlapped by the reorder
-// depth: an SRT restart's fill (#297), a cold start and a regenerated filler
-// position (#304). TIME-3 says tfdt is d·N; moving live onto that rule leaves no
+// depth: an SRT restart's fill (dev-297), a cold start and a regenerated filler
+// position (dev-304). TIME-3 says tfdt is d·N; moving live onto that rule leaves no
 // lead anywhere for slate to match.
 //
 // What is asserted is the pair, because either number alone is satisfiable by a
@@ -338,7 +338,7 @@ func TestALeadThatChangesAtABoundaryKeepsDecodeTimeMonotonic(t *testing.T) {
 // Its composition offsets are normalised to the IDR's instead (normOf): every
 // offset in a position is written the opening IDR's offset smaller, so the IDR
 // presents at d·N with offset 0 and the reordered pictures carry signed trun v1
-// offsets. That is #317, and it is TIME-3's first picture at d·N. Kept verbatim,
+// offsets. That is dev-317, and it is TIME-3's first picture at d·N. Kept verbatim,
 // a positive IDR offset o presented every position over [d·N + o, d·(N+1) + o),
 // which the packager read as a head lost by o (a SegmentConcealed row and an
 // EXTINF short by o on every position), which put every segment o after where the
@@ -351,7 +351,7 @@ func TestALeadThatChangesAtABoundaryKeepsDecodeTimeMonotonic(t *testing.T) {
 // moving two frames off the grid, and its offsets come out as the first one's.
 //
 // Units are placed by decode time, as the stage places them on this anchor
-// (#317): that encoder's last pictures of a GOP present past d·(N+1), and placed
+// (dev-317): that encoder's last pictures of a GOP present past d·(N+1), and placed
 // by presentation time they opened the next position as a lost head (loseHead).
 func TestAnInheritedTimelinesDecodeTimesAreKeptVerbatim(t *testing.T) {
 	for _, encoder := range []struct {
@@ -386,7 +386,7 @@ func TestAnInheritedTimelinesDecodeTimesAreKeptVerbatim(t *testing.T) {
 }
 
 // TestAnInheritedIDROffsetThatChangesAtABoundaryKeepsBothTimelinesMonotonic is
-// #315's lead-change test on the other anchor: consecutive positions whose IDRs
+// dev-315's lead-change test on the other anchor: consecutive positions whose IDRs
 // carry different composition offsets (two frames, none, one, two), as an
 // encoder restarting with other settings produces. The offset is measured per
 // position, so each position presents over exactly [d·N, d·(N+1)) whatever its

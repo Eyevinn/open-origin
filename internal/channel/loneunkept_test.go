@@ -8,8 +8,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestALoneUnkeptRowIsNotAnOpenSpanToTheResumingRun is #2664 at the resume
-// (#2702). An unkept span is written closed, as two rows, so a lone row is a
+// TestALoneUnkeptRowIsNotAnOpenSpanToTheResumingRun is dev-2664 at the resume
+// (dev-2702). An unkept span is written closed, as two rows, so a lone row is a
 // refused second append, closed at its own extent. A run resuming the same
 // Configuration over that log reads it so: it adopts no hole from the row's
 // From to its handover, and the playlist marks no stored position after the

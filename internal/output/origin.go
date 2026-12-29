@@ -57,7 +57,7 @@ import (
 //
 // The .jpg route is a thumbnail track's, and only its: a sheet is the one object
 // that is not CMAF, so a thumbnail track has no init and no .m4s address, and a
-// media track has no .jpg one (#482, ADR-0010). Its number is the sheet's and not
+// media track has no .jpg one (dev-482, ADR-0010). Its number is the sheet's and not
 // a grid position, which serveSheet maps.
 //
 // The init and {number} routes are shared by HLS and by dash/manifest.mpd, which is
@@ -97,7 +97,7 @@ const protocolDASHTimeline api.Protocol = "dash-timeline"
 var errNoSuchTrack = errors.New("output: no such track in the configuration in force")
 
 // errNotDeclared reports a channel the node's configuration no longer declares
-// (#665). Its log rows outlive it, and its last Configuration still projects,
+// (dev-665). Its log rows outlive it, and its last Configuration still projects,
 // but the store ages its namespaces on the window it ran with while the origin
 // would list back by a default window, so its manifests answered segments and
 // inits the store had already released. It is the same 404 as a channel with
@@ -132,7 +132,7 @@ type ChannelTimeline interface {
 
 	// ResolvedThrough is one Configuration's resolved-through checkpoints: the
 	// newest position each track's backstop has ruled missing.
-	// Only an hls-program-date-time channel publishes them (#1343), and nil is
+	// Only an hls-program-date-time channel publishes them (dev-1343), and nil is
 	// every other channel's.
 	ResolvedThrough(channel api.ChannelID, configID api.ConfigID) map[api.TrackID]int64
 
@@ -182,12 +182,12 @@ type OriginOptions struct {
 	// a nil one: the window is the configuration's, and an origin that restated
 	// a default would list back past what the store keeps for a channel whose
 	// window is shorter. A lookup that answers zero names a channel the
-	// configuration does not declare, and its manifests answer 404 (#665).
+	// configuration does not declare, and its manifests answer 404 (dev-665).
 	Window func(api.ChannelID) time.Duration
 
 	// HLSWindow resolves how much of the window a channel's HLS media and
 	// I-frame playlists list, and the multivariant playlist's view of them
-	// (#1018). Nil, or an answer of zero, means the whole window. The origin
+	// (dev-1018). Nil, or an answer of zero, means the whole window. The origin
 	// takes the shorter of the two, so it never lists past what the node keeps.
 	// DASH's documents and a thumbnail track's image playlist keep the window: a
 	// sheet spans about 30 s, so a shorter image playlist would hold one or none.
@@ -231,7 +231,7 @@ type OriginOptions struct {
 	// Logger is where a manifest the origin could not project is named. Nil
 	// discards. The origin otherwise logs nothing — a 404 is an answer and a
 	// player's business — but a 500 on a manifest is the one response that
-	// says the channel is dead to its whole audience, and until #222 it was
+	// says the channel is dead to its whole audience, and until dev-222 it was
 	// written with its reason appearing nowhere: not in the body, not in a
 	// log, only as a code in the delivery counter.
 	Logger *slog.Logger
@@ -251,7 +251,7 @@ type Origin struct {
 	logger   *slog.Logger
 	metrics  *monitor.Metrics
 
-	// held is how many manifest requests are being held right now (#338).
+	// held is how many manifest requests are being held right now (dev-338).
 	held atomic.Int64
 
 	// complained is when each channel's manifest failure was last named, so
@@ -286,7 +286,7 @@ type Origin struct {
 // a reverse proxy in front of this origin, and both of those -- and Apple's
 // validator -- issue HEAD against manifests and segments for freshness,
 // revalidation and content-type probes. Answering 405 to that is a surprise
-// from an origin that otherwise behaves (#127).
+// from an origin that otherwise behaves (dev-127).
 func both(r chi.Router, pattern string, h http.HandlerFunc) {
 	r.Get(pattern, h)
 	r.Head(pattern, h)
@@ -386,7 +386,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 		// URIs, which then resolve under this prefix to the same media bytes, at
 		// the cost of a second URL for them. The documents resolve the
 		// programme (serveManifest), and a segment does only to stop at its end
-		// (stream, programmeEnd, #1532); otherwise it is served as a live one is.
+		// (stream, programmeEnd, dev-1532); otherwise it is served as a live one is.
 		channel.Route("/programmes/{from}", routes)
 		channel.Group(func(list chi.Router) {
 			if o.Metrics != nil {
@@ -398,11 +398,11 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 
 	// The channel list is the sibling of a channel's programme list (OUT-13),
 	// and like it is served with no guard: the public listener has none.
-	// Nothing counts it in the delivery metrics yet (#2393).
+	// Nothing counts it in the delivery metrics yet (dev-2393).
 	both(router, "/channels", origin.serveChannels)
 
 	// An unmatched path and a wrong method are origin errors like any other, so
-	// they go out through writeText and carry its no-store (#571). Every route
+	// they go out through writeText and carry its no-store (dev-571). Every route
 	// above is registered by both, so GET and HEAD are the whole Allow list.
 	router.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		writeText(w, http.StatusNotFound, "no such resource\n")
@@ -417,7 +417,7 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 }
 
 // anyOrigin lets a page on any origin read every delivery answer, refusals
-// included, and the Date header dash.js reads off the UTCTiming HEAD (#2690):
+// included, and the Date header dash.js reads off the UTCTiming HEAD (dev-2690):
 // without it a cross-origin player falls back to the instant written in the
 // manifest (internal/dash/number.go). It is set on the origin's own router, so
 // the control port's /origin/* carries it too, serving the bytes the public
@@ -504,8 +504,8 @@ func (o *Origin) serveManifest(protocol api.Protocol) http.HandlerFunc {
 				return
 			}
 			// The same "not yet" as ErrNoTimingLock above, a segment later: the
-			// Configuration is open but the document has nothing to list (#322),
-			// and a hold (#338) did not see that change.
+			// Configuration is open but the document has nothing to list (dev-322),
+			// and a hold (dev-338) did not see that change.
 			if errors.Is(err, api.ErrNothingListed) {
 				writeText(w, http.StatusNotFound, "nothing is complete yet that this manifest could list\n")
 				return
@@ -563,8 +563,8 @@ const holdPoll = 100 * time.Millisecond
 // one — then d/2, because a channel on slate completes a position on its sink's
 // deadline poll, twice a segment (internal/channel's deadlineCheckInterval), and
 // then one chunkDuration for packaging and publishing the watermark: the
-// cadence the run in force states on its ConfigurationOpened row (#2677), zero
-// for a row that states none. On the #338 rig's cold starts (d = 2 s, slate,
+// cadence the run in force states on its ConfigurationOpened row (dev-2677), zero
+// for a row that states none. On the dev-338 rig's cold starts (d = 2 s, slate,
 // the default 500 ms chunk) the first segment was listed 1–828 ms after its
 // grid end, over 8 starts, so d alone plus half a second would have cut off a
 // request that arrived at a segment's start in 2 of them. At the default chunk,
@@ -596,7 +596,7 @@ const maxHolds = 1024
 
 // holdManifest holds a manifest request whose document has nothing to list yet
 // (api.ErrNothingListed) and re-renders it every holdPoll, answering as soon as
-// there is something to list (#338).
+// there is something to list (dev-338).
 //
 // The window it covers is the first segment of a channel's first Configuration,
 // and of a restart without segdir: ~1–2 s in which every document used to answer
@@ -736,7 +736,7 @@ func gzipped(body []byte) ([]byte, error) {
 
 // manifestFailed names a manifest this origin answered 500 for: the channel,
 // the document asked for, and the projection's or the renderer's own error.
-// The renderer's half is #660's: a document that could not be rendered was
+// The renderer's half is dev-660's: a document that could not be rendered was
 // once a 500 counted on open_origin_delivery_requests_total with no channel and
 // no cause anywhere.
 //
@@ -744,7 +744,7 @@ func gzipped(body []byte) ([]byte, error) {
 // dead channel every target duration, so every request is a WARN nobody can
 // read past, while a channel that stays dead across a shift has to be in that
 // shift's log too. The rate is per channel and not per node because the
-// failure is per channel — #222 had one channel answering 500 and another
+// failure is per channel — dev-222 had one channel answering 500 and another
 // projecting fine on the same node, and a line that named only the first
 // would have been silent about the second.
 //
@@ -801,7 +801,7 @@ func (o *Origin) manifestInput(
 	// one names positions on a grid this document does not describe. And every
 	// other Configuration the document lists has its own, because a document goes
 	// on listing the one before for a window and its namespace has a floor of its
-	// own (#723); the one in force is read once for both fields.
+	// own (dev-723); the one in force is read once for both fields.
 	//
 	// It comes off the store while the watermark comes off the log, and that
 	// asymmetry is deliberate. A watermark is published and read back because
@@ -871,7 +871,7 @@ func (o *Origin) projectedInput(
 	var delay time.Duration
 	if ruled := o.timeline.ResolvedThrough(channel, lock.ConfigID); ruled != nil {
 		// An hls-program-date-time channel's, the one anchor that publishes
-		// what its backstop ruled (#1343). Its positions are ruled on the
+		// what its backstop ruled (dev-1343). Its positions are ruled on the
 		// origin's live edge, which runs behind this instant by a lag that
 		// varies, so the window is counted back from what is closed rather
 		// than from now: a bottom on now would take the lag out of the window
@@ -882,7 +882,7 @@ func (o *Origin) projectedInput(
 		if protocol == api.ProtocolDASH {
 			// $Number$ addresses positions off the client's wall clock, which no
 			// document can bound by what is closed; a SegmentTimeline lists only that
-			// (#1343).
+			// (dev-1343).
 			protocol = protocolDASHTimeline
 		}
 	}
@@ -918,7 +918,7 @@ func (o *Origin) projectedInput(
 
 // closedFrom is the instant after the newest position any track has closed,
 // produced or ruled missing, and never after now: where an
-// hls-program-date-time channel's window is counted back from (#1343).
+// hls-program-date-time channel's window is counted back from (dev-1343).
 func closedFrom(grid api.GridConfig, packaged, ruled map[api.TrackID]int64, now time.Time) time.Time {
 	newest := int64(math.MinInt64)
 	for _, through := range packaged {
@@ -955,7 +955,7 @@ func closedFrom(grid api.GridConfig, packaged, ruled map[api.TrackID]int64, now 
 // document lists one because the in-process log that named it died with that
 // process, and it is HA's concern: a durable log keeps it, and its
 // retired Period then falls back to the window, as every Configuration did
-// before #723. TestAFloorIsOnlyClaimedForANamespaceThisRunHolds pins that.
+// before dev-723. TestAFloorIsOnlyClaimedForANamespaceThisRunHolds pins that.
 func (o *Origin) retainedByConfig(
 	channel api.ChannelID, in api.ManifestInput, lock api.TimingLock,
 ) map[api.ConfigID]map[api.TrackID]int64 {
@@ -984,7 +984,7 @@ func (o *Origin) windowFor(channel api.ChannelID) time.Duration {
 // listedFor is how far back from the view instant the document for protocol
 // and track lists: the channel's HLS window for the HLS media and I-frame
 // playlists and the multivariant playlist that names them, and the whole
-// window for everything else (#1018). The multivariant playlist takes the
+// window for everything else (dev-1018). The multivariant playlist takes the
 // media playlists' span because it advertises a rendition only while that
 // rendition's playlist lists a segment (internal/hls's lists), and a ladder
 // judged on a longer span than the playlists it names would disagree with
@@ -1015,8 +1015,8 @@ func (o *Origin) listedFor(
 // that would need a new one is a new Configuration and therefore a new path
 // (ADR-0004) — but that uniqueness holds only within one process lifetime. A
 // standalone node mints configIDs afresh on a restart, so the same URL can carry
-// different bytes after one (#114), and a client that had been promised it never
-// needs to refetch would keep the old init. #116 narrowed that without closing
+// different bytes after one (dev-114), and a client that had been promised it never
+// needs to refetch would keep the old init. dev-116 narrowed that without closing
 // it — with segdir and a readable resumption record the same stream back resumes
 // its namespace and so serves the same bytes, and a changed grid, track set or init mints
 // above the floor and so lands on a new URL — but a node with no segdir is
@@ -1065,7 +1065,7 @@ func (o *Origin) serveInit(w http.ResponseWriter, r *http.Request) {
 // no poll loop (OUT-3, OUT-7). Announcing a length would mean waiting for the
 // segment to complete, which is exactly the latency the chunking exists to avoid.
 // The one exception is a programme's last position where it is cut at the
-// programme's end (#1532, #1577: audio, and video at an off-grid To), which
+// programme's end (dev-1532, dev-1577: audio, and video at an off-grid To), which
 // stream reads whole to cut (endAt) and answers with its length.
 func (o *Origin) serveMedia(w http.ResponseWriter, r *http.Request) {
 	ref, ok := o.trackRef(w, r)
@@ -1130,15 +1130,15 @@ func (o *Origin) serveMediaByTime(w http.ResponseWriter, r *http.Request) {
 //
 // A segmentDuration change mints a Configuration on a live node, and
 // timeline.mpd keeps the retired one's Period for a window with its S@t on that
-// Configuration's own grid (#533). The path names that Configuration, so its row
-// is the grid the client's address was computed on (#564), and dividing by the
+// Configuration's own grid (dev-533). The path names that Configuration, so its row
+// is the grid the client's address was computed on (dev-564), and dividing by the
 // live d would turn every address in the retired Period into a 404 that a
 // re-read MPD only repeats. The Configuration in force has the same d either
 // way; the projection's grid is the floor for a row that states none, as in
 // timing.ConfigChain. The events come from the same projection every manifest is
 // rendered from, so a request answers against the same log a client just read
 // its document out of. They are returned for programmeEnd, so a programme
-// path's request reads the log once (#1627).
+// path's request reads the log once (dev-1627).
 func (o *Origin) gridOf(ref api.TrackRef) (api.GridConfig, []api.TimelineEvent, bool) {
 	in, _, err := o.projectedInput(ref.Channel, protocolDASHTimeline, "", o.clk.Now().UnixMilli())
 	if err != nil {
@@ -1157,7 +1157,7 @@ func (o *Origin) gridOf(ref api.TrackRef) (api.GridConfig, []api.TimelineEvent, 
 // s·3k+k and s·3k+2k, k being timing.ThumbnailCadence. The store keys it under
 // its last tile's position, s·3k+2k (timing.SheetPosition, which the stage
 // writes by and dash lists by), so that the track's watermark, partitions
-// and retention floor stay in grid positions like every other track's (#481).
+// and retention floor stay in grid positions like every other track's (dev-481).
 // The k is the path's own Configuration's, for the reason gridOf gives.
 //
 // A miss is a 404 and nothing else: a sheet is stored and never made on read
@@ -1189,7 +1189,7 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A programme's paths serve no sheet starting at or past its stated end
-	// (#1577), as stream serves no position there.
+	// (dev-1577), as stream serves no position there.
 	if end, _, _, programme := o.programmeEnd(r, ref, events); programme && sheet*span >= end {
 		writeText(w, http.StatusNotFound, "no such sheet in this programme\n")
 		return
@@ -1205,12 +1205,12 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 }
 
 // endRefusedFrom is the earliest instant a programme path refuses a position at
-// or past its end, To + 2·d + MUP (#1899), and the zero time where a refusal is
-// answered at once: a view time the request pins (#338), or an instant before
+// or past its end, To + 2·d + MUP (dev-1899), and the zero time where a refusal is
+// answered at once: a view time the request pins (dev-338), or an instant before
 // To, when the programme has not ended and nothing is about to change. Past the
 // bound holdEndRefusal waits for nothing.
 //
-// manifest.mpd stays dynamic until To + 2·d (internal/dash's static, #1587),
+// manifest.mpd stays dynamic until To + 2·d (internal/dash's static, dev-1587),
 // and a client following it refetches within its @minimumUpdatePeriod, whose
 // longest is d (internal/dash's updatePeriod). grid is the timing lock's in
 // force when the request arrives (api.TimingLockAt at its view instant), the
@@ -1221,7 +1221,7 @@ func (o *Origin) serveSheet(w http.ResponseWriter, r *http.Request) {
 // retry of the position past To while its document is still dynamic: it
 // blacklists the one BaseURL for good, the track's request is lost with no end
 // to complete it at, and endOfStream is never signalled, so `ended` never fires
-// (#1899's report).
+// (dev-1899's report).
 func endRefusedFrom(r *http.Request, grid api.GridConfig, to, now time.Time) time.Time {
 	until := to.Add(3 * timing.SegmentDuration(grid))
 	if monitor.ViewTimePinned(r) || now.Before(to) {
@@ -1233,7 +1233,7 @@ func endRefusedFrom(r *http.Request, grid api.GridConfig, to, now time.Time) tim
 // holdEndRefusal holds a refusal past a programme's end until until
 // (endRefusedFrom), on the node's clock, until the client goes away, or until
 // its listener's drain begins (drainingOf), which answers it at once rather
-// than spend the drain's deadline on it (#1932). A held refusal costs the
+// than spend the drain's deadline on it (dev-1932). A held refusal costs the
 // goroutine net/http already runs for the connection, at most 3·d of it, and
 // shows in the delivery histogram as a slow 404.
 func (o *Origin) holdEndRefusal(ctx context.Context, until time.Time) {
@@ -1293,7 +1293,7 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 		return
 	}
 	// A programme's paths serve no media past its stated end (programmeEnd),
-	// and refuse it no earlier than endRefusedFrom (#1899).
+	// and refuse it no earlier than endRefusedFrom (dev-1899).
 	end, ticks, holdUntil, programme := o.programmeEnd(r, ref, events)
 	if programme && seg >= end {
 		o.holdEndRefusal(r.Context(), holdUntil)
@@ -1305,7 +1305,7 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 	shorten := derived == iframe.KindIFrame
 	reader, _, err := o.store.Read(ref, seg)
 	if err != nil {
-		// Only a store that never held the position regenerates (#746). A
+		// Only a store that never held the position regenerates (dev-746). A
 		// filled position is refused by every durable tier, so a pack that does not
 		// read back may have held real media at this position: slate there could be
 		// wrong and is cached for an hour, where a 404 is only a miss. ErrAbandoned
@@ -1329,7 +1329,7 @@ func (o *Origin) stream(w http.ResponseWriter, r *http.Request, ref api.TrackRef
 		// is one whose spill pack does not read back, inside a filler span or
 		// not, which a client can do nothing else with either; the store has
 		// already counted that read and named the pack once (store.Memory.Read,
-		// #570), so it is not a miss to the operator.
+		// dev-570), so it is not a miss to the operator.
 		writeText(w, http.StatusNotFound, "no such segment\n")
 		return
 	}
@@ -1375,7 +1375,7 @@ func copyStored(w http.ResponseWriter, r *http.Request, reader io.ReaderAt, cont
 
 	if r.Method == http.MethodHead {
 		// The one place a HEAD cannot simply write its body and let net/http
-		// throw it away (#127). The copy below reads until the store reports
+		// throw it away (dev-127). The copy below reads until the store reports
 		// io.EOF, which is when the segment is *complete* -- so a HEAD against
 		// the live edge would hold a goroutine and a store reader for up to a
 		// segment duration producing bytes nobody receives, which is a worse
@@ -1389,7 +1389,7 @@ func copyStored(w http.ResponseWriter, r *http.Request, reader io.ReaderAt, cont
 		// a HEAD is really asking -- whether the segment is there. The one GET
 		// it does not match is a programme's last position where it is cut
 		// (audio, and video at an off-grid To), which stream answers whole and
-		// with a length (#1532, #1577): a HEAD there still answers at once, with
+		// with a length (dev-1532, dev-1577): a HEAD there still answers at once, with
 		// no length, rather than wait for the position to complete.
 		return
 	}
@@ -1401,8 +1401,8 @@ func copyStored(w http.ResponseWriter, r *http.Request, reader io.ReaderAt, cont
 	if err != nil && !errors.Is(err, errWritingToClient) {
 		// A read that fails ends a segment that will never complete: one
 		// abandoned while open (store.ErrAbandoned), by a graceful stop its
-		// deadline cut (#2318), an open segment swept or removed, and a
-		// takeover's stop once #2770 makes it abandon (#2764). Ending the
+		// deadline cut (dev-2318), an open segment swept or removed, and a
+		// takeover's stop once dev-2770 makes it abandon (dev-2764). Ending the
 		// response cleanly would send a short 200 that looks whole and is
 		// cached for an hour, so it is aborted: net/http closes the connection
 		// before the chunked terminator (HTTP/1.1) or resets the stream
@@ -1450,7 +1450,7 @@ var errWritingToClient = errors.New("output: writing a segment to the client")
 //
 // Every one of them is an error, and every error the origin gives is transient:
 // a segment not yet complete, a manifest with nothing to list yet, a
-// Configuration not opened yet. So none may be stored (#571): a CDN applying
+// Configuration not opened yet. So none may be stored (dev-571): a CDN applying
 // its own negative-caching default would go on serving the error to every
 // viewer behind it after the resource exists.
 func writeText(w http.ResponseWriter, status int, body string) {

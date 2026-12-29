@@ -11,8 +11,8 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// This file is #615. Load checks a udp or rtp input against the SRT door the
-// next document declares (#524), but listeners.srt.port is restart-only: a
+// This file is dev-615. Load checks a udp or rtp input against the SRT door the
+// next document declares (dev-524), but listeners.srt.port is restart-only: a
 // reload that moves it leaves the door bound where it was. An input the same
 // reload adds on the old port passed every check and then collided with the
 // still-bound door when it started. The node now checks next's inputs against
@@ -77,7 +77,7 @@ channels: onport: inputs: hi: {
 					if response.Code != http.StatusUnprocessableEntity {
 						t.Errorf("the %s = %d, want %d: %s", arrival, response.Code, http.StatusUnprocessableEntity, said)
 					}
-					// A field error, carried as one, the way Load's #524 refusal is.
+					// A field error, carried as one, the way Load's dev-524 refusal is.
 					if !strings.Contains(response.Body.String(), `"path": "`+field+`"`) {
 						t.Errorf("the %s's 422 does not carry the input's path as a field error:\n%s",
 							arrival, response.Body)

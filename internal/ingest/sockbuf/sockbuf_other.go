@@ -13,5 +13,5 @@ func SizeReceive(_ syscall.RawConn, _ int) (int, error) { return 0, nil }
 func SizeSend(_ syscall.RawConn, _ int) (int, error) { return 0, nil }
 
 // ReadBack reads nothing back where this build does not size the buffer,
-// and zero is never compared (#2266).
+// and zero is never compared (dev-2266).
 func ReadBack(syscall.RawConn) int { return 0 }

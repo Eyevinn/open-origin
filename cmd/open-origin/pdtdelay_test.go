@@ -16,7 +16,7 @@ import (
 
 // An hls-program-date-time channel's manifest.mpd is a SegmentTimeline document whose
 // suggestedPresentationDelay is 2·d plus its playlists' T (ADR-0015's 2026-10-31
-// amendment, replacing #1357's 2·d plus the cap). The T reaches the origin through
+// amendment, replacing dev-1357's 2·d plus the cap). The T reaches the origin through
 // two lines of serve: the table the channel's stage records its Frontier in
 // (channel.Options.Frontiers), and the lookup the origin reads it from
 // (output.OriginOptions.PresentationDelay). The player lane is opt-in and never reads

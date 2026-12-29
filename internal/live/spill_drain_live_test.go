@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-// This file is #57, and it is one scenario because the defect is one sentence:
+// This file is dev-57, and it is one scenario because the defect is one sentence:
 // a process that stopped on purpose used to leave its open packs footerless, and
 // the next process could not tell them from packs a SIGKILL abandoned, so it
 // reclaimed them. One partition of spilled media per track, thrown away on every
@@ -23,7 +23,7 @@ import (
 // **It was invisible, and the reason it was invisible is what this scenario is
 // shaped around.** The two restart scenarios that already exist both hold their
 // claim on a position in a *committed* pack: TestASpilledWindowSurvivesANodeRestart
-// takes one four partitions inside the retention floor (#55), and
+// takes one four partitions inside the retention floor (dev-55), and
 // TestSIGKILLMidRollDiscardsFooterlessBytesAndKeepsCommittedPacks requires
 // precisely that the footerless bytes go. Neither can see this. And a manifest
 // cannot either: the positions in the last open pack are re-produced by the new
@@ -46,7 +46,7 @@ import (
 // sealedOnDrain is the line supervise.drain writes when it has finished the
 // packs the channels left open. It is required of the *retiring* process rather
 // than inferred from the volume, because "the footers are there" and "this
-// process put them there" are different claims and only the second one is #57.
+// process put them there" are different claims and only the second one is dev-57.
 const sealedOnDrain = "sealed this run's open spill packs"
 
 // reclaimedOnStart is the line the next process writes when it unlinks a
@@ -190,7 +190,7 @@ func TestAGracefulDrainSealsItsOpenPacksSoTheNextRunKeepsTheirMedia(t *testing.T
 		// other two followed.
 		t.Errorf("after a graceful drain %d of %d open packs carry no footer (%v) and the claimed "+
 			"position %d is held=%t; a drained process must finish its own packs or the next start "+
-			"reads them as a crash and reclaims them (#57); evidence in %s",
+			"reads them as a crash and reclaims them (dev-57); evidence in %s",
 			len(unsealed), len(open), unsealed, selected.Number, claimHeld, dir)
 	}
 	if log := processText(retired); !strings.Contains(log, sealedOnDrain) {
@@ -231,7 +231,7 @@ func TestAGracefulDrainSealsItsOpenPacksSoTheNextRunKeepsTheirMedia(t *testing.T
 		})
 		t.Fatalf("position %d, which was in the pack this node had open when it was told to stop, "+
 			"served status=%d digestEqual=%t err=%v after the restart; that is one partition of "+
-			"depth per track lost on every rolling deploy (#57); evidence in %s",
+			"depth per track lost on every rolling deploy (dev-57); evidence in %s",
 			selected.Number, restoredStatus, restoredDigest == want, restoredErr, dir)
 	}
 

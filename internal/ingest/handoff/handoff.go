@@ -13,13 +13,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The hand-off (ADR-0017, #2263): a running node passes its listening sockets and
+// The hand-off (ADR-0017, dev-2263): a running node passes its listening sockets and
 // each channel's anchor to the process taking it over, over a Unix socket at
 // <segdir>/.state/handoff.sock, the sockets as descriptors (SCM_RIGHTS). A passed
 // descriptor is the same socket, so nothing is bound twice and no flow is split
 // between two sockets on one port: a datagram queued in it is read once, by
 // whichever process reads next. Which one reads when is the takeover sequence's
-// (rule e, #2264), not this file's.
+// (rule e, dev-2264), not this file's.
 //
 // SRT is not passed: gosrt binds its own socket and takes no descriptor, so the
 // old process closes its SRT door when it seals and the new one binds it after.
@@ -33,13 +33,13 @@ type Offer struct {
 }
 
 // Version is the hand-off protocol this build speaks, in the header the
-// running node sends and in the taker's 'V' frame back (#2348). A build from
+// running node sends and in the taker's 'V' frame back (dev-2348). A build from
 // before versions sends none, read as 0: it speaks a protocol this one does not
-// (#2343's 'S' body), so it differs as any other version does.
+// (dev-2343's 'S' body), so it differs as any other version does.
 const Version = 1
 
 // ErrVersion is a takeover refused before the seal because the running node
-// and the taker speak different hand-off protocol versions (#2348): the
+// and the taker speak different hand-off protocol versions (dev-2348): the
 // running node runs on and the taker exits.
 var ErrVersion = errors.New("the running node and the taker speak different hand-off protocol versions")
 
@@ -71,7 +71,7 @@ type header struct {
 
 // sizeBuffer asks for sockbuf.UDP per forwarded socket as the hand-off
 // connection's send buffer on the running node's end, send, and its receive
-// buffer on the taker's (#2314), and returns the ask and what the kernel
+// buffer on the taker's (dev-2314), and returns the ask and what the kernel
 // reports it took, as a udp socket's buffer is read back. A datagram socket's
 // own buffer holds sockbuf.UDP while its reader waits, so the connection holds
 // as long a wait of the taker for each; a kernel that caps it takes the largest

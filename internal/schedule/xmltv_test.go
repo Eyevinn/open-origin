@@ -20,7 +20,7 @@ func utc(value string) time.Time {
 
 // Offsets either side of a DST change are each read as the instant they name,
 // so the entries come out in UTC and in the order they air, not in the order
-// their local text sorts (#1292).
+// their local text sorts (dev-1292).
 func TestXMLTVTimesEitherSideOfADSTChangeAreReadAsUTCInstants(t *testing.T) {
 	data, err := os.ReadFile("testdata/dst.xml")
 	if err != nil {

@@ -9,7 +9,7 @@ import (
 )
 
 // TestTheInvariantCounterExistsOnlyOnceAStageReportsIt is the monitor's half of
-// #1678: a channel whose stage never reports an invariant (node.timingInvariants
+// dev-1678: a channel whose stage never reports an invariant (node.timingInvariants
 // off) exports no open_origin_timing_invariant_violations_total, and one whose
 // stage reports each at 0 as it starts exports them from zero and counts what
 // follows.

@@ -178,7 +178,7 @@ func occasionalRepeats(t *testing.T) int {
 
 // rtpPlacement pins where an RTP sender's numbering begins. Unset, every
 // sender picks a random SSRC and a random first sequence number, which is what
-// a restarted encoder does and what #294 was about; the restart scenario's
+// a restarted encoder does and what dev-294 was about; the restart scenario's
 // placed arms set both so that the jump is chosen rather than sampled.
 type rtpPlacement struct {
 	ssrc     uint32
@@ -209,9 +209,9 @@ func (r *matrixRun) launchSender(feed matrixFeed) (what, marker string) {
 //
 // x264 with a key frame every fifty frames and no scene cuts, so a key frame
 // lands on every segment boundary the grid declares, as ffmpeg's -g 50 does;
-// one audio channel for matrixFeed's reason (#77). flvmux carries AVC and AAC
+// one audio channel for matrixFeed's reason (dev-77). flvmux carries AVC and AAC
 // only, which is the whole of what this GStreamer can send as RTMP: its eflvmux
-// writes HEVC without the Enhanced RTMP extended header (#273).
+// writes HEVC without the Enhanced RTMP extended header (dev-273).
 func (r *matrixRun) gstreamerArgs(feed matrixFeed) []string {
 	width, height, _ := strings.Cut(feed.size, "x")
 	args := []string{"-e",

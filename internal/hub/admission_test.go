@@ -47,7 +47,7 @@ channels: {"ch-a": {}, "ch-b": {}}
 // TestTheExcessChannelsAreRejectedAtCapacity: an operator who configures more
 // channels than the node is sized for gets an honest answer, not two hundred
 // channels thrashing. It is a fault the operator must see, so it is logged at
-// WARN: only the hold-out awaiting a first read is INFO (#1248,
+// WARN: only the hold-out awaiting a first read is INFO (dev-1248,
 // firstread_test.go).
 func TestTheExcessChannelsAreRejectedAtCapacity(t *testing.T) {
 	var logged lockedLog

@@ -86,9 +86,9 @@ func (l TimingLock) HasInterval() bool { return l.IntervalID != 0 }
 
 // DerivedJudgeFrames is ClassificationPolicy.JudgeFrames as the project derives
 // it: one frame after a keyframe whose offset moved, the least that tells a jump
-// from jitter (#1254). internal/channel opens every Configuration with it, and
+// from jitter (dev-1254). internal/channel opens every Configuration with it, and
 // TimingLockAt adopts it for a Configuration logged before the field existed
-// (#1257).
+// (dev-1257).
 const DerivedJudgeFrames = 1
 
 // TimingLockAt projects the lock from a timeline at an instant. It is pure: same
@@ -120,7 +120,7 @@ func TimingLockAt(events []TimelineEvent, at time.Time) (TimingLock, error) {
 			// the stage refuses. Such a node judged no frame at all (there was no
 			// cut rule), so 0 restates nothing; an upgrade adopts the derived
 			// default, one frame, by choice rather than refusing a timeline
-			// already on disk (#1257).
+			// already on disk (dev-1257).
 			if lock.Classification.JudgeFrames == 0 {
 				lock.Classification.JudgeFrames = DerivedJudgeFrames
 			}

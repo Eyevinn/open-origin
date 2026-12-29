@@ -29,7 +29,7 @@ import (
 // with jq a line at a time (JSON lines for now).
 //
 // It is not the log and does not try to be. With the timeline's database under
-// segdir (HA-1, #2259) the log answers for itself: the journal is still read at
+// segdir (HA-1, dev-2259) the log answers for itself: the journal is still read at
 // every open, and internal/channel replays only the Programmes the log does not
 // hold (journalledProgrammes), so a log the database brought back gets nothing
 // twice and a segdir written before the database gets its Programmes back.
@@ -90,7 +90,7 @@ func (s *Spill) writeProgramme(channel api.ChannelID, entry api.ProgrammeEntry) 
 //
 // The rewrite is a write like RecordProgramme's, so a held tier does not run it:
 // the running node may still append to the file. It keeps it, and Release runs
-// it, reading the file again then, with the floor this read was given (#2687).
+// it, reading the file again then, with the floor this read was given (dev-2687).
 func (s *Spill) Programmes(channel api.ChannelID, floor time.Time) ([]api.ProgrammeEntry, error) {
 	dir := filepath.Join(s.dir, pathComponent(string(channel)))
 	rows, dropped, corrupt, err := readJournal(filepath.Join(dir, programmeJournalName), floor)

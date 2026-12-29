@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// These are #576. window is the one sizing field a running channel takes live, so a
+// These are dev-576. window is the one sizing field a running channel takes live, so a
 // reapply that grows it past what segdirQuota can hold is an update with no
 // restart. The quota warning used to run only at startup, so the node that
 // needed it most — one an operator had just retuned — never printed it.
@@ -121,7 +121,7 @@ func TestATransactionThatGrowsAWindowPastTheQuotaWarns(t *testing.T) {
 	assertOneQuotaWarning(t, node.log.String(), "2")
 }
 
-// These are #614. segdir and segdirQuota are read only when the spill tier
+// These are dev-614. segdir and segdirQuota are read only when the spill tier
 // opens, at startup, so a reapply's windows land in the tier the node started
 // with. The warning judged them against the next document's tier instead.
 
@@ -164,7 +164,7 @@ func TestAReloadThatAddsASegdirToARAMOnlyNodeStillWarnsAboutRAM(t *testing.T) {
 			warnings := ramWarnings(node.log.String())
 			if len(warnings) != 1 || !strings.Contains(warnings[0], "generation=2 ") {
 				t.Errorf("want one RAM WARN naming generation 2: the node started with no segdir and a "+
-					"reapply does not open one (#614); got %d:\n%s", len(warnings), node.log)
+					"reapply does not open one (dev-614); got %d:\n%s", len(warnings), node.log)
 			}
 			if quota := quotaWarnings(node.log.String()); len(quota) != 0 {
 				t.Errorf("the node judged a spill tier it never opened:\n%s", strings.Join(quota, ""))
@@ -186,7 +186,7 @@ const addsASegdir = `node: {segdir: "/var/lib/open-origin/segments", segdirQuota
 
 // The dry run of that edit reads the chain serve's start load built, and so
 // defaults a's window from the tier the node opened: it names no RAM warning
-// for a 4h ring the reload would not grow (#1531).
+// for a 4h ring the reload would not grow (dev-1531).
 func TestTheDryRunOfAddingASegdirToARAMOnlyNodeKeepsTheDefaultedWindow(t *testing.T) {
 	node := newReapplyNode(t, reapplyRig{document: unsetWindowDocument})
 	answered := httptest.NewRecorder()
@@ -200,7 +200,7 @@ func TestTheDryRunOfAddingASegdirToARAMOnlyNodeKeepsTheDefaultedWindow(t *testin
 	}
 }
 
-// The same reload with a's window unset (#1523, decision): an unset window is 4h
+// The same reload with a's window unset (dev-1523, decision): an unset window is 4h
 // on a node running with a disk tier, and the tier that decides is the one this
 // node opened, so the generation keeps "60s" and the RAM-only ring does not grow
 // to 4h before the restart that opens the segdir.
@@ -231,7 +231,7 @@ func TestAReloadThatRaisesOnlyTheQuotaStillWarnsThatPacksWillBeRefused(t *testin
 			node := reloadWindowWarnNode(t, arrival, over, over+`node: segdirQuota: "200MiB"`+"\n")
 			assertOneQuotaWarning(t, node.log.String(), "2")
 			if warnings := quotaWarnings(node.log.String()); !strings.Contains(warnings[0], "quota=20MiB ") {
-				t.Errorf("the WARN does not name the 20MiB quota the tier opened with (#614):\n%s", warnings[0])
+				t.Errorf("the WARN does not name the 20MiB quota the tier opened with (dev-614):\n%s", warnings[0])
 			}
 		})
 	}

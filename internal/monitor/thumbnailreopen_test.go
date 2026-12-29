@@ -10,7 +10,7 @@ import (
 
 // The thumbnail-failures family describes an optional feature, so a restart
 // onto a Configuration without thumbnails drops it, and one that keeps them
-// keeps its counts, as the per-track counters do (#1140, decision CC-Q2).
+// keeps its counts, as the per-track counters do (dev-1140, decision CC-Q2).
 func TestThumbnailFailuresFollowTheOpenedConfiguration(t *testing.T) {
 	const family = `open_origin_thumbnail_failures_total{channel="ch-a",`
 	tracks, inputs := []api.TrackID{"v720"}, []string{"primary"}

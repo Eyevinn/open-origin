@@ -47,7 +47,7 @@ func (t *InProcess) PublishPackaged(scope api.WriteScope, track api.TrackID, thr
 }
 
 // PublishResolved advances a track's resolved-through checkpoint to through, the
-// newest grid position the packager's backstop has ruled missing (#1343).
+// newest grid position the packager's backstop has ruled missing (dev-1343).
 // It is the watermark's twin, with the watermark's rules: fenced, never
 // regressing, keyed by Configuration.
 func (t *InProcess) PublishResolved(scope api.WriteScope, track api.TrackID, through int64) error {

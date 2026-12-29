@@ -13,9 +13,9 @@ import (
 )
 
 // A concern file: the hand-off socket beside the log, which the start-up sweep
-// leaves alone (#2263).
+// leaves alone (dev-2263).
 
-// TestTheSweepLeavesTheHandoffSocketAlone is #2263's sweep half: the socket a
+// TestTheSweepLeavesTheHandoffSocketAlone is dev-2263's sweep half: the socket a
 // running node answers a takeover on, or a stopped one left, sits beside the
 // timeline's database, and a start keeps it without counting it foreign. Under
 // a short /tmp directory, which sun_path holds.

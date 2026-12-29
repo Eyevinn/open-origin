@@ -81,14 +81,14 @@ import (
 //
 // # And the slot the fill won stays won
 //
-// The other half, which the rig reaches on most recoveries (#79). The fill writes the
+// The other half, which the rig reaches on most recoveries (dev-79). The fill writes the
 // position the clock is in, on the tick, and the returning feed's media for a
 // position arrives after the clock entered it — later by ADR-0002's snap residual
 // plus the pipeline, up to a whole d — so there is usually a position the fill got
 // to first, but not always: a return that re-anchors on a boundary before the
 // fill's tick owns that position, and none of its video comes back into a
-// position the fill wrote (#913). Its media that presents ahead of the first
-// IDR, an audio frame (#933), can still land in the fill's last position. Where
+// position the fill wrote (dev-913). Its media that presents ahead of the first
+// IDR, an audio frame (dev-933), can still land in the fill's last position. Where
 // the fill did get to a unit's position first, the position is the fill's:
 // push drops the media the feed brings back for it (slateState.generated) and
 // counts it on the sink edge, and the live run begins at the first position the
@@ -143,7 +143,7 @@ type slateState struct {
 	// optimisation: the answer for HEVC depends on bits *inside* the parameter
 	// sets rather than on the codec — hi265 codes no P-skip against an
 	// interlaced or transquant-bypass stream, and until v0.6.0 against a
-	// weighted-prediction PPS (#111) — so two HEVC ladders from two encoders
+	// weighted-prediction PPS (dev-111) — so two HEVC ladders from two encoders
 	// get different answers, and each of them gets it once.
 	fillable map[api.TrackID]bool
 
@@ -170,15 +170,15 @@ type slateState struct {
 	closedAt int64
 
 	// from is the position the open span began at, which every track's
-	// overlay clock counts from (#563): the same instant FillerOpened names
+	// overlay clock counts from (dev-563): the same instant FillerOpened names
 	// and a read regenerates the span from, so a late-starting track's live
 	// slate and its regenerated slate are one picture. named is the tracks the
-	// open span's rows have put on the generator (#566).
+	// open span's rows have put on the generator (dev-566).
 	from  int64
 	named map[api.TrackID]bool
 
 	// leaving is the named tracks whose ingest took them back while the
-	// boundary their row names is still ahead of the clock (#1082). The row is
+	// boundary their row names is still ahead of the clock (dev-1082). The row is
 	// owed, not written: the log is ordered by instant, so a row dated ahead of
 	// the clock sorts behind every row appended at the clock until the clock
 	// gets there, and a loss inside that cell would put the opening it writes
@@ -236,7 +236,7 @@ func (s *Sink) fillLost(now time.Time) error {
 	verdict := s.detector.evaluate(now, s.presence.starving())
 
 	// The state is told what the generator covers rather than what the detector
-	// chose, which is #24 — see covered.
+	// chose, which is dev-24 — see covered.
 	//
 	// Before the pass and not after it, which is the one ordering that works.
 	// Every generated unit reaches presence.saw through deliver and clears the
@@ -256,7 +256,7 @@ func (s *Sink) fillLost(now time.Time) error {
 }
 
 // holdFillerSpan opens the span for a covering the generator has written no
-// position for yet (#279), so the timeline says FILLER when channel_state does.
+// position for yet (dev-279), so the timeline says FILLER when channel_state does.
 //
 // A feed that goes away and comes back inside the position its old run is still
 // writing takes the state LIVE → FILLER → LIVE without the generator ever
@@ -282,7 +282,7 @@ func (s *Sink) holdFillerSpan(now time.Time) error {
 	// the boundary after the clock's position has its first fill above it
 	// (fillFrom). The span is held at the lowest position any awaiting track's
 	// fill can start at, naming the tracks that start there, so no row names a
-	// track from a position holding its real media (#692). A row naming no
+	// track from a position holding its real media (dev-692). A row naming no
 	// track is read as naming every track, so none is written: nothing awaiting
 	// means nothing to hold.
 	at := max(edge+1, s.current.handover)
@@ -326,7 +326,7 @@ func (s *Sink) awaitingFill(edge int64) bool {
 }
 
 // joining is whether the feed that opened this Configuration may still be
-// reaching the sink a track at a time (#314): a real run is in progress on some
+// reaching the sink a track at a time (dev-314): a real run is in progress on some
 // track and the clock has not left the handover position. A track with nothing
 // arriving on it then is the half of that feed still on its way, and not dead
 // air.
@@ -360,7 +360,7 @@ func (s *Sink) joining(edge int64) bool {
 // covered is the tracks the generator is actually standing in for: the detector
 // reached for it and this Configuration's Supports accepted the target.
 //
-// It is the distinction #24 turns on. A decision to fill and a fill are
+// It is the distinction dev-24 turns on. A decision to fill and a fill are
 // different events — the first is evidence about the input, the second is a
 // statement about the output — and channel_state names what is going out, so it
 // is this and not verdict.Tracks that reaches presence. A ladder no generator
@@ -420,7 +420,7 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 			// ADR-0002's snap residual, and a fill that reached the position
 			// first would own it (see push) and the returning feed would get
 			// nothing to write into until the window closed. What the feed
-			// skips is still covered, by fillToMeet, on the unit path (#79).
+			// skips is still covered, by fillToMeet, on the unit path (dev-79).
 			//
 			// Or it is a track of a feed that is joining, whose media for the
 			// handover position is on its way behind a sibling's (see joining).
@@ -430,7 +430,7 @@ func (s *Sink) fillTracks(verdict fill, now time.Time) error {
 	}
 
 	// Lowest first position first, so the track whose fill starts earliest is
-	// the one that opens the span (#603). Every row names only the track it
+	// the one that opens the span (dev-603). Every row names only the track it
 	// delivers, and a read dates a track's part of the span by its own row but
 	// never below the span's start: a track whose ingest stopped a position
 	// earlier than the declaration's first track, filled after it, would be
@@ -508,7 +508,7 @@ func (s *Sink) fillToMeet(track api.TrackID, resumed int64) error {
 }
 
 // noteStep keeps a forward PDT step an hls-pull input told: the k positions its
-// media skipped are the filler's, as ADR-0015 behaviour 1 says (#1249), and
+// media skipped are the filler's, as ADR-0015 behaviour 1 says (dev-1249), and
 // fillStep fills them when the track's media lands at the stepped position. A
 // backward step, a step that is not a whole number of d (a tfdt reset under a
 // continuous PDT), and a missing PDT fill nothing: every other missing position
@@ -535,7 +535,7 @@ func (s *Sink) noteStep(fact ingest.PDTFact) {
 // The track leaves the span as fillTracks releases one whose ingest is back,
 // and the span is held open until the clock passes the deadline of the last
 // skipped position, so a sibling track whose step arrives a load later joins
-// this span rather than opening one above its end (openFillerSpan's #1082
+// this span rather than opening one above its end (openFillerSpan's dev-1082
 // rule), which would name none of its filled positions.
 func (s *Sink) fillStep(track api.TrackID, at int64) error {
 	step, stepped := s.slate.steps[track]
@@ -551,7 +551,7 @@ func (s *Sink) fillStep(track api.TrackID, at int64) error {
 
 // fillSilence fills the positions a silence skipped on track, as its first
 // unit past them is pushed: fillStep's run, for a silence the loss timeout
-// judged rather than a step an input told (#2230). A loss is otherwise judged
+// judged rather than a step an input told (dev-2230). A loss is otherwise judged
 // only on the tick, so a track silent for the loss timeout that resumes between
 // two ticks is never judged down, no fill is open for fillToMeet to run, and the
 // whole positions it skipped were the packager's gap. It is judged as a tick at
@@ -559,7 +559,7 @@ func (s *Sink) fillStep(track api.TrackID, at int64) error {
 // saw moves the track's last real unit: presence gates it, and the debounce
 // does not. A silence inside the debounce of the track's last transition is
 // filled whether or not a tick saw it down there and Decide held it off
-// (#2270, #2300, lapsed).
+// (dev-2270, dev-2300, lapsed).
 func (s *Sink) fillSilence(track api.TrackID, at int64, stamp time.Time) error {
 	if _, filling := s.slate.fills[track]; filling || s.options.Slate == nil || s.detector == nil {
 		return nil
@@ -582,7 +582,7 @@ func (s *Sink) fillSkipped(track api.TrackID, skipped, at int64) error {
 	from := open.next
 	// A sibling's fill can have opened the span above the first skipped
 	// position: an audio track whose media straddles that position fills from
-	// the next one (#1344). fillFrom's floor (#603) would then leave this
+	// the next one (dev-1344). fillFrom's floor (dev-603) would then leave this
 	// track's first skipped position to the backstop, a gap, where the step
 	// promised filler. The floor guards the overlay clock a filled video
 	// position carries, and audio's slate carries none, so while no video track
@@ -611,7 +611,7 @@ func (s *Sink) fillSkipped(track api.TrackID, skipped, at int64) error {
 
 // spanMoves is whether the open span's start can move down to position to: the
 // span this Configuration last closed ends at or below it, since a row below
-// that end sorts ahead of its close (#1082), and no video track is filled in
+// that end sorts ahead of its close (dev-1082), and no video track is filled in
 // the open span or named by it, whose positions carry the overlay clock counted
 // from the start (elapsed).
 func (s *Sink) spanMoves(to int64) bool {
@@ -700,7 +700,7 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 	// others awaiting fill: a read dates a track's part of the span by the row
 	// that first names it, and another track's own fill can start below this
 	// position (fillFrom), where a row naming it here would leave its first
-	// filled positions outside its part for a read to regenerate (#603). Each is
+	// filled positions outside its part for a read to regenerate (dev-603). Each is
 	// named by its own first delivery instead.
 	//
 	// The row opening the span names, beside the track being delivered, the
@@ -708,7 +708,7 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 	// the lowest-starting track is filled first, so every other track starts at
 	// or above this position (fillTracks), and on a later pass none starts
 	// below the span's start (fillFrom). One whose ingest already wrote this
-	// position starts above it, and is named by its own first delivery (#692).
+	// position starts above it, and is named by its own first delivery (dev-692).
 	tracks := []api.TrackID{units[0].TrackID}
 	if !s.slate.open {
 		tracks = s.awaitingTracks(units[0].TrackID, segment)
@@ -723,7 +723,7 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 	// the Configuration (ARC-2, ARC-3).
 	s.current.writer.MarkFiller(units[0].TrackID, segment)
 	// And the packager, so this position's last sample ends on the slate's
-	// cadence rather than on the step to whatever follows it (#693).
+	// cadence rather than on the step to whatever follows it (dev-693).
 	s.current.packager.MarkFilled(units[0].TrackID, segment)
 	// And the I-frame sibling, where the filled track has one: the packager
 	// writes it from these same units, so its position is filled for exactly
@@ -775,7 +775,7 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 // fill is ever responsible for: a position older than that has already been
 // judged by the backstop and recorded as a missing span (PKG-5), and writing
 // into it would put bytes behind an EXT-X-GAP a client was told to skip and make
-// the renderers take the mark back when the span closes (#21). An outage longer
+// the renderers take the mark back when the span closes (dev-21). An outage longer
 // than the grace therefore leaves the positions the backstop reached first as
 // the hole they were recorded to be, rather than filling them behind their own
 // marker — and every position above it is filled, whatever the loss timeout,
@@ -790,7 +790,7 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 // runs from the last arrival and the deadline from the grid, and the edge has
 // moved past the position by the time the fill comes due. Nobody else writes
 // that position, so the fill takes it while the backstop has not ruled
-// (unruled), and leaves it to the backstop once it has (#2303).
+// (unruled), and leaves it to the backstop once it has (dev-2303).
 //
 // Except at a handover the ingest never reached, which is the one place the
 // argument above inverts. A Configuration that has produced nothing has had
@@ -799,7 +799,7 @@ func (s *Sink) deliverFilled(units []api.MediaUnit, grid timing.Grid,
 // watermark it seeded there. So the positions between that handover and the
 // live edge are advertised and are nobody's to write but this one's, and a fill
 // starting above them is a cold-started channel serving 404 for its own first
-// position (#23).
+// position (dev-23).
 func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 	at, produced := s.slate.produced[track]
 	from := edge
@@ -814,11 +814,11 @@ func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 	}
 	// And never below the track's held mark: a restart's earlier process packaged
 	// and served those positions, and a URL keeps its bytes (OUT-8), so the
-	// slate leaves them to the pack as push leaves them for media (#2271, #2682).
+	// slate leaves them to the pack as push leaves them for media (dev-2271, dev-2682).
 	if held := s.current.held[track]; from < held {
 		from = held
 	}
-	// And never below an open span's start (#603). A read counts every track's
+	// And never below an open span's start (dev-603). A read counts every track's
 	// overlay clock from the first row the log holds, sorted by From, so a row
 	// dated below the start moves it for every track already filled, and a
 	// track found lost on a later pass than the one that opened the span can
@@ -828,7 +828,7 @@ func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 		from = s.slate.from
 	}
 	// And never at or below a position the generator already wrote for the
-	// track in this Configuration (#1082): in the open span, or in the span
+	// track in this Configuration (dev-1082): in the open span, or in the span
 	// that last closed. The ingest can come back behind the fill, its media for
 	// those positions live-wins drops, and a loss before it climbs past them
 	// reached back into them, so the generator wrote the position a second
@@ -844,8 +844,8 @@ func (s *Sink) fillFrom(track api.TrackID, edge int64) int64 {
 // position: whether it is at or above the packager's frontier for that track,
 // with no missing span open on it. Such a position carries no missing row, and
 // no open span's renderers extend over it, so no document can have marked it a
-// gap (#21); the fill writing it is the ordinary closure of the position before
-// it (#2303).
+// gap (dev-21); the fill writing it is the ordinary closure of the position before
+// it (dev-2303).
 func (s *Sink) unruled(track api.TrackID, at int64) bool {
 	next, ruling := s.current.packager.Unruled(track)
 	return ruling && at >= next
@@ -883,7 +883,7 @@ func (s *Sink) spanHolds(at int64) bool {
 // fill began one position above the track's own watermark. The audio fragmenter
 // then opened a position above its cursor and recorded the position it jumped as
 // a SegmentsMissing span (internal/packager's push), which is the EXT-X-GAP an
-// operator saw once per failover (#176). Nothing else was ever going to write
+// operator saw once per failover (dev-176). Nothing else was ever going to write
 // that position — the media for it does not exist — so the hole belonged to the
 // shorter bound and not to the outage.
 //
@@ -903,10 +903,10 @@ func (s *Sink) fillBacklog() int64 {
 // between the position the filler span began at and this one, taken off the
 // grid rather than off any clock.
 //
-// The span's start and not the track's own fill start, for every track (#563).
+// The span's start and not the track's own fill start, for every track (dev-563).
 // A read regenerates a position from FillerOpened's From (internal/output's
 // filler.go), and a track whose fill started a position or more after the span
-// opened — one input of several going after another (#349) — would otherwise
+// opened — one input of several going after another (dev-349) — would otherwise
 // burn a different clock into the same URL live than on read, which ARC-3's
 // byte identity rules out. It is also what an operator reads off the overlay:
 // how long the channel has been on slate. The clock is a function of two grid
@@ -932,7 +932,7 @@ func (s *Sink) elapsed(at int64) time.Duration {
 // regenerate its positions as slate. So is a track whose ingest already wrote
 // at: its fill starts above it (fillFrom), and naming it here would put a
 // position holding its real media inside its part of the span, for a read that
-// misses the store to regenerate as slate (#692). It joins by its own row at
+// misses the store to regenerate as slate (dev-692). It joins by its own row at
 // its first filled position instead. Sorted, so two nodes write the same row
 // (HA-4). With at = math.MaxInt64 it is every track awaiting fill, wherever its
 // ingest stands.
@@ -951,7 +951,7 @@ func (s *Sink) awaitingTracks(track api.TrackID, at int64) []api.TrackID {
 		if at < s.current.held[id] {
 			// Below its held mark, which a restart's earlier process served: its
 			// fill starts at the mark (fillFrom), and joins there by its own row
-			// (OUT-8, #2682).
+			// (OUT-8, dev-2682).
 			continue
 		}
 		tracks = append(tracks, id)
@@ -991,10 +991,10 @@ func (s *Sink) adoptFills() {
 		return
 	}
 
-	// #179's per-Configuration line — "this channel's grid can hold no filler",
+	// dev-179's per-Configuration line — "this channel's grid can hold no filler",
 	// said here because a grid that is not a whole number of frames refuses
-	// every video track whatever its codec — is gone, and #189 is why. A
-	// Configuration's grid is a timing.Grid, and since #189 no timing.Grid
+	// every video track whatever its codec — is gone, and dev-189 is why. A
+	// Configuration's grid is a timing.Grid, and since dev-189 no timing.Grid
 	// exists whose segment is not a whole number of frames: NewGrid refuses to
 	// return one, naming the segmentDuration to type instead. So the line could
 	// only ever have been said about a grid that cannot reach here, and a
@@ -1023,7 +1023,7 @@ func (s *Sink) adoptFills() {
 //
 // On an open span it records a track joining it — partial loss becoming whole
 // loss — as a further row naming only the tracks no row has named yet, at the
-// position they joined at (#566). The span's start does not move: the reader
+// position they joined at (dev-566). The span's start does not move: the reader
 // adds those tracks to the span the first row opened, and the overlay clock
 // keeps counting from it (elapsed).
 func (s *Sink) openFillerSpan(segment int64, tracks []api.TrackID) error {
@@ -1035,7 +1035,7 @@ func (s *Sink) openFillerSpan(segment int64, tracks []api.TrackID) error {
 		return nil
 	}
 	// A new span opens no lower than the end of the one this Configuration
-	// last closed (#1082). The log is ordered by instant, so a row dated
+	// last closed (dev-1082). The log is ordered by instant, so a row dated
 	// below that end sorts ahead of the row closing it, and every reader of
 	// the log in order (output.FilledRuns, the monitor page) takes it as a
 	// join of the closed span, ended there, and reads the new fill as the
@@ -1059,9 +1059,9 @@ func (s *Sink) openFillerSpan(segment int64, tracks []api.TrackID) error {
 }
 
 // leaveFillerSpan records tracks whose ingest came back while the span stays
-// open for the others (#664): one FillerClosed per track, naming it, at the
+// open for the others (dev-664): one FillerClosed per track, naming it, at the
 // boundary after the last position the generator wrote for it in this span, or
-// at the span's start when it wrote none there (#692).
+// at the span's start when it wrote none there (dev-692).
 //
 // Without it a read took the track as filled from its row to the span's end,
 // and every store miss on its real positions in between (a refused or corrupt
@@ -1070,7 +1070,7 @@ func (s *Sink) openFillerSpan(segment int64, tracks []api.TrackID) error {
 // end. One the opening row named may never have delivered (its ingest returned
 // first, or the span was held open before any fill, holdFillerSpan), and its
 // part then ends where it began, at the span's start: none of its positions
-// was the generator's (#692). The track is taken off named, so a second loss
+// was the generator's (dev-692). The track is taken off named, so a second loss
 // inside the same span rejoins it by a row of its own (openFillerSpan), and a
 // read starts its part again there.
 //
@@ -1078,7 +1078,7 @@ func (s *Sink) openFillerSpan(segment int64, tracks []api.TrackID) error {
 // closeFillerSpan records for every track at once.
 //
 // Each row is written on the first tick the clock has reached the boundary it
-// names, and not before (#1082): the fill writes the position the clock is in,
+// names, and not before (dev-1082): the fill writes the position the clock is in,
 // so that boundary is up to a position ahead of the clock, and a row stamped
 // there sorts behind everything appended at the clock until the clock gets
 // there. A loss inside that cell would open a span, or rejoin one, at or below
@@ -1165,7 +1165,7 @@ func (s *Sink) leftAt(track api.TrackID) int64 {
 //
 // From a stop or a reconfiguration the rows are written at once, so they can
 // be dated up to a position ahead of the clock: the one exception to the rule
-// that a row is dated at or behind it (#1078, #1082).
+// that a row is dated at or behind it (dev-1078, dev-1082).
 //
 // It is called from three places and they are one fact: the ingest took every
 // track back (once the clock reaches that boundary, leaveFillerSpan), a
@@ -1272,7 +1272,7 @@ func (s *Sink) spliced(request packager.Concealment) []api.MediaUnit {
 // The frames are coded against the parameter sets the decoder has in force,
 // which on AVC are the last ones the stream carried in band rather than the
 // Configuration's own: an absorbed epoch changes the first and not the second
-// (#371).
+// (dev-371).
 func (s *Sink) padded(request packager.Concealment) []api.MediaUnit {
 	if len(request.Last) == 0 || request.Step <= 0 {
 		return nil

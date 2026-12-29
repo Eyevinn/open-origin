@@ -13,11 +13,11 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// This file is #774 (#732): an eRTMP stream key, an input's or
+// This file is dev-774 (dev-732): an eRTMP stream key, an input's or
 // the door's, and the CMAF-Ingest credential, bearer or the whole basic
 // "user:password", have SRT's floor of 10 bytes. A door answers a wrong guess
 // as fast as one is sent, so a short key falls in well under a second. A start
-// refuses one; a running node follows #648's rule, as #490's SRT check does:
+// refuses one; a running node follows dev-648's rule, as dev-490's SRT check does:
 // an edit that adds or changes the reference is refused, and a value rotated
 // below the floor behind an unchanged reference is a warning.
 
@@ -187,7 +187,7 @@ channels: %[1]s: inputs: hi: {
 					}
 					if c.app != "" && arrival != "dry run" {
 						if answer := node.publishRTMP(t, c.app, good); answer != ertmpRouted {
-							t.Errorf("a publish with the key the node last read was %s, want %s (#648)",
+							t.Errorf("a publish with the key the node last read was %s, want %s (dev-648)",
 								answer, ertmpRouted)
 						}
 					}

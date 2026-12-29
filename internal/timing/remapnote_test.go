@@ -11,13 +11,13 @@ import (
 )
 
 // remapLine is the fixed text of reanchorTrack's line, which is what a reader
-// greps for and what the live #233 lane asserts is present.
+// greps for and what the live dev-233 lane asserts is present.
 const remapLine = "a track's own timeline moved and the channel's did not"
 
 // runningAhead is a two-track feed whose video is real time and whose audio
 // timeline runs `speed` times faster than it arrives: what ffmpeg sends for an
 // audio-only lavfi source with `-re` placed in front of an input it does not map
-// (#351, measured on the player pass at 193×).
+// (dev-351, measured on the player pass at 193×).
 func runningAhead(span time.Duration, speed int64) []api.MediaUnit {
 	// The audio joins once the video has anchored the channel, as the audio
 	// encoder of a two-input channel does on the player pass.
@@ -45,7 +45,7 @@ func runningAhead(span time.Duration, speed int64) []api.MediaUnit {
 	return merged
 }
 
-// TestATimelineThatKeepsMovingIsNotLoggedOncePerMove is #351's flood. An audio
+// TestATimelineThatKeepsMovingIsNotLoggedOncePerMove is dev-351's flood. An audio
 // track whose timeline runs ahead of its arrival is re-mapped every few units,
 // for as long as it keeps running ahead, and every re-map used to say so: 12,147
 // lines in three minutes on the player pass, about 6 MB of log. One moved

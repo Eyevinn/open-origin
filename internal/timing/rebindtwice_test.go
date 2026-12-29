@@ -9,15 +9,15 @@ import (
 )
 
 // This file holds why the stage keeps its own copy of a resumption stamp
-// (#476, #501). internal/ingest's Resumptions holds one stamp per track, the
+// (dev-476, dev-501). internal/ingest's Resumptions holds one stamp per track, the
 // latest, so a second rebind of a track overwrites the first's. The stage
 // copies the stamp into stage.resumed when the stamped unit arrives and judges
 // the run it opened on that copy (holdingTorn), which keeps the judgement
 // independent of what the ingest does next. rebind_test.go in this package and
-// in internal/packager and internal/ingest hold the rest of #471.
+// in internal/packager and internal/ingest hold the rest of dev-471.
 
 // TestASecondRebindDuringAHeldRunLeavesTheFirstRunJudgedOnTheAnchor is the
-// case #476's declined design loses. A source returns 4.5 s late with its
+// case dev-476's declined design loses. A source returns 4.5 s late with its
 // timeline intact on a fresh session (B), flaps again 0.4 s later and returns
 // on another (C) with its timeline running on through that short outage. The
 // ingest is 200 ms ahead of the stage, so C's stamp replaces B's in the
@@ -63,7 +63,7 @@ func TestASecondRebindDuringAHeldRunLeavesTheFirstRunJudgedOnTheAnchor(t *testin
 	// C: the timeline ran on through its 0.52 s outage, so it steps inside the
 	// tolerance and agrees with an anchor made at B. Its encoder's cadence ran
 	// on too, with an IDR at the reconnect: a cadence restarted there would
-	// miss its boundaries and re-anchor again (#1077), which is not this case.
+	// miss its boundaries and re-anchor again (dev-1077), which is not this case.
 	fromC := firstSpan + returnSpan + flapFrames
 	for i := range 250 {
 		add(fromC+i, seamB+time.Duration(returnSpan+flapFrames+i)*frameDur, i == 0 || (fromC+i)%ladderGOP == 0, i == 0)

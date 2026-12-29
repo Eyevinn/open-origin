@@ -15,7 +15,7 @@ import (
 
 // This file's one scenario feeds a transport stream whose encoder splices its
 // timeline 100 ms forward, signalled on a PES start, signalled on a PCR packet
-// that opens none, and not signalled (#1062, #1124).
+// that opens none, and not signalled (dev-1062, dev-1124).
 
 // signalAfter is how far into the file, by its own PTS, test/tsfeed's
 // --signal-at makes the splice: late enough for the channel to be live and its
@@ -55,30 +55,30 @@ channels: %s: {
 }
 `
 
-// TestASignalledSpliceReanchors is #1062: a TS feed whose encoder signals a 100
+// TestASignalledSpliceReanchors is dev-1062: a TS feed whose encoder signals a 100
 // ms splice with the discontinuity_indicator re-anchors once,
 // open_origin_reanchors_total +1 and one EXT-X-DISCONTINUITY in each playlist.
-// Before #1062 it was concealed: the indicator was ORed with the loss signals
+// Before dev-1062 it was concealed: the indicator was ORed with the loss signals
 // the stage must not re-anchor a small step on.
 //
 // The same splice with nothing on the wire saying so re-anchored nothing under
-// #1062 as first written, and every video position after it was lost at the
+// dev-1062 as first written, and every video position after it was lost at the
 // packager: concealed, the step put each IDR 100 ms past its position's
-// boundary. Since #1073 and #1077 it re-anchored at the first IDR of the first
+// boundary. Since dev-1073 and dev-1077 it re-anchored at the first IDR of the first
 // position that opened off a sync frame, at the cost of that position. Since
-// the cut rule (#1257, #1254) the step's own IDR, which opens its position more
+// the cut rule (dev-1257, dev-1254) the step's own IDR, which opens its position more
 // than half a frame late, is judged and re-anchors on itself, so no position is
 // lost and the packager drops no video, signalled or not. The unsignalled arm
-// stays LIVE throughout (#1114).
+// stays LIVE throughout (dev-1114).
 //
 // The indicator rides on the video PID, which is the PCR PID an ffmpeg mux
-// writes, and since #1124 the node latches it from that PID onto every declared
+// writes, and since dev-1124 the node latches it from that PID onto every declared
 // track's next PES start, so the audio's 100 ms step is signalled too. The
 // latched arm puts the indicator on the PCR PID's last packet before the
 // splice's video PES start that opens no PES, an adaptation-only PCR packet
 // in this encode, and steps from there, so the latch lands on the same IDR
 // the signalled arm flags and the arm expects what that one does. Before
-// #1124 the flag reached no unit, and the packager dropped video for the
+// dev-1124 the flag reached no unit, and the packager dropped video for the
 // misplaced IDR as the unsignalled step then did (54 units by one read). The
 // latch's audio half moves nothing this lane can tell apart, since audio
 // cannot break the anchor: it is held at unit level, by
@@ -115,17 +115,17 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 			document := fmt.Sprintf(signalDocument, arm.channel, timelineSegmentDuration, timelineWindow)
 			h := newHarnessFromBody(t, "signal-"+arm.channel, []byte(document), feedChoice{coldStart: true})
 			h.expectsReanchors(arm.channel, arm.want, "splice", requiredAtEvents, "the lane's subject, which it asserts "+
-				"below and every arm of the survey of #1674 showed")
+				"below and every arm of the survey of dev-1674 showed")
 			if arm.latched {
 				h.expectsReanchorDiscards(boundedByEvents, "the splice signalled on a PCR packet that opens no PES "+
-					"is latched onto every track's next PES start and re-anchored on (#1124), and the audio no "+
+					"is latched onto every track's next PES start and re-anchored on (dev-1124), and the audio no "+
 					"Interval can place is discarded")
 			} else if arm.signalled {
 				h.expectsReanchorDiscards(boundedByEvents, "the signalled splice is re-anchored on, and the partial "+
 					"GOP between it and the next IDR, with the audio no Interval can place, is discarded")
 			} else {
 				h.expectsReanchorDiscards(boundedByEvents, "the unsignalled step re-anchors on its own IDR, more "+
-					"than half a frame late (#1257), and the stepped audio the new anchor maps below "+
+					"than half a frame late (dev-1257), and the stepped audio the new anchor maps below "+
 					"its boundary is discarded where the replaced anchor would carry it inside the new "+
 					"Interval")
 				// Audio only: the stepped audio the replaced anchor still maps
@@ -165,7 +165,7 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 			// then three segments, so the positions after it are closed and in
 			// the window beside the ones before it. The position readAt falls in
 			// is listed once it ends, within a segment of readAt, and the margin
-			// past that is one segment (#1228). Across the unsignalled splice
+			// past that is one segment (dev-1228). Across the unsignalled splice
 			// the channel stays LIVE (ADR-0008's 2026-10-16 note): every poll
 			// reads its state.
 			readAt := started.Add(signalAfter + 4*timelineSegmentDuration)
@@ -205,7 +205,7 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 			}
 			// Every arm reads the packager's drops through this one name. The
 			// edge is exported from 0 for every declared track, so an absent
-			// series is a misnamed one, and it fails every arm (#1228).
+			// series is a misnamed one, and it fails every arm (dev-1228).
 			packagerDropped := func(track string) (string, float64) {
 				series := `open_origin_dropped_units_total{channel="` + arm.channel + `",edge="packager",track="` + track + `"}`
 				value, present, body, err := h.metric(series)
@@ -217,8 +217,8 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 				}
 				return series, value
 			}
-			// The signalled splice re-anchors where it is (#1062), and so, since
-			// the cut rule, does the unsignalled step, on its own IDR (#1257): no
+			// The signalled splice re-anchors where it is (dev-1062), and so, since
+			// the cut rule, does the unsignalled step, on its own IDR (dev-1257): no
 			// position opens off its boundary on the old anchor and the packager drops
 			// no video. Before the cut rule the unsignalled step cost the misplaced
 			// IDR's position, about 52 v1080 units. The unsignalled arm's audio is
@@ -248,7 +248,7 @@ func TestASignalledSpliceReanchors(t *testing.T) {
 				}
 				// What a viewer sees of the same cost: no position missing. Before
 				// the cut rule the misplaced IDR's one position was, and concealed,
-				// as before #1073, every position after the step was.
+				// as before dev-1073, every position after the step was.
 				base, _ := url.Parse(target)
 				positions, err := ParseMediaPlaylist(base, body)
 				if err != nil {

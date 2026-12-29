@@ -17,7 +17,7 @@ import (
 // This file is the teardown sweep every `//go:build live` scenario reaches, and
 // it owns no test of its own.
 //
-// It exists because of #79. `open_origin_segments_refused_total` is the counter
+// It exists because of dev-79. `open_origin_segments_refused_total` is the counter
 // runbook A7 tickets on; it was non-zero in every filler scenario for five days
 // and no lane read it. The corruption lane permits refusals and requires only
 // its drops and implausible timestamps to rise, so nothing held refusals to
@@ -38,20 +38,20 @@ import (
 // a permission that went stale there is red in that lane rather than silent
 // here. A discard edge's
 // declaration can say more: that the edge moves by at most its event's size, or
-// that it must move once the event has happened (#769, discardbounds_test.go).
+// that it must move once the event has happened (dev-769, discardbounds_test.go).
 
 // quietCounters are the nine the sweep holds at zero. They are the ones whose
 // non-zero value is a ticket rather than a reading: bytes the archive would not
 // take, units dropped anywhere (each edge on its own, sweptAs), timestamps no
 // anchor could explain, media this node could not anchor although the
-// timestamps were sound (#233), packs the disk tier would not write, which
-// is seekable depth lost (#1034), a redundant pair's merge continuing a
+// timestamps were sound (dev-233), packs the disk tier would not write, which
+// is seekable depth lost (dev-1034), a redundant pair's merge continuing a
 // switch on a DTS that was not unique inside its window, which no lane's feed
-// is shaped to make (#1096), an output that broke a format's identity, which no
+// is shaped to make (dev-1096), an output that broke a format's identity, which no
 // lane declares, a re-anchor, which a lane that makes one declares by its
-// event (expectsReanchors, #1674), and the timing stage's state breaking an
+// event (expectsReanchors, dev-1674), and the timing stage's state breaking an
 // invariant, which every lane counts with node.timingInvariants on and none
-// may declare: the invariants hold across re-anchors (#1678).
+// may declare: the invariants hold across re-anchors (dev-1678).
 var quietCounters = []string{
 	"open_origin_segments_refused_total",
 	"open_origin_pts_implausible_total",
@@ -64,7 +64,7 @@ var quietCounters = []string{
 	timingInvariantsFamily,
 }
 
-// timingInvariantsFamily is the invariant counter (#1678), named apart for
+// timingInvariantsFamily is the invariant counter (dev-1678), named apart for
 // expectsCounterToMove's refusal.
 const timingInvariantsFamily = "open_origin_timing_invariant_violations_total"
 
@@ -75,12 +75,12 @@ var timingInvariantsOn = regexp.MustCompile(`(?m)^\s*(node: )?timingInvariants: 
 
 // requireTimingInvariants refuses a lane document that leaves
 // node.timingInvariants off: every document a lane hands the harness, template
-// or built in Go, runs with the check on (#1678). Calibration and scale write
-// their own documents, with it off, and never come through here (#1755).
+// or built in Go, runs with the check on (dev-1678). Calibration and scale write
+// their own documents, with it off, and never come through here (dev-1755).
 func requireTimingInvariants(t *testing.T, template string, body []byte) {
 	t.Helper()
 	if !timingInvariantsOn.Match(body) {
-		t.Fatalf("%s: the lane document does not set node.timingInvariants: true (#1678)", template)
+		t.Fatalf("%s: the lane document does not set node.timingInvariants: true (dev-1678)", template)
 	}
 }
 
@@ -95,7 +95,7 @@ func (h *Harness) readTimingInvariants() {
 // invariant series. With node.timingInvariants on, each timing stage reports
 // every invariant at zero as it starts, so a running channel with none is one
 // whose stage was never handed the switch, and the zero the sweep would read
-// off its absence is nothing judged (#1755).
+// off its absence is nothing judged (dev-1755).
 func silentInvariantChannels(values map[string]float64) []string {
 	judged := map[string]bool{}
 	for name := range values {
@@ -109,7 +109,7 @@ func silentInvariantChannels(values map[string]float64) []string {
 		if value == 1 && strings.HasPrefix(name, "open_origin_channel_lifecycle{") &&
 			labelOf(name, "lifecycle") == "running" && !judged[channel] {
 			findings = append(findings, fmt.Sprintf("channel %q is running on a node with node.timingInvariants on "+
-				"and exports no %s series: its timing stage judges nothing (#1755)", channel, timingInvariantsFamily))
+				"and exports no %s series: its timing stage judges nothing (dev-1755)", channel, timingInvariantsFamily))
 		}
 	}
 	return findings
@@ -117,7 +117,7 @@ func silentInvariantChannels(values map[string]float64) []string {
 
 // declarations is this scenario's declaration list as sweepDeclarations
 // (sweepdeclarations_test.go) builds it, so a replay with no node builds it
-// through the same calls (#2185). The four methods below forward to it.
+// through the same calls (dev-2185). The four methods below forward to it.
 func (h *Harness) declarations() sweepDeclarations {
 	return sweepDeclarations{h.t, &h.movingCounters}
 }
@@ -127,12 +127,12 @@ func (h *Harness) declarations() sweepDeclarations {
 //
 // A lane that permits the packager's drops permits its hole WARN with them: the
 // packager logs one beside the drops of each position it cuts short at a hole
-// (#2267), and which drops are a hole's rather than a re-anchor's or a lost
+// (dev-2267), and which drops are a hole's rather than a re-anchor's or a lost
 // head's depends on where the event lands against the grid. A lane that permits
 // ingest-demux's drops permits its continuity WARN on the same reasoning: the
 // branch logs one beside each datagram whose continuity break dropped a frame
-// (#2279), and whether a cut tears a frame on the counter depends on where it
-// lands in the stream. The same holds for its arrival-gap WARN (#2286), logged
+// (dev-2279), and whether a cut tears a frame on the counter depends on where it
+// lands in the stream. The same holds for its arrival-gap WARN (dev-2286), logged
 // beside the frames a silence of over a second tore: whether a lane's loss is
 // seen as a silence or as a counter break depends on how long the cut lasts.
 func (h *Harness) declareDiscards(edge string, per discardEvent, bound discardBound, reason string) {
@@ -156,14 +156,14 @@ const (
 	// ingestDemuxEdge is the demux's own loss edge (monitor.EdgeIngestDemux),
 	// continuityWarning the line a branch logs beside each datagram whose
 	// continuity break dropped a frame, and tearWarning the one it logs beside
-	// each arrival gap that dropped one (#2286).
+	// each arrival gap that dropped one (dev-2286).
 	ingestDemuxEdge   = "ingest-demux"
 	continuityWarning = "a continuity-counter break on this input dropped the frame in progress"
 	tearWarning       = "an arrival gap on this input dropped the frame in progress"
 )
 
 // expectsReanchorDiscards declares that this scenario re-anchors and that the
-// re-anchor may discard media (#645): at most a position of each track's media
+// re-anchor may discard media (dev-645): at most a position of each track's media
 // a re-anchor, unless bound is anyAmount.
 func (h *Harness) expectsReanchorDiscards(bound discardBound, reason string) {
 	h.t.Helper()
@@ -172,7 +172,7 @@ func (h *Harness) expectsReanchorDiscards(bound discardBound, reason string) {
 
 // expectsFillerReturnDiscards declares that this scenario's feed returns into
 // positions the fill already wrote, whose media for them is dropped on the sink
-// edge (live-wins, #79, #658): at most two positions of each track's media a
+// edge (live-wins, dev-79, dev-658): at most two positions of each track's media a
 // return, unless bound is anyAmount. reason says what returns.
 func (h *Harness) expectsFillerReturnDiscards(bound discardBound, reason string) {
 	h.t.Helper()
@@ -180,7 +180,7 @@ func (h *Harness) expectsFillerReturnDiscards(bound discardBound, reason string)
 }
 
 // expectsReanchors declares that this scenario re-anchors channel at an event
-// it makes times (an encoder restart, a splice, a switch; #1674): bounded, at
+// it makes times (an encoder restart, a splice, a switch; dev-1674): bounded, at
 // most one re-anchor an event; required, exactly one; anyAmount, any number,
 // and the reason then says why the count is not the event's. An undeclared
 // channel is held at zero. Each bound is read off the lane's archived runs
@@ -201,15 +201,15 @@ func (h *Harness) expectsDiscards(edge, reason string) {
 // expectsPipelineEndDiscards declares that this scenario ends a channel's
 // pipeline with the node up (a restart, a reload's rebuild, a removal), and
 // that what the trunk still sent after the sink returned may be discarded on
-// sink (#885): at most a position of each track's media a pipeline end. It
+// sink (dev-885): at most a position of each track's media a pipeline end. It
 // need not move, and rarely does.
 func (h *Harness) expectsPipelineEndDiscards(reason string) {
 	h.t.Helper()
 	h.declareDiscards("sink", eachPipelineEnd, boundedByEvents, "a pipeline that ends drops what its trunk "+
-		"still sent after the sink returned (#885): "+reason)
+		"still sent after the sink returned (dev-885): "+reason)
 }
 
-// The anchoring stage's own discards (#658) are swept against where each
+// The anchoring stage's own discards (dev-658) are swept against where each
 // channel stood when it first published a segment of its own media. Every
 // channel a harness starts joins a live feed wherever it is, so its first
 // anchor drops the partial GOP ahead of the first IDR and the audio before it,
@@ -268,7 +268,7 @@ func (h *Harness) watchChannelStarts() {
 					h.timingStart = map[string]map[string]float64{}
 				}
 				if _, seen := h.timingStart[m[1]]; !seen {
-					// Per track (#768): the sweep reads each track's series
+					// Per track (dev-768): the sweep reads each track's series
 					// against its own value here.
 					prefix := `open_origin_dropped_units_total{channel="` + m[1] + `",edge="timing",`
 					start := map[string]float64{}
@@ -310,7 +310,7 @@ func (h *Harness) timingAtStart(series string) (float64, bool) {
 }
 
 // expectsTruncationDiscards declares that this scenario may cut a position short
-// and that the packager drops the rest of it (GEN-8, #271, #658). It may move
+// and that the packager drops the rest of it (GEN-8, dev-271, dev-658). It may move
 // and need not: whether an event lands inside a position still open depends on
 // its phase against the grid. Bounded, the cut is a re-anchor's, at most a
 // position of each track's media each; a hole in the input is anyAmount, since
@@ -322,7 +322,7 @@ func (h *Harness) expectsTruncationDiscards(bound discardBound, reason string) {
 }
 
 // expectsLifecycleFailure declares that this scenario fails channel on purpose
-// (#1674). A failed channel moves no counter the sweep holds, so a lane that
+// (dev-1674). A failed channel moves no counter the sweep holds, so a lane that
 // read its manifests before the failure landed was green on it.
 func (h *Harness) expectsLifecycleFailure(channel, reason string) {
 	h.t.Helper()
@@ -365,11 +365,11 @@ func (h *Harness) expectsCounterToMove(name, reason string) {
 		h.t.Fatalf("%s is not one of the zero-tolerance counters %v", name, quietCounters)
 	}
 	if name == timingInvariantsFamily {
-		h.t.Fatalf("%s is declared by no lane: an invariant broken is a defect wherever it happens (#1678)", name)
+		h.t.Fatalf("%s is declared by no lane: an invariant broken is a defect wherever it happens (dev-1678)", name)
 	}
 	if name == "open_origin_dropped_units_total" {
 		// The family is swept one edge at a time (sweptAs), and what its name
-		// alone still matches is demux-trunk, which no lane may move (#1034).
+		// alone still matches is demux-trunk, which no lane may move (dev-1034).
 		h.t.Fatalf("%s is declared one edge at a time, with expectsDiscards: by its family name it would permit "+
 			"demux-trunk, where a drop is a bug", name)
 	}
@@ -427,7 +427,7 @@ func (h *Harness) unquietCounters() []string {
 	values := ParseMetrics(body)
 	// The declared discard edges' sizes and required moves, against the
 	// events on this node's own timeline: the scrape is this node's, so a
-	// retired node's events are not its counters' (#769).
+	// retired node's events are not its counters' (dev-769).
 	var findings []string
 	if timeline, err := readDiscardTimeline(processText(h.node)); err != nil {
 		findings = append(findings, fmt.Sprintf("the node's timeline did not read, so no discard bound was held: %v", err))
@@ -453,7 +453,7 @@ func (h *Harness) unquietCounters() []string {
 		family, _, _ := strings.Cut(name, "{")
 		if blank := trackless(name); blank != "" {
 			// At any value: a stage drop is always a track's, so a series
-			// without one is a drop that lost its track (#768).
+			// without one is a drop that lost its track (dev-768).
 			findings = append(findings, fmt.Sprintf("%s = %v: the %s edge has a series under track=\"\"", name, value, blank))
 			continue
 		}
@@ -467,7 +467,7 @@ func (h *Harness) unquietCounters() []string {
 		}
 		if family == discards("timing") {
 			// A channel starting is allowed; what came after its first segment
-			// of its own media is not, unless declared (#658).
+			// of its own media is not, unless declared (dev-658).
 			start, published := h.timingAtStart(name)
 			if !published {
 				h.t.Logf("teardown sweep: %s = %v, from a channel that never published its own media: "+

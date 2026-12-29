@@ -9,9 +9,9 @@ import (
 
 // TestLostAfterIsTheStagesOwn holds the exported LostAfter to the value a paced stage
 // actually waits, on the shapes TestALostSessionIsNotReadBeforeTwoFrameIntervals pins,
-// so a lane that bounds its wait by LostAfter (#1081) moves when the stage does. The
+// so a lane that bounds its wait by LostAfter (dev-1081) moves when the stage does. The
 // inherited row is a stage whose grid is built before any unit, so lostAfter reads the
-// built grid's rate rather than the declared one (#1083).
+// built grid's rate rather than the declared one (dev-1083).
 func TestLostAfterIsTheStagesOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

@@ -7,7 +7,7 @@
 //
 // The acme branch's report of why it did not match — that mode is not "acme" —
 // is not in the expectation: the loader reports a #TLS block against the branch
-// its mode selects (#300, selectBranches).
+// its mode selects (dev-300, selectBranches).
 listeners: public: tls: {
 	mode: "static"
 	cert: "/etc/open-origin/tls/origin.pem"

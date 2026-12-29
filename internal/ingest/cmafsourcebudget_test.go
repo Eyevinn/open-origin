@@ -10,7 +10,7 @@ import (
 )
 
 // bytesPerSecond on CMAF-Ingest bounds a source's average and not one request
-// (#492). A source on that door makes a request per
+// (dev-492). A source on that door makes a request per
 // fragment, and before this every request was admitted with a full bucket of
 // its own, so a source posting back to back was held to nothing but the
 // per-fragment body cap.

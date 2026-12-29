@@ -20,7 +20,7 @@ func (r *driftSeries) AVDrift(drift time.Duration) {
 }
 
 // TestTheAVDriftGaugeFollowsAnAudioClockThatDriftsAfterTheAnchor is A17's
-// trigger (#984): open_origin_av_drift_seconds is the distance between the
+// trigger (dev-984): open_origin_av_drift_seconds is the distance between the
 // reference video's and the reference audio's latest timestamp-to-arrival skew,
 // so an audio clock that runs away from its arrivals after the anchor is in
 // force must move it, reading by reading.
@@ -79,7 +79,7 @@ func TestTheAVDriftGaugeFollowsAnAudioClockThatDriftsAfterTheAnchor(t *testing.T
 	}
 }
 
-// TestAnInheritedTimelineReportsNoAVDriftAndKeepsItsSkews is #1672: on an
+// TestAnInheritedTimelineReportsNoAVDriftAndKeepsItsSkews is dev-1672: on an
 // inherited timeline (hls-pull PDT, CMAF-Ingest tfdt) a unit's arrival is the
 // instant its whole object came in (a fetch or a POST), so the two reference
 // skews differ by the phase between the two objects plus how far apart the two
@@ -91,7 +91,7 @@ func TestAnInheritedTimelineReportsNoAVDriftAndKeepsItsSkews(t *testing.T) {
 	const (
 		d = 2 * MPEG2TSTimescale
 		// The audio object of each position comes in this long after the video
-		// one (the #1324 trial's pull channel read a 0.39 s median). It is not
+		// one (the dev-1324 trial's pull channel read a 0.39 s median). It is not
 		// what the row needs: within one object the latest video unit already
 		// sits up to d from each audio unit, so a zero phase reports too.
 		fetchPhase = 390 * time.Millisecond

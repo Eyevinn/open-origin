@@ -104,7 +104,7 @@ func reasons() []Reason {
 
 // overrun runs call, waits until it has armed one more deadline on the scripted
 // clock than were armed when it started, steps the clock by deadline, and returns
-// call's answer. The deadline is on the injected clock (#1433), so this is how a
+// call's answer. The deadline is on the injected clock (dev-1433), so this is how a
 // test fires it: on an observed fact, never a sleep a loaded runner can outlast.
 func (h *harness) overrun(t *testing.T, deadline time.Duration, call func() error) error {
 	t.Helper()
@@ -146,7 +146,7 @@ func reasonOf(t *testing.T, err error) Reason {
 
 // --- Property 1: at most one decode per channel -----------------------------
 
-// TestOneChannelsDecodeNeverRefusesAnothers (#1604): the permit is per channel,
+// TestOneChannelsDecodeNeverRefusesAnothers (dev-1604): the permit is per channel,
 // so a decode that hangs on one channel's bytes leaves every other channel's
 // preview decoding inside its own deadline, where a node-wide permit would
 // refuse each of them as `budget` and count it against them. That a channel's
@@ -612,7 +612,7 @@ func TestOnlyTheFirstIDRInAnAccessUnitIsDecoded(t *testing.T) {
 // own bound: a crafted sample of four-byte prefixes is cheap to write and not
 // free to walk, and the slice that holds the result is this package's
 // allocation, not hi264's. It pins maxAccessUnitNALUs at two settings of each
-// of its sources (#2677): HEVC's 600 slice segments and 99 non-VCL units at
+// of its sources (dev-2677): HEVC's 600 slice segments and 99 non-VCL units at
 // either budget, and AVC's one slice per macroblock of MaxPixels and 291
 // non-VCL units, 35107 at the default 4096x2176 and 8451 at 1920x1088. The
 // numbers are written out rather than read from maxAccessUnitNALUs, which a
@@ -798,9 +798,9 @@ func TestThePreviewColourComesFromTheEpochAndNotFromTheFrame(t *testing.T) {
 	}
 }
 
-// TestAForgottenChannelLeavesNoAnswerBehind is #579's preview half: the decoder
+// TestAForgottenChannelLeavesNoAnswerBehind is dev-579's preview half: the decoder
 // keeps one cached answer per channel it was asked about, and a channel the hub
-// removed (Cells.Forget beside it, #572) must not keep one for the life of the
+// removed (Cells.Forget beside it, dev-572) must not keep one for the life of the
 // process.
 func TestAForgottenChannelLeavesNoAnswerBehind(t *testing.T) {
 	h := newHarness(t, func(*IDR, Budget) ([]byte, error) { return []byte("jpeg"), nil })

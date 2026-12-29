@@ -10,7 +10,7 @@ import (
 )
 
 // A credential of the wrong length is refused, in both schemes, and the right
-// one is admitted (#504). This half holds the behaviour the digest comparison
+// one is admitted (dev-504). This half holds the behaviour the digest comparison
 // must keep; it cannot see the length oracle the comparison removes, which is
 // a timing property, and TestTheCMAFIngestCredentialIsComparedOverDigests
 // holds that instead.
@@ -62,14 +62,14 @@ func TestACMAFIngestCredentialOfTheWrongLengthIsRefused(t *testing.T) {
 }
 
 // The CMAF-Ingest credential is compared over SHA-256 digests, as the control
-// token is, and never raw (#504); the configured credential's digest is the
+// token is, and never raw (dev-504); the configured credential's digest is the
 // one the door computed when it was built, and never one computed per request
-// (#777).
+// (dev-777).
 //
 // subtle.ConstantTimeCompare returns at once on a length mismatch, so over the
 // raw values a refusal's timing is the configured credential's length, and
 // hashing the configured credential per request made it that length in
-// 64-byte blocks. No test can time either on a loaded machine (#65), so this
+// 64-byte blocks. No test can time either on a loaded machine (dev-65), so this
 // reads the source instead: authorize compares, in both schemes, the digest of
 // what was presented with d.credentialDigest through credentialMatches, and
 // hashes nothing else and compares nothing itself; credentialMatches takes two

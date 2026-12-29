@@ -15,18 +15,18 @@ import (
 )
 
 // A stop the reapply's deadline cut stays on the hub's books as a leftover
-// (#771, #751), and a leftover never forgets a channel reinstalled under its
+// (dev-771, dev-751), and a leftover never forgets a channel reinstalled under its
 // id. cmd/open-origin's leftover_test.go (same basename) proves the
 // transaction-level half: the edit is answered through a real http.Server, its
 // plan naming the stop that did not finish.
 
-// TestAStopTheReapplysDeadlineCutStaysOnTheBooks is #771, the hub-level half of
-// #751: the stop stays on the books.
+// TestAStopTheReapplysDeadlineCutStaysOnTheBooks is dev-771, the hub-level half of
+// dev-751: the stop stays on the books.
 //
 // A channel's write blocked on a stalled volume cannot hear a stop until the
 // write returns. The stand-in here is ch-a's first sink, which ignores both stop
 // requests until the test releases it. A reapply that restarts or removes ch-a
-// then gives up on that stop at its deadline. Before #771 the hub dropped the
+// then gives up on that stop at its deadline. Before dev-771 the hub dropped the
 // old pipeline from its books there: Forget ran beside it, and the drain's Stop
 // returned nil at once while it still ran. Now it is a leftover: the plan says
 // the stop did not finish, Stop waits for it under the drain's context and
@@ -166,7 +166,7 @@ func TestAStopTheReapplysDeadlineCutStaysOnTheBooks(t *testing.T) {
 	}
 }
 
-// TestALeftoverDoesNotForgetTheChannelReinstalledUnderItsID (#771): a removed
+// TestALeftoverDoesNotForgetTheChannelReinstalledUnderItsID (dev-771): a removed
 // channel's leftover forgets the id when its pipeline ends, and that runs
 // outside the control plane's lock: a reapply that adds the channel back can
 // install and start it at any moment. If the look ("is the id back?") and the
@@ -258,12 +258,12 @@ func (s *lineSignal) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// TestARestartsReplacementWaitsForTheLeftoverOrOneDrainDeadline (#971): a
+// TestARestartsReplacementWaitsForTheLeftoverOrOneDrainDeadline (dev-971): a
 // restart whose stop the reapply's deadline cut used to install and start its
 // replacement at once, beside the old pipeline still running. Every standalone
 // writer holds term 0, so the old one's IntervalClosed row was appended after
 // the replacement had read the timeline, and the replacement's Period started
-// before positions the old one had listed (#611, #724). The replacement now
+// before positions the old one had listed (dev-611, dev-724). The replacement now
 // starts when the leftover ends, or one drain deadline later if it has not, and
 // then as it always did.
 func TestARestartsReplacementWaitsForTheLeftoverOrOneDrainDeadline(t *testing.T) {

@@ -17,7 +17,7 @@ channels: sport: {}
 `
 
 // TestEachChannelReadsItsOwnPeriodPolicyFromTheLiveSnapshot is serve's half of
-// #1063's live field (#1113): the lookup channel.Options.PeriodPolicy is given
+// dev-1063's live field (dev-1113): the lookup channel.Options.PeriodPolicy is given
 // answers each channel with its own entry, and after a reload with the edited
 // one, which is what the writer records on the next Interval it opens
 // (internal/channel's TestAPeriodPolicyEditAppliesFromTheNextInterval reads

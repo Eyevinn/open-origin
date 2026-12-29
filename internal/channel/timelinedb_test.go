@@ -18,7 +18,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A concern file: a node restart over the timeline's database (HA-1, #2259).
+// A concern file: a node restart over the timeline's database (HA-1, dev-2259).
 // The log survives the process and the checkpoints beside it do not, so the
 // second process takes nextConfigID's surviving-log branch with no
 // packaged-through watermark for the Configuration it continues.
@@ -77,7 +77,7 @@ func TestANodeRestartOverTheTimelineDatabaseMarksItsOutageMissing(t *testing.T) 
 	}
 }
 
-// TestASegdirWrittenBeforeTheDatabaseResumesThroughItsRecord (#2259): a volume
+// TestASegdirWrittenBeforeTheDatabaseResumesThroughItsRecord (dev-2259): a volume
 // a binary without the database wrote has packs and a .configuration and no
 // timeline.db, so the first start over it opens an empty database, and resumes
 // the Configuration off the record with its window rebuilt from the packs,
@@ -104,7 +104,7 @@ func TestASegdirWrittenBeforeTheDatabaseResumesThroughItsRecord(t *testing.T) {
 	low, _ := producedSpan(t, first, "v720")
 	if got := handoverOf(t, second); got > low {
 		t.Errorf("the resumed Configuration hands over at %d and the volume holds media from %d; "+
-			"the window was not rebuilt from the packs (#119)", got, low)
+			"the window was not rebuilt from the packs (dev-119)", got, low)
 	}
 }
 
@@ -147,7 +147,7 @@ func TestANodeRestartOverTheTimelineDatabaseRecordsEachProgrammeOnce(t *testing.
 // mint over a log that outlived its process: the retired Configuration is on
 // the log, so the renderers list it before the new one, and everything past the
 // newest position each of its tracks holds on the volume, up to the bound on
-// the new one's handover, is a closed missing span on its namespace (#721,
+// the new one's handover, is a closed missing span on its namespace (dev-721,
 // retiredTail). Without it, the restart's outage is listed under the retired
 // Configuration as media that 404s.
 func TestAMintOverTheTimelineDatabaseMarksTheRetiredConfigurationsTail(t *testing.T) {
@@ -191,10 +191,10 @@ func TestAMintOverTheTimelineDatabaseMarksTheRetiredConfigurationsTail(t *testin
 // is a node restart whose returning feed lands inside the cell the previous
 // process last completed: an hls-pull channel rejoins its origin at the newest
 // listed segment, which its PDT puts at a position the previous run already
-// packaged (#2269's gate, TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart).
+// packaged (dev-2269's gate, TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart).
 // Over the timeline database the restart must do what it does without one:
-// the store refuses nothing (#923's A7), and every position the first run
-// stored keeps the bytes it was served with (OUT-8, #2271). The returning
+// the store refuses nothing (dev-923's A7), and every position the first run
+// stored keeps the bytes it was served with (OUT-8, dev-2271). The returning
 // feed's units at a held position are dropped and counted on the sink edge as a
 // below-handover drop, and each track's first new position is the one above the
 // newest it holds, so nothing between is listed without bytes.
@@ -239,7 +239,7 @@ func TestANodeRestartInsideTheLastCellTreatsItsMediaAsANodeWithoutTheDatabaseDoe
 				// it, as the SIGKILL test does: a real SIGKILL releases the
 				// open pack's flock, and the first run's Spill, still alive in
 				// this process, does not, so the sweep would leave its pack as
-				// one another writer holds (#2262, #2302).
+				// one another writer holds (dev-2262, dev-2302).
 				killed := t.TempDir()
 				if err := os.CopyFS(killed, os.DirFS(dir)); err != nil {
 					t.Fatalf("copying the volume as the crash left it: %v", err)
@@ -263,7 +263,7 @@ func TestANodeRestartInsideTheLastCellTreatsItsMediaAsANodeWithoutTheDatabaseDoe
 				for position, digest := range before {
 					if after[position] != digest {
 						t.Errorf("%s position %d changed its bytes across the restart; a URL a player was "+
-							"already served must keep them (OUT-8, #2271)", track, position)
+							"already served must keep them (OUT-8, dev-2271)", track, position)
 					}
 				}
 			}
@@ -277,7 +277,7 @@ func TestANodeRestartInsideTheLastCellTreatsItsMediaAsANodeWithoutTheDatabaseDoe
 				}
 				if dropped[track] == 0 {
 					t.Errorf("%s: no unit was dropped on %q, though the returning feed lands inside held "+
-						"position %d; a discarded unit is counted (#658)", track, monitor.EdgeSink, held)
+						"position %d; a discarded unit is counted (dev-658)", track, monitor.EdgeSink, held)
 				}
 			}
 		})
@@ -285,14 +285,14 @@ func TestANodeRestartInsideTheLastCellTreatsItsMediaAsANodeWithoutTheDatabaseDoe
 }
 
 // TestARestartWhoseFeedGoesSilentFillsNoHeldPosition is the fill's half of
-// #2271: a node restart over the timeline database whose returning feed goes
+// dev-2271: a node restart over the timeline database whose returning feed goes
 // silent on a-main before a-main passes the positions the first process
 // packaged and served. The video either keeps coming or stops with the audio.
 // The slate takes over from each track's held mark, never below it: while
 // those positions are still in the ring, each keeps the bytes it was served with
 // (OUT-8), and no FillerOpened row names a track at a position it holds. That
 // includes the row opening a span for another track, which names every track
-// awaiting fill (#2682).
+// awaiting fill (dev-2682).
 func TestARestartWhoseFeedGoesSilentFillsNoHeldPosition(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -347,7 +347,7 @@ func TestARestartWhoseFeedGoesSilentFillsNoHeldPosition(t *testing.T) {
 				for position, digest := range before {
 					if after[position] != digest {
 						t.Errorf("%s position %d changed its bytes across the restart: the fill wrote a "+
-							"position the first run served (OUT-8, #2682)", track, position)
+							"position the first run served (OUT-8, dev-2682)", track, position)
 					}
 				}
 			}
@@ -365,7 +365,7 @@ func TestARestartWhoseFeedGoesSilentFillsNoHeldPosition(t *testing.T) {
 				at := timing.SegmentAt(grid, opened.From)
 				for _, track := range opened.Tracks {
 					if at < held[track] {
-						t.Errorf("a FillerOpened row names %s at position %d, below its held mark %d (#2682)",
+						t.Errorf("a FillerOpened row names %s at position %d, below its held mark %d (dev-2682)",
 							track, at, held[track])
 					}
 				}
@@ -374,14 +374,14 @@ func TestARestartWhoseFeedGoesSilentFillsNoHeldPosition(t *testing.T) {
 	}
 }
 
-// TestARestartWhoseFeedBlipsInsideItsHeldCellsStillBracketsASpan is #279's
+// TestARestartWhoseFeedBlipsInsideItsHeldCellsStillBracketsASpan is dev-279's
 // shape after a restart whose clock stands a cell behind every position the
 // volume holds, as it does when the first run's media ran ahead of the clock:
 // the returning feed is lost and comes back before the generator gets a
 // position. The channel went LIVE → FILLER → LIVE, so the timeline holds one
 // span, and it is held where the fill would have taken over: at a track's held
 // mark, never below it, so its row names no track at a position the first run
-// served (OUT-8, #2682).
+// served (OUT-8, dev-2682).
 func TestARestartWhoseFeedBlipsInsideItsHeldCellsStillBracketsASpan(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -432,12 +432,12 @@ func TestARestartWhoseFeedBlipsInsideItsHeldCellsStillBracketsASpan(t *testing.T
 	opened, closed := fillerSpans(t, second)
 	if len(opened) != 1 || len(closed) != 1 {
 		t.Fatalf("LIVE → FILLER → LIVE recorded %d filler.opened and %d filler.closed rows, want one "+
-			"of each (#279)", len(opened), len(closed))
+			"of each (dev-279)", len(opened), len(closed))
 	}
 	at := timing.SegmentAt(grid, opened[0].From)
 	for _, track := range opened[0].Tracks {
 		if at < held[track] {
-			t.Errorf("the FillerOpened row names %s at position %d, below its held mark %d (#2682)",
+			t.Errorf("the FillerOpened row names %s at position %d, below its held mark %d (dev-2682)",
 				track, at, held[track])
 		}
 	}
@@ -532,14 +532,14 @@ func segmentDigests(t *testing.T, run trunkRun, track api.TrackID, positions []i
 }
 
 // TestASIGKILLLosesThePositionItWasBuildingRatherThanPackagingItAgain is OUT-8 over a write a SIGKILL
-// tore (#2293). The first run is killed, not stopped: the volume and the
+// tore (dev-2293). The first run is killed, not stopped: the volume and the
 // timeline database are copied as they stand while it is still writing,
 // mid-cell, which is what the next process finds after a SIGKILL. Nothing drained, nothing sealed, and no closing row was written. The
 // cell the run was building had chunks, so it was listed and may have been
 // served, and it is in no pack. The restart's returning feed lands in that very
 // cell (hls-pull rejoins at the origin's newest segment). The position is lost:
 // marked missing and never packaged again, since only a position never served
-// is packaged (#2271).
+// is packaged (dev-2271).
 func TestASIGKILLLosesThePositionItWasBuildingRatherThanPackagingItAgain(t *testing.T) {
 	t.Parallel()
 	dir, killed := t.TempDir(), t.TempDir()
@@ -596,7 +596,7 @@ func TestASIGKILLLosesThePositionItWasBuildingRatherThanPackagingItAgain(t *test
 	for track, lost := range building {
 		if slices.Contains(storedPositions(second.written(), track), lost) {
 			t.Errorf("%s: position %d was listed before the SIGKILL and is in no pack, and the restarted run "+
-				"packaged it again; a crash loses it and marks it missing (OUT-8, #2293)", track, lost)
+				"packaged it again; a crash loses it and marks it missing (OUT-8, dev-2293)", track, lost)
 		}
 		spans := missingSpans(t, second.written(), track)
 		covered := false
@@ -610,8 +610,8 @@ func TestASIGKILLLosesThePositionItWasBuildingRatherThanPackagingItAgain(t *test
 	}
 }
 
-// TestASIGKILLWithNoSurvivingLogLosesThePositionItWasBuilding is #2293's rule
-// on the path with no timeline log (#2296): the restart's timeline.db would not
+// TestASIGKILLWithNoSurvivingLogLosesThePositionItWasBuilding is dev-2293's rule
+// on the path with no timeline log (dev-2296): the restart's timeline.db would not
 // open, so the log is a fresh one in memory and the Configuration resumes off
 // the volume's own record. The only sign of the kill is the footerless pack the
 // startup sweep recovers, and the position to hold is the one above the newest
@@ -672,7 +672,7 @@ func TestASIGKILLWithNoSurvivingLogLosesThePositionItWasBuilding(t *testing.T) {
 	for track, lost := range building {
 		if slices.Contains(storedPositions(second.written(), track), lost) {
 			t.Errorf("%s: position %d was listed before the SIGKILL and is in no pack, and the restarted run "+
-				"with no log packaged it again; a crash loses it and marks it missing (OUT-8, #2296)",
+				"with no log packaged it again; a crash loses it and marks it missing (OUT-8, dev-2296)",
 				track, lost)
 		}
 		spans := missingSpans(t, second.written(), track)
@@ -688,8 +688,8 @@ func TestASIGKILLWithNoSurvivingLogLosesThePositionItWasBuilding(t *testing.T) {
 }
 
 // TestADrainThatOverranLosesThePositionItWasBuildingWhateverTheTeardownOrder is
-// the same rule over a SIGTERM whose channels phase ran out of time (#2318,
-// #2315: a position the stop could not finish is a gap, never served
+// the same rule over a SIGTERM whose channels phase ran out of time (dev-2318,
+// dev-2315: a position the stop could not finish is a gap, never served
 // half-built). The graceful request is raised, the boundary is out of reach,
 // and the deadline cancels the channel mid-cell. Its teardown then runs to the
 // end with the timeline still open, which is the order serve loses when the
@@ -724,7 +724,7 @@ func TestADrainThatOverranLosesThePositionItWasBuildingWhateverTheTeardownOrder(
 	for _, event := range channelEvents(t, first.events) {
 		if row, ok := event.(api.IntervalClosed); ok {
 			t.Errorf("the overrun stop closed Interval %d (%s) with its teardown finished before the "+
-				"timeline closed; an overrun is a kill, and its newest Interval stays open (#2318)",
+				"timeline closed; an overrun is a kill, and its newest Interval stays open (dev-2318)",
 				row.IntervalID, row.Reason)
 		}
 	}
@@ -755,7 +755,7 @@ func TestADrainThatOverranLosesThePositionItWasBuildingWhateverTheTeardownOrder(
 	for track, lost := range building {
 		if slices.Contains(storedPositions(second.written(), track), lost) {
 			t.Errorf("%s: position %d, the one the overrun stop was building, is served by the restarted "+
-				"run; a position the stop could not finish is a gap (#2315, #2318)", track, lost)
+				"run; a position the stop could not finish is a gap (dev-2315, dev-2318)", track, lost)
 		}
 		spans := missingSpans(t, second.written(), track)
 		covered := false
@@ -770,7 +770,7 @@ func TestADrainThatOverranLosesThePositionItWasBuildingWhateverTheTeardownOrder(
 }
 
 // TestAReplacementBesideALivePredecessorPackagesTheNextPositionRatherThanLosingIt
-// is the other side of #2293's predicate: an open Interval is a kill only when
+// is the other side of dev-2293's predicate: an open Interval is a kill only when
 // this process holds no checkpoint for it. A replacement can open beside a
 // predecessor still running in the same process, on the same timeline, before
 // the predecessor's IntervalClosed lands (internal/hub/reconcile.go,
@@ -817,7 +817,7 @@ func TestAReplacementBesideALivePredecessorPackagesTheNextPositionRatherThanLosi
 	for track, at := range next {
 		if !slices.Contains(storedPositions(second.written(), track), at) {
 			t.Errorf("%s: position %d, the one after the live predecessor's newest listed, was not packaged; "+
-				"only a killed predecessor's position is lost (#2293)", track, at)
+				"only a killed predecessor's position is lost (dev-2293)", track, at)
 		}
 		for _, span := range missingSpans(t, second.written(), track) {
 			if span[0] <= at && at < span[1] {

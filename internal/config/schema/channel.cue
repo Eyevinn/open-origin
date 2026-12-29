@@ -58,7 +58,7 @@ import "time"
 	// duration to use instead; one that discovers its rate says so when its
 	// Configuration opens, because until then there is no rate to judge.
 	//
-	// It is at least 1s, and the loader refuses less (#567): $Number$ is the grid
+	// It is at least 1s, and the loader refuses less (dev-567): $Number$ is the grid
 	// position since 1970 and DASH's @startNumber is 32 bits, which at 1s lasts
 	// until 2106 and below about 0.42s has already run out.
 	//
@@ -66,7 +66,7 @@ import "time"
 	// restart through the existing reconcile path.
 	//
 	// On the hls-program-date-time anchor, and on arrival-time with an hls-pull
-	// input, it has no default (ADR-0015, ING-15, #2362): unset it is the
+	// input, it has no default (ADR-0015, ING-15, dev-2362): unset it is the
 	// source's EXTINF, read at the first playlist read and written into the
 	// resolved configuration as one more layer before the config digest is
 	// taken. Until then each load-time check that reads it is skipped, and the
@@ -112,7 +112,7 @@ import "time"
 	// written in the document rather than inferred from behaviour.
 	//
 	// The pattern is the whole of its shape here; its floor, 20 fps, and the int64
-	// bound on each number are the loader's (checkFrameRate, #1623, #1738), since
+	// bound on each number are the loader's (checkFrameRate, dev-1623, dev-1738), since
 	// a ratio string has no order or width in CUE.
 	frameRate?: string & =~"^[1-9][0-9]*(/[1-9][0-9]*)?$"
 
@@ -126,27 +126,27 @@ import "time"
 	// window is the depth the node keeps (the RAM ring alone, or the segdir with a
 	// hot tail), and the most any manifest may advertise: DASH's
 	// timeShiftBufferDepth is this value, and the HLS media and I-frame playlists
-	// list hlsWindow of it (#1018). It sizes the RAM ring, so an operator sizes
+	// list hlsWindow of it (dev-1018). It sizes the RAM ring, so an operator sizes
 	// nothing else — ring size and spill retention are derivable, and three
 	// numbers to keep mutually consistent by hand is two too many.
 	//
 	// It spans three target durations (T, segmentDuration rounded to the second)
-	// in whole segments plus two, and the loader refuses less (#514, #523, #607,
-	// #662): RFC 8216 §6.2.2 forbids a live playlist shorter than 3T, a playlist
+	// in whole segments plus two, and the loader refuses less (dev-514, dev-523, dev-607,
+	// dev-662): RFC 8216 §6.2.2 forbids a live playlist shorter than 3T, a playlist
 	// lists whole segments, and its newest is the last packaged, up to two behind
 	// the clock while the packager waits for it. The bound is (ceil(3T/d) + 2)·d:
 	// "2s" needs "10s", "2.002s" needs "10.01s", and a window below it that loaded
-	// before #662 is refused (timing.MinimumWindow).
+	// before dev-662 is refused (timing.MinimumWindow).
 	//
 	// With thumbnails on, the image playlist lists whole sheets of the window, so
 	// the same bound holds on the sheet's span S (3k·d) and its rounded target T:
 	// ceil(3T/S)·S plus two segments, "94s" at "2s" and "121.6s" at "3.2s", and the
-	// loader refuses less (#1162, timing.MinimumThumbnailWindow). Unset on such a
+	// loader refuses less (dev-1162, timing.MinimumThumbnailWindow). Unset on such a
 	// channel or template, window is that minimum, not "60s": the loader writes it
 	// before this default applies, and /api/config shows it.
 	//
 	// Unset on a node running with a disk tier (node.segdir), window is "4h"
-	// (#1523): the segdir holds the depth and RAM keeps only its hot tail, so an
+	// (dev-1523): the segdir holds the depth and RAM keeps only its hot tail, so an
 	// hourly programme stays playable from its start. The tier that decides is the
 	// one the node opened at start, since node.segdir takes effect only on restart:
 	// a reload that adds a segdir leaves an unset window at "60s" until then, and
@@ -155,7 +155,7 @@ import "time"
 	window: *"60s" | #Duration
 
 	// hlsWindow is how much of window the HLS media and I-frame playlists list,
-	// and the multivariant playlist's view of them (#1018): the segments in the
+	// and the multivariant playlist's view of them (dev-1018): the segments in the
 	// playlist, where window is the segments kept. A segment older than it but
 	// inside window is still served by its URL. The image playlist is not capped
 	// and lists the whole window, since a thumbnail sheet spans about 30 s and a
@@ -189,7 +189,7 @@ import "time"
 	// It is not refused on any codec, because the loader cannot see one: codec is
 	// discovered (#Track.codec). What a channel whose video has no in-process
 	// decoder (AV1, ADR-0014) does with it is decided where its Configuration
-	// opens (#481), not here.
+	// opens (dev-481), not here.
 	//
 	// Editing it is a restart, the default for a channel field.
 	thumbnails: *false | bool
@@ -280,7 +280,7 @@ import "time"
 	//
 	// Under either policy a standby that has never delivered is never switched
 	// to, and at the channel's start the active gets one filler.lossTimeout
-	// (#554, #599): until it has delivered once, a standby takes the channel
+	// (dev-554, dev-599): until it has delivered once, a standby takes the channel
 	// only after it has delivered for that long with the active silent,
 	// counted from the later of the channel's start and the standby's first
 	// unit. A standby up first does not take the channel while the active is
@@ -307,7 +307,7 @@ import "time"
 	// channel has one. It is a live field, as window is (on an hls-pull channel a
 	// window edit stops the channel for a new first read, a schedule edit does
 	// not): editing, adding or removing it restarts nothing, and the running channel reads the new
-	// source within one poll (#1423).
+	// source within one poll (dev-1423).
 	schedule?: #Schedule
 
 	// Positivity of the durations above, and the relation between chunkDuration
@@ -396,9 +396,9 @@ import "time"
 	// The rule is that real media must have flowed for the whole window: the run
 	// is measured from the first unit stamped after it last broke — a frame the
 	// demux was holding when the input died, flushed at the resume with its
-	// pre-cut stamp, does not start it (#72) — and it is broken by any silence
+	// pre-cut stamp, does not start it (dev-72) — and it is broken by any silence
 	// presence would report on a live track (d minus the poll interval), not only
-	// by a gap that has reached lossTimeout (#71). A return shorter than the
+	// by a gap that has reached lossTimeout (dev-71). A return shorter than the
 	// window followed by silence therefore never ends the fill, whatever the gap
 	// between the two thresholds. Five seconds is longer than any grid this
 	// schema's defaults produce, so a recovery survives at least one full segment
@@ -426,7 +426,7 @@ import "time"
 
 	// gopPolicy is what the packager does when a segment's GOP arrived broken —
 	// a missing reference frame, a PTS gap, a truncated boundary, or a boundary
-	// IDR lost so the position has no decodable head (GEN-8, #70). It is
+	// IDR lost so the position has no decodable head (GEN-8, dev-70). It is
 	// deliberately not a clause of the loss detector above: this decision is made
 	// at segment completion, on a channel whose input is still live, and the only
 	// invariant it serves is that a segment is either valid or not published.
@@ -438,11 +438,11 @@ import "time"
 	// published under short or pad, marked missing rather than emitted corrupt.
 	//
 	// pad is the default because on a wall-clock grid the other reading does not
-	// render (#89). Position N is [d·N, d·(N+1)) and the next position's tfdt is
+	// render (dev-89). Position N is [d·N, d·(N+1)) and the next position's tfdt is
 	// d·(N+1) whatever this one holds, so a position covered to 0.28 s leaves a
 	// 1.72 s hole in the presentation that no HLS tag states: EXTINF honest at
 	// 0.28 contradicts the timeline the segments themselves are laid on, and
-	// EXTINF nominal at 2.000 lies about the media (#70, #86). Apple's validator
+	// EXTINF nominal at 2.000 lies about the media (dev-70, dev-86). Apple's validator
 	// names the first as a MUST 45 times in a 600 s soak and the second as a MUST
 	// 126 times; DASH's $Number$ template cannot express either. The hole has to
 	// be covered, and pad covers it with the picture already on screen —

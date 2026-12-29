@@ -62,7 +62,7 @@ var matrixTransports = []string{"udp", "srt", "ertmp", "cmaf-ingest"}
 // for both. What RTP adds is state of its own (a sequence number, an SSRC, a
 // reorder window), which is why it is a row and not a footnote: a sender
 // restart is a different event for a reader that follows sequence numbers
-// (#294). Only the config key spells it `transport: "rtp"`.
+// (dev-294). Only the config key spells it `transport: "rtp"`.
 func matrixFramings(transport string) []string {
 	if transport == "udp" {
 		return []string{"ts", "rtp"}
@@ -125,12 +125,12 @@ type scenarioSpec struct {
 
 	// ReadTimeout is the CMAF-Ingest door's deadline on a whole request, which
 	// is not its patience with a connection that has stopped delivering —
-	// SourceIdleTimeout is that (#237). Empty is "0s", which is what a
+	// SourceIdleTimeout is that (dev-237). Empty is "0s", which is what a
 	// long-running chunked POST needs and what every scenario wants.
 	ReadTimeout string
 
 	// SourceIdleTimeout is the CMAF-Ingest door's own clock: how long a bound
-	// input may deliver nothing before the door reports it gone (#235, #237).
+	// input may deliver nothing before the door reports it gone (dev-235, dev-237).
 	// Empty leaves the schema's 8 s; the outage and wedged scenarios write a
 	// number down so that each arm measures a bound it declared rather than a
 	// default it inherited.
@@ -149,12 +149,12 @@ type scenarioSpec struct {
 	Passphrase bool
 
 	// SegDir gives the node a spill directory, which serve --takeover needs:
-	// the takeover arm of the restart scenario sets it (#2264).
+	// the takeover arm of the restart scenario sets it (dev-2264).
 	SegDir bool
 
 	// InputHost and AllowSources are the UDP row's input address, read on that
 	// row alone. Empty InputHost is 127.0.0.1. The allowlist lane binds every
-	// interface so that an injector can arrive from a second address (#826).
+	// interface so that an injector can arrive from a second address (dev-826).
 	InputHost    string
 	AllowSources []string
 
@@ -287,7 +287,7 @@ func scenarioDocument(s scenarioSpec) []byte {
 		// synthesised AudioSpecificConfig for mono at 48 kHz is byte-identical
 		// to ffmpeg's, so the audio half adopts nothing when the encoder joins
 		// and the discontinuity the scenario observes is the video half's
-		// alone (#77).
+		// alone (dev-77).
 		fmt.Fprintf(&b, "\t\t\t{name: %q, kind: \"video\", codec: \"avc\", resolution: \"1280x720\", bandwidth: 4000000},\n", video)
 		fmt.Fprintf(&b, "\t\t\t{name: %q, kind: \"audio\", codec: \"aac\", channels: 1, bandwidth: 128000},\n", audio)
 	} else {
@@ -373,7 +373,7 @@ func TestEveryGeneratedScenarioDocumentLoads(t *testing.T) {
 					t.Fatalf("generated document is invalid: %v\n%s", err, rendered)
 				}
 				if !cfg.Node.TimingInvariants {
-					t.Fatal("generated document leaves node.timingInvariants off (#1678, #1755)")
+					t.Fatal("generated document leaves node.timingInvariants off (dev-1678, dev-1755)")
 				}
 				ladder := cfg.Channels["ladder"]
 				address := ladder.Inputs["hi"].Address

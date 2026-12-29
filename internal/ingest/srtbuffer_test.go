@@ -20,7 +20,7 @@ import (
 
 // TestTheSRTDoorBindsItsSocketWithTheBufferItLogs reads SO_RCVBUF off the
 // socket the door actually bound, found among this process's descriptors by
-// its port, and holds it to the bind log line and to the OS default (#1359).
+// its port, and holds it to the bind log line and to the OS default (dev-1359).
 // Every connection a door admits shares that one socket, so a door left on
 // the default loses media once enough channels arrive at once.
 func TestTheSRTDoorBindsItsSocketWithTheBufferItLogs(t *testing.T) {
@@ -114,7 +114,7 @@ func boundReceiveBuffer(t *testing.T, address string) int {
 	return 0
 }
 
-// TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant (#2266): a
+// TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant (dev-2266): a
 // UDP or RTP input whose socket the kernel granted less than sockbuf.UDP logs
 // one WARN, "udp receive buffer smaller than requested", with the asked and
 // granted bytes and the sysctl to raise, however often it redials, and the
@@ -179,7 +179,7 @@ func TestAUDPInputGrantedLessThanItAskedSaysSoOnceAndExportsTheGrant(t *testing.
 	}
 }
 
-// TestATakersSRTDoorBindsOnlyOnceTheRunningNodesHasClosed is #2264's SRT door:
+// TestATakersSRTDoorBindsOnlyOnceTheRunningNodesHasClosed is dev-2264's SRT door:
 // serve --takeover builds its door while the running node's still holds the
 // port, binds it once that one has closed, and a door closed unbound ends its
 // Serve with nothing bound.
@@ -199,7 +199,7 @@ func TestATakersSRTDoorBindsOnlyOnceTheRunningNodesHasClosed(t *testing.T) {
 	}
 	// Read the listener rather than try a second bind: the door sets
 	// SO_REUSEADDR, so on Linux an early bind would succeed beside the running
-	// node's and could not be told from a later one (#2808).
+	// node's and could not be told from a later one (dev-2808).
 	taker.bindMu.Lock()
 	early := taker.listener != nil
 	taker.bindMu.Unlock()

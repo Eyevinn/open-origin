@@ -120,7 +120,7 @@ import (
 //	                       answered with a Retry-After. §5.3 item 5a's 404 is
 //	                       the answer for a path that names nothing, and telling
 //	                       a recovering encoder that would be telling it the
-//	                       wrong thing about itself (#232). Also a new source
+//	                       wrong thing about itself (dev-232). Also a new source
 //	                       while the node drains (RefusedDraining), with no
 //	                       Retry-After: this node will not be ready again.
 //	412 Precondition Fail  a fragment before the track's CMAF header
@@ -161,13 +161,13 @@ import (
 const TransportCMAFIngest = "cmaf-ingest"
 
 // CMAFIngestEdge is the open_origin_dropped_units_total edge this door counts on
-// (#658): the units a session still held when it closed, and the rest of any
+// (dev-658): the units a session still held when it closed, and the rest of any
 // fragment a POST was delivering into it. internal/monitor names it in its edge
 // vocabulary from here, so the string is spelled once.
 const CMAFIngestEdge = TransportCMAFIngest
 
 // The reasons this door refuses, which are the reason label values of
-// open_origin_ingest_refusals_total{transport="cmaf-ingest"} (#156's series).
+// open_origin_ingest_refusals_total{transport="cmaf-ingest"} (dev-156's series).
 //
 // A closed set declared in the transport's own file, which is the contract that
 // series' help text states: the limiter's three live in limits.go and these are
@@ -219,7 +219,7 @@ const (
 	RefusedNotBound = "not-bound"
 
 	// RefusedRebinding is a path whose branch has just reported a loss and is
-	// between that report and its next bind (#232).
+	// between that report and its next bind (dev-232).
 	//
 	// It exists because the encoder that arrives in that window is almost
 	// always the one whose loss opened it — the dying poster's other track,
@@ -244,7 +244,7 @@ const (
 	// whole request, measured from the instant it started. It is reachable
 	// only with sourceIdleTimeout at "0s": while that is set it re-arms the
 	// read deadline on every read, and the loader refuses a readTimeout beside
-	// it (#1152).
+	// it (dev-1152).
 	//
 	// **It is deliberately not RefusedIdle, and the difference is not
 	// pedantry.** An idle bound expiring means the source stopped sending, and
@@ -259,7 +259,7 @@ const (
 	//
 	// So the request is ended and answered 408, and nothing is reported. It is
 	// still not the encoder's fault and still not RefusedFragmentMalformed,
-	// which is what it was counted as until #237. An operator who sees this
+	// which is what it was counted as until dev-237. An operator who sees this
 	// counter move is looking at their own readTimeout, and the answer is to
 	// set it to "0s" and use sourceIdleTimeout instead.
 	RefusedRequestDeadline = "request-deadline"
@@ -269,12 +269,12 @@ const (
 	//
 	// On this door it is what CMAFIngestOptions.SourceIdleTimeout counts,
 	// whether the silence falls inside an open POST or between two of them
-	// (#235, #237), once per track per silence — and it is the only reason
+	// (dev-235, dev-237), once per track per silence — and it is the only reason
 	// this door uses that can be a *loss* as well as a refusal. When every
 	// track is past the bound the branch above is told its input went away,
 	// which is what ends the outage; one track past it while another delivers
 	// is counted and logged and nothing more, and the channel's own starvation
-	// rule fills that track alone (#1271). The refusal — 408, where there is
+	// rule fills that track alone (dev-1271). The refusal — 408, where there is
 	// still a request to answer — is what releases the connection a wedged
 	// encoder is holding. Before it, a receiver-side deadline expiring was
 	// counted and logged as RefusedFragmentMalformed, so "your encoder sent
@@ -330,7 +330,7 @@ type ingestRoute struct {
 
 	// owner is the context of the branch that attached the route. Once it has
 	// ended, the route belongs to a stopped channel whose session has not
-	// detached yet, and attach lets a successor take it (#556).
+	// detached yet, and attach lets a successor take it (dev-556).
 	owner context.Context
 }
 
@@ -514,7 +514,7 @@ func ingestRefusalStatus(reason string) int {
 // re-armed on every read, so what it bounds is the gap between bytes rather
 // than the length of the request.
 //
-// That distinction is the whole of #237's first point. listeners.readTimeout
+// That distinction is the whole of dev-237's first point. listeners.readTimeout
 // reaches http.Server.ReadTimeout, which Go measures from the instant the
 // request *starts*, and on this door a healthy chunked POST lasts as long as
 // the programme — so any positive value there cuts a healthy encoder on a timer
@@ -558,12 +558,12 @@ func (b *idleBody) Read(p []byte) (int, error) {
 }
 
 // doorBody is the CMAF-Ingest door's request body, which marks the one HTTP/2
-// read error that says the input went away (#1491) beyond the ECONNRESET
+// read error that says the input went away (dev-1491) beyond the ECONNRESET
 // budgetReader reads itself: an END_STREAM short of the declared Content-Length,
-// the HTTP/2 form of HTTP/1's body cut short of it (#1790).
+// the HTTP/2 form of HTTP/1's body cut short of it (dev-1790).
 //
 // Every other HTTP/2 read error, and net.ErrClosed over HTTP/1, is left as it is,
-// and readBoxes refuses it fragment-malformed (#1960): a RST_STREAM (an
+// and readBoxes refuses it fragment-malformed (dev-1960): a RST_STREAM (an
 // http2StreamError), a dropped connection ("client disconnected"), DATA past the
 // Content-Length (the peer's malformed request, RFC 9113 §8.1.1), and the node
 // closing the connection under a POST, at shutdown or on Serve's failure path. An
@@ -669,7 +669,7 @@ type CMAFIngestOptions struct {
 
 	// SourceIdleTimeout is how long a track of a bound input may deliver
 	// nothing before this door counts it idle, and the input is reported gone
-	// when every track is (#235, #237, #1271). Zero leaves the door with no
+	// when every track is (dev-235, dev-237, dev-1271). Zero leaves the door with no
 	// clock of its own, which is what it had before the field existed; the
 	// schema's default is what a node actually runs on
 	// (listeners.cmafIngest.sourceIdleTimeout).
@@ -687,7 +687,7 @@ type CMAFIngestDoor struct {
 
 	// credentialDigest is auth.Credential's CredentialDigest, computed once,
 	// when the door is built, as monitor.Auth holds the control token's: a
-	// request digests only what it presents (#777). A door in mode none
+	// request digests only what it presents (dev-777). A door in mode none
 	// compares nothing with it.
 	credentialDigest [sha256.Size]byte
 
@@ -697,7 +697,7 @@ type CMAFIngestDoor struct {
 	log     *slog.Logger
 	budget  int64
 
-	// said is the door's refusal lines under refusalLog's rule (#1153).
+	// said is the door's refusal lines under refusalLog's rule (dev-1153).
 	said *refusalLog
 	idle time.Duration
 
@@ -710,7 +710,7 @@ type CMAFIngestDoor struct {
 	routes []ingestRoute
 
 	// rebinding is the publishing point of every session that has detached,
-	// each held until the instant its grace expires (#232). A request whose
+	// each held until the instant its grace expires (dev-232). A request whose
 	// path matches one of these waits for the branch to come back rather than
 	// being refused at all.
 	rebinding map[string]*rebindWait
@@ -729,7 +729,7 @@ type rebindWait struct {
 //
 // Five redials, and the shape of the number is the point rather than its size:
 // a branch that is coming back is back one redialDelay after it reported its
-// loss (measured 1.001–1.003 s over three runs, #232), so any grace over one of
+// loss (measured 1.001–1.003 s over three runs, dev-232), so any grace over one of
 // those covers the whole window with margin. What the grace must *not* do is
 // last for ever, because detach is also what a stopped channel does — and an
 // encoder posting to a publishing point nobody will ever bind again is
@@ -740,7 +740,7 @@ const rebindGrace = 5 * redialDelay
 // rebindHold is how long one request waits for the branch that serves its
 // publishing point to come back, before it is refused instead.
 //
-// **Waiting rather than refusing is the whole of the second half of #232, and
+// **Waiting rather than refusing is the whole of the second half of dev-232, and
 // the first half was not enough.** Answering the rebind window 503 instead of
 // 404 told the truth, and the live matrix then measured what an encoder
 // actually does with it: ffmpeg's dash muxer posted its two init objects
@@ -840,7 +840,7 @@ func NewCMAFIngestDoor(o CMAFIngestOptions) (*CMAFIngestDoor, error) {
 //
 // A source is new unless its peer is already a publishing point's publisher
 // and presents no wrong credential: the test the limiter's exemption makes
-// (#249). So a per-fragment encoder's next POST, and a two-track encoder's
+// (dev-249). So a per-fragment encoder's next POST, and a two-track encoder's
 // second track, are kept, and a POST in flight goes on delivering. The
 // channel's own stop ends those (errIngestSessionClosed), and the node closes
 // the door after the channel phase, which is what lets each channel finish the
@@ -872,7 +872,7 @@ func (d *CMAFIngestDoor) Close() error {
 // two inputs.
 //
 // A route whose owner's context has ended is the one exception, and it is the
-// SRT door's #495 rule on this door (#556). The hub cancels a channel whose
+// SRT door's dev-495 rule on this door (dev-556). The hub cancels a channel whose
 // drain overran and starts its successor without waiting, while the old
 // session detaches on its own branch's goroutine, so a restarted channel's
 // branch can arrive first. The predecessor can never deliver again, so its
@@ -882,7 +882,7 @@ func (d *CMAFIngestDoor) Close() error {
 // is still running stays refused, and that refusal never meets a restarted
 // channel's predecessor: the hub never starts a source beside its
 // predecessor's live run, which internal/hub's
-// TestASourceNeverStartsBesideItsPredecessorsLiveRun holds (#791).
+// TestASourceNeverStartsBesideItsPredecessorsLiveRun holds (dev-791).
 func (d *CMAFIngestDoor) attach(ctx context.Context, b *branch, prefix string) (*cmafSession, error) {
 	tracks := make(map[string]api.TrackID, len(b.input.Tracks))
 	for _, track := range b.input.Tracks {
@@ -943,7 +943,7 @@ func (d *CMAFIngestDoor) attach(ctx context.Context, b *branch, prefix string) (
 // detach removes one session's route and marks its publishing point as
 // rebinding. It is called exactly once per session, by the session's own Close.
 //
-// **The mark, and not keeping the route, is the answer to #232.** A route with
+// **The mark, and not keeping the route, is the answer to dev-232.** A route with
 // no session behind it would answer RefusedNotBound, which is the same 404 the
 // unknown path earns, and leaving the route in place would also make the
 // branch's own rebind collide with itself in attach's overlap check — the
@@ -966,9 +966,9 @@ func (d *CMAFIngestDoor) detach(session *cmafSession) {
 
 // publishing reports whether this peer is already publishing into the
 // publishing point this path names, which is what makes its next request
-// delivery rather than a fresh attempt (#249).
+// delivery rather than a fresh attempt (dev-249).
 //
-// **Both halves of that are load-bearing, and the second one is #250.** The
+// **Both halves of that are load-bearing, and the second one is dev-250.** The
 // failure this answers is one encoder competing with itself: it opens a request
 // per track (§6.2 item 8) and, on §6.2 item 3's shape, a request per fragment,
 // all from one address — so the first of them declared its format while the
@@ -1134,7 +1134,7 @@ type cmafSession struct {
 
 	// publisher is the peer whose first POST opened this session, and nil until
 	// one has. It is what makes the *second* request of a multi-track encoder
-	// not a fresh attempt on the door limiter (#249) — see
+	// not a fresh attempt on the door limiter (dev-249) — see
 	// CMAFIngestDoor.publishing.
 	//
 	// Atomic and not under writing, because it is read on the admission path of
@@ -1176,7 +1176,7 @@ func (s *cmafSession) Produce(ctx context.Context, units *[]api.MediaUnit) error
 // Close releases the session and takes its route out of the door, idempotently
 // (api.IngestSource.Close's rule, by way of unitProducer.Close).
 //
-// What the buffer still holds is counted on CMAFIngestEdge (#658), after any
+// What the buffer still holds is counted on CMAFIngestEdge (dev-658), after any
 // deliver in flight has returned: closed is what unblocks one, and the writing
 // lock is what waits for it, so a unit it put in the buffer on its way out is
 // counted here and the rest of its fragment by deliver.
@@ -1201,7 +1201,7 @@ func (s *cmafSession) Close() error {
 }
 
 // abandoned counts on CMAFIngestEdge the tail of a batch Produce took out of the
-// buffer and a stopping branch never forwarded (#766): Close cannot, because
+// buffer and a stopping branch never forwarded (dev-766): Close cannot, because
 // the buffer no longer holds it, and each unit is in one of the two places.
 func (s *cmafSession) abandoned(units []api.MediaUnit) {
 	s.branch.report.droppedUnits(CMAFIngestEdge, units)
@@ -1214,7 +1214,7 @@ func (s *cmafSession) abandoned(units []api.MediaUnit) {
 //
 // It also records which peer that first POST came from, which is what the door
 // limiter reads to tell a second track of one encoder from a second encoder
-// (#249).
+// (dev-249).
 func (s *cmafSession) arrived(peer string) {
 	s.connecting.Do(func() {
 		s.opened = s.door.clock.Now()
@@ -1245,7 +1245,7 @@ func (s *cmafSession) arrived(peer string) {
 // watchIdle is the door's idle bound as a clock rather than as a read deadline,
 // and it is the half of it that sees a *per-fragment* encoder die.
 //
-// **Why the read deadline is not enough, which is the whole of #235.** A
+// **Why the read deadline is not enough, which is the whole of dev-235.** A
 // chunked encoder holds one POST per track for the length of the programme, so
 // its silence happens inside a read and idleBody's deadline ends it. The shape
 // DASH-IF Interface 1 §6.2 item 3 actually describes — one object per request,
@@ -1257,10 +1257,10 @@ func (s *cmafSession) arrived(peer string) {
 // same run. What this watches instead is the gap between *items*, which both
 // shapes have.
 //
-// It is per track, and the input is gone only when every track is (#1271,
-// #1246). One track going quiet under a live one is counted and logged and
+// It is per track, and the input is gone only when every track is (dev-1271,
+// dev-1246). One track going quiet under a live one is counted and logged and
 // nothing more: the channel's per-track starvation rule fills that track
-// alone, as it does for a stalled PID on every other transport. Before #1271
+// alone, as it does for a stalled PID on every other transport. Before dev-1271
 // one track's bound reported the whole input gone, and on a seven-track pulled
 // ladder that turned each late segment into a rebind, a no-init refusal per
 // track and three to five positions of filler on every track.
@@ -1445,7 +1445,7 @@ var cmafIngestCaller = itemCaller{named: "a cmaf-ingest"}
 // The closed check comes first and alone, so that a deliver taking the writing
 // lock after Close has emptied the buffer never puts a unit back in it: a
 // select with both arms ready picks either, and a unit sent there would be one
-// nobody reads and nobody counts (#658).
+// nobody reads and nobody counts (dev-658).
 func (s *cmafSession) offer(unit api.MediaUnit) bool {
 	select {
 	case <-s.closed:
@@ -1473,15 +1473,15 @@ func (s *cmafSession) offer(unit api.MediaUnit) bool {
 //     header, an X-Forwarded-For — because naming it by something the peer
 //     chose would let one attacker be a thousand sources. Whether this request
 //     is *charged* an attempt depends on the credential and the publishing
-//     point (#249, #250), so both are read here; neither is answered here. Last
+//     point (dev-249, dev-250), so both are read here; neither is answered here. Last
 //     in this gate, while the node drains, a new source (one not already
 //     publishing that point with a good credential) is refused `draining`
-//     (#1724, SM3).
+//     (dev-1724, SM3).
 //  3. **Authentication**, answered before a single body byte is read, with a
 //     constant-time comparison whose result gate 2 has already taken. It is
 //     answered before the routing table so that an unauthenticated peer learns
 //     nothing about which publishing points exist — from a status, and since
-//     #250 from the attempt bound either. The drain refusal in gate 2 is the
+//     dev-250 from the attempt bound either. The drain refusal in gate 2 is the
 //     one exception, and it tells only node state: every unauthenticated peer
 //     is a new source, so it learns that the node drains and nothing of a path.
 //  4. **The path.** Refused before the body is read, by name, with its own
@@ -1489,7 +1489,7 @@ func (s *cmafSession) offer(unit api.MediaUnit) bool {
 //  5. **The body, through the bounded reader**, which is what actually holds.
 //     A declared Content-Length is not compared with the budget, because the
 //     budget is per fragment and a request may carry a whole segment of them
-//     (#553).
+//     (dev-553).
 //
 // Nothing between 1 and 4 reads the body. Go's server drains a small unread
 // body to keep the connection reusable and closes the connection otherwise, and
@@ -1499,12 +1499,12 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// §5.2's NOTE: POST and PUT are functionally interchangeable throughout
 	// the specification, so both are served.
 	if r.Method != http.MethodPost && r.Method != http.MethodPut {
-		// Without the method, which is a token the peer chose (#734, OPS-5).
+		// Without the method, which is a token the peer chose (dev-734, OPS-5).
 		d.deny(w, r, refuse(RefusedMethod, "the method is not a POST or a PUT"))
 		return
 	}
 
-	// **An attempt on this door is a source turning up, not a request** (#249).
+	// **An attempt on this door is a source turning up, not a request** (dev-249).
 	// A peer already publishing into a publishing point opens a request per
 	// track and, on the per-fragment shape, a request per fragment — so
 	// charging each of them an attempt made a two-track encoder spend its
@@ -1514,7 +1514,7 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	//
 	// **The credential is compared here rather than at gate 3, and the two
 	// halves of this condition are what keep the exemption from being a hole**
-	// (#250). Answered nothing changes: the limiter still refuses before
+	// (dev-250). Answered nothing changes: the limiter still refuses before
 	// authentication does, because this compare only decides whether to charge
 	// an attempt and never what to say. What it buys is that an
 	// *unauthenticated* peer is never exempt — so the timing of a 429 tells it
@@ -1561,7 +1561,7 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	route, track, object, reason := routeIngestPath(r.URL.Path, d.snapshot())
 	if reason == RefusedPathUnknownChannel {
-		// #232: the branch that serves this publishing point reported a loss
+		// dev-232: the branch that serves this publishing point reported a loss
 		// and is rebinding. The request arriving here is almost certainly the
 		// encoder coming back — the dying poster's other track, or the whole
 		// of a restarted one — so it is *held* for the second the rebind takes
@@ -1617,7 +1617,7 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	// **No gate on a declared Content-Length** (#553). The budget is per
+	// **No gate on a declared Content-Length** (dev-553). The budget is per
 	// fragment and a request is not one: §6.2 item 3's shape is a POST per
 	// segment, and a segment of several CMAF chunks may be over one fragment's
 	// budget while every chunk is well inside it. A gate comparing the request
@@ -1628,7 +1628,7 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// read, and the bounded reader refuses a fragment at its budget's byte; the
 	// limiter's byte budget below bounds a source's rate.
 
-	// **The byte budget is the source's and not this request's** (#492). A
+	// **The byte budget is the source's and not this request's** (dev-492). A
 	// source makes a request per fragment, and each one admitted with a full
 	// bucket of its own made bytesPerSecond a bound on one request. The key
 	// is the attempt exemption's: the peer's address and the publishing point,
@@ -1668,7 +1668,7 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Everything inside it is a decoder reading bytes a peer chose: mp4ff's box
 	// decoders, this file's own box walking, and the parameter-set records on the
 	// way out. The read loop is inside too, and not only deliver, because the
-	// boxes are decoded before any item reaches deliver (#1148). net/http would
+	// boxes are decoded before any item reaches deliver (dev-1148). net/http would
 	// recover such a panic too, but it would kill the connection with a stack in
 	// the node's log and no name, no counter and no status — which is a refusal an
 	// operator cannot act on and a dashboard cannot see.
@@ -1731,7 +1731,7 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// connection a wedged encoder is holding, answered 408 so an encoder
 		// coming back from a stall knows it may simply repeat the request.
 		// The loss is the input's only when every other track is past the
-		// bound too (#1271); otherwise this track alone is left to starve.
+		// bound too (dev-1271); otherwise this track alone is left to starve.
 		counted, gone := route.session.stalledTrack(track, d.idle)
 		if gone {
 			route.session.dropped(fmt.Errorf("ingest: the cmaf-ingest POST for track %s on input %s "+
@@ -1751,9 +1751,9 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errIngestTruncated) && d.draining.Load():
 		// A peer's cut inside a fragment while the node is draining, in the window
 		// between Drain and output.Listeners.CloseIngest: refused fragment-malformed
-		// over HTTP/1 and HTTP/2 alike, not a loss (#1960). The node closing the
+		// over HTTP/1 and HTTP/2 alike, not a loss (dev-1960). The node closing the
 		// POST itself at CloseIngest is refused by readBoxes already. The drain and
-		// restart live lanes declare the WARN this logs (#1958, #1790).
+		// restart live lanes declare the WARN this logs (dev-1958, dev-1790).
 		d.deny(w, r, refuse(RefusedFragmentMalformed,
 			"the body was cut inside a fragment while the node is draining"))
 	case errors.Is(err, errIngestTruncated):
@@ -1761,7 +1761,7 @@ func (d *CMAFIngestDoor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// is gone — but the branch above must hear about it at once, which is
 		// what makes SourceLost immediate rather than a starvation timeout.
 		// Without the object name, which is the peer's: this loss is a
-		// SourceLost detail and reaches /api/streams (#734, OPS-5).
+		// SourceLost detail and reaches /api/streams (dev-734, OPS-5).
 		route.session.dropped(fmt.Errorf("ingest: the cmaf-ingest POST for track %s on input %s ended "+
 			"inside a box", track, route.Input))
 	default:
@@ -1803,8 +1803,8 @@ func (d *CMAFIngestDoor) deny(w http.ResponseWriter, r *http.Request, err error)
 	// The path by its declared parts and the credential never (OPS-5). An
 	// operator debugging a misconfigured encoder needs to see which publishing
 	// point and track it reached; the rest of the path is the peer's string, and
-	// an encoder carries a token in it as readily as in the header (#734).
-	// Under refusalLog's rule, keyed by that declared path (#1153).
+	// an encoder carries a token in it as readily as in the header (dev-734).
+	// Under refusalLog's rule, keyed by that declared path (dev-1153).
 	path := d.declaredPath(r.URL.Path)
 	d.said.warn(d.log, refused.reason, path, "a cmaf-ingest request was refused",
 		"reason", refused.reason,
@@ -1814,14 +1814,14 @@ func (d *CMAFIngestDoor) deny(w http.ResponseWriter, r *http.Request, err error)
 		"detail", refused.detail)
 }
 
-// The placeholders a refusal names an undeclared path by (#734, OPS-5).
+// The placeholders a refusal names an undeclared path by (dev-734, OPS-5).
 const (
 	undeclaredPath  = "(not a declared path)"
 	undeclaredTrack = "(not a declared track)"
 )
 
 // declaredPath is a request path as a log line may name it: by the parts the
-// document declares and by nothing else the peer chose (#734, OPS-5). The
+// document declares and by nothing else the peer chose (dev-734, OPS-5). The
 // publishing point, plus the track when it is a declared one;
 // "<prefix>/(not a declared track)" under a declared prefix; and "(not a
 // declared path)" otherwise. The query is never part of it, and neither is an
@@ -1944,7 +1944,7 @@ func peerOf(r *http.Request) string {
 // SourceReconnected one redialDelay after every loss, whether or not an encoder
 // had come back. Blocking until the first POST is routed instead makes
 // SourceConnected the instant the encoder appeared and SourceReconnected the
-// instant it came back, which is what GEN-7's filler switchover and #159's
+// instant it came back, which is what GEN-7's filler switchover and dev-159's
 // resume both read.
 //
 // A POST that arrives before this registration is answered 404 — §5.3 item 5a's
@@ -1955,7 +1955,7 @@ func peerOf(r *http.Request) string {
 // and it has two clocks: idleBody's read deadline inside an open POST, and
 // cmafSession.watchIdle between items, which a per-fragment encoder needs
 // because it has no open POST to time out. Both are per track, and either
-// reports the input gone only when every track is past the bound (#1271); one
+// reports the input gone only when every track is past the bound (dev-1271); one
 // quiet track is left to the channel's own starvation rule (internal/channel's
 // lossDetector, after lossTimeout).
 func dialCMAFIngest(ctx context.Context, b *branch) (session, error) {

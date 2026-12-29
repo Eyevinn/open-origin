@@ -9,7 +9,7 @@
 #
 # A silent expectation is an alert_rule_test with no alerts. A firing one reads
 # the ALERTS series the evaluation writes, so it checks the labels and the
-# alert state without restating the description. The #512 cases, A20's second
+# alert state without restating the description. The dev-512 cases, A20's second
 # and every case after the SLI ones, restate it on purpose: they pin the page
 # an operator receives, annotations and all.
 #
@@ -22,10 +22,10 @@
 # increment, so each rule has an arm that counts a series as new while its
 # window holds a successful scrape (up == 1) that did not carry it. A case
 # without `up` would leave that arm silent and test the rule as it was before.
-# The #391 cases and every later one label the node as a real scrape does,
+# The dev-391 cases and every later one label the node as a real scrape does,
 # instance="n1" and job="open-origin", which is what that arm matches on.
 #
-# The four #391, #397 and #404 cases for each rule are the same four shapes: the
+# The four dev-391, dev-397 and dev-404 cases for each rule are the same four shapes: the
 # first event after the node has been scraped without it; an ordinary event on
 # a series that already existed; a node restart after which the counter comes
 # back; and a node that stopped answering scrapes for two minutes without
@@ -36,7 +36,7 @@
 # label set, a subquery's step, a label exclusion, a comparison's bool.
 #
 # ------------------------------------------------------------------------ A6
-# OpenOriginUnfillableDeadlineMisses (#386, PR #393; #391). Two counters,
+# OpenOriginUnfillableDeadlineMisses (dev-386, PR dev-393; dev-391). Two counters,
 # labelled as the node labels them:
 #   open_origin_segments_missed_deadline_total{channel, track}
 #   open_origin_segments_filled_total{channel, track}
@@ -202,7 +202,7 @@ tests:
 
   # 8. The first miss after the node has been scraped without the counter: it
   #    appears at 1 at 20m, with no fill beside it. increase() reads a series
-  #    that appears at 1 as no increase at all, so before #391 this was silent.
+  #    that appears at 1 as no increase at all, so before dev-391 this was silent.
   - name: "A6 8 the first miss after start, with no fill, fires"
     interval: 15s
     input_series:
@@ -243,7 +243,7 @@ tests:
       - {eval_time: 29m, alertname: OpenOriginUnfillableDeadlineMisses, exp_alerts: []}
 
   # 10. Two misses on a fresh counter inside one fill: 1 at 20m, 2 at 21m.
-  #     increase() sees one step, the fill forgives one, and so before #391 the
+  #     increase() sees one step, the fill forgives one, and so before dev-391 the
   #     second miss was silent.
   - name: "A6 10 two misses on a fresh counter inside one fill fire"
     interval: 15s
@@ -263,7 +263,7 @@ tests:
   #     with no fill. increase() sees the reset only while the pre-restart
   #     samples are in its window, until 30m; the new-series arm carries it from
   #     there, so the alert fires once, from 25m to 32m, with no gap at 30m to
-  #     resolve and fire again in. Before #391 it resolved at 30m.
+  #     resolve and fire again in. Before dev-391 it resolved at 30m.
   - name: "A6 11 a restart: the first miss after it fires once, across the handoff"
     interval: 15s
     input_series:
@@ -343,7 +343,7 @@ tests:
   # 3. A restart after which the counter comes back at its old value: it stood
   #    at 1, the scrape at 20m15s fails, and the restarted node's first refusal,
   #    at 23m15s, puts it back at 1. increase() reads 1 and then 1 as no change,
-  #    so before #391 this never fired: the reappearance is a reset increase()
+  #    so before dev-391 this never fired: the reappearance is a reset increase()
   #    counts only when the counter comes back lower than it was.
   - name: "A7 3 a restart: a counter back at its old value still fires"
     interval: 15s
@@ -422,7 +422,7 @@ tests:
   # 3. A restart after which the counter comes back lower, 20 and then 14 at
   #    23m15s. increase() counts the reset while the pre-restart samples are in
   #    its window, until 35m, and the new-series arm carries it from there with
-  #    no gap to resolve and fire again in. Before #391 it resolved at 35m.
+  #    no gap to resolve and fire again in. Before dev-391 it resolved at 35m.
   - name: "A8 3 a restart: the run after it fires once, across the handoff"
     interval: 15s
     input_series:
@@ -768,7 +768,7 @@ tests:
   # 3. A restart after which the counter comes back lower, 6 and then 4 at
   #    73m15s. increase() counts the reset while the pre-restart samples are in
   #    its window, until 130m, and the new-series arm carries it from there
-  #    with no gap to resolve and fire again in. Before #397 it resolved at 130m.
+  #    with no gap to resolve and fire again in. Before dev-397 it resolved at 130m.
   - name: "A19 3 a restart: the churn after it fires once, across the handoff"
     interval: 15s
     input_series:
@@ -1110,7 +1110,7 @@ tests:
   # OpenOriginDeliveryServerErrors, for: 10m. Every counter climbs from
   # 0, so the ratio exists from 1m and the alert fires from 11m. It has no
   # first-increment arm: a child's first scrape is lost to a ten-minute ratio
-  # as noise (#404, and the runbook's A20). Cases 3 and 4 pin the [5m]
+  # as noise (dev-404, and the runbook's A20). Cases 3 and 4 pin the [5m]
   # window: the errors change inside it, and each case is red against one of
   # [10m] and [2m30s] in both rates.
 
@@ -1268,7 +1268,7 @@ tests:
       - {eval_time: 34m, expr: *a21q, exp_samples: [{labels: *a21n1, value: 1}]}
 
   # 3. The first 500 of the process: the child appears at 1 at 20m and never
-  #    moves, so rate() reads nothing, and before #404 this never fired. The
+  #    moves, so rate() reads nothing, and before dev-404 this never fired. The
   #    503 child is also new, at 10m, and is still excluded.
   - name: "A21 3 the first 500 after start fires"
     interval: 15s
@@ -1293,7 +1293,7 @@ tests:
   # 4. A restart after which the 500 child comes back at its old value: it
   #    stood at 1, the scrape at 20m15s fails, and the restarted node's first
   #    500, at 23m15s, puts it back at 1. rate() reads 1 and then 1 as no
-  #    change, so before #404 this never fired.
+  #    change, so before dev-404 this never fired.
   - name: "A21 4 a restart: a 500 child back at its old value still fires"
     interval: 15s
     input_series:
@@ -1391,7 +1391,7 @@ tests:
       - {eval_time: 15m, expr: *sliq, exp_samples: *slidown}
       - {eval_time: 16m, expr: *sliq, exp_samples: *sliup}
 
-  # ===================================================================== #512
+  # ===================================================================== dev-512
   # The rules that had no case, less one since retired: A0, A1,
   # A3, A5, A10, A12, A13, A14, both A16 rules, A17, A23, A24 and A25. Each has one case that
   # fires and one that stays quiet just inside its threshold. The firing ones
@@ -1837,7 +1837,7 @@ tests:
         exp_samples: []
 
   # 4. v runs 6 s ahead of wall clock from the start: ticketing from 10m, and
-  #    no page. The ahead side is the ticket's alone, and it is #1045's trigger
+  #    no page. The ahead side is the ticket's alone, and it is dev-1045's trigger
   #    (ADR-0008): a fast clock reaches the pacer's lead bound and is skipped.
   - name: "A16 4 six seconds ahead for ten minutes tickets"
     interval: 15s

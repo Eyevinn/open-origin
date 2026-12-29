@@ -98,7 +98,7 @@ type drainingKey struct{}
 // drainingOf is the channel that closes when the listener serving ctx's request
 // begins its drain, and nil (never closing) outside one. A handler that waits
 // on its own clock selects on it to end the wait when the drain begins
-// (holdEndRefusal, #1932): http.Server.Shutdown waits for active handlers and
+// (holdEndRefusal, dev-1932): http.Server.Shutdown waits for active handlers and
 // leaves their contexts alone.
 func drainingOf(ctx context.Context) <-chan struct{} {
 	draining, _ := ctx.Value(drainingKey{}).(chan struct{})
@@ -295,7 +295,7 @@ type BindOptions struct {
 	Logger  *slog.Logger
 
 	// Inherited is the socket a node this one took over passed under a key
-	// (SocketKey), which a listener takes in place of binding (ADR-0017, #2263);
+	// (SocketKey), which a listener takes in place of binding (ADR-0017, dev-2263);
 	// nil, or a nil file, binds.
 	Inherited func(key string) *os.File
 }
@@ -485,7 +485,7 @@ func terminationConfig(name string, cfg *config.TLSConfig, logger *slog.Logger,
 			name, cfg.Mode)
 	}
 	// Read once, here, at bind — never per connection — by the function a
-	// running node checks every later generation's pair with (#641).
+	// running node checks every later generation's pair with (dev-641).
 	pair, err := StaticKeyPair("listeners."+name+".tls", cfg)
 	if err != nil {
 		return nil, nil, fmt.Errorf("output: the %s listener: %w", name, err)
@@ -502,7 +502,7 @@ func terminationConfig(name string, cfg *config.TLSConfig, logger *slog.Logger,
 }
 
 // Sockets is every listener's TCP socket by SocketKey, each a duplicate the
-// caller closes, for the process taking this node over (ADR-0017, #2263). A
+// caller closes, for the process taking this node over (ADR-0017, dev-2263). A
 // socket closed since it was bound is left out.
 func (l *Listeners) Sockets() map[string]*os.File {
 	files := map[string]*os.File{}
@@ -684,7 +684,7 @@ func (s *boundServer) serve() error {
 // place that names the order.
 //
 // A contribution door refuses new sessions from the start of the drain and is
-// closed after the channel phase (NFR-13, SM3, #1724). Neither half of that is
+// closed after the channel phase (NFR-13, SM3, dev-1724). Neither half of that is
 // arbitrary. The refusal is internal/ingest's, each door's Drain answering
 // `draining`, because a door still accepting would admit a new encoder to a
 // node that is leaving. The close comes after the channels stop, because a
@@ -722,7 +722,7 @@ func (s *boundServer) drain(ctx context.Context) error {
 	defer s.stopTermination()
 
 	// Before Shutdown, which waits on them: a held past-end refusal is answered
-	// its 404 now, not at To + 3·d (#1932).
+	// its 404 now, not at To + 3·d (dev-1932).
 	close(s.draining)
 	err := s.server.Shutdown(ctx)
 	if err == nil {

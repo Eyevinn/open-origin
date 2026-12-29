@@ -1,10 +1,10 @@
 // Package inputclock owns the two clocks a channel's positions fall due on when
 // its input runs behind the node's wall clock. Frontier is the origin-edge clock
 // of an hls-program-date-time channel, read from the playlists its followers
-// load (ADR-0015, #1342). Arrivals is every other channel's: the wall clock less
+// load (ADR-0015, dev-1342). Arrivals is every other channel's: the wall clock less
 // the age of the oldest datagram still waiting in an input's socket queue
-// (TIME-11, #2265). Each also holds a resumed channel's clock back while it
-// catches up on what its origin still lists (catchup.go, #2520).
+// (TIME-11, dev-2265). Each also holds a resumed channel's clock back while it
+// catches up on what its origin still lists (catchup.go, dev-2520).
 //
 // Both are told and asked, and neither reads anything itself. internal/ingest's
 // pull followers and datagram sockets report to them through a view of the

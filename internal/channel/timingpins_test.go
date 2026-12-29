@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Three timing behaviours no other test holds (#980): each survived a mutation
+// Three timing behaviours no other test holds (dev-980): each survived a mutation
 // that broke it, with every other channel test green.
 
 // openedConfigurations is every ConfigurationOpened row the channel logged, in
@@ -27,7 +27,7 @@ func openedConfigurations(events []api.TimelineEvent) []api.ConfigurationOpened 
 
 // TestANewConfigurationKeepsTheEpochAsItsAvailabilityStart is TIME-1's "the
 // grid is immutable arithmetic" across the two changes that open a
-// Configuration on a new grid (#980): a settled frame-rate change, which the
+// Configuration on a new grid (dev-980): a settled frame-rate change, which the
 // timing stage regrids for in place, and a segmentDuration change, which is a
 // restart on a new declaration. Each new Configuration's grid, and the lock
 // projected after it, keep availabilityStartTime at the epoch: a player places
@@ -97,7 +97,7 @@ func assertEpochOnEveryConfiguration(t *testing.T, logged []api.TimelineEvent, w
 }
 
 // TestADeclaredTrackThatArrivesAfterADegradedStartOpensOneConfiguration is the
-// other half of TestDegradedGoesOnAirWithoutTheTrackAndSaysSo (#980; DEMUX-10's
+// other half of TestDegradedGoesOnAirWithoutTheTrackAndSaysSo (dev-980; DEMUX-10's
 // track set, TIME-6): the declared rendition the degraded start went on air
 // without arrives later, and the channel adopts it into exactly one new
 // Configuration that carries it.
@@ -181,7 +181,7 @@ func lateTrack(t *testing.T, units []fixtureUnit, track api.TrackID) []fixtureUn
 }
 
 // TestADeclaredFrameRateHoldsOnTheArrivalAnchor is TIME-3's "operator config
-// overrides" on the anchor every TS, SRT and RTMP channel runs on (#980): a
+// overrides" on the anchor every TS, SRT and RTMP channel runs on (dev-980): a
 // declared frame rate the stream's own steps contradict is the rate the grid is
 // built on, and the stream does not win.
 //

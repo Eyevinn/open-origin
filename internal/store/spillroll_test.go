@@ -17,11 +17,11 @@ import (
 
 // A concern file: a spill pack's roll and commit off the write lock: one channel's
 // roll does not stall another's Put, a commit is two syncs, and a Get or an
-// eviction meets a commit still running (#2267, #2368).
+// eviction meets a commit still running (dev-2267, dev-2368).
 
 // holdSync makes spill's commit of the pack at each path wait inside its first
 // sync until release runs, and sends on entered once each is there: a slow
-// disk's fsync, without a slow disk (#2267). Set before the roll, so the commit
+// disk's fsync, without a slow disk (dev-2267). Set before the roll, so the commit
 // goroutine sees it.
 func holdSync(t *testing.T, spill *Spill, paths ...string) (entered <-chan struct{}, release func()) {
 	t.Helper()
@@ -60,7 +60,7 @@ func rollHeld(t *testing.T, spill *Spill, a api.TrackRef) (release func()) {
 	return release
 }
 
-// TestOneChannelsRollDoesNotStallAnothersPut is #2267's cause at unit level:
+// TestOneChannelsRollDoesNotStallAnothersPut is dev-2267's cause at unit level:
 // while channel a's pack commit waits in its sync, channel b, whose pack is
 // not rolling, appends a segment. Put runs on the sink goroutine (memory.go's
 // CompleteSegment), so a b that waits here is b's packager waiting on a's disk.
@@ -102,8 +102,8 @@ func TestOneChannelsRollDoesNotStallAnothersPut(t *testing.T) {
 
 // TestAPackCommitIsTwoSyncsAndAPutNone: a pack commit puts its index and its
 // footer on the volume, two syncs, and a Put that does not roll syncs nothing
-// (#2368). A sync per Put, or a third per commit, costs throughput on a slow
-// disk, the case #2370 is about. Settle after each Put lets the roll's commit,
+// (dev-2368). A sync per Put, or a third per commit, costs throughput on a slow
+// disk, the case dev-2370 is about. Settle after each Put lets the roll's commit,
 // which runs on its own goroutine, land before the count.
 func TestAPackCommitIsTwoSyncsAndAPutNone(t *testing.T) {
 	retention := fixedRetention(Retention{Window: time.Hour, SegmentDuration: testD})
@@ -140,9 +140,9 @@ func TestAPackCommitIsTwoSyncsAndAPutNone(t *testing.T) {
 // TestAGetWaitsForThePackItsPartitionIsStillCommitting: a position whose pack
 // has rolled but not committed reads back once the commit lands, rather than as
 // absent. On a direct Spill.Get, which this is, the ring may already have
-// dropped it, since the commit no longer finishes inside the roll (#2267), so
+// dropped it, since the commit no longer finishes inside the roll (dev-2267), so
 // an absent here would be a 404 for a position inside the window. Memory's ring
-// keeps the partition until the commit settles (#2307).
+// keeps the partition until the commit settles (dev-2307).
 func TestAGetWaitsForThePackItsPartitionIsStillCommitting(t *testing.T) {
 	retention := fixedRetention(Retention{Window: time.Hour, SegmentDuration: testD})
 	spill, err := NewSpill(SpillOptions{Dir: t.TempDir(), Retention: retention})
@@ -223,9 +223,9 @@ func TestAPartitionEvictedWhileItsPackCommitsIsUnlinkedWhenTheCommitLands(t *tes
 // an open pack of testPartition segments, then all roll at once, one goroutine
 // each, as n sinks do at a grid instant, with every commit held in its sync.
 // Every Put returns, and then the spill lock is free: the roll-stall guard's
-// bound (TestOneChannelsRollDoesNotStallAnothersPut) across n rolls (#2386).
+// bound (TestOneChannelsRollDoesNotStallAnothersPut) across n rolls (dev-2386).
 // While the commit ran under the tier's one write lock, the slowest of the n
-// waited about n rolls (#2267); each Put's wait is logged against a roll alone.
+// waited about n rolls (dev-2267); each Put's wait is logged against a roll alone.
 func TestRollingAcrossNamespacesAtOnceNoPutWaitsOnACommit(t *testing.T) {
 	segment := make([]byte, 256<<10)
 	for _, n := range []int{1, 20} {

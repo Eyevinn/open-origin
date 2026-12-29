@@ -32,7 +32,7 @@ import (
 // package's decision — the engine is built from `listeners.rtmp` and from
 // nothing else, the #SecretRefs are resolved by the one component allowed to
 // read the environment, and the door's keys are the keyring this package
-// resolves them into, once per applied generation (#456). internal/output
+// resolves them into, once per applied generation (dev-456). internal/output
 // binds the socket and wraps its TLS;
 // what answers on it is what these tests are about.
 
@@ -118,7 +118,7 @@ func TestADeclaredRTMPDoorIsServedAndNoLongerAnnouncedAsUnserved(t *testing.T) {
 		t.Errorf("the door is named %q, want rtmp", doors[0].Name)
 	}
 	if doors[0].Accept == nil {
-		t.Fatal("the rtmp door carries no accept loop; #157's engine did not reach it")
+		t.Fatal("the rtmp door carries no accept loop; dev-157's engine did not reach it")
 	}
 	if doors[0].Handler != nil {
 		t.Error("the rtmp door carries an http.Handler; it is the TCP shape")
@@ -127,7 +127,7 @@ func TestADeclaredRTMPDoorIsServedAndNoLongerAnnouncedAsUnserved(t *testing.T) {
 		t.Errorf("a served door was still announced as unserved:\n%s", said.String())
 	}
 
-	// And it really is an accept loop under #155's contract: handed a closed
+	// And it really is an accept loop under dev-155's contract: handed a closed
 	// listener it returns nil rather than spinning or erroring.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -155,7 +155,7 @@ func TestAStreamKeyThatCannotBeReadFailsTheStart(t *testing.T) {
 // An input with no streamKeyRef of its own falls back to the door's, which is
 // what the schema says listeners.rtmp.streamKeyRef is for.
 //
-// It goes through the real loader, because until #285 the schema required the
+// It goes through the real loader, because until dev-285 the schema required the
 // input's key and this fallback was reachable only from a hand-built Config.
 func TestAnInputWithNoKeyOfItsOwnTakesTheDoors(t *testing.T) {
 	t.Setenv("OPEN_ORIGIN_TEST_RTMP_DOOR_KEY", "the-door-wide-key")
@@ -188,8 +188,8 @@ channels: ladder: inputs: hi: {
 }
 
 // listeners.rtmp.readHeaderTimeout is the door's handshake deadline, from the
-// document to the socket (#285): a peer that connects and says nothing is
-// closed at the document's number. Until #285 the deadline was a fifteen-second
+// document to the socket (dev-285): a peer that connects and says nothing is
+// closed at the document's number. Until dev-285 the deadline was a fifteen-second
 // constant and the field was carried into the effective document and read by
 // nothing.
 func TestTheRTMPDoorsHandshakeDeadlineIsTheDocumentsReadHeaderTimeout(t *testing.T) {
@@ -224,11 +224,11 @@ func TestTheRTMPDoorsHandshakeDeadlineIsTheDocumentsReadHeaderTimeout(t *testing
 }
 
 // listeners.rtmp.idleTimeout is the door's patience with a publisher that has
-// stopped sending, from the document to the socket (#287). A copy that was
+// stopped sending, from the document to the socket (dev-287). A copy that was
 // skipped leaves zero, no bound, which the live lanes see; a copy hard-coded to
 // the schema's five seconds passed every gate. So the document says one second,
 // and the door that reaps the frozen publisher says it did so at one second. The
-// door's deadline is a socket's, on the wall clock (#1433), so when is only a
+// door's deadline is a socket's, on the wall clock (dev-1433), so when is only a
 // lower bound, which load can only lengthen; what is the door's own word.
 func TestTheRTMPDoorReapsAFrozenPublisherAtTheDocumentsIdleTimeout(t *testing.T) {
 	const idle = time.Second

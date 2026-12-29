@@ -89,7 +89,7 @@ type SDT struct {
 	// section behind, and the only thing that distinguishes "the service is
 	// still called this" from "the service was called this when the multiplex
 	// last said so" is how long ago it said it. Deciding how much staleness is
-	// too much is the consumer's, not this package's (#33).
+	// too much is the consumer's, not this package's (dev-33).
 	At time.Time
 }
 
@@ -108,7 +108,7 @@ type SDT struct {
 //
 // The result is a value, not a stream. These sections produce facts about a
 // service rather than media units, so a caller stores what comes back and
-// decides for itself when the fact has gone stale (#33).
+// decides for itself when the fact has gone stale (dev-33).
 func ParseSDT(section []byte, at time.Time) (SDT, error) {
 	if err := validate(section, tableIDSDTActual, tableIDSDTOther); err != nil {
 		return SDT{}, err

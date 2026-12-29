@@ -1,5 +1,5 @@
 // On a unicast input the source allowlist is a comparison the read makes
-// (#826): a datagram from an address the list does not name is dropped and
+// (dev-826): a datagram from an address the list does not name is dropped and
 // counted. Entries are parsed as SRT's are (ingest.PeerAddr), so each must be
 // an exact IP address, with or without a port. A CIDR prefix and a host name
 // match no sender at all, and would drop the encoder they were written for with

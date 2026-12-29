@@ -44,7 +44,7 @@ listeners: control: {
 
 // TestServeRefusesATokenReferenceItCannotResolve: the token is named, the
 // variable is not — an unset variable's name may be the token itself, pasted
-// where the field wants a name (OPS-5, #799).
+// where the field wants a name (OPS-5, dev-799).
 func TestServeRefusesATokenReferenceItCannotResolve(t *testing.T) {
 	path := writeConfig(t, `
 listeners: control: {

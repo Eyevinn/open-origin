@@ -12,7 +12,7 @@ import (
 
 // describesTheSameInit is what decides whether a format change costs a
 // Configuration, so this file is one pair per init-defining field. Each pair is
-// a real encoder's output — hand-patching an SPS is what #105 cost — and each
+// a real encoder's output — hand-patching an SPS is what dev-105 cost — and each
 // one's command is committed above its bytes.
 //
 // Two facts about real encoders shape the whole file, and both were measured
@@ -34,7 +34,7 @@ import (
 // **The colour pair is the one that is genuinely isolated**, and it is the pair
 // that matters most: same profile, same constraint flags, same level, same
 // coded size, same sample grid, differing only in the VUI's colour
-// description. It is the #104 trap as a test — the readers behind the codec
+// description. It is the dev-104 trap as a test — the readers behind the codec
 // string and the dimensions pass parseVUIBeyondAspectRatio false and report
 // every field past the aspect ratio as absent rather than as an error, so a
 // comparison built on those two alone declares these two SPSs identical and
@@ -227,7 +227,7 @@ func TestEveryInitDefiningFieldOpensAConfiguration(t *testing.T) {
 		},
 		{
 			// DEMUX-10's codec change within one kind: an encoder switched from
-			// libx264 to libx265 on the same video track (#1169).
+			// libx264 to libx265 on the same video track (dev-1169).
 			field:   "the video codec identity",
 			a:       avcSets(fieldsBaseSPS),
 			b:       x265Sets(x265SPS, x265PPS),
@@ -273,7 +273,7 @@ func TestABitrateChangeThatAltersNoInitDefiningFieldIsAbsorbed(t *testing.T) {
 		t.Fatal("the two fixtures are byte-equal, so this test would pass for the wrong reason")
 	}
 	// And they differ in exactly the two HRD bytes. Asserted because a
-	// transcription slip in one of these literals is #105's whole defect class:
+	// transcription slip in one of these literals is dev-105's whole defect class:
 	// two bytes wrong in an SPS fixture stayed invisible for four phases
 	// because nothing read that far, and here a mistyped byte could parse to
 	// the same fields and make this test pass for no reason.
@@ -333,7 +333,7 @@ func TestRecordsNoReaderCanParseFallBackToTheByteComparison(t *testing.T) {
 // Under both carriages, and asserted rather than assumed, because the carriage
 // decides which init the resumed Configuration's bytes came from and a rule
 // that loosened under one of them only would put a restart on a different
-// configID from the one a running channel would have stayed on (#116, #119).
+// configID from the one a running channel would have stayed on (dev-116, dev-119).
 func TestARestartResumesItsConfigurationWhenOnlyTheBitrateMovedUnderBothCarriages(t *testing.T) {
 	t.Parallel()
 	grid := mustGrid(t)
@@ -375,7 +375,7 @@ func TestARestartResumesItsConfigurationWhenOnlyTheBitrateMovedUnderBothCarriage
 			if !sink.matches(prior, resumed) {
 				t.Errorf("a restart whose SPS moved only in bit_rate_value_minus1 minted a new " +
 					"namespace; the whole window the previous Configuration spilled is then " +
-					"served by URL and named in no manifest (#116)")
+					"served by URL and named in no manifest (dev-116)")
 			}
 
 			// And the direction that must not loosen: a restart at another
@@ -455,7 +455,7 @@ func fixtureAudioSets() api.ParamSets {
 }
 
 // TestTheOutcomeCountedIsTheVerdictReached closes MON-12's vocabulary on the
-// series #160 landed: the three outcomes are the three things a channel can do
+// series dev-160 landed: the three outcomes are the three things a channel can do
 // about a format change, and this asserts that each is counted
 // where the verdict is reached rather than inferred downstream.
 //

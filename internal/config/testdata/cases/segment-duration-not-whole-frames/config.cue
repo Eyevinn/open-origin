@@ -1,5 +1,5 @@
 // The default combination of the two most ordinary values in broadcast, refused
-// (#179). 29.97 fps is what most of North American television runs at and two
+// (dev-179). 29.97 fps is what most of North American television runs at and two
 // seconds is the segmentDuration every example in this repository uses — and at
 // 240000 units a second a 30000/1001 frame is 8008 units, a two-second segment is
 // 480000, and 480000 = 59·8008 + 7528.

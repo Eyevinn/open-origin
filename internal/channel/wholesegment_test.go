@@ -9,19 +9,19 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A whole-segment source through the running sink (#1266).
+// A whole-segment source through the running sink (dev-1266).
 // internal/packager's wholesegment_test.go (same basename) proves the
 // packager completing a position on its stated end.
 
-// TestAWholeSegmentFeedOnAnInheritedTimelineHas2dPastEachEnd is #1266 through
+// TestAWholeSegmentFeedOnAnInheritedTimelineHas2dPastEachEnd is dev-1266 through
 // the running sink: the stage, the packager, the deadline poll and the
 // channel's own verdicts. A pull source delivers each position whole, after it
 // ends; on an inherited timeline whose units state their durations (the
 // CMAF-Ingest door's) every position is in time up to 2·d after its end, so
-// nothing is missed and the channel never leaves LIVE. Before #1266 a position
+// nothing is missed and the channel never leaves LIVE. Before dev-1266 a position
 // waited for the next one's first unit, a whole segment later, so a feed
 // 1.75·d behind missed every position with every one of them produced
-// (#1245's attempt 1, on SVT).
+// (dev-1245's attempt 1, on SVT).
 func TestAWholeSegmentFeedOnAnInheritedTimelineHas2dPastEachEnd(t *testing.T) {
 	t.Parallel()
 	const late = sinkSegment + 3*sinkSegment/4

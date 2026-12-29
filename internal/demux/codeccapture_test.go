@@ -55,7 +55,7 @@ import (
 //     init as it reads off the source: bt2020 / smpte2084 / bt2020nc at tv
 //     range, with the mastering display and content light level as stream-level
 //     side data rather than per-frame SEI, which is the whole point of carrying
-//     them in the init (#104).
+//     them in the init (dev-104).
 //   - What named regression will land with a live-found defect? The same rule as
 //     everywhere: a capture or mutator expressing the enabling property, in the
 //     same commit as the fix, with a row in test/fixtures.md.
@@ -424,7 +424,7 @@ func TestTheHDR10CaptureCarriesTenBitColourAndTheHDRSEIOnEveryIRAP(t *testing.T)
 	// init this capture packages carries them as boxes, where a player finds
 	// them without decoding a frame. The values are x265's command line
 	// verbatim, and ffprobe reads the same nine numbers off the packaged init
-	// as it reads off the source transport stream (#104), checked by hand because
+	// as it reads off the source transport stream (dev-104), checked by hand because
 	// it is an external tool and this suite is hermetic.
 	colr, mdcv, clli := initColourBoxes(t, *sets)
 	if colr == nil || colr.ColorType != "nclx" ||
@@ -487,7 +487,7 @@ func initColourBoxes(t *testing.T, sets api.ParamSets) (*mp4.ColrBox, *mp4.MdcvB
 }
 
 // hdrSEIIn decodes the prefix SEI one access unit carries, returning the two HDR
-// messages #104 and #105 read and the unregistered string x265 writes
+// messages dev-104 and dev-105 read and the unregistered string x265 writes
 // beside them.
 //
 // A sample payload is four-byte length-prefixed NAL units, because that is how
@@ -923,7 +923,7 @@ func (c captureClock) Since(t time.Time) time.Duration { return c.at.Sub(t) }
 // a stream owes a `pred_weight_table` (ISO/IEC 23008-2 7.3.6.1); hi265 v0.5.0
 // wrote none and refused to code the slice rather than desynchronise a decoder,
 // so `internal/slate` could produce no P-skip and there was no filler run at all
-// — the track was DEGRADED rather than FILLER (#24, #111). Until this capture
+// — the track was DEGRADED rather than FILLER (dev-24, dev-111). Until this capture
 // existed the hermetic tier therefore had **no HEVC stream an outage could be
 // filled over**, and every claim about a filled HEVC position was made against
 // parameter sets a test had written down. hi265 v0.6.0 writes the table, so both
@@ -932,14 +932,14 @@ func (c captureClock) Since(t time.Time) time.Duration { return c.at.Sub(t) }
 // The proving test is deliberately end to end rather than a read of the PPS bit.
 // Reading the bit would pass on a capture nothing could fill, because the bit is
 // the cause and the fill is the property; the two are only the same thing while
-// hi265 behaves the way #101 measured. So the assertion is that the generator
+// hi265 behaves the way dev-101 measured. So the assertion is that the generator
 // says yes to these records and hands back the frames of a whole segment, and
 // the PPS reading sits beside it as the *explanation* of that result rather than
 // as a substitute for it.
 //
 // The weighted-prediction half is asserted in the same test, against
 // `capture-hevc.ts`: it was the refusal until hi265 v0.6.0 and is now the fill
-// #111 asked for, on an encoder's own bytes rather than on sets a test wrote.
+// dev-111 asked for, on an encoder's own bytes rather than on sets a test wrote.
 func TestTheFillableHEVCCaptureCanActuallyBeFilled(t *testing.T) {
 	fillable := demuxVideoOnly(t, hevcFillableCapturePath)
 
@@ -996,7 +996,7 @@ func TestTheFillableHEVCCaptureCanActuallyBeFilled(t *testing.T) {
 	units, err = generator.Generate(target, api.SlateSpan{FirstSegment: 1000, Segments: 1, Elapsed: 30 * time.Second})
 	if err != nil {
 		t.Fatalf("filling one segment against capture-hevc.ts's weighted-prediction parameter sets, "+
-			"which hi265 v0.6.0 codes a P-skip against (#111): %v", err)
+			"which hi265 v0.6.0 codes a P-skip against (dev-111): %v", err)
 	}
 	if len(units) != 50 {
 		t.Fatalf("a 2 s segment at 25 fps filled to %d units against capture-hevc.ts, want 50", len(units))

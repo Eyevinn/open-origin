@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// TestInputsOnTheBoundSRTPortJudgesTheDoorThatIsBound is #615's function on its
+// TestInputsOnTheBoundSRTPortJudgesTheDoorThatIsBound is dev-615's function on its
 // own, over the rows the reload test in cmd/open-origin does not reach: when it
 // stays silent, and that a generation with no SRT door at all is still checked
 // against the one the node bound. A node that bound no door never calls it

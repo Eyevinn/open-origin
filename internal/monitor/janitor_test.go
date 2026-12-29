@@ -38,7 +38,7 @@ func TestResidentIsAbsentBeforeTheFirstSweep(t *testing.T) {
 	}
 }
 
-// TestHeldByCommitIsExportedPerTrackAndGoesWithTheNamespace is #2322's gauge:
+// TestHeldByCommitIsExportedPerTrackAndGoesWithTheNamespace is dev-2322's gauge:
 // absent until the store reports it, the sum of a track's namespaces while it
 // does, back to 0 when the commit settles, and gone with the last namespace.
 func TestHeldByCommitIsExportedPerTrackAndGoesWithTheNamespace(t *testing.T) {
@@ -233,7 +233,7 @@ func TestSpillSeriesAreANoOpForAnUnknownChannel(t *testing.T) {
 // every ladder. The packager already withholds the derived track from the health
 // rows it owns (fragmenter.reporter); these are withheld for the same reason.
 // The thumbnail track is the second derived kind and is withheld for the same
-// cardinality (#1005): its stage writes sheets through the same store.
+// cardinality (dev-1005): its stage writes sheets through the same store.
 func TestTheStoresPerTrackSeriesWithholdADerivedTrack(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)
@@ -280,12 +280,12 @@ func TestTheStoresPerTrackSeriesWithholdADerivedTrack(t *testing.T) {
 }
 
 // TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclared
-// is #579: a rendition a new Configuration dropped is cut by Open, and the old
+// is dev-579: a rendition a new Configuration dropped is cut by Open, and the old
 // namespace's sweeps then recreate its store series until the store releases
 // it. The release deletes them. A track the open Configuration still declares
 // keeps its counters, because its live namespace reports under the same channel
 // and track, and its resident gauges lose only the released namespace's share
-// (#786).
+// (dev-786).
 func TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclared(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	health.Open("ch-a", []api.TrackID{"v720", "v1080"}, nil, false)
@@ -327,8 +327,8 @@ func TestAReleasedNamespaceTakesItsStoreSeriesWithItUnlessTheTrackIsStillDeclare
 	}
 }
 
-// TestOpenCutsEveryNamespaceOfADroppedTracksResidentGauges is #786's half of
-// #572: a Configuration that drops a rendition takes its resident gauges, every
+// TestOpenCutsEveryNamespaceOfADroppedTracksResidentGauges is dev-786's half of
+// dev-572: a Configuration that drops a rendition takes its resident gauges, every
 // ConfigID's share of them, at Open.
 func TestOpenCutsEveryNamespaceOfADroppedTracksResidentGauges(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
@@ -346,7 +346,7 @@ func TestOpenCutsEveryNamespaceOfADroppedTracksResidentGauges(t *testing.T) {
 	}
 }
 
-// TestSpillReadFailuresAreAbsentUntilTheFirst is #570's series: a counter per
+// TestSpillReadFailuresAreAbsentUntilTheFirst is dev-570's series: a counter per
 // track, absent until a read fails, the rule packs_refused is under.
 func TestSpillReadFailuresAreAbsentUntilTheFirst(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))

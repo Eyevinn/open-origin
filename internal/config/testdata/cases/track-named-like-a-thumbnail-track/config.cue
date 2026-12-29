@@ -1,5 +1,5 @@
 // A declared track spelt the way the packager spells the thumbnail track it
-// derives from a video rendition (ADR-0010, #477 O1). The refusal is the I-frame
+// derives from a video rendition (ADR-0010, dev-477 O1). The refusal is the I-frame
 // one's (track-named-like-an-iframe-track) for a second suffix: the operator's
 // bytes and the sheets would reach one storage key, and the message names the
 // suffix that was matched rather than the I-frame one.

@@ -138,7 +138,7 @@ func renderTicks(ticks, timescale int64) time.Duration {
 // SegmentAt's reason in grid.go.
 //
 // timescales are the other timescales the channel's tracks count in — the loader
-// passes AudioTimescale for a channel that declares audio (#881). The offer is
+// passes AudioTimescale for a channel that declares audio (dev-881). The offer is
 // then also whole at each of them, and the nearest such d rather than the next:
 // at 30000/1001 the next whole-frame d past 2.1 s is 2.1021 s, which no audio
 // track can end a segment on, and the next past that is 2.5025 s, where 2.002 s

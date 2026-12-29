@@ -20,15 +20,15 @@ import (
 )
 
 // The three stops a node's hub makes, read by a reader parked on the position
-// the channel is writing (#2770). Each runs the ladder's real sink under a real
+// the channel is writing (dev-2770). Each runs the ladder's real sink under a real
 // hub, so the stop is the hub's own and not a cancel the test picked: a
 // takeover's Hub.StopAtOnce, a reapply's Channel.StopAtOnce (through a reconcile
 // that removes the channel), and a drain's Hub.Stop.
 
-// TestATakenOverNodesStopAbandonsThePositionItWasWriting is #2770. A takeover
+// TestATakenOverNodesStopAbandonsThePositionItWasWriting is dev-2770. A takeover
 // stops the running node at once: from the answer on the taker writes, so no
 // position is finished for anyone (Hub.StopAtOnce). The position the channel was
-// writing is abandoned as a drain the deadline cut abandons it (#2315, #2318): a
+// writing is abandoned as a drain the deadline cut abandons it (dev-2315, dev-2318): a
 // reader of it gets an aborted read and retries against the taker, rather than a
 // complete, cacheable copy concealed by this node that differs from the taker's.
 // A reapply's stop at once and a drain's graceful stop are the other arms through
@@ -122,7 +122,7 @@ func TestATakenOverNodesStopAbandonsThePositionItWasWriting(t *testing.T) {
 					switch {
 					case abandons && !errors.Is(err, store.ErrAbandoned):
 						t.Errorf("a reader %s %s's open position %d ended with %v, want %v: a taken-over "+
-							"node's stop finishes no position, so its reader retries against the taker (#2770)",
+							"node's stop finishes no position, so its reader retries against the taker (dev-2770)",
 							reader.who, track, open[track], err, store.ErrAbandoned)
 					case !abandons && err != nil:
 						t.Errorf("a reader %s %s's open position %d ended with %v; %s completes the "+
@@ -132,13 +132,13 @@ func TestATakenOverNodesStopAbandonsThePositionItWasWriting(t *testing.T) {
 			}
 			if rows := concealedPositions(t, run); abandons != (len(rows) == 0) {
 				t.Errorf("the stop concealed %d positions (%v); a takeover's conceals none, it abandons the "+
-					"position (#2315, #2318), and a reapply's or a drain's, whose input died, conceals what "+
+					"position (dev-2315, dev-2318), and a reapply's or a drain's, whose input died, conceals what "+
 					"it completes", len(rows), rows)
 			}
 			for _, event := range channelEvents(t, run.events) {
 				if row, closed := event.(api.IntervalClosed); closed && abandons {
 					t.Errorf("a takeover's stop closed Interval %d (%s); it stays open, as a drain the "+
-						"deadline cut leaves it (#2318)", row.IntervalID, row.Reason)
+						"deadline cut leaves it (dev-2318)", row.IntervalID, row.Reason)
 				}
 			}
 		})

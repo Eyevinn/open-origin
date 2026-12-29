@@ -5,7 +5,7 @@
 //
 // What the lane asserts is that `capture.ts` over SRT is
 // byte-identical to the same capture over UDP. That is structurally true —
-// srtReader is a third datagramReader behind #155's producer seam and both
+// srtReader is a third datagramReader behind dev-155's producer seam and both
 // transports feed the same demux.Session, so there is one demuxer, one grid and
 // one set of parsers — and the measurement only confirms
 // it. But confirming it is harder than it sounds, because the one thing that is

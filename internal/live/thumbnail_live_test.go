@@ -30,7 +30,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// PKG-12's image track on a running node (ADR-0010, #485). The hermetic tests
+// PKG-12's image track on a running node (ADR-0010, dev-485). The hermetic tests
 // show the stage writes the sheet its tiles make; what only a live node shows is
 // that the sheets the two manifests name are there, and are pictures of the
 // media the channel published at those positions, through a real encoder's IDRs,
@@ -212,7 +212,7 @@ func (d *tileDecoder) expectedSheet(ctx context.Context, s int64, g sheetGeometr
 		if !ok && len(listed) > 0 && number < listed[0].Number {
 			// Before the first position the tile track lists: on a lane that has
 			// run for less than the 120 s window, a position the channel never
-			// packaged, which is a blank tile counted by nothing (#481, V5). The
+			// packaged, which is a blank tile counted by nothing (dev-481, V5). The
 			// channel's first sheet is listed once its last tile is, whatever
 			// came before the channel started.
 			decoded[i] = decodedTile{gap: true}
@@ -364,7 +364,7 @@ func TestThumbnailSheetsAreServedWhereBothManifestsNameThem(t *testing.T) {
 	h.Close()
 }
 
-// requireImagePlaylistOutlivesHLSWindow is #1018's exemption on a running node:
+// requireImagePlaylistOutlivesHLSWindow is dev-1018's exemption on a running node:
 // hlsWindow caps the media playlists but not the image playlist. The template
 // pins hlsWindow to the whole window to keep the lane's other assertions whole,
 // so the lane ends by dropping it with a reload (a live field: no rebuild), which
@@ -516,7 +516,7 @@ func dashSheetURLs(t *testing.T, h *Harness, document string, g sheetGeometry) m
 
 // TestThumbnailTilesOverAFillerSpanAreTheSlate: with every leg cut, a sheet
 // whose positions are all filled is the slate of each of its tile positions,
-// decoded per tile (#481: a filled position's tile is that position's slate,
+// decoded per tile (dev-481: a filled position's tile is that position's slate,
 // and the default slate burns a clock into every IDR, so no one picture stands
 // for the span).
 func TestThumbnailTilesOverAFillerSpanAreTheSlate(t *testing.T) {
@@ -703,7 +703,7 @@ func ladderGrid() api.GridConfig {
 const damagedFirstIDR = 15
 
 // TestACorruptedIDRCostsOneBlankTileAndNoMedia is the cost of an IDR that does
-// not decode (#481).
+// not decode (dev-481).
 //
 // The feed is an encode whose GOP is d, so each IDR heads one grid position,
 // and test/tsfeed's --damage-idr rots k consecutive ones: k consecutive

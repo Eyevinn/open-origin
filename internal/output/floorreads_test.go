@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Which retention floors the origin reads (#723): one per Configuration a
+// Which retention floors the origin reads (dev-723): one per Configuration a
 // document lists, by the same rule internal/dash uses (timing.Listed), and none
 // for a segment request or an undeclared channel. A floor read takes the
 // store's lock, so reading the whole log's floors is a cost, not just waste.

@@ -43,7 +43,7 @@ func fastClockFeed(frames int, ppm int64) []api.MediaUnit {
 }
 
 // TestAFastClockIsRefusedAtTheLeadBoundAndThenReanchored is what A16 reads on
-// the ahead side (#984, #1031), and why its page reads only the other side.
+// the ahead side (dev-984, dev-1031), and why its page reads only the other side.
 //
 // The skew a track reports is the last unit it *placed*: a unit the pacer refuses
 // returns before the report (emit's carried result) and moves only
@@ -136,10 +136,10 @@ func TestAFastClockIsRefusedAtTheLeadBoundAndThenReanchored(t *testing.T) {
 	}
 	if got := report.dropped["timing-reanchor"]; got == 0 {
 		t.Error("the re-anchor discarded nothing on timing-reanchor; the pacer was holding " +
-			"MaxLead of media ahead of the clock (#1045)")
+			"MaxLead of media ahead of the clock (dev-1045)")
 	}
 
-	// The skip is its size (#1479, runbook A16's "about 30 s"): the re-anchor
+	// The skip is its size (dev-1479, runbook A16's "about 30 s"): the re-anchor
 	// discards what the pacer held, defaultMaxLead of media less what it
 	// released while it refused the burst, which is DriftTolerance at most.
 	// The burst and the discard are defaultMaxLead to a frame, while what the

@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// What an in-process resume opens its Configuration's timeline with (#1076).
+// What an in-process resume opens its Configuration's timeline with (dev-1076).
 //
 // A supervised restart, a reapply restart and a DELETE+PUT all build a new Sink
 // over the log the channel already ran on, and the Configuration in force
@@ -26,7 +26,7 @@ import (
 // mid-run rule for a feed that ran on through an outage. One whose map moved is
 // a re-anchor: the encoder restarted its timeline, or the first IDR after the
 // restart landed off the old map. It is marked in both protocols as a mid-run
-// re-anchor is. Nothing a client was already served changes. Since #2260 the
+// re-anchor is. Nothing a client was already served changes. Since dev-2260 the
 // resumed run keeps the map its log left when its anchoring IDR continues it
 // (timing.StageOptions.Adopt), so the map moves only when the feed did not.
 //
@@ -78,11 +78,11 @@ var resumeArms = []resumeArm{
 		intervals: []api.IntervalID{1, 2}},
 	// A feed back 100ms nearer its arrivals, whose first IDR's arrival falls in
 	// the cell before its old map: a fresh snap moved the map a whole segment
-	// back, and the restart keeps it (#2260), as the mid-run arm below does.
+	// back, and the restart keeps it (dev-2260), as the mid-run arm below does.
 	{name: "it arrives 100ms earlier, in the cell before", shift: skewed(0, -100*time.Millisecond),
 		intervals: []api.IntervalID{1, 2}},
 	// The restart keeps the map exactly when a live gap of the same length would
-	// (#2260): its first IDR within DriftTolerance of the drift the Interval
+	// (dev-2260): its first IDR within DriftTolerance of the drift the Interval
 	// opened with, which the log records. 2.4 s off it is outside 1 s, so it
 	// re-anchors, as the mid-run arm below does.
 	{name: "it arrives 2.4s later", shift: skewed(0, 2400*time.Millisecond),
@@ -97,7 +97,7 @@ var resumeArms = []resumeArm{
 		intervals: []api.IntervalID{1, 2}, moved: true},
 	// The resumed stage counts 33-bit wraps from zero, so its anchor states the
 	// raw wrapped PTS where the Interval before it stated the one from before
-	// the wrap. That is the same map, modulo 2^33 (#1061).
+	// the wrap. That is the same map, modulo 2^33 (dev-1061).
 	{name: "the feed ran on through a 33-bit wrap", shift: afterOutage, wrapped: true,
 		intervals: []api.IntervalID{1, 2}},
 	{name: "its timestamps ran 100ms further after a 33-bit wrap", shift: skewed(100*time.Millisecond, 0),
@@ -230,7 +230,7 @@ func TestAResumeIsMarkedExactlyWhenItsAnchorMovedTheMap(t *testing.T) {
 
 // A restart across a config edit that mints a Configuration, here dropping the
 // audio, with the same grid and reference video, opens the new Configuration on
-// the map the log left when the feed continues it (#2260, OUT-8): the minted
+// the map the log left when the feed continues it (dev-2260, OUT-8): the minted
 // Period starts on the old map. The feed is back 100ms nearer its arrivals, so
 // a snap afresh would move the map a segment.
 func TestARestartAcrossAMintingEditOpensTheNewConfigurationOnTheOldMap(t *testing.T) {
@@ -276,7 +276,7 @@ func TestARestartAcrossAMintingEditOpensTheNewConfigurationOnTheOldMap(t *testin
 	}
 }
 
-// The same restart with the reference video marked instead (TIME-8, #1664)
+// The same restart with the reference video marked instead (TIME-8, dev-1664)
 // mints too, but the Configuration it opens places its Intervals on another
 // track's IDRs, so the map the log left is not offered (leftAnchor) and the
 // minted Interval derives its own anchor (OUT-8). The feed is the one above,
@@ -320,10 +320,10 @@ func TestARestartThatMarksTheReferenceVideoDerivesItsAnchorAfresh(t *testing.T) 
 	}
 }
 
-// A return 1.3 s late on the same map (#1421) keeps the Interval and reads its
+// A return 1.3 s late on the same map (dev-1421) keeps the Interval and reads its
 // drift again, and the log records the new reading (api.IntervalDriftMeasured),
 // so a restart is judged against the drift in force when the node stopped, as a
-// live gap is (#2260; OUT-8). The restart's feed sits 2 s behind the arrivals
+// live gap is (dev-2260; OUT-8). The restart's feed sits 2 s behind the arrivals
 // the Interval opened on: 0.7 s off the recorded reading, inside the 1 s
 // tolerance, and 2 s off the opening drift, outside it.
 func TestARestartAfterASameMapReleaseKeepsTheMapTheReleaseRecorded(t *testing.T) {

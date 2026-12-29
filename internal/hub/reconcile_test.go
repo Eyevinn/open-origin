@@ -1122,7 +1122,7 @@ channels: {
 
 // TestAReconcileForgetsWhatItTakesDownAndNothingItRebuilds: Options.Forget is
 // how the composition root drops the health store's series and the preview
-// cell for a channel the node no longer runs (#572). A stop and a reject take a
+// cell for a channel the node no longer runs (dev-572). A stop and a reject take a
 // pipeline down for good; a restart builds another, which opens its own
 // Configuration, and an unchanged channel was never touched — forgetting either
 // would reset series a rebuild promises to continue.

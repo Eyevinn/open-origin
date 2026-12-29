@@ -19,12 +19,12 @@ import (
 )
 
 // A concern file: binding a loopback UDP port again after its socket closed
-// (#470, #796). It has no build tag so that `make test` holds the bind helper,
+// (dev-470, dev-796). It has no build tag so that `make test` holds the bind helper,
 // and harness_live_test.go's udpPortLetGo and reclaimUDP are its callers.
 //
 // Darwin keeps a closed loopback UDP socket's port bound for a few milliseconds
 // when another process was feeding it, with no process owning it: at most 13 ms
-// over 3168 cuts under stress, up to 1.25 s under a full suite's load (#470). A
+// over 3168 cuts under stress, up to 1.25 s under a full suite's load (dev-470). A
 // bind straight after the close loses to that linger, about one cut in twenty
 // under stress, so every bind of a number this harness just let go waits it out.
 
@@ -41,7 +41,7 @@ func bindUDPPort(port int) (*net.UDPConn, error) { return bindUDPPortWithin(port
 // bindUDPPortWithin is bindUDPPort over a window of the caller's choosing. A lost
 // bind's error counts its attempts and names the longest gap between two, which
 // tell a machine stall (few attempts, one gap of seconds) from a long linger
-// (about window/5ms attempts, gaps near 5 ms), #1877.
+// (about window/5ms attempts, gaps near 5 ms), dev-1877.
 func bindUDPPortWithin(port int, window time.Duration) (*net.UDPConn, error) {
 	address := &net.UDPAddr{IP: net.ParseIP("127.0.0.1"), Port: port}
 	deadline := time.Now().Add(window)
@@ -79,7 +79,7 @@ func udpPortHolders(port int, within time.Duration) string {
 
 // afterTheDeadline is what a lost bind says about its port over one more window:
 // how long until a bind of it won, or that none did, and whom lsof lists holding
-// it meanwhile. #1795's lost binds came with lsof killed at 2s each time, so
+// it meanwhile. dev-1795's lost binds came with lsof killed at 2s each time, so
 // whether the kernel's linger outlived udpPortLetGoWithin or another socket had
 // taken the number was never told. A linger ends in a win with nobody listed;
 // another socket is listed and no bind wins (this test's own are listed under
@@ -135,7 +135,7 @@ func TestAPortClosedUnderAFeedBindsAgain(t *testing.T) {
 		tally.cycles.Load()-tally.unfed.Load(), tally.lost.Load())
 }
 
-// TestASenderThatNeverFedItsPortIsNoLostBind is the split #1795 made: a cycle
+// TestASenderThatNeverFedItsPortIsNoLostBind is the split dev-1795 made: a cycle
 // whose sender's datagrams did not arrive tried no bind, so it reds on its own
 // line and is not counted as a lost bind.
 func TestASenderThatNeverFedItsPortIsNoLostBind(t *testing.T) {
@@ -147,7 +147,7 @@ func TestASenderThatNeverFedItsPortIsNoLostBind(t *testing.T) {
 }
 
 // errNeverFed is a cycle that stopped before its bind: the sender's datagrams did
-// not arrive, so the port was never closed under a feed (#1795).
+// not arrive, so the port was never closed under a feed (dev-1795).
 var errNeverFed = errors.New("the sender's datagrams never arrived")
 
 // fedWithin is how long a cycle waits for its sender's first 100 datagrams.
@@ -181,7 +181,7 @@ func (b *bindTally) reds() []string {
 	}
 	if n := b.unfed.Load(); n > 0 {
 		reds = append(reds, fmt.Sprintf("%d of %d cycles tried no bind: their sender never fed the port, "+
-			"which is not a lost bind (#1795); first: %v", n, b.cycles.Load(), b.firstUnfed.Load()))
+			"which is not a lost bind (dev-1795); first: %v", n, b.cycles.Load(), b.firstUnfed.Load()))
 	}
 	return reds
 }
@@ -237,7 +237,7 @@ func closeUnderAFeedAndBindAgain(fed time.Duration) error {
 
 // TestALostBindSaysWhetherItsPortCameFree is the red the test above gives when
 // a bind loses: it tells a port that came free after the bound (a bind wins
-// later) from one somebody kept (none does), #1795.
+// later) from one somebody kept (none does), dev-1795.
 func TestALostBindSaysWhetherItsPortCameFree(t *testing.T) {
 	holder, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
 	if err != nil {

@@ -15,10 +15,10 @@ import (
 )
 
 // A concern file: serve wires the node's logger into the schedules table, so a
-// schedule file the node cannot read reaches the log (#1294).
+// schedule file the node cannot read reaches the log (dev-1294).
 
 // A channel's schedule file that does not parse is logged once per rewrite, on
-// the node's own logger (#1294). The logger reaches the schedules through one
+// the node's own logger (dev-1294). The logger reaches the schedules through one
 // argument of serve, schedule.NewSchedules(logger), which no completeness guard
 // sees: with nil there, a broken file goes silent again with every other gate
 // green. This test runs serve itself and reads its log, so it asserts the line
@@ -61,7 +61,7 @@ channels: b: {
 	})
 
 	// The channel's schedule poll loop reads the file when the channel starts;
-	// the loop waits for the WARN line that read logs (#1402).
+	// the loop waits for the WARN line that read logs (dev-1402).
 	const line = "the channel's schedule file could not be read"
 	for deadline := time.Now().Add(testsupport.WaitCap(t)); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 		if response, err := http.Get("http://" + control + "/metrics"); err == nil {

@@ -477,7 +477,7 @@ func TestAKeptPartitionLeavesOnTheOrdinaryWindowPolicy(t *testing.T) {
 	}
 }
 
-// TestAKeptPackPastTheWindowLeavesOnARollBeforeTheRunIsAWindowOld is #2500: a
+// TestAKeptPackPastTheWindowLeavesOnARollBeforeTheRunIsAWindowOld is dev-2500: a
 // node replaced more often than once per window never lives to its own first
 // eviction, so kept packs that left only there stayed on the volume, a run's
 // worth more at every replacement, until the quota refused every pack. They
@@ -526,7 +526,7 @@ func TestAKeptPackPastTheWindowLeavesOnARollBeforeTheRunIsAWindowOld(t *testing.
 	}
 }
 
-// TestTwoRunsEachYoungerThanTheWindowHoldOneWindow is #2500 across two
+// TestTwoRunsEachYoungerThanTheWindowHoldOneWindow is dev-2500 across two
 // replacements: after the second, the volume and the quota hold one window
 // (partitions 6 to 9), not everything written since partition 0.
 func TestTwoRunsEachYoungerThanTheWindowHoldOneWindow(t *testing.T) {
@@ -586,7 +586,7 @@ func TestTwoRunsEachYoungerThanTheWindowHoldOneWindow(t *testing.T) {
 }
 
 // TestAKeptPackOfAConfigurationWithNoRecordedGridWaitsForTheFirstEviction is
-// #2500's exception: such a pack has no instant to place it by, so a roll leaves
+// dev-2500's exception: such a pack has no instant to place it by, so a roll leaves
 // it, and it goes at this run's first eviction as before, one window after the
 // run opened.
 func TestAKeptPackOfAConfigurationWithNoRecordedGridWaitsForTheFirstEviction(t *testing.T) {
@@ -618,7 +618,7 @@ func TestAKeptPackOfAConfigurationWithNoRecordedGridWaitsForTheFirstEviction(t *
 // TestAPackWrittenBesideAKeptOneIsCountedOnce is the collision the crash makes
 // likely rather than rare. A node killed mid-partition is restarted seconds
 // later into the same partition, and the sweep has already kept and counted the
-// pack that is there. Since #119 this run writes beside it rather than over it,
+// pack that is there. Since dev-119 this run writes beside it rather than over it,
 // so the volume holds two files where the quota used to see one path — and a
 // ceiling that counted the kept bytes and then forgot to count the new ones, or
 // counted either twice, is the untracked-bytes defect in one direction or a node
@@ -916,7 +916,7 @@ func TestASegDirThatWillNotBeReadIsNotAFloor(t *testing.T) {
 }
 
 // TestOnlyAConfiguredChannelsFooterlessPackIsCountedAsUnfinished is the
-// crash-parity half of #57 (cmd/open-origin's reclaimSegDir is where it is said
+// crash-parity half of dev-57 (cmd/open-origin's reclaimSegDir is where it is said
 // out loud).
 //
 // Since a draining process seals its own open packs, a footerless pack under a
@@ -949,7 +949,7 @@ func TestOnlyAConfiguredChannelsFooterlessPackIsCountedAsUnfinished(t *testing.T
 }
 
 // TestTheSweepSaysWhichTrackItFoundAFooterlessPackUnder is the sign a restart
-// with no surviving timeline log has of a SIGKILL (#2296). Recovery commits the
+// with no surviving timeline log has of a SIGKILL (dev-2296). Recovery commits the
 // pack, so once the sweep is done the volume reads as a clean stop's; the tier
 // keeps, per track, that the pack it recovered had no footer. A committed pack
 // beside it, and the same track under another Configuration, say nothing.
@@ -990,11 +990,11 @@ func TestTheSweepSaysWhichTrackItFoundAFooterlessPackUnder(t *testing.T) {
 }
 
 // TestTheCommittedPositionsOfANamespaceComeOffThePacksOwnIndexes is the reader
-// #119 rests on: a restarted node asking the volume which grid positions the
+// dev-119 rests on: a restarted node asking the volume which grid positions the
 // previous run actually committed under the namespace it has just resumed.
 //
 // The answer comes from each pack's own index and from nothing else, which is
-// the whole of why #39's objection no longer holds — a depth *number* could not
+// the whole of why dev-39's objection no longer holds — a depth *number* could not
 // say "this much, but only for the positions the sweep found", and a list of
 // positions says exactly that. So the three things a namespace can hold are all
 // present here: two committed packs, a footer-less one between them (the file a
@@ -1030,12 +1030,12 @@ func TestTheCommittedPositionsOfANamespaceComeOffThePacksOwnIndexes(t *testing.T
 }
 
 // TestARunResumingIntoAKeptPartitionWritesABesidePackAndLeavesTheKeptOneWhole
-// is #119's rule, and it is the one the truncate made impossible.
+// is dev-119's rule, and it is the one the truncate made impossible.
 //
 // A node killed mid-partition is restarted seconds later into the same
 // partition. createLocked used to open the very path the sweep had just kept,
-// with O_TRUNC — measured at 5,220,398 bytes down to 1,613,607 in #116, and
-// accepted then because nothing published referenced those positions. #119
+// with O_TRUNC — measured at 5,220,398 bytes down to 1,613,607 in dev-116, and
+// accepted then because nothing published referenced those positions. dev-119
 // advertises them, so destroying them is destroying listed media. The resumed
 // run therefore opens a pack *beside* the kept one.
 //
@@ -1122,7 +1122,7 @@ func TestARunResumingIntoAKeptPartitionWritesABesidePackAndLeavesTheKeptOneWhole
 // CommittedPositions reads the track directory, and the resumption record is
 // matched off `.configuration`. So on exactly that volume the run advertises the
 // previous window and used to O_TRUNC the pack holding it — 404s inside the
-// window it had just listed, which is the failure #119 exists to remove.
+// window it had just listed, which is the failure dev-119 exists to remove.
 func TestAResumedRunWritesBesideACommittedPackTheSweepDidNotKeep(t *testing.T) {
 	dir := t.TempDir()
 	seedCommittedPack(t, dir, string(channelA), "1", string(trackV0), 0, 2)
@@ -1168,7 +1168,7 @@ func TestAResumedRunWritesBesideACommittedPackTheSweepDidNotKeep(t *testing.T) {
 }
 
 // sealedSpill footers whatever this tier still has open, which is what a process
-// stopping on purpose does (#57) and what makes its last partition readable by
+// stopping on purpose does (dev-57) and what makes its last partition readable by
 // the next one.
 func sealedSpill(t *testing.T, spill *Spill) {
 	t.Helper()

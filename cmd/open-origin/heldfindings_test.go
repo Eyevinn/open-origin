@@ -12,10 +12,10 @@ import (
 	"github.com/Eyevinn/open-origin/internal/config"
 )
 
-// These are #775. A generation applied with a window its tier cannot hold, or
+// These are dev-775. A generation applied with a window its tier cannot hold, or
 // with a field only a restart applies, said so in a log line and in one
 // transaction's answer at most. The node now holds both for the running
-// generation, beside #648's warnings, and GET /api/config (which the console's
+// generation, beside dev-648's warnings, and GET /api/config (which the console's
 // banner draws) and the dry run answer them.
 //
 // internal/monitor's heldfindings_test.go (same basename) proves the same at the

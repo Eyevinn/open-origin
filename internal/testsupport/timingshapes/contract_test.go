@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// TestTheClauseIndexIsGathered holds Clauses and SpecReds (#1679): every
+// TestTheClauseIndexIsGathered holds Clauses and SpecReds (dev-1679): every
 // clause of REQUIREMENTS.md's TIME table with a code anchor (its unbuilt
 // block, held by make conventions, lists the rest) and C1 to C16 has a row, and every
 // row a law, a named shape or the reason it has neither; every law it cites
@@ -110,7 +110,7 @@ func TestTheClauseIndexIsGathered(t *testing.T) {
 	}
 }
 
-// TestOutsideCitesTheUserGuidesClauses (#1650): every clause of the user guide
+// TestOutsideCitesTheUserGuidesClauses (dev-1650): every clause of the user guide
 // that Outside cites is named in the guide's "Input requirements" section, as
 // a table row's first cell or a bold bullet. Only the names are held, not the
 // prose. It holds guideClauses, the constants Outside's reasons are built
@@ -133,11 +133,11 @@ func TestOutsideCitesTheUserGuidesClauses(t *testing.T) {
 	}
 }
 
-// TestOutsideReadsAudioLag is #1770: the #1109 reason reads audio against its
+// TestOutsideReadsAudioLag is dev-1770: the dev-1109 reason reads audio against its
 // video as the feed sends it, AudioLead and each track's Lag at media 0, so
-// #1102's first arm (both 1.2 s late) is inside, as TIME-4 and C6 rely on, and
+// dev-1102's first arm (both 1.2 s late) is inside, as TIME-4 and C6 rely on, and
 // so is its second (video 1.1 s late, audio on time: audio 1.1 s ahead, inside
-// d + DriftTolerance at d = 2 s since #1465). The second arm with its audio sent
+// d + DriftTolerance at d = 2 s since dev-1465). The second arm with its audio sent
 // 2 s later than that is 3.1 s ahead, outside; sent 1.1 s earlier than the
 // video's lag it is level, inside; sent 2.2 s earlier it is 1.1 s behind,
 // outside: Lag counts against AudioLead, not with it.
@@ -148,11 +148,11 @@ func TestOutsideReadsAudioLag(t *testing.T) {
 		audioLead time.Duration
 		outside   bool
 	}{
-		{"#1102 torn return, phase 700ms", 0, false},
-		{"#1102 torn return, phase 500ms", 0, false},
-		{"#1102 torn return, phase 500ms", 2 * time.Second, true},
-		{"#1102 torn return, phase 500ms", -1100 * time.Millisecond, false},
-		{"#1102 torn return, phase 500ms", -2200 * time.Millisecond, true},
+		{"dev-1102 torn return, phase 700ms", 0, false},
+		{"dev-1102 torn return, phase 500ms", 0, false},
+		{"dev-1102 torn return, phase 500ms", 2 * time.Second, true},
+		{"dev-1102 torn return, phase 500ms", -1100 * time.Millisecond, false},
+		{"dev-1102 torn return, phase 500ms", -2200 * time.Millisecond, true},
 	} {
 		i := slices.IndexFunc(named, func(f Feed) bool { return strings.HasPrefix(f.Name, c.prefix) })
 		if i < 0 {
@@ -161,8 +161,8 @@ func TestOutsideReadsAudioLag(t *testing.T) {
 		f := named[i]
 		f.AudioLead = c.audioLead
 		got := f.Outside()
-		if c.outside && !strings.Contains(got, "#1109") || !c.outside && got != "" {
-			t.Errorf("%s, AudioLead %v: Outside() = %q, want the #1109 reason: %v", f.Name, c.audioLead, got, c.outside)
+		if c.outside && !strings.Contains(got, "dev-1109") || !c.outside && got != "" {
+			t.Errorf("%s, AudioLead %v: Outside() = %q, want the dev-1109 reason: %v", f.Name, c.audioLead, got, c.outside)
 		}
 	}
 }

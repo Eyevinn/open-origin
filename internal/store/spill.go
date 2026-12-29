@@ -49,7 +49,7 @@ import (
 // marker (packMarkerSize), in the same write: a free box carrying the segment's
 // position, its length and a CRC32C over both and the segment. The start-up
 // sweep walks a footerless pack marker to marker, keeps every whole segment and
-// commits it (recoverPack, #2261); Get still reads only a committed pack.
+// commits it (recoverPack, dev-2261); Get still reads only a committed pack.
 //
 // A committed pack is the segments behind their markers, then the index and the
 // footer inside one free box, then the mfra (mfra.go), so the whole file is a
@@ -127,9 +127,9 @@ const packSuffix = ".pack"
 // `{partition}.2.pack` and so on beside it — one further name per further run.
 //
 // The second form exists for exactly one event: a node restarted into the
-// partition it was killed in, resuming the namespace it left (#116). The
+// partition it was killed in, resuming the namespace it left (dev-116). The
 // previous run's pack for that partition is committed, kept by the sweep, and —
-// since #119 — advertised, so this run may not reopen it. It writes beside it
+// since dev-119 — advertised, so this run may not reopen it. It writes beside it
 // instead (createLocked), the two packs hold disjoint positions because a
 // resumed run begins above the previous run's high, and a partition is every
 // pack that holds it: Get reads them in turn and EvictPartition unlinks them
@@ -147,7 +147,7 @@ const packSuffix = ".pack"
 var ErrPackCorrupt = errors.New("store: the pack committed but does not read back")
 
 // packError is a read that failed inside one pack file, carrying the path so the
-// one WARN Memory.Read writes for it can name the file on the volume (#570).
+// one WARN Memory.Read writes for it can name the file on the volume (dev-570).
 type packError struct {
 	path string
 	err  error
@@ -204,7 +204,7 @@ type Spill struct {
 	retention func(api.ChannelID) Retention
 	reporter  Reporter
 	// grids is each Configuration's own grid, which is where a namespace's K
-	// comes from (partition.go, #498): the previous Configuration's packs were
+	// comes from (partition.go, dev-498): the previous Configuration's packs were
 	// cut on its d, so reading them back with the live one opens the wrong
 	// pack. It has its own lock, so Get stays off mu.
 	grids grids
@@ -223,17 +223,17 @@ type Spill struct {
 	// still on their way to the volume, by path. The two syncs and the Close
 	// run on a goroutine of their own and outside mu (finishCommit), so one
 	// namespace's roll on a slow disk holds no other namespace's Put, nor its
-	// own (#2267). It is what CommitOpenPacks and sealChannel wait on, what
+	// own (dev-2267). It is what CommitOpenPacks and sealChannel wait on, what
 	// createLocked steps past, what EvictPartition leaves to the committer, and
 	// what Get waits on rather than read a rolled position as absent. It is a
 	// sync.Map, written under mu, so that Get can ask it without mu.
 	committing sync.Map // path -> *committingPack
 	// commitCost is each namespace's latest pack commit as finishCommit timed it
 	// (fence, two syncs and close), under mu: the measured cost per pack a seal's
-	// bound is derived from (SealBound, #2359). Each commit replaces its track's
+	// bound is derived from (SealBound, dev-2359). Each commit replaces its track's
 	// entry, so a stall is forgotten at that track's next commit, a roll's or a
 	// seal's (K·d on, while media arrives), and a stall that recurs is kept
-	// (#2409). A commit the fence refused writes nothing and leaves the entry
+	// (dev-2409). A commit the fence refused writes nothing and leaves the entry
 	// alone; release drops it, and a commit landing after it does not restore it.
 	commitCost map[trackKey]time.Duration
 	// syncPack is how finishCommit puts a pack's tail on the volume:
@@ -254,7 +254,7 @@ type Spill struct {
 	// tails is the index and footer every open pack will write when it
 	// commits, which is on no volume yet and so not in total. Put asks the
 	// quota about total and tails together, so a roll lands inside the quota
-	// rather than past it by every open pack's index and footer (#666).
+	// rather than past it by every open pack's index and footer (dev-666).
 	tails int64
 	// contiguous is ContiguousFrom's cursor per namespace: the lowest partition
 	// from which this tier holds every partition it was handed. It is raised by
@@ -298,10 +298,10 @@ type Spill struct {
 	// longer partition never reached the older one's packs. The third case was
 	// the leak: a restart that minted a new d never opened the older
 	// Configuration, nothing swept it, and its packs stayed counted against
-	// the quota for the life of the process (#618). A channel that holds no
+	// the quota for the life of the process (dev-618). A channel that holds no
 	// namespace in this run evicts nothing at all, so its packs leave on the
 	// node clock instead, one window after it was first seen idle (dropIdleKept,
-	// #661).
+	// dev-661).
 	kept map[string][]keptPack
 	// keptGone is the Configuration-wide half of contiguous: the first
 	// partition at or above which a previous run's packs of one Configuration
@@ -314,13 +314,13 @@ type Spill struct {
 	// went on reporting a depth reaching down into media that had just been
 	// removed, until that leg's own janitor happened to run. That was invisible
 	// while nothing advertised a resumed window and is a playlist listing bytes
-	// the volume no longer has now that something does (#119).
+	// the volume no longer has now that something does (dev-119).
 	//
 	// It is keyed by Configuration, not by channel, because its value is a
 	// partition number and a number is only a position on its own grid: one
 	// Configuration's floor read as another's collapsed the next
 	// Configuration's window to the RAM tail after a segmentDuration change
-	// (#602). Within one, the cost of its scope is one partition of
+	// (dev-602). Within one, the cost of its scope is one partition of
 	// under-reported depth for a leg whose own pack for the partition is still
 	// there, which is the direction a floor is allowed to be wrong in and lasts
 	// until that leg's next roll.
@@ -329,30 +329,30 @@ type Spill struct {
 	// keptIdle is when the node clock first saw that channel holding kept packs
 	// and no namespace of this run. Both serve dropIdleKept: a channel that
 	// never opens a namespace never evicts, so nothing above reaches its kept
-	// packs (#661).
+	// packs (dev-661).
 	keptOwner map[string]api.ChannelID
 	keptIdle  map[string]time.Time
 	// swept is a taker's sweep's positions per track directory, read off the
-	// indexes after the seal, so Yield and Release read none again (#2514).
+	// indexes after the seal, so Yield and Release read none again (dev-2514).
 	// Kept only by a sweep of a held tier; Release drops it.
 	swept map[string][]int64
 	// booked is a held sweep's removals and recoveries, which Release makes and
-	// Drop discards, then what they did until Reclaimed hands it over (#2683).
+	// Drop discards, then what they did until Reclaimed hands it over (dev-2683).
 	booked *sweep
 	// unwritten is each track's positions the ring was answered "written" for
-	// and no pack holds (#2523): refused, or in a pack whose commit failed. The
+	// and no pack holds (dev-2523): refused, or in a pack whose commit failed. The
 	// ring takes them as it lets them go (takeUnwritten), since until then it
 	// serves them.
 	unwritten map[trackKey]map[int64]struct{}
 
-	// termMu guards terms and held, the writer fence (fence.go, #2262). It is
+	// termMu guards terms and held, the writer fence (fence.go, dev-2262). It is
 	// not mu because a fence check waits on the database, and mu is every
-	// namespace's write lock (#2267).
+	// namespace's write lock (dev-2267).
 	termMu sync.Mutex
 	terms  Terms
 	held   map[api.ChannelID]api.Term
 
-	// hold is a takeover's hold on what this tier writes (takeover.go, #2264).
+	// hold is a takeover's hold on what this tier writes (takeover.go, dev-2264).
 	hold hold
 }
 
@@ -435,7 +435,7 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 // — it is reported as PackRefused, which is the series an operator alerts on —
 // but the RAM ring keeps serving the window it can hold and the channel stays
 // live. Each position it refused is marked missing once the ring lets it go
-// (takeUnwritten, #2523).
+// (takeUnwritten, dev-2523).
 //
 // The one error it does return is a segment arriving for a partition that has
 // already rolled, because that is not a disk failure: it means segment numbers
@@ -443,7 +443,7 @@ func NewSpill(o SpillOptions) (*Spill, error) {
 // (ErrOutOfOrder) is supposed to make impossible. Reporting it as a refusal
 // would file a store invariant violation under "the disk is full".
 //
-// The other is a fence the write is not inside (fence.go, #2262): another
+// The other is a fence the write is not inside (fence.go, dev-2262): another
 // process has taken the channel's term, so this one is no longer its writer.
 // That is api.ErrStaleTerm, as the hot tier's own fence returns, and the
 // channel's open pack is refused with nothing more written to it.
@@ -565,7 +565,7 @@ func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
 	k, spilling := s.gridFor(track)
 	if grid, recorded := s.grids.lookup(track.Channel, track.ConfigID); !spilling && recorded {
 		// A channel the live snapshot no longer declares still has its packs
-		// until the ring releases them one window later (#568), and they were
+		// until the ring releases them one window later (dev-568), and they were
 		// cut on this Configuration's own d. Reading needs only K, not the
 		// window that Put is gated on.
 		k, spilling = partitionSize(gridDuration(grid)), true
@@ -592,7 +592,7 @@ func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
 	}
 
 	// The partition's own name did not answer, so this is either a genuine miss
-	// or a partition a resumed run wrote a second pack for (#119). The
+	// or a partition a resumed run wrote a second pack for (dev-119). The
 	// directory is read only on that path, which keeps the cost of every
 	// ordinary read exactly what it was — one open and one footer — and pays a
 	// ReadDir of one track's directory, tens of entries wide, on a miss.
@@ -610,10 +610,10 @@ func (s *Spill) Get(track api.TrackRef, seg int64) ([]byte, error) {
 
 	// A pack that has rolled and is still committing has no footer yet. On a
 	// direct Spill.Get its positions may already have left the ring: the commit
-	// lands off the sink goroutine (#2267), so the ring's partition behind the
+	// lands off the sink goroutine (dev-2267), so the ring's partition behind the
 	// current one is no longer a promise that the pack has landed. Memory's
 	// read does not reach here for them, since its ring keeps a partition until
-	// its pack's commit settles (#2307). The read waits for the footer
+	// its pack's commit settles (dev-2307). The read waits for the footer
 	// instead, and asks once more. The wait has no bound: a commit that lags
 	// the ring by more than a partition holds the read until its fsync returns,
 	// and one that never returns holds it for good.
@@ -640,7 +640,7 @@ func segmentFromPack(path string, seg int64) ([]byte, bool, error) {
 		}
 		// A name that does not even stat is not this pack's failure: a file's
 		// own mode never stops a stat, its directory's search permission does
-		// (#1190).
+		// (dev-1190).
 		if _, statErr := os.Lstat(path); statErr != nil {
 			dir := filepath.Dir(path)
 			return nil, false, &dirError{dir: dir, err: fmt.Errorf("store: searching %s for %s: %w", dir, filepath.Base(path), err)}
@@ -682,7 +682,7 @@ func segmentFromPack(path string, seg int64) ([]byte, bool, error) {
 func (s *Spill) EvictPartition(track api.TrackRef, partition int64) error {
 	// A held tier unlinks nothing: the process it is held for may still serve
 	// the pack. It keeps the eviction for Release to make, since the janitor
-	// hands no partition over twice, and Drop discards it (#2688).
+	// hands no partition over twice, and Drop discards it (dev-2688).
 	return s.unlessHeld(heldWrite{track: track, seg: partition, evict: true}, func() error {
 		return s.evictPartition(track, partition)
 	})
@@ -725,7 +725,7 @@ func (s *Spill) evictPartition(track api.TrackRef, partition int64) error {
 
 	// Every pack that holds the partition, not only the one at its own name: a
 	// run that resumed into a partition a previous run had committed wrote a
-	// second pack beside it (#119), and a partition leaves the window whole
+	// second pack beside it (dev-119), and a partition leaves the window whole
 	// (ARC-2). dropKeptLocked above has already taken the previous run's packs;
 	// what is left here is this run's.
 	path := s.packPath(track, partition)
@@ -774,8 +774,8 @@ func (s *Spill) evictPartition(track api.TrackRef, partition int64) error {
 // process's sweep, which can only see the file, cannot tell it from one a
 // SIGKILL abandoned mid-write. It unlinked it, and a partition of spilled media
 // per track went with it on every rolling deploy, at the newest end of the
-// window (#57). Only the writer knows it is exiting on purpose, so only the
-// writer can say so, and the footer is the sentence it says it in. Since #2261
+// window (dev-57). Only the writer knows it is exiting on purpose, so only the
+// writer can say so, and the footer is the sentence it says it in. Since dev-2261
 // the sweep recovers a footerless pack's whole segments instead, so a seal now
 // spares the warning and the positions a crash still loses: at most two a
 // track, the one being built and one listed but not yet written.
@@ -796,14 +796,14 @@ func (s *Spill) evictPartition(track api.TrackRef, partition int64) error {
 // is how long it *waits*. The work therefore runs on its own goroutine and this
 // returns when the deadline says so, leaving the volume to finish or not — a
 // pack whose footer never lands is a pack the next sweep recovers to its whole
-// segments (#2261), never a drain that will not end. The caller sizes the
+// segments (dev-2261), never a drain that will not end. The caller sizes the
 // deadline with SealBound.
 //
 // **It must not be called while a channel is still writing.** A sealed pack is
 // closed and out of the open map, so the next Put for that partition opens a
 // pack beside it — the sealed one is committed, so createLocked steps past it
-// (#119) and leaves it byte for byte — and that beside pack is left footerless,
-// media the seal does not cover and the next start reclaims (#586). The
+// (dev-119) and leaves it byte for byte — and that beside pack is left footerless,
+// media the seal does not cover and the next start reclaims (dev-586). The
 // composition root calls this only after the channels have stopped, which is
 // the one moment the statement it makes — nobody is going to write here again
 // — is true.
@@ -815,7 +815,7 @@ func (s *Spill) CommitOpenPacks(ctx context.Context) (int, error) {
 // SealBound is how long a seal of the packs this tier holds now may take: the
 // slowest of each track's latest pack commit, times the packs a seal would wait for
 // (each open one not refused, and each roll still committing; a refused pack has
-// nothing to commit), and never below floor (#2359). It answers the two numbers it
+// nothing to commit), and never below floor (dev-2359). It answers the two numbers it
 // came from as well, so the caller's log can say where the bound came from. A
 // rolled pack's commit is the work an open pack's is, over a whole partition rather
 // than part of one, so its cost bounds an open pack's from above; and the commits
@@ -843,13 +843,13 @@ func (s *Spill) SealBound(floor time.Duration) (bound, perPack time.Duration, pa
 // set out to commit, so a takeover's seal can say whether every one of them
 // committed (takeover.go). A refused pack is not among them: it has nothing to
 // commit, and its positions are booked unwritten already (refuseLocked), so it
-// does not fail the seal, whatever refused it (#2685).
+// does not fail the seal, whatever refused it (dev-2685).
 func (s *Spill) commitOpenPacks(ctx context.Context) (int, int, error) {
 	var sealed, attempted atomic.Int64
 	done := make(chan struct{})
 	// stopped is the context's error at the early return, read only after done
 	// closes: a seal the deadline cut short must not answer nil whichever select
-	// case reports it (#779).
+	// case reports it (dev-779).
 	var stopped error
 	go func() {
 		defer close(done)
@@ -914,11 +914,11 @@ func (s *Spill) commitOpenPacks(ctx context.Context) (int, int, error) {
 // segment the stop completed opened a new partition, that segment was never
 // handed here at all (the live lookup no longer spills for the channel), so the
 // pack of the partition before it is the open one, and its positions would be
-// in no tier once the ring let them go (#568). Sealed, they read back until the
+// in no tier once the ring let them go (dev-568). Sealed, they read back until the
 // window passes them.
 //
 // stillRemoved is asked under s.mu, and a channel it answers false for is left
-// alone (#970). The caller read the removed set and let m.mu go before calling,
+// alone (dev-970). The caller read the removed set and let m.mu go before calling,
 // so a writer may have re-opened the channel since and opened a pack of its
 // own; sealing it would split its partition into two packs. Asked here, the
 // answer cannot go stale before the seal: a writer's Put needs s.mu, and
@@ -968,7 +968,7 @@ func (s *Spill) ContiguousFrom(track api.TrackRef) int64 {
 }
 
 // committingPartition reports whether a pack of one partition has rolled and
-// is still on its way to the volume. The ring keeps such a partition (#2307):
+// is still on its way to the volume. The ring keeps such a partition (dev-2307):
 // a commit that fails raises the floor past it, and only a ring that still
 // holds it serves what the floor listed until then (OUT-8). It reads the
 // sync.Map alone, never mu, because the sweep asks it under m.mu.
@@ -983,7 +983,7 @@ func (s *Spill) committingPartition(track api.TrackRef, partition int64) bool {
 }
 
 // release forgets a namespace the ring has released, once its last partitions
-// are unlinked (#525): it holds no bytes and no ring namespace asks for its
+// are unlinked (dev-525): it holds no bytes and no ring namespace asks for its
 // floor, so its two book entries would only stay for the life of the process.
 func (s *Spill) release(track api.TrackRef) {
 	s.mu.Lock()
@@ -1065,14 +1065,14 @@ func (s *Spill) dropKeptLocked(track api.TrackRef, through int64, unrecorded boo
 
 // ageKept unlinks the previous run's kept packs that one roll of a live
 // namespace has put past the window: every pack below keepFrom, the first
-// partition the disk still keeps, by dropKeptLocked's rules (#2500). It runs on
+// partition the disk still keeps, by dropKeptLocked's rules (dev-2500). It runs on
 // every roll, not only once this run is a window old, because a node replaced
 // more often than once per window never is, and the volume would hold
 // everything written since the segdir began until the quota refused every
 // pack. Only a Configuration this run recorded no grid for waits, as before,
 // for the first eviction.
 //
-// A held tier unlinks nothing, as EvictPartition says (#2568). The age-out is
+// A held tier unlinks nothing, as EvictPartition says (dev-2568). The age-out is
 // not lost: dropKeptLocked drops every kept pack below its edge, so the first
 // roll after the release takes what a held roll passed over.
 func (s *Spill) ageKept(track api.TrackRef, keepFrom int64) {
@@ -1086,7 +1086,7 @@ func (s *Spill) ageKept(track api.TrackRef, keepFrom int64) {
 
 // dropIdleKept unlinks the kept packs of every channel that holds no namespace
 // in this run once one of its windows has passed on the node clock, counted
-// from the first call that found it idle (#661).
+// from the first call that found it idle (dev-661).
 //
 // A roll (ageKept) and EvictPartition are the other ways out of the kept
 // books, and only a namespace this run opened ever rolls. A configured channel whose encoder
@@ -1102,7 +1102,7 @@ func (s *Spill) ageKept(track api.TrackRef, keepFrom int64) {
 // holds says whether a channel has a namespace in this run. A channel that has
 // one is left to its own rolls and evictions (ageKept, EvictPartition).
 //
-// A held tier unlinks nothing, as EvictPartition says (#2575), and starts no
+// A held tier unlinks nothing, as EvictPartition says (dev-2575), and starts no
 // idle clock: a taker's books begin at its held sweep, so its clock starts at
 // the first call after the release, and its packs leave one window after the
 // release at the earliest. A running node released after its seal keeps the
@@ -1226,7 +1226,7 @@ func (s *Spill) creditTotalLocked(delta int64) {
 }
 
 // gridFor resolves one namespace's partition size — its own Configuration's d,
-// the one the janitor evicts it on (#498) — and reports whether this tier
+// the one the janitor evicts it on (dev-498) — and reports whether this tier
 // should hold anything for it at all. It is the same evictable() gate the
 // janitor uses rather than a looser "is d set" one: spilling for a channel
 // whose ring never evicts would grow the volume with no reader and nothing to
@@ -1248,9 +1248,9 @@ func (s *Spill) gridFor(track api.TrackRef) (int64, bool) {
 // **Except a pack that committed**, which is the one file on the volume that
 // this run must not destroy. A node killed mid-partition and restarted into the
 // same partition lands on exactly that path: the previous run's pack rolled into
-// a committed one there, and since #119 the positions in it are advertised by
+// a committed one there, and since dev-119 the positions in it are advertised by
 // both manifests rather than merely fetchable. Truncating would take listed
-// media off the volume — measured at 5,220,398 bytes down to 1,613,607 in #116,
+// media off the volume — measured at 5,220,398 bytes down to 1,613,607 in dev-116,
 // accepted then and not accepted now. So this run writes *beside* it, at the
 // next free name for the partition, and the committed pack is left byte for byte
 // as the previous run wrote it.
@@ -1270,7 +1270,7 @@ func (s *Spill) createLocked(track api.TrackRef, partition int64) (*pack, error)
 	}
 	// Locked before it is truncated, and held until the pack is closed: a
 	// footerless pack another process holds is one it is still writing, which
-	// this run refuses rather than truncates (ADR-0017 rule (a), #2262).
+	// this run refuses rather than truncates (ADR-0017 rule (a), dev-2262).
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, spillFileMode) //nolint:gosec // see Get
 	if err == nil {
 		if err = lockFile(file, false); err == nil {
@@ -1290,14 +1290,14 @@ func (s *Spill) createLocked(track api.TrackRef, partition int64) (*pack, error)
 // finishCommit, which writes the index, the footer and the mfra and closes the
 // pack, which is what makes every segment in it readable.
 //
-// The writing is not done here, under mu and on the caller, and that is #2267:
+// The writing is not done here, under mu and on the caller, and that is dev-2267:
 // the caller is a sink goroutine, the two syncs wait on the volume, and mu is
 // every namespace's write lock, so on a slow disk one track's roll held every
 // channel's packager behind it. What it costs is that the pack is durable one
 // commit later than the roll that closed it. Until finishCommit lands, the ring
-// still holds the partition, past its hot tail if the commit lags (#2307), and a
+// still holds the partition, past its hot tail if the commit lags (dev-2307), and a
 // Get that reaches the tier waits for the commit; a crash in that window leaves a
-// footerless pack, which the start-up sweep recovers marker to marker (#2261).
+// footerless pack, which the start-up sweep recovers marker to marker (dev-2261).
 //
 // Nothing pushes back. "One commit later" holds while each commit lands within
 // a partition; on a volume slower than that, rolled packs pile up in flight, one
@@ -1381,7 +1381,7 @@ func (s *Spill) finishCommit(track api.TrackRef, c *committingPack, index, commi
 		close(c.done)
 	}()
 	began := time.Now()
-	// A commit under a term another process has taken writes nothing (#2262).
+	// A commit under a term another process has taken writes nothing (dev-2262).
 	err := s.fence(track.Channel, false)
 	fenced := err != nil
 	if err == nil {
@@ -1482,7 +1482,7 @@ func (s *Spill) waitCommits(wanted func(trackKey) bool) {
 // ring has evicted — so what this costs is seekable depth once the hot tail
 // passes those positions, and no bytes a client can ask for right now. Its
 // positions are recorded unwritten, for the ring to mark missing as it lets
-// them go (#2523).
+// them go (dev-2523).
 //
 // The cause is not handed to the Reporter: the interface counts refusals per
 // partition and a monitoring package has nowhere to put a sentence. It stays in
@@ -1499,7 +1499,7 @@ func (s *Spill) refuseLocked(track api.TrackRef, key trackKey, p *pack, _ error)
 }
 
 // Unwritten is a run of one track's positions, [From, To), that the ring was
-// answered "written" for and that no pack holds (#2523).
+// answered "written" for and that no pack holds (dev-2523).
 type Unwritten struct {
 	Track    api.TrackRef
 	From, To int64
@@ -1534,7 +1534,7 @@ func (s *Spill) unwrittenLocked(key trackKey, positions ...int64) {
 }
 
 // takeUnwritten hands over, once, track's unwritten positions below below: the
-// ones the ring has let go, so nothing serves them now (#2523).
+// ones the ring has let go, so nothing serves them now (dev-2523).
 func (s *Spill) takeUnwritten(track api.TrackRef, below int64) []Unwritten {
 	s.mu.Lock()
 	var positions []int64
@@ -1850,7 +1850,7 @@ func readPackIndex(file *os.File) ([]packEntry, bool, error) {
 }
 
 // recoverPackIndex reads a footerless pack, for the start-up sweep and for
-// OpenPack (#2261): marker to marker from the first byte,
+// OpenPack (dev-2261): marker to marker from the first byte,
 // keeping each whole segment, and stopping at the first marker that is not
 // one, whose length runs past the file's end, whose CRC fails, or whose
 // position its segment's mfhd disagrees with (strides). end is where the last

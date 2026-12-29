@@ -18,7 +18,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #288: the settings a player or an operator sees, carried from a document the
+// dev-288: the settings a player or an operator sees, carried from a document the
 // loader read to what this package builds from it.
 //
 // Every test here loads its channel through config.Load, and every value it
@@ -236,7 +236,7 @@ func TestADocumentsFillerSettingsReachTheDetectorAndTheSlate(t *testing.T) {
 }
 
 // TestADocumentsDegradedStartPolicyGoesOnAirWithoutAnAbsentTrack is the loaded
-// startPolicy, read off the verdict the start deadline reaches (#287). The
+// startPolicy, read off the verdict the start deadline reaches (dev-287). The
 // document declares the capture's two tracks and a third on an input nothing
 // feeds; the capture's six seconds never cover the ten-second grace, so the
 // verdict is the wall-clock deadline's. Under "degraded" the channel opens
@@ -297,7 +297,7 @@ channels: "ch-a": {
 }
 
 // TestADocumentsRepublishPolicyReachesTheDoor is the loaded republish, read off
-// the InputSpec the eRTMP branch hands the door (#287). What the door does with
+// the InputSpec the eRTMP branch hands the door (dev-287). What the door does with
 // "replace" is internal/ingest's
 // TestASecondPublisherReplacesTheFirstAndTheBranchReAnchors, from this same
 // field; dropped here, the door would refuse the second publisher instead.

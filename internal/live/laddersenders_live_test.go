@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// This file is the two-encoder ladder (#1255): one ffmpeg per rendition, so the
+// This file is the two-encoder ladder (dev-1255): one ffmpeg per rendition, so the
 // legs are stamped by separate encoders rather than fanned out of one, which is
 // every other ladder lane's sender (startFeedWithSizes). Each leg has its own
 // constant timestamp offset and its own millisecond jitter. The legs share the
@@ -29,7 +29,7 @@ import (
 // starts at the muxer's origin (measured 2026-10-26: 127920 against 126000), and
 // that would be an offset nobody set. The
 // jitter is ffmpeg's setts bitstream filter, and two facts about it decide its
-// expression, measured on 2026-10-26 (#1255's checks):
+// expression, measured on 2026-10-26 (dev-1255's checks):
 //
 //   - The filter sees the encoder's time base, not milliseconds: on libx264 at
 //     25 fps, TS+90 moves a PTS by 90 frames. The leg sets the encoder's time
@@ -120,10 +120,10 @@ const ladderStartGrace = 5 * 2 * time.Second
 
 // startLadderHiThenLo starts hi's sender and lo's together, and passes nothing
 // of lo on to its tap until the channel has placed hi's video, so the channel
-// anchors on hi whichever sender encodes first (#1390). Started one after the
+// anchors on hi whichever sender encodes first (dev-1390). Started one after the
 // other, the start-ups added up: hi's, hi's placement, then lo's, an ffmpeg
 // cold start of 1 to 3.5 s on a loaded Mac, overran the start grace and the
-// channel failed lo absent (#2126). Together, the grace holds the longer
+// channel failed lo absent (dev-2126). Together, the grace holds the longer
 // start-up and hi's placement. The placement is waited for only that long,
 // from this call. The harness returns within a 50 ms poll of the node printing
 // "open-origin serving", which it prints just before it starts its channels, so
@@ -173,7 +173,7 @@ func (h *Harness) startHeldLeg(leg ladderLeg) (*Process, func()) {
 // the sender writes on to the leg's tap, held the same time from when the
 // relay read it. hold is asked that time once, when the first is read, and
 // passes nothing on when it answers false. It is startHeldLeg's and
-// startAimedLeg's one relay (#2185).
+// startAimedLeg's one relay (dev-2185).
 func (h *Harness) startRelayedLeg(leg ladderLeg, hold func(first time.Time) (time.Duration, bool)) *Process {
 	h.t.Helper()
 	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.ParseIP("127.0.0.1")})
@@ -228,7 +228,7 @@ func (h *Harness) startRelayedLeg(leg ladderLeg, hold func(first time.Time) (tim
 // waits for it to encode. Each output has its own encoder, size, offset and
 // jitter, as startLadderSenders' legs do, and the outputs are written frame by
 // frame together, so the exec race between two processes started one after the
-// other (ladderOffset) is not between the legs' arrivals (#1454).
+// other (ladderOffset) is not between the legs' arrivals (dev-1454).
 func (h *Harness) startLadderEncoder(legs ...ladderLeg) {
 	h.t.Helper()
 	var inputs []string
@@ -401,17 +401,17 @@ channels: twoencoders: {
 }
 `
 
-// TestTwoEncoderLadderLegsKeepTheirOwnOffset is #1255: the rig starts two
+// TestTwoEncoderLadderLegsKeepTheirOwnOffset is dev-1255: the rig starts two
 // encoders into one channel, the lo leg 30 ms late, each jittering ±1 ms on its
 // own seed, and each leg's realised offset is read back from what it stamped.
-// Late and not early, #1104's shape: an early leg's IDR lands in the position
+// Late and not early, dev-1104's shape: an early leg's IDR lands in the position
 // before its boundary.
 //
 // The legs' senders start together, and lo reaches the node only once the
 // channel has placed hi's video (startLadderHiThenLo). With nothing held, the
 // exec race let lo's IDR arrive first in four of six runs;
 // a channel anchored on the first IDR it saw then left hi 30 ms early on lo's
-// map, past half a frame, and lost every hi position (#1390). It now anchors on
+// map, past half a frame, and lost every hi position (dev-1390). It now anchors on
 // ReferenceVideo's IDR, v1080's here, when that arrives within a segment of the
 // first (TestALadderAnchorsOnItsReferenceLegWhicheverArrivesFirst); the
 // staggered arrival is kept, so this lane's anchor does not rest on that rule.

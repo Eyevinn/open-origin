@@ -191,7 +191,7 @@ func deliverSegment(c *Connection, bytes, chunk int) error {
 	return nil
 }
 
-// TestASegmentAtLineRateFitsABurstOfASegment is #455: an encoder that delivers
+// TestASegmentAtLineRateFitsABurstOfASegment is dev-455: an encoder that delivers
 // each whole segment at line rate, and whose average is exactly the bound, is
 // admitted when the burst is a segment long. A bucket of one second refused its
 // first 2 s segment halfway through, with the connection inside its average rate.
@@ -210,7 +210,7 @@ func TestASegmentAtLineRateFitsABurstOfASegment(t *testing.T) {
 		refused = "a segment at line rate"
 	)
 
-	// The capacity before #455: one second, so the segment is refused halfway.
+	// The capacity before dev-455: one second, so the segment is refused halfway.
 	oneSecond := newRecordingDoor()
 	limiter, err := NewLimiter("cmaf-ingest", Limits{BytesPerSecond: rate}, timing.NewScriptedClock(epoch), oneSecond)
 	if err != nil {
@@ -266,7 +266,7 @@ func TestASegmentAtLineRateFitsABurstOfASegment(t *testing.T) {
 
 // TestAMovedBurstReSizesTheConnectionsAlreadyOpen: the composition root moves
 // one Burst per applied generation, and every connection's budget reads it on
-// its next delivery (#455). A reload that re-sized only the connections admitted
+// its next delivery (dev-455). A reload that re-sized only the connections admitted
 // after it would leave every encoder already on air on the old capacity until it
 // reconnected. Zero, like nil, is one second.
 func TestAMovedBurstReSizesTheConnectionsAlreadyOpen(t *testing.T) {
@@ -311,7 +311,7 @@ func TestAMovedBurstReSizesTheConnectionsAlreadyOpen(t *testing.T) {
 
 // A streaming door's source reconnects with a full bucket, so each reconnect
 // earns it one burst, and what holds it to its rate across a reconnect loop is
-// the branch's redial (#793). The burst is the one the streaming doors are
+// the branch's redial (dev-793). The burst is the one the streaming doors are
 // handed, nil (Limits.Burst), read from the limiter rather than written here.
 func TestTheRedialDelayIsNoShorterThanAStreamingDoorsBurst(t *testing.T) {
 	burst := time.Duration((*Burst)(nil).seconds() * float64(time.Second))
@@ -319,7 +319,7 @@ func TestTheRedialDelayIsNoShorterThanAStreamingDoorsBurst(t *testing.T) {
 		t.Fatalf("redialDelay is %v, shorter than the streaming doors' %v burst: a source "+
 			"cut on its rate reconnects with a full bucket, so each redial earns it one burst "+
 			"and the loop delivers more than its bytesPerSecond (4.08x on Enhanced RTMP at "+
-			"250 ms, #793)", redialDelay, burst)
+			"250 ms, dev-793)", redialDelay, burst)
 	}
 }
 
@@ -421,7 +421,7 @@ func TestALimiterWithoutAClockIsRefused(t *testing.T) {
 // bounds a door whether or not a reporter is attached.
 func TestTheDoorLimiterBoundsWithoutAReporter(t *testing.T) {
 	// A nil reporter is legal, which is what a door that is bound and not yet
-	// monitored passes (#163).
+	// monitored passes (dev-163).
 	limiter, err := NewLimiter("rtmp", Limits{Connections: 1}, timing.NewScriptedClock(epoch), nil)
 	if err != nil {
 		t.Fatalf("NewLimiter: %v", err)

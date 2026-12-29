@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// #175 is what a segment-granular input costs two rules that were both written
+// dev-175 is what a segment-granular input costs two rules that were both written
 // about a producer delivering many times a second, and this file is the delivery
 // shape those rules had never been shown.
 //
@@ -142,7 +142,7 @@ func TestTheSilenceThresholdOnlyWidensForASegmentGranularInput(t *testing.T) {
 // renditions' are.
 //
 // The lead is the shape and not a detail. Each track is its own object on its
-// own POST, and #175's lane measured its audio track a whole fragment ahead of
+// own POST, and dev-175's lane measured its audio track a whole fragment ahead of
 // its video for the length of the run — which is what the relative clause sees
 // as a leading edge two positions past a healthy track.
 func inWholeSegments(units []fixtureUnit) []fixtureUnit {

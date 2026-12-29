@@ -14,7 +14,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASegmentDurationChangeAcrossARestartWritesNearTheRestart is #559: a
+// TestASegmentDurationChangeAcrossARestartWritesNearTheRestart is dev-559: a
 // channel restarted over a surviving log on a different segmentDuration mints a
 // Configuration on a new grid, and the predecessor's handover it is pushed past
 // is a position on the old one. Compared raw, a 2 s position read as a 4 s one is
@@ -24,7 +24,7 @@ import (
 // The fixture runs once on d1 from sinkEpoch, stopping just after its last unit
 // (at 6.016 s), and again, on the same store and the same in-process log, on d2
 // later: the shape a SIGHUP or a PUT that changes a restart field takes. Twenty
-// seconds later, and also less than one old d later, which is #611: on a
+// seconds later, and also less than one old d later, which is dev-611: on a
 // coarser grid the restart lands in a cell that began before the old run's last
 // complete position ended. Pushed past only the predecessor's first position,
 // the successor took over inside it, the old Period was bounded below a

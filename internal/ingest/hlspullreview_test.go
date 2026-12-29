@@ -20,7 +20,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// hls-pull's rules at their edges (#1248, #1284): the arrival-time deadline,
+// hls-pull's rules at their edges (dev-1248, dev-1284): the arrival-time deadline,
 // the segment-granular delivery, the bound on each attempt, the EXTINF check,
 // the environment's proxy, a sequence that goes backwards, and the query an
 // origin's URI carries.
@@ -50,7 +50,7 @@ func testPullSession(t *testing.T, server string, logged *bytes.Buffer, reporter
 	}
 }
 
-// TestAnArrivalTimeInputIsDeliveredWhateverItsOriginsPDTSays (#1284): on
+// TestAnArrivalTimeInputIsDeliveredWhateverItsOriginsPDTSays (dev-1284): on
 // arrival-time a segment's deadline is on the node's clock alone, so an origin
 // whose PDT runs a minute behind it is still fetched and delivered, and nothing
 // is counted as timing out.
@@ -83,7 +83,7 @@ func TestAnArrivalTimeInputIsDeliveredWhateverItsOriginsPDTSays(t *testing.T) {
 
 // TestAnHLSPullInputDeliversAWholeSegmentAtATime: a pulled track hands over a
 // segment's units at once and is silent between fetches, so the channel's
-// silence rules widen for it as they do for CMAF-Ingest (#175's class). The
+// silence rules widen for it as they do for CMAF-Ingest (dev-175's class). The
 // missing-segment lane measured a fill that never ended while they did not.
 func TestAnHLSPullInputDeliversAWholeSegmentAtATime(t *testing.T) {
 	if !SegmentGranular(TransportHLSPull) {
@@ -91,7 +91,7 @@ func TestAnHLSPullInputDeliversAWholeSegmentAtATime(t *testing.T) {
 	}
 }
 
-// TestEachAttemptIsBoundedByItsPositionsDeadlineAlone (#1248, #1325): a segment
+// TestEachAttemptIsBoundedByItsPositionsDeadlineAlone (dev-1248, dev-1325): a segment
 // still in time is waited for until its position's deadline and no shorter. An
 // origin whose headers come past T/2, or whose body streams past it, inside the
 // deadline is delivered with no failure counted; one that never answers is
@@ -99,9 +99,9 @@ func TestAnHLSPullInputDeliversAWholeSegmentAtATime(t *testing.T) {
 // come by T/2 draw one hedge on a new connection beside the first, so those two
 // are two requests and the streaming body one.
 //
-// The deadline is a wall-clock context (#1433 keeps it there), so "no shorter"
+// The deadline is a wall-clock context (dev-1433 keeps it there), so "no shorter"
 // is asserted as a lower bound, which load can only make later, and "at the
-// deadline" as the deadline's own word, a timeout (#1826).
+// deadline" as the deadline's own word, a timeout (dev-1826).
 func TestEachAttemptIsBoundedByItsPositionsDeadlineAlone(t *testing.T) {
 	const target = 400 * time.Millisecond
 	var mu sync.Mutex
@@ -159,7 +159,7 @@ func TestEachAttemptIsBoundedByItsPositionsDeadlineAlone(t *testing.T) {
 	}
 }
 
-// TestNoProxyIsReadFromTheEnvironment (#1248): the client connects to the host
+// TestNoProxyIsReadFromTheEnvironment (dev-1248): the client connects to the host
 // the host rule judged.
 func TestNoProxyIsReadFromTheEnvironment(t *testing.T) {
 	p, err := newPuller(Address{Transport: TransportHLSPull, URL: "http://origin.example/master.m3u8"}, 1)
@@ -171,7 +171,7 @@ func TestNoProxyIsReadFromTheEnvironment(t *testing.T) {
 	}
 }
 
-// TestASegmentsSamplesAreJudgedAgainstItsEXTINFAtItsPrintedResolution (#1248):
+// TestASegmentsSamplesAreJudgedAgainstItsEXTINFAtItsPrintedResolution (dev-1248):
 // a difference within the EXTINF's last printed digit is not named, one beyond
 // it is.
 func TestASegmentsSamplesAreJudgedAgainstItsEXTINFAtItsPrintedResolution(t *testing.T) {
@@ -188,7 +188,7 @@ func TestASegmentsSamplesAreJudgedAgainstItsEXTINFAtItsPrintedResolution(t *test
 	}
 }
 
-// TestAMediaSequenceThatGoesBackwardsIsNamedOnce (#1284): an origin that
+// TestAMediaSequenceThatGoesBackwardsIsNamedOnce (dev-1284): an origin that
 // restarts its sequence leaves a track fetching nothing, and the track says so
 // once.
 func TestAMediaSequenceThatGoesBackwardsIsNamedOnce(t *testing.T) {
@@ -208,7 +208,7 @@ func TestAMediaSequenceThatGoesBackwardsIsNamedOnce(t *testing.T) {
 	}
 }
 
-// TestAnOriginsURIIsShownWithoutItsQuery (#1284): a refusal detail or a log
+// TestAnOriginsURIIsShownWithoutItsQuery (dev-1284): a refusal detail or a log
 // line shows an origin's URI as scheme://host/path, since a query can carry a
 // signed token.
 func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
@@ -242,9 +242,9 @@ func TestAnOriginsURIIsShownWithoutItsQuery(t *testing.T) {
 	}
 }
 
-// TestARedirectedMastersCDNPathIsNeverPrinted (#2405): a master redirected to a
+// TestARedirectedMastersCDNPathIsNeverPrinted (dev-2405): a master redirected to a
 // CDN that carries its token in the path (NPO's /bpk-token/<token>/) still
-// resolves its renditions there (#2357), but a fetch detail and a log line
+// resolves its renditions there (dev-2357), but a fetch detail and a log line
 // print the URI relative to the URL it was read from and the configured master,
 // never the CDN's path. The refusals that name a rendition or a segment do too,
 // the master's absolute URIs on its own host included.
@@ -281,7 +281,7 @@ func TestARedirectedMastersCDNPathIsNeverPrinted(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(playlist.Path, token) {
-		t.Fatalf("the rendition resolves to %s, not under the redirected path (#2357)", playlist)
+		t.Fatalf("the rendition resolves to %s, not under the redirected path (dev-2357)", playlist)
 	}
 	segment, _ := resolve(playlist, "seg1.m4s")
 
@@ -323,15 +323,15 @@ func TestARedirectedMastersCDNPathIsNeverPrinted(t *testing.T) {
 	}
 }
 
-// TestAPlaylistIsBoundedByItsWholeWithinTAlone (#1327): a media playlist whose
+// TestAPlaylistIsBoundedByItsWholeWithinTAlone (dev-1327): a media playlist whose
 // headers come past T/2 and whose whole arrives within T is loaded and counts
 // no failure; one that never answers ends at T, is counted once as a timeout,
 // and is loaded again T/2 later, at T + T/2, so the idle check runs at most T/2
-// past it (ADR-0015, #1369).
+// past it (ADR-0015, dev-1369).
 //
-// T is a wall-clock context's deadline (#1433 keeps it there), so "ends at T"
+// T is a wall-clock context's deadline (dev-1433 keeps it there), so "ends at T"
 // is asserted as a lower bound, which load can only make later, and as the
-// deadline's own word, a timeout (#1826).
+// deadline's own word, a timeout (dev-1826).
 func TestAPlaylistIsBoundedByItsWholeWithinTAlone(t *testing.T) {
 	const target = 400 * time.Millisecond
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

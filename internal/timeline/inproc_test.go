@@ -291,7 +291,7 @@ func TestARecordWatcherThatStopsReadingIsDisconnected(t *testing.T) {
 }
 
 // TestAWatcherThatRecoversFromItsCountMissesNoRecordAndSeesNoneTwice is
-// WatchRecordsFrom's one property (#1686): a slow reader disconnected again and
+// WatchRecordsFrom's one property (dev-1686): a slow reader disconnected again and
 // again by several concurrent appenders, which watches again from the count it
 // has read, ends up with the log itself, in append order. The records it
 // missed and the fresh watch are taken under one lock, so a row appended
@@ -304,7 +304,7 @@ func TestAWatcherThatRecoversFromItsCountMissesNoRecordAndSeesNoneTwice(t *testi
 	rewatched := 0
 	// The appenders start only once the first watch is registered: a reader
 	// that registered after the last append would take every record as missed
-	// and never be disconnected (#1774).
+	// and never be disconnected (dev-1774).
 	registered := make(chan struct{})
 	go func() {
 		var got []Record
@@ -436,7 +436,7 @@ func TestClosingTheTimelineReleasesEverything(t *testing.T) {
 	}
 }
 
-// TestAnIntervalRowIsFlooredAtItsConfiguration is #1093: the sink, not only the
+// TestAnIntervalRowIsFlooredAtItsConfiguration is dev-1093: the sink, not only the
 // writer, keeps an Interval row from sorting ahead of its Configuration, which
 // api.TimingLockAt refuses. A filler row keeps its stamp, a row whose
 // Configuration is unseen passes through, and the latest Configuration is the floor.

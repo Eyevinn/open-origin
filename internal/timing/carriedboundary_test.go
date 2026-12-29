@@ -9,7 +9,7 @@ import (
 )
 
 // TestASecondJumpWithinOneAudioLagLeavesTheCarriedAudioOnItsOwnAnchor is
-// #2048: the reference steps at frame 90 and back at frame 120, two judged
+// dev-2048: the reference steps at frame 90 and back at frame 120, two judged
 // jumps one d apart, its audio 1.2 s behind, more than one d. At the second
 // jump the audio was still in flight on the channel's first anchor, and the
 // one that jump replaced, which had never placed it, took over the carry:

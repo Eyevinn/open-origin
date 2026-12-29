@@ -29,9 +29,9 @@ listeners: {
 		// (MON-10).
 		//
 		// Every interface was the other candidate and it was what shipped first
-		// (#29). It is fail-closed in the same sense — a node keeping both
+		// (dev-29). It is fail-closed in the same sense — a node keeping both
 		// defaults refuses to start rather than opening an unguarded control
-		// plane — and it lost on which act it asks for the credential (#44).
+		// plane — and it lost on which act it asks for the credential (dev-44).
 		// Under it, *doing nothing* is the error and the fix for the error is
 		// precisely the value written here; under this one, *binding wide* is
 		// the deliberate act, which is the direction the risk runs: an operator
@@ -40,7 +40,7 @@ listeners: {
 		// interface meets the refusal when they set the bind rather than when
 		// they keep the default — later, but also the moment they are thinking
 		// about it. `open-origin serve` with no arguments starts, which is the
-		// smallest smoke test there is (#43, #44).
+		// smallest smoke test there is (dev-43, dev-44).
 		host: "127.0.0.1"
 		port: 8080
 
@@ -77,12 +77,12 @@ node: {
 	// point of pricing a channel rather than counting it (OPS-1).
 	//
 	// This number is derived and not chosen: the weights are cost.go's
-	// (calibrated in #147), and TestTheDefaultBudgetIsFiftyReferenceChannels
+	// (calibrated in dev-147), and TestTheDefaultBudgetIsFiftyReferenceChannels
 	// in internal/hub fails if this line and cost.go stop agreeing.
 	maxUnits: 700
 
 	// The invariant check is for the lanes and the trials, which turn it on
-	// (node.cue's timingInvariants, #1678).
+	// (node.cue's timingInvariants, dev-1678).
 	timingInvariants: false
 
 	// The numbers matter less than the two properties: the delay is a pure

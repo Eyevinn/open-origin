@@ -80,7 +80,7 @@ func KindOf(sets api.ParamSets) TrackKind {
 // 5.3.3.1, 8.3.3.1), and mp4ff writes it as uint16(len), so a longer record
 // would leave an init whose decoder configuration misstates it, silently. It is
 // the one bound a parameter set is held to on every path that opens an epoch,
-// whatever carried it (#2677).
+// whatever carried it (dev-2677).
 const MaxRecord = 1<<16 - 1
 
 // SplitAVC sorts the epoch's records into SPS and PPS by NAL unit type.
@@ -204,7 +204,7 @@ func VideoDimensions(sets api.ParamSets) (width, height int, err error) {
 // width:height: aspect_ratio_idc looked up in Table E-1 of either codec, or the
 // Extended_SAR pair beside it. A picture of VideoDimensions' width x height is
 // displayed width·sarWidth/sarHeight wide, which is what a thumbnail tile
-// follows (ADR-0010 O4, #1160).
+// follows (ADR-0010 O4, dev-1160).
 //
 // An SPS that states no aspect ratio, an aspect_ratio_idc of 0, or an
 // Extended_SAR with a zero in it is "unspecified" (ISO 14496-10 E.2.1, ISO
@@ -213,7 +213,7 @@ func VideoDimensions(sets api.ParamSets) (width, height int, err error) {
 // The AVC arm passes parseVUIBeyondAspectRatio false, and here that is exact
 // rather than the trap VideoSampling's comment names: the aspect ratio is the
 // one VUI field mp4ff reads before it stops, and asking for more would reach the
-// HRD loop VideoColour has to bound (#171).
+// HRD loop VideoColour has to bound (dev-171).
 func SampleAspectRatio(sets api.ParamSets) (sarWidth, sarHeight int, err error) {
 	var w, h uint
 	switch sets.Codec {
@@ -488,7 +488,7 @@ func VideoColour(sets api.ParamSets) (Colour, error) {
 		//
 		// And true is the argument that reaches the HRD parameters, which is an
 		// unbounded loop over an attacker-controlled count in mp4ff v0.56.0
-		// (#171). refuseUnboundedHRD bounds it inside the wrap before mp4ff is
+		// (dev-171). refuseUnboundedHRD bounds it inside the wrap before mp4ff is
 		// asked, so this reader cannot be the door a malformed SPS costs 274 GB
 		// through — see its own comment.
 		if err := refuseUnboundedHRD(sps[0]); err != nil {
@@ -524,7 +524,7 @@ const (
 // ingest path consults when a new SPS arrives with no SEI 137 or 144 beside it:
 // an SPS that names any other transfer, or states none (Present false), has
 // withdrawn the mastering display and content light level the previous epoch
-// carried, and those records do not carry forward into an SDR init (#557). An
+// carried, and those records do not carry forward into an SDR init (dev-557). An
 // SPS the colour reader refuses is not HDR either.
 func HDRTransfer(sets api.ParamSets) bool {
 	colour, err := VideoColour(sets)
@@ -571,7 +571,7 @@ type Sampling struct {
 // cosmetic even though every field it returns sits before the VUI. It is a trap
 // this code once fell into: avc.ParseSPSNALUnit with false stops reading the
 // VUI after the aspect ratio and reports every field it never read as absent
-// rather than as an error (#104). A reader in this file that passes false is a
+// rather than as an error (dev-104). A reader in this file that passes false is a
 // reader whose next field will be silently wrong, and there is no signal when
 // it happens — so the two readers that still pass false are the two that
 // predate the finding, and nothing new joins them.
@@ -595,7 +595,7 @@ func VideoSampling(sets api.ParamSets) (Sampling, error) {
 		// false, not true, and it is a correctness point rather than a saving:
 		// chroma_format_idc and the two bit depths are read before the VUI, so
 		// asking for the VUI would read nothing this function returns — and it
-		// is what reaches mp4ff's unbounded HRD loop (#171). VideoColour needs
+		// is what reaches mp4ff's unbounded HRD loop (dev-171). VideoColour needs
 		// the VUI for the colour description and carries the bound; this reader
 		// needs none of it.
 		parsed, err := avc.ParseSPSNALUnit(sps[0], false)
@@ -1055,7 +1055,7 @@ func DolbyOf(sets api.ParamSets) (DolbyRecord, error) {
 const maxHRDCpbCount = 31
 
 // refuseUnboundedHRD is the wrap's bound on the one unbounded loop mp4ff
-// v0.56.0 still has on this package's read path (#171). Since v0.58.0 mp4ff
+// v0.56.0 still has on this package's read path (dev-171). Since v0.58.0 mp4ff
 // refuses a count above 31 itself (avc/sps.go:413-417 at v0.59.0), so this
 // walk is now the second refusal rather than the only one.
 //
@@ -1078,7 +1078,7 @@ const maxHRDCpbCount = 31
 // widths, on mp4ff's own bits.EBSPReader, through the whole of the NAL HRD and
 // into the VCL one — so it reaches each cpb_cnt_minus1 at the same bit offset
 // mp4ff would, or it does not reach it at all. FuzzParamSets holds the half
-// that matters for #171: every AVC SPS this walk lets through, mp4ff parses
+// that matters for dev-171: every AVC SPS this walk lets through, mp4ff parses
 // with both counts inside the bound. Two consequences make it safe:
 //
 //   - It refuses nothing but an out-of-spec count. If the walk hits a read
@@ -1088,7 +1088,7 @@ const maxHRDCpbCount = 31
 //     does not positively read a count above 31, which no conforming encoder
 //     writes; TestTheHRDBoundRefusesNothingAValidStreamCarries holds it over
 //     x264's --nal-hrd shapes, including a bit_rate_scale of 8 whose top bit an
-//     earlier walk read as the VCL flag (#552).
+//     earlier walk read as the VCL flag (dev-552).
 //
 //   - Its own loops are bounded. The scaling lists are 8 or 12 fixed-size
 //     lists; the poc-cycle count mp4ff itself bounds at 255 (and returns an
@@ -1204,7 +1204,7 @@ func refuseUnboundedHRD(sps []byte) error {
 	// nal_hrd_parameters_present_flag, then vcl_hrd — either carries the loop.
 	// The NAL block is walked to its end before the VCL flag is read, because
 	// the flag is the bit after the whole of hrd_parameters, not after its
-	// count (#552).
+	// count (dev-552).
 	if r.ReadFlag() {
 		if err := walkHRD(r); err != nil {
 			return err
@@ -1280,7 +1280,7 @@ func skipScalingList(r *bits.EBSPReader, size int) {
 // decoded (readInitSegment) — so the demux's bound is not on their path at all.
 // This reader is, because it is the one every init crosses:
 // internal/packager's describeAudio asks it for the entry name and the two
-// numbers before it builds the box (#177, ING-12).
+// numbers before it builds the box (dev-177, ING-12).
 const (
 	// AACLCObjectType is AAC-LC, the only AAC object type this node packages.
 	// mp4ff's aac.AAClc, spelt as this package's own integer for NFR-10's
@@ -1316,7 +1316,7 @@ const (
 //     reports it faithfully. The two-byte record "\x11\x80" therefore produced
 //     an mp4a entry declaring **zero channels**, which is not a sample entry a
 //     player can start a decoder from. 6 and 14 passed too: a Configuration for
-//     a 5.1 track nobody fed and the slate cannot fill, which is #148's defect
+//     a 5.1 track nobody fed and the slate cannot fill, which is dev-148's defect
 //     arriving by a door that does not cross the demux.
 //
 //   - an object type of 5 (HE-AAC) passed as "mp4a.40.5". Packaging one as if

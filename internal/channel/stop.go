@@ -25,7 +25,7 @@ import (
 // position. What changes is when the sink returns, and the drain deadline is
 // still there behind it: a channel that cannot reach a boundary is cancelled on
 // today's timing (internal/hub's Channel.Stop), and it abandons the position it
-// had open rather than concluding it short, so that position is a gap (#2318,
+// had open rather than concluding it short, so that position is a gap (dev-2318,
 // Sink.stopOverran).
 
 // boundaryStop is a graceful stop in progress: the position the channel has to
@@ -139,7 +139,7 @@ func (s *Sink) finishedBoundary(track api.TrackID) bool {
 	// that opens a position at or below the boundary is waited for again. That
 	// is only ever a position nothing has resolved: a unit for one the backstop
 	// or a completion already concluded is dropped by the packager and opens
-	// nothing (#818). Open past the boundary is the ordinary case — the next position's first
+	// nothing (dev-818). Open past the boundary is the ordinary case — the next position's first
 	// unit closed this one.
 	return !writing || open > s.stop.position
 }
@@ -160,7 +160,7 @@ func (s *Sink) finishedBoundary(track api.TrackID) bool {
 // before. Where it lands on a position nothing has resolved, the packager opens
 // it, and the stop goes back to waiting for that track. Where it lands on one the
 // backstop or a completion already concluded, the packager drops it on its own
-// edge and opens nothing (#818), so the track stays finished.
+// edge and opens nothing (dev-818), so the track stays finished.
 func (s *Sink) beyondBoundary(placed timing.GridUnit) bool {
 	if s.stop == nil || s.current != s.stop.generation {
 		return false

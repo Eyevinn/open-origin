@@ -61,7 +61,7 @@ var ErrOffGrid = errors.New("timing: a fragment boundary is not on the channel's
 // anchor per timescale, and two anchors are two things that can disagree.
 type Anchor struct {
 	// PTS is the timestamp the anchored unit stated, untouched (the build's
-	// choice, #1254): the unit's own presentation timestamp under SnapToGrid,
+	// choice, dev-1254): the unit's own presentation timestamp under SnapToGrid,
 	// and the fragment's tfdt — a decode time — under InheritTimeline. Which of
 	// the two it is follows from the fact the anchor was derived from, and the
 	// arithmetic below reads it the same way either way: it is the origin the
@@ -200,7 +200,7 @@ func InheritedSegment(tfdt, d int64) (int64, error) {
 // It is the anchor's whole purpose: the offset from the anchored timestamp is
 // the encoder's own, rescaled into the track's units and added to the grid
 // position the anchor pinned. The source's PTS is never rewritten to grid time
-// (the build's choice, #1254); the map is applied where a grid position is
+// (the build's choice, dev-1254); the map is applied where a grid position is
 // needed and nowhere else. It is unwound across a 33-bit wrap before it gets
 // here (the stage's unwrap), which moves it by whole multiples of 2^33 and is
 // no grid position.
@@ -223,7 +223,7 @@ func (a Anchor) Published(g Grid) api.TimingAnchor {
 // grid numbering over strictly after occupied, without moving the map that
 // anchor describes: both halves advance by the same span, so PTS→grid is the
 // identical function afterwards and no media timestamp is rewritten (the
-// build's choice, #1254) — only where the numbering begins moves.
+// build's choice, dev-1254) — only where the numbering begins moves.
 //
 // It is ADR-0004's "pushed forward rather than overlapping" rule one identity
 // up. Two Configurations can hand over at one position — ADR-0002 snaps anchors
@@ -261,13 +261,13 @@ func PushPast(anchor api.TimingAnchor, grid api.GridConfig, occupied int64) api.
 // grid numbering over *at* position rather than where the stream put it —
 // PushPast's mirror, and it moves the map exactly as little: both halves step
 // back by the same span, so PTS→grid is the identical function afterwards and no
-// media timestamp is rewritten (the build's choice, #1254).
+// media timestamp is rewritten (the build's choice, dev-1254).
 //
-// It exists for one caller. A restart that resumes its Configuration (#116) has
+// It exists for one caller. A restart that resumes its Configuration (dev-116) has
 // the previous run's media on the volume under the live namespace, and both
 // renderers floor what they list at the position the Configuration's earliest
 // Interval anchored to — so an Interval opened at the live edge is a whole
-// window of media that is fetchable and listed by nobody (#119). Reaching the
+// window of media that is fetchable and listed by nobody (dev-119). Reaching the
 // anchor back to the oldest position the volume holds is how the Configuration
 // says where its content begins, rather than where this process did; the outage
 // between them is a SegmentsMissing span, which is what makes the claim honest.
@@ -303,14 +303,14 @@ func PullBackTo(anchor api.TimingAnchor, grid api.GridConfig, position int64) ap
 //
 // It is how a renderer tells a later Interval that moved the map, a re-anchor
 // a client has to be told about, from one that did not. The second kind is an
-// in-process resume whose feed ran on through the restart (#1076): it opens a
+// in-process resume whose feed ran on through the restart (dev-1076): it opens a
 // new Interval, because IntervalIDs are monotonic within a Configuration, on
 // the timeline the one before it already published. PushPast and PullBackTo
 // restate an anchor without moving its map, and this answers true across them.
 //
 // A 33-bit MPEG-2 TS rollover between the two is a continuation, not a move
-// (#1061): the 90 kHz clock wrapped, and the map is the one it was, modulo 2^33
-// ticks. A resumed stage counts its wraps from zero (#1076), so the resumed
+// (dev-1061): the 90 kHz clock wrapped, and the map is the one it was, modulo 2^33
+// ticks. A resumed stage counts its wraps from zero (dev-1076), so the resumed
 // Interval's anchor states the raw wrapped PTS where the one before it stated
 // the PTS from before the wrap. The anchor does not carry its source timescale,
 // so the same exact comparison is made again on the 90 kHz timestamps the two

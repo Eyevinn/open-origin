@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestTheTakerKnowsWhetherTheRunningNodeSentItsEnd is #2516 at the hand-off:
+// TestTheTakerKnowsWhetherTheRunningNodeSentItsEnd is dev-2516 at the hand-off:
 // after the answer, an 'E' and a connection that ends with none both close
 // Ended, and only SentEnd tells them apart, so a taker waits to be caught up
 // with only a running node that said what it had.

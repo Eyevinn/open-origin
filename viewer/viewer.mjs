@@ -52,7 +52,7 @@ export function stateNote(channel) { return channel.state === 'LIVE' ? '' : chan
 // Safari is seeked to the first seekable second once its metadata is in, dash.js
 // takes the start at initialize.
 // origin is the instant (ms since the epoch) the loaded document's currentTime 0
-// stands for, NaN until the engine has read it (#1579): hls.js's first listed
+// stands for, NaN until the engine has read it (dev-1579): hls.js's first listed
 // segment's EXT-X-PROGRAM-DATE-TIME less its start, Safari's getStartDate, and
 // the MPD's availabilityStartTime, which dash.js counts currentTime from. It is
 // not a row's from: a document lists from the segment holding from, or from the
@@ -115,7 +115,7 @@ export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, 
   // must not: dash.js 5.2.1 refreshes a dynamic MPD only once it has seen the
   // element's play event, and a play before it listens is one it never sees, so
   // a SegmentTimeline stalls when the few segments it first listed run out
-  // (#1580). A play refused with sound plays again muted, once.
+  // (dev-1580). A play refused with sound plays again muted, once.
   player.on(dashjs.MediaPlayer.events.PLAYBACK_NOT_ALLOWED, () => {
     if (video.muted) return;
     refused();
@@ -148,7 +148,7 @@ export function attach(engine, choice, mode, { Hls, dashjs, video, log, status, 
   };
 }
 
-// The harness (#2395): window.openOriginHarness.snapshot() is test/player's
+// The harness (dev-2395): window.openOriginHarness.snapshot() is test/player's
 // (test/player/README.md) over this page's one player, so drive.mjs --page viewer
 // judges it as it judges that page. counters is one load's: the element's
 // waiting, stalled and error events and where it first played, which the page
@@ -194,7 +194,7 @@ export function harnessSnapshot(engine, lib, video, count, probe = {}) {
     ...common } };
 }
 
-// The page's own words and measures (#1552).
+// The page's own words and measures (dev-1552).
 export const GROUPS = { recorded: 'Earlier', airing: 'On now', next: 'Up next' };
 export const BADGES = { live: 'Live', startover: 'Start-over', recorded: 'Recorded' };
 
@@ -247,7 +247,7 @@ export function clock(seconds) {
 
 // listChannels reads the node's channels off the public listener's GET /channels
 // (OUT-13), a bare list of {id, state, programme}: the page reads no control
-// route, so a node with a control token lists its channels to it (#2394). get
+// route, so a node with a control token lists its channels to it (dev-2394). get
 // is fetch, a parameter so a test can stand in for the node.
 export async function listChannels(get = fetch) {
   const r = await get('/channels', { cache: 'no-store' });
@@ -382,7 +382,7 @@ export function bufferAhead(ranges, t) {
 }
 
 // EVENTS_MAX is how many events the debug tab's log keeps, the newest. It is a
-// chosen number (#1633): the pane is hidden on the other tabs and while the debug section
+// chosen number (dev-1633): the pane is hidden on the other tabs and while the debug section
 // is closed, and sizes to its content, so no height of its gives a number.
 export const EVENTS_MAX = 1000;
 
@@ -435,11 +435,11 @@ export function nowBar(playing, rows, now, position, origin = NaN) {
   return bar;
 }
 
-// Scrub previews (#1579): hovering or dragging the bar under
+// Scrub previews (dev-1579): hovering or dragging the bar under
 // the player shows the channel's image track at the instant under the pointer.
 // The page reads the HLS image playlist for every engine: internal/dash's image
 // AdaptationSet addresses the same sheets under the same numbers (OUT-1). A
-// programme's own documents carry no image track (#1500), so a
+// programme's own documents carry no image track (dev-1500), so a
 // recorded programme and a start-over read the channel's, whose window holds
 // every playable programme.
 

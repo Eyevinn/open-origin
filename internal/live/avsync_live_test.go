@@ -17,11 +17,11 @@ import (
 )
 
 // A/V sync through the CMAF-Ingest door, read off the node's own segments
-// (#739, #828): every row holds decision (b') on #738, a skew below avsyncBound.
+// (dev-739, dev-828): every row holds decision (b') on dev-738, a skew below avsyncBound.
 // A door that ignores the AAC priming edit list plays the audio one frame late.
 // Live tag only; it needs ffmpeg and cmafposter.
 
-// A/V sync through the CMAF-Ingest door (#739, #828).
+// A/V sync through the CMAF-Ingest door (dev-739, dev-828).
 //
 // ffmpeg encodes a source that flashes white and beeps at 1 kHz, both for 40
 // ms, at t mod 2 = 1 s; cmafposter replays it into a node; the lane reads the
@@ -34,11 +34,11 @@ import (
 // trusted only for what it decodes: the pictures in presentation order and the
 // PCM in order. Its timestamps are not usable here: its mov demuxer adds the
 // most negative composition offset to every video PTS and nothing to audio,
-// so the recorder #739 was measured with (HLS, `-c copy`, mkv) read every
+// so the recorder dev-739 was measured with (HLS, `-c copy`, mkv) read every
 // B-frame stream one frame early on both anchors, and the source fixture, whose
 // offsets are non-negative, through it at 0.
 //
-// **What it asserts is decision (b′) on #738**: |A−V| < 5 ms over the rows of
+// **What it asserts is decision (b′) on dev-738**: |A−V| < 5 ms over the rows of
 // the probe that decision was taken on: every video timescale the
 // probe fed, 48 and 44.1 kHz audio, both anchors, with and without B-frames.
 // ffmpeg's AAC encoder starts every track with a priming frame and an audio
@@ -71,7 +71,7 @@ type avsyncRow struct {
 // avsync44100 is what a 44.1 kHz track makes the node say, and neither is
 // what this lane is about.
 var avsync44100 = []quietDeclaration{
-	{match: "slate: no filler for this track", reason: "44.1 kHz AAC has no slate (#738); " +
+	{match: "slate: no filler for this track", reason: "44.1 kHz AAC has no slate (dev-738); " +
 		"this lane reads positions published after LIVE"},
 	{match: "do not convert exactly into the delivered timescale", reason: "1024 samples at 44.1 kHz " +
 		"are not a whole number of 90 kHz ticks; the residue is below a tick, far inside the bound"},
@@ -112,7 +112,7 @@ func TestACMAFIngestChannelWithBFramesKeepsItsAVSync(t *testing.T) {
 					t.Logf("%s %s: audio - video = %v", anchor.name, row.name, skew)
 					if skew.Abs() >= avsyncBound {
 						t.Errorf("on the %s anchor, %s plays its audio %v against its video, past "+
-							"the %v of decision (b′) on #738", anchor.name, row.name, skew, avsyncBound)
+							"the %v of decision (b′) on dev-738", anchor.name, row.name, skew, avsyncBound)
 					}
 				})
 			}
@@ -125,8 +125,8 @@ func TestACMAFIngestChannelWithBFramesKeepsItsAVSync(t *testing.T) {
 // an IDR every two seconds, video counted in the row's timescale, AAC at the
 // row's sample rate. With B-frames, the muxer gives the IDR a composition
 // offset of two pictures and the video track an edit list of the same, which
-// is the stream #739 is about; every row's AAC track carries an edit list of
-// its priming frame, which is #828's. 60 s, so cmafposter's loop, which
+// is the stream dev-739 is about; every row's AAC track carries an edit list of
+// its priming frame, which is dev-828's. 60 s, so cmafposter's loop, which
 // carries each track's decode time forward and so adds an AAC frame's overhang
 // a loop, never falls inside a row's readout.
 func encodeAVSyncFixture(t *testing.T, row avsyncRow) string {
@@ -151,7 +151,7 @@ func encodeAVSyncFixture(t *testing.T, row avsyncRow) string {
 		"-c:v", "libx264", "-bf", bf, "-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
 		"-pix_fmt", "yuv420p", "-c:a", "aac", "-ac", "2"}
 	if row.timescale != 0 {
-		// -video_track_timescale on its own is ignored by the dash muxer (#738).
+		// -video_track_timescale on its own is ignored by the dash muxer (dev-738).
 		args = append(args, "-format_options", fmt.Sprintf("video_track_timescale=%d", row.timescale))
 	}
 	args = append(args,

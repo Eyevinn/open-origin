@@ -16,7 +16,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #2515 is an hls-pull ladder on the hls-program-date-time anchor whose origin
+// dev-2515 is an hls-pull ladder on the hls-program-date-time anchor whose origin
 // lists one rendition after its siblings, and this file is that delivery shape:
 // every track's segments delivered whole a reload after their end, the lagging
 // one's later still, each playlist read at its delivery, on a scripted clock.
@@ -33,7 +33,7 @@ import (
 const lagged = api.TrackID("v720")
 
 // TestARenditionListedASegmentBehindItsSiblingsIsNotFilledOnThePDTAnchor is
-// #2515 at unit level: an hls-pull ladder on the PDT anchor whose origin lists
+// dev-2515 at unit level: an hls-pull ladder on the PDT anchor whose origin lists
 // v720 one segment after v1080, v540 and the audio. Every v720 segment arrives
 // d plus a reload after its siblings', inside its deadline and with its PDT
 // where it belongs, so the stateless anchor (PDT/d within R, else a gap) has
@@ -72,7 +72,7 @@ func TestARenditionListedASegmentBehindItsSiblingsIsNotFilledOnThePDTAnchor(t *t
 }
 
 // TestARenditionListedSeveralSegmentsBehindStaysLiveOnThePDTAnchor is that
-// table's lagging rows (#2515). While its lag is inside the Frontier's cap plus
+// table's lagging rows (dev-2515). While its lag is inside the Frontier's cap plus
 // one d (6 s + 2 s here, d = T = 2 s) a rendition listed k segments after its
 // siblings plays its own media and the channel reads LIVE. Past that (4 behind
 // is 8 s plus a reload) its segments complete after their deadline, so it is
@@ -105,21 +105,21 @@ func TestARenditionListedSeveralSegmentsBehindStaysLiveOnThePDTAnchor(t *testing
 			}
 			if !got.missing || !got.degraded {
 				t.Errorf("%s listed %d segments behind, past the cap and a d: missing=%v, "+
-					"DEGRADED=%v; want it missing and the channel DEGRADED, as before #2515",
+					"DEGRADED=%v; want it missing and the channel DEGRADED, as before dev-2515",
 					lagged, row.behind, got.missing, got.degraded)
 			}
 			if row.gapped {
 				if got.refused == 0 || len(got.gaps) == 0 || len(got.inside) > 0 || got.dropped > 0 {
 					t.Errorf("%s listed %d segments behind: the packager refused %d of its %d units, gapped %v, "+
 						"filled %v, the sink dropped %d; want its units refused and its positions gapped, "+
-						"never filled, as before #2515", lagged, row.behind, got.refused, got.fed, got.gaps,
+						"never filled, as before dev-2515", lagged, row.behind, got.refused, got.fed, got.gaps,
 						got.inside, got.dropped)
 				}
 				return
 			}
 			if len(got.inside) == 0 || got.dropped == 0 {
 				t.Errorf("%s listed %d segments behind: filled %v and the sink dropped %d of its units; "+
-					"want filler over its positions and its late units dropped, as before #2515",
+					"want filler over its positions and its late units dropped, as before dev-2515",
 					lagged, row.behind, got.inside, got.dropped)
 			}
 		})
@@ -127,7 +127,7 @@ func TestARenditionListedSeveralSegmentsBehindStaysLiveOnThePDTAnchor(t *testing
 }
 
 // TestARenditionListedBehindIsStillMissingOnTheOtherAnchors is the scope of
-// #2515's change: only the PDT anchor drops the relative clause. On the
+// dev-2515's change: only the PDT anchor drops the relative clause. On the
 // cmaf-ingest-tfdt and arrival-time anchors a rendition one segment behind
 // its siblings, the row the PDT anchor now reads LIVE, is still ruled missing
 // and the channel DEGRADED.
@@ -331,7 +331,7 @@ func runLagged(t *testing.T, row laggedRow) laggedOutcome {
 	out.dropped = run.states.droppedOnTracks(monitor.EdgeSink)[lagged]
 	out.refused = run.states.droppedOnTracks(monitor.EdgePackager)[lagged]
 	// Logged once stop has returned: the stages write both from their own
-	// goroutines until then (#2524).
+	// goroutines until then (dev-2524).
 	err := run.stop()
 	run.t.Logf("dropped per edge %v; v720 filled positions %v", run.states.dropped, run.states.filled[lagged])
 	if err != nil {

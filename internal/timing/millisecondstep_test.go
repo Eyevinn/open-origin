@@ -9,13 +9,13 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: #1700's two shapes, which law 4 found at 100,000 shapes, both on a
+// Concern: dev-1700's two shapes, which law 4 found at 100,000 shapes, both on a
 // millisecond clock with the reference stepped: the band's hold running out
 // before the reference's unit of the same instant could move the map, and
 // misplaced reading the lattice by the track's stamped frame step where the
 // cut rule reads the grid's frame.
 
-// ladderStep1700 is #1700's first shape: three legs stepped together by just
+// ladderStep1700 is dev-1700's first shape: three legs stepped together by just
 // under a frame, mid-GOP, the siblings skewed a quarter frame late, on a
 // truncated millisecond clock at a GOP of d (timingshapes.Named carries it).
 func ladderStep1700() timingshapes.Feed {
@@ -37,7 +37,7 @@ func ladderStep1700() timingshapes.Feed {
 // reach a segment. A sibling whose unit of that instant arrived before the
 // reference's ran its hold out on the old map and was refused until its next
 // keyframe, a position more than a sibling arriving after it lost, past law
-// 4's allowance (#1700).
+// 4's allowance (dev-1700).
 func TestASiblingAtTheHoldsLastInstantLosesTheSamePositionsInEveryArrivalOrder(t *testing.T) {
 	f := ladderStep1700()
 	var first []api.TrackID
@@ -64,7 +64,7 @@ func TestASiblingAtTheHoldsLastInstantLosesTheSamePositionsInEveryArrivalOrder(t
 	}
 }
 
-// earlyStep1700 is #1700's second shape: an early step of 1.2 frames from
+// earlyStep1700 is dev-1700's second shape: an early step of 1.2 frames from
 // inside a GOP, the IDR that confirms it jittered late by just under half a
 // frame, which the rounded millisecond clock takes past half a frame against
 // the IDRs after it (timingshapes.Named carries it at 120 frames).
@@ -83,7 +83,7 @@ func earlyStep1700(frames int) timingshapes.Feed {
 // later IDR sat more than half a frame early, so the cut rule put it in the
 // position before, and misplaced, reading half the stamped step (3,780 ticks),
 // read it as on the lattice: each later position was lost for as long as the
-// feed ran (#1700). The loss is the step's, within law 4, whatever the feed's
+// feed ran (dev-1700). The loss is the step's, within law 4, whatever the feed's
 // length.
 func TestAnAnchorOnAJitteredIDRLosesNoMoreOnALongerFeed(t *testing.T) {
 	t.Parallel()

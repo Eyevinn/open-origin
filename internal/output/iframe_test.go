@@ -127,7 +127,7 @@ func TestARegeneratedIFramePositionCarriesOneSample(t *testing.T) {
 // TestAThumbnailTrackIsNeverRegenerated. A thumbnail track's sheets are stored
 // and never made on read (ADR-0010), so a filled position of one that this node
 // does not hold is a 404 — while the I-frame track beside it, under the same
-// span, regenerates. Its init carries its parent's parameter sets (#477), so
+// span, regenerates. Its init carries its parent's parameter sets (dev-477), so
 // everything regenerate needs is there: what stops it is the kind, and a branch
 // that answered the thumbnail kind as the I-frame one would serve one picture
 // of slate as video under a key a client reads JPEG sheets from.
@@ -153,9 +153,9 @@ func TestAThumbnailTrackIsNeverRegenerated(t *testing.T) {
 	}
 }
 
-// TestFilledPositionRefusesAThumbnailTrack is #478's guard asserted where it
-// lives (#1006). Over HTTP, stream refuses any .m4s on a thumbnail track before
-// regenerate is reached (#482), so the test above cannot see this refusal:
+// TestFilledPositionRefusesAThumbnailTrack is dev-478's guard asserted where it
+// lives (dev-1006). Over HTTP, stream refuses any .m4s on a thumbnail track before
+// regenerate is reached (dev-482), so the test above cannot see this refusal:
 // mapping the thumbnail kind onto its parent here stayed green behind that one.
 // filledPosition is asked directly, beside the I-frame track it does fill under
 // the same span, so the refusal is the kind and not a missing init or a position

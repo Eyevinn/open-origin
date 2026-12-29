@@ -16,10 +16,10 @@ import (
 // A programme is a window with both bounds set (ARC-4's trim-to-programme). Its
 // documents are rebased to From. One whose To has passed and whose last
 // position below To is accounted for on every track is closed: a static MPD
-// from To + 2·d (#1525), before that still dynamic, timeline.mpd signalling the
-// end and manifest.mpd not (#1587). Until it closes, and while it airs, it is
+// from To + 2·d (dev-1525), before that still dynamic, timeline.mpd signalling the
+// end and manifest.mpd not (dev-1587). Until it closes, and while it airs, it is
 // the start-over dynamic MPD, which already states the static one's Periods,
-// so the same URL can turn static (#1502).
+// so the same URL can turn static (dev-1502).
 
 // renderers is both DASH documents, by the name each golden takes.
 var renderers = map[string]func(api.ManifestInput) ([]byte, string, error){
@@ -29,7 +29,7 @@ var renderers = map[string]func(api.ManifestInput) ([]byte, string, error){
 
 // endStated is whether document name states a closed programme's end at in's
 // view instant: timeline.mpd from closing, manifest.mpd only once it is static
-// at To + 2·d (#1587).
+// at To + 2·d (dev-1587).
 func endStated(name string, in api.ManifestInput) bool {
 	return name == "timeline.mpd" || !time.UnixMilli(in.NowMS).Before(in.Window.To.Add(2*timing.SegmentDuration(in.Grid)))
 }
@@ -71,7 +71,7 @@ func TestAClosedProgrammeIsAStaticMPD(t *testing.T) {
 // TestAProgrammeStillAiringIsADynamicMPDFromItsStart: To after the view instant
 // is start-over, a dynamic MPD rebased to From and seekable back to it: its
 // depth is now − the start of From's position (From itself, on the grid here),
-// not To − From (#2549).
+// not To − From (dev-2549).
 func TestAProgrammeStillAiringIsADynamicMPDFromItsStart(t *testing.T) {
 	in := input(renderEpoch.Add(6 * time.Second))
 	in.Window = api.Window{From: renderEpoch, To: renderEpoch.Add(time.Hour)}
@@ -88,11 +88,11 @@ func TestAProgrammeStillAiringIsADynamicMPDFromItsStart(t *testing.T) {
 }
 
 // TestAnAiringProgrammesWindowReachesTheSegmentHoldingFrom: on a grid whose d is
-// not a whole second (#2549's 3.2 s), From falls inside a position, and the
+// not a whole second (dev-2549's 3.2 s), From falls inside a position, and the
 // document lists that whole position from its start, its first S@t and the PTO.
 // A client takes the window's back edge as now − timeShiftBufferDepth (dash.js
 // clamps a start of 0 up to it), so the depth counts from that start, not from
-// From (#2549): counted from From, the first listed position starts before the
+// From (dev-2549): counted from From, the first listed position starts before the
 // window and is never fetched.
 func TestAnAiringProgrammesWindowReachesTheSegmentHoldingFrom(t *testing.T) {
 	grid := api.GridConfig{
@@ -216,10 +216,10 @@ func TestAnEndedProgrammeClosesOnlyOnceItsLastPositionIsAccountedFor(t *testing.
 // TestAProgrammeListsItsLastPositionDynamicBeforeTurningStatic: the first
 // document to list the last position, which completes at To, stays dynamic
 // until To + 2·d: the longest @minimumUpdatePeriod either document states, d,
-// plus d to ask for that position (#1525). In that span timeline.mpd signals
+// plus d to ask for that position (dev-1525). In that span timeline.mpd signals
 // the end (DASH-IF IOP 4.3 §4.6.4) and manifest.mpd does not: dash.js 5.2.1
 // ends a $Number$ stream early on the first update stating it while a last
-// position is still in flight (#1587).
+// position is still in flight (dev-1587).
 func TestAProgrammeListsItsLastPositionDynamicBeforeTurningStatic(t *testing.T) {
 	last := firstDashSegment + 2
 	at := func(after time.Duration) api.ManifestInput {
@@ -246,7 +246,7 @@ func TestAProgrammeListsItsLastPositionDynamicBeforeTurningStatic(t *testing.T) 
 			if want := c.static || name == "timeline.mpd"; want && (got == nil || time.Duration(*got) != 6*time.Second) {
 				t.Errorf("%s, %s: mediaPresentationDuration = %v, want the end signalled, PT6S", c.name, name, got)
 			} else if !want && got != nil {
-				t.Errorf("%s, %s: mediaPresentationDuration = %v, want none until static (#1587)", c.name, name, got)
+				t.Errorf("%s, %s: mediaPresentationDuration = %v, want none until static (dev-1587)", c.name, name, got)
 			}
 			if !c.static && document.MinimumUpdatePeriod == nil {
 				t.Errorf("%s, %s: a dynamic document that ends states no @minimumUpdatePeriod, so it is never refreshed into the static one", c.name, name)
@@ -258,13 +258,13 @@ func TestAProgrammeListsItsLastPositionDynamicBeforeTurningStatic(t *testing.T) 
 	}
 }
 
-// TestAProgrammeOffTheGridEndsOnThePositionHoldingTo (#1577): with To off the
+// TestAProgrammeOffTheGridEndsOnThePositionHoldingTo (dev-1577): with To off the
 // grid the position holding it is the programme's last, listed for what it
 // presents, To less its start; with From off the grid too, the document starts
 // at the position holding From. Both MPDs state To less the start of From's
 // position, the length the HLS playlist lists, close once that last position
 // is complete and packaged (timeline.mpd then signals the end; manifest.mpd
-// states it once static, #1587), and turn static at To + 2·d.
+// states it once static, dev-1587), and turn static at To + 2·d.
 func TestAProgrammeOffTheGridEndsOnThePositionHoldingTo(t *testing.T) {
 	last := firstDashSegment + 2
 	at := func(through int64, view time.Duration) api.ManifestInput {
@@ -318,9 +318,9 @@ func TestAProgrammeOffTheGridEndsOnThePositionHoldingTo(t *testing.T) {
 
 // TestAnOffGridProgrammeIsAGolden: an off-grid programme's documents, From +1 s
 // and To +5 s, so the DASH-IF evidence covers the split, shortened last S and a
-// @mediaPresentationDuration counted from From's position (#1577): the dynamic
+// @mediaPresentationDuration counted from From's position (dev-1577): the dynamic
 // one once its last position is complete (timeline.mpd signalling the end,
-// manifest.mpd not, #1587), and the static one from To + 2·d.
+// manifest.mpd not, dev-1587), and the static one from To + 2·d.
 func TestAnOffGridProgrammeIsAGolden(t *testing.T) {
 	for state, view := range map[string]time.Duration{"ended": 6070 * time.Millisecond, "static": 9 * time.Second} {
 		t.Run(state, func(t *testing.T) {
@@ -335,9 +335,9 @@ func TestAnOffGridProgrammeIsAGolden(t *testing.T) {
 }
 
 // TestAProgrammeJustAfterToIsAGolden: the document a player is served in [To,
-// To + 2·d) (#1532, #1565): dynamic, @minimumUpdatePeriod kept, the
+// To + 2·d) (dev-1532, dev-1565): dynamic, @minimumUpdatePeriod kept, the
 // end signalled by @mediaPresentationDuration on timeline.mpd and not on
-// manifest.mpd (#1587).
+// manifest.mpd (dev-1587).
 func TestAProgrammeJustAfterToIsAGolden(t *testing.T) {
 	in := endedProgramme(firstDashSegment+2, firstDashSegment+2)
 	in.NowMS = in.Window.To.Add(70 * time.Millisecond).UnixMilli()
@@ -396,9 +396,9 @@ func TestAConfigurationTakingOverAtToIsNotTheProgrammes(t *testing.T) {
 // TestAProgrammeEndingAtAHandoverClosesOnlyOnceTheConfigurationInForceHasPackaged:
 // a programme whose To is at a handover ends on a retired Period, whose run is the
 // log's prediction, and the watermark is the Configuration in force's on its own
-// grid. It ends only once that watermark reaches the handover (#1502), on the same
+// grid. It ends only once that watermark reaches the handover (dev-1502), on the same
 // d or after a change of d. At d = 4 s To is off the new grid, whose first
-// position, from 28 s, holds it and is the programme's last (#1577), so it ends
+// position, from 28 s, holds it and is the programme's last (dev-1577), so it ends
 // once that position is complete, at 32 s.
 func TestAProgrammeEndingAtAHandoverClosesOnlyOnceTheConfigurationInForceHasPackaged(t *testing.T) {
 	handoverAt := reconfigureEpoch.Add(30 * time.Second)
@@ -430,7 +430,7 @@ func TestAProgrammeEndingAtAHandoverClosesOnlyOnceTheConfigurationInForceHasPack
 }
 
 // TestAProgrammesRetiredPeriodNamesOnlyTheProgrammesLadder: a programme's ladder
-// is the renditions every Configuration overlapping it carries (#1503), which
+// is the renditions every Configuration overlapping it carries (dev-1503), which
 // internal/output hands over as in.Inits; a retired Period renders its own row,
 // so it is narrowed to that ladder too.
 func TestAProgrammesRetiredPeriodNamesOnlyTheProgrammesLadder(t *testing.T) {
@@ -453,7 +453,7 @@ func TestAProgrammesRetiredPeriodNamesOnlyTheProgrammesLadder(t *testing.T) {
 }
 
 // TestAProgrammesDocumentCarriesNoThumbnails: thumbnails are skipped for a
-// programme view (#1500), as the HLS ladder names no image stream (#1501).
+// programme view (dev-1500), as the HLS ladder names no image stream (dev-1501).
 func TestAProgrammesDocumentCarriesNoThumbnails(t *testing.T) {
 	in := withThumbnails(renderEpoch.Add(2 * time.Minute))
 	for name, render := range renderers {

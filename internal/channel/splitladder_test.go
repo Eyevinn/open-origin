@@ -9,9 +9,9 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASplitLadderLostActiveFillsOnlyItsOwnTracks is #1992 at the sink. On a
+// TestASplitLadderLostActiveFillsOnlyItsOwnTracks is dev-1992 at the sink. On a
 // pair with two actives, the pair says a Lost naming one active while its
-// sibling still carries. Mapped to every track the pair declares (#1723), it
+// sibling still carries. Mapped to every track the pair declares (dev-1723), it
 // filled the sibling's renditions with their media still arriving and put the
 // channel in FILLER. It is the tracks that active declares, whichever input
 // owns them: here the standby, sorted first, owns every track.

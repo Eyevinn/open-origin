@@ -102,7 +102,7 @@ func TestAnAnchorOnAGridWithNoArithmeticIsNotPushed(t *testing.T) {
 	}
 }
 
-// TestAnAnchorPulledBackToAnAdoptedPositionKeepsItsMap is #119's half of the
+// TestAnAnchorPulledBackToAnAdoptedPositionKeepsItsMap is dev-119's half of the
 // pair above. A resumed Configuration reaches its numbering back to the oldest
 // position the volume holds, and the one thing that must not move is the map:
 // a unit's grid position is read through the anchor, so a PTS→grid that shifted

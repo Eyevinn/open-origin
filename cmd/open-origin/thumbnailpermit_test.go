@@ -10,12 +10,12 @@ import (
 	"testing"
 )
 
-// The thumbnail stage's decode permit as serve wires it (#1005, MON-4): one
+// The thumbnail stage's decode permit as serve wires it (dev-1005, MON-4): one
 // decoder, and so one permit per channel, for a channel's /preview.jpg and its
-// tiles (#1604). It is read off serve's source, as burst_test.go reads the burst.
+// tiles (dev-1604). It is read off serve's source, as burst_test.go reads the burst.
 
 // TestTheThumbnailStageDecodesWithTheNodesOnePreviewer is F7's node half
-// (#1005): the decoder serve hands the thumbnail stage is the one /preview.jpg
+// (dev-1005): the decoder serve hands the thumbnail stage is the one /preview.jpg
 // answers from, so a tile decode waits for its channel's held /preview.jpg
 // decode and a channel has one decode permit (MON-4). internal/preview's permit
 // test proves the permit is one per channel of a decoder; what makes it one per

@@ -31,7 +31,7 @@ type Reporter interface {
 
 	// DroppedOn reports units of one track lost on an edge that counts per
 	// track: CMAFIngestEdge, whose units are access units of a declared track
-	// (#768).
+	// (dev-768).
 	DroppedOn(edge string, track api.TrackID, n int)
 
 	// QueueDepth reports how much an edge is currently holding.
@@ -58,7 +58,7 @@ type Reporter interface {
 	// continues a switch by, DTS equality inside its window, was not unique on
 	// a track: a DTS the trunk carried twice inside the window, switch or not,
 	// or a leg taking over with two copies of the trunk's last unit
-	// (continuity, #1096). input is the leg that forwarded
+	// (continuity, dev-1096). input is the leg that forwarded
 	// the unit, or the leg taking over. It is an assumption under stress, not
 	// a loss.
 	DTSRecurred(input string, track api.TrackID)
@@ -87,14 +87,14 @@ type Reporter interface {
 	IngestRate(input string, bits, packets float64, at time.Time)
 
 	// DialRejected reports one dial this input made that the peer answered
-	// with a rejection, under one of the DialRejected* reasons (#272). Only an
+	// with a rejection, under one of the DialRejected* reasons (dev-272). Only an
 	// SRT caller dials a peer that can reject it.
 	DialRejected(input, reason string)
 
 	// FetchFailed reports one request an hls-pull input made that the origin
 	// did not serve (ADR-0015): object is FetchedPlaylist or FetchedSegment,
 	// reason one of the Fetch* reasons. It is not a refusal, as a dial
-	// rejection is not (#272).
+	// rejection is not (dev-272).
 	FetchFailed(input, object, reason string)
 
 	// Hedged reports one hls-pull request with no headers after T/2 that was
@@ -103,12 +103,12 @@ type Reporter interface {
 	Hedged(input, object, outcome string)
 
 	// SRTLatency reports the TSBPD delay an SRT connection negotiated, once
-	// per connection and in either mode (#272).
+	// per connection and in either mode (dev-272).
 	SRTLatency(input string, latency time.Duration)
 
 	// UDPReceiveBuffer reports the receive buffer one UDP or RTP input's
 	// socket holds, as the kernel reads it back (Linux's figure is double what
-	// it took, socket(7)), at each bind (#2266).
+	// it took, socket(7)), at each bind (dev-2266).
 	UDPReceiveBuffer(input string, granted int)
 
 	// SRTConnection hands over how to read one SRT input's live connection's
@@ -145,7 +145,7 @@ type Reporter interface {
 	// TrackOffset reports, on the hls-program-date-time anchor, how far the
 	// node moved a track off its own PDT less how far it moved the timing
 	// reference track off its, later positive, so the reference reads 0
-	// (#2356). An hls-pull input that carries the channel reports it.
+	// (dev-2356). An hls-pull input that carries the channel reports it.
 	TrackOffset(track api.TrackID, offset time.Duration)
 }
 

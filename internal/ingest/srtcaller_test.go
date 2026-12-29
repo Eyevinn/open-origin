@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/internal/timing"
 )
 
-// #272: what an SRT caller says about a peer that rejected it, and what either
+// dev-272: what an SRT caller says about a peer that rejected it, and what either
 // mode says about the latency its connection negotiated.
 
 // dialRejectionReasons is the closed vocabulary of
@@ -310,7 +310,7 @@ func encryptingPeer(t *testing.T, passphrase string) (int, <-chan string) {
 }
 
 // TestACallerDialsWithItsOwnKeyAndStreamID is what a caller's passphraseRef
-// and streamid are for (#281): the key the composition root resolved for the
+// and streamid are for (dev-281): the key the composition root resolved for the
 // route encrypts the dial, and the streamid is the one the peer reads.
 //
 // The unkeyed dial comes first and is the control: it is what a caller that

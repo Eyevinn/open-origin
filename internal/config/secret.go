@@ -28,8 +28,8 @@ import (
 // internal/ingest as a []byte with no idea where it came from, and a log line
 // there cannot name a reference it does not hold.
 //
-// internal/output's copy has since been folded into this one (#458), and
-// internal/monitor's into ResolveNonEmptySecret below (#490), so there is no
+// internal/output's copy has since been folded into this one (dev-458), and
+// internal/monitor's into ResolveNonEmptySecret below (dev-490), so there is no
 // private copy left.
 
 // ResolveSecret reads the value a reference points at, or reports why it could
@@ -40,7 +40,7 @@ import (
 // than a piece of it (OPS-5, DRM-8). That is the property every caller of this
 // leans on when it puts a resolution failure in a startup log.
 //
-// **An unset variable is not named either** (#799). A credential pasted where
+// **An unset variable is not named either** (dev-799). A credential pasted where
 // the field wants a variable name, `{env: "K7QJ2XWZPM4RT6HBN3QF"}`, passes the
 // schema's name pattern, so the name is the secret and the variable is unset.
 // Its error names neither, and the caller names the field.
@@ -59,7 +59,7 @@ import (
 // means is the caller's to decide: a TLS key that resolves empty fails as the
 // PEM it is not. A caller for whom a declared credential can never be empty —
 // the control token, an SRT passphrase, an eRTMP stream key, the CMAF-Ingest
-// credential (#641) — resolves through ResolveNonEmptySecret.
+// credential (dev-641) — resolves through ResolveNonEmptySecret.
 // A resolver that picked one answer for all of them would be making a policy
 // decision inside an I/O function.
 func ResolveSecret(ref SecretRef) ([]byte, error) {
@@ -96,13 +96,13 @@ func ResolveSecret(ref SecretRef) ([]byte, error) {
 // Each of its callers has the same reason. An empty bearer token would
 // authenticate every request that presented one. An empty SRT passphrase is
 // not a key at all: the door would fall back to its own key, or to none and
-// admit an unencrypted peer, for an input whose document asked for one (#490);
+// admit an unencrypted peer, for an input whose document asked for one (dev-490);
 // an unencrypted SRT door is asked for by declaring no reference, not by
 // declaring one that resolves to nothing. An empty eRTMP stream key can never
 // match a publish, so it is reported here rather than as every publish on that
 // input refused as matching no key. An empty CMAF-Ingest credential is refused
 // by its door at bind, and reading it through here means a running node refuses
-// it too, before a restart would (#641).
+// it too, before a restart would (dev-641).
 func ResolveNonEmptySecret(ref SecretRef) ([]byte, error) {
 	value, err := ResolveSecret(ref)
 	if err != nil {

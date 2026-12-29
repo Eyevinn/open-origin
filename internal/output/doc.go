@@ -41,7 +41,7 @@
 // (ADR-0016, origin.go's stream); a stored one stays
 // whole in the store.
 //
-// The writer is also the Programme producer (DEMUX-12, #1293). It records the
+// The writer is also the Programme producer (DEMUX-12, dev-1293). It records the
 // Programme its channel's schedule has on air in the channel's timeline log, as
 // a row stamped at the Programme's From and appended through its generation's
 // fenced appender, when it opens and after each segment it completes, once per

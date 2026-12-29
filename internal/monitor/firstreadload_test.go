@@ -8,7 +8,7 @@ import (
 )
 
 // TestATransactionLoadsItsGenerationThroughOptionsLoad: the composition root
-// applies the first reads of hls-pull channels in its load (#1248), so a
+// applies the first reads of hls-pull channels in its load (dev-1248), so a
 // transaction's generation must be loaded through it, as a SIGHUP's is, or a
 // channel resolved before the edit would be loaded unresolved again by it.
 func TestATransactionLoadsItsGenerationThroughOptionsLoad(t *testing.T) {

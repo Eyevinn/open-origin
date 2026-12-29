@@ -26,7 +26,7 @@ import (
 //
 // A trend is the channel as Prometheus sees it, across every node it scrapes
 // that runs the channel: the node does not know which scrape target is itself
-// (#1510). So no template adds nodes together. A gauge is the highest node's,
+// (dev-1510). So no template adds nodes together. A gauge is the highest node's,
 // and so is a counter's rate, which a redundant pair both count.
 
 // seriesTemplate is one series' PromQL: its metric, whether it is a gauge, and
@@ -37,8 +37,8 @@ type seriesTemplate struct {
 	shape  string
 }
 
-// seriesTemplates are the series the channel route answers, by name (#1510,
-// #1550), in five groups: output, input, timing, pipeline, and storage and
+// seriesTemplates are the series the channel route answers, by name (dev-1510,
+// dev-1550), in five groups: output, input, timing, pipeline, and storage and
 // retention. The browser names them and never writes PromQL.
 //
 // open_origin_ingest_bitrate_bps is a reading held until the next window closes,
@@ -92,7 +92,7 @@ var seriesTemplates = map[string]seriesTemplate{
 // Prometheus scrapes exports are not this node's.
 const openOriginNodes = ` and on (instance) open_origin_node_units_budget`
 
-// nodeSeriesTemplates are the series the node route answers, by name (#1550),
+// nodeSeriesTemplates are the series the node route answers, by name (dev-1550),
 // in its eight groups: capacity, delivery, control, ingest doors, preview,
 // TLS, clock and process. The node cannot tell which scrape target is itself,
 // so every one keeps the instance label: a line is one node's, and within a
@@ -108,7 +108,7 @@ var nodeSeriesTemplates = map[string]seriesTemplate{
 	"delivery":    {"open_origin_delivery_requests_total", false, `sum by (instance, code) (%s)`},
 	"deliveryp95": {"open_origin_delivery_request_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, kind, le) (%s))`},
 	// The overview's delivery p95 sparkline: every request's, which the highest
-	// kind's is not (#1553).
+	// kind's is not (dev-1553).
 	"deliveryp95all": {"open_origin_delivery_request_duration_milliseconds_bucket", false, `histogram_quantile(0.95, sum by (instance, le) (%s))`},
 	"holds":          {"open_origin_delivery_manifest_holds_total", false, `sum by (instance, outcome) (%s)`},
 
@@ -133,9 +133,9 @@ var nodeSeriesTemplates = map[string]seriesTemplate{
 
 // query fills the template for a selector: the quoted channel label's, or none
 // for a node series. A counter is a rate over the larger of the step and four
-// scrapes (#1510): a range under two scrapes has no rate at all. A gauge at a
+// scrapes (dev-1510): a range under two scrapes has no rate at all. A gauge at a
 // step longer than the scrape is the highest sample in the step, so an outage
-// shorter than the step is not stepped over (#1510).
+// shorter than the step is not stepped over (dev-1510).
 func (s seriesTemplate) query(selector string, step, scrape time.Duration) string {
 	expression := s.metric + selector
 	switch {
@@ -149,14 +149,14 @@ func (s seriesTemplate) query(selector string, step, scrape time.Duration) strin
 
 const (
 	// seriesPoints is how many points a span is cut into: about one per two
-	// pixels of a chart (#1510).
+	// pixels of a chart (dev-1510).
 	seriesPoints = 240
 	// seriesSpan is the span a request that names no from asks for, and
 	// seriesSpanBound the longest it may ask for: the console's default and its
-	// longest choice (#1510).
+	// longest choice (dev-1510).
 	seriesSpan      = time.Hour
 	seriesSpanBound = 24 * time.Hour
-	// prometheusTimeout bounds every query of one request (#1510).
+	// prometheusTimeout bounds every query of one request (dev-1510).
 	prometheusTimeout = 5 * time.Second
 	// scrapeLookback is how far back the route looks for the samples it learns
 	// the scrape interval from: Prometheus's default lookback delta, past which
@@ -214,7 +214,7 @@ type seriesLine struct {
 // scrape-interval call, or has no samples of the channel, is a 200 whose error
 // says so, as a range query Prometheus refuses, or does not answer within the
 // bound, is that series' error in a 200, beside the others: a Prometheus
-// outage is not a 5xx of the control listener, which A21 reads (#1602). A
+// outage is not a 5xx of the control listener, which A21 reads (dev-1602). A
 // name is asked for once: a repeated one is a 400, so a request sends at most
 // one query per series.
 func (h *controlHandler) seriesRoute(w http.ResponseWriter, r *http.Request) {
@@ -231,7 +231,7 @@ func (h *controlHandler) seriesRoute(w http.ResponseWriter, r *http.Request) {
 
 // nodeSeriesRoute is GET /api/node/series?name=&name=…&from=&to=, the node-wide
 // series of every open-origin node the Prometheus at prometheus.url scrapes, one
-// line per instance (#1550). It answers on the channel route's terms: the same
+// line per instance (dev-1550). It answers on the channel route's terms: the same
 // span, step, rate range, bound and refusals, with the scrape interval learned
 // from open_origin_node_units_budget, which every node exports from its first
 // scrape.

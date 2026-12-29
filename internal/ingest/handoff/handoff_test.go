@@ -23,7 +23,7 @@ import (
 )
 
 // The hand-off and the takeover sequence over a real Unix socket (ADR-0017,
-// #2263, #2264, #2348): what crosses it, the same-cut gate, the seal and the
+// dev-2263, dev-2264, dev-2348): what crosses it, the same-cut gate, the seal and the
 // answer, the take-back, and the protocol version. internal/ingest's
 // handoff_test.go holds what its udp reader does through a takeover, and
 // cmd/open-origin's the same sequence through serve.
@@ -40,7 +40,7 @@ func handoffPath(t *testing.T) string {
 
 // serveOffer answers the hand-off socket at path with offer until the test
 // ends, each connection held until its taker goes, as a running node holds it:
-// a taker answers its version on it (#2348).
+// a taker answers its version on it (dev-2348).
 func serveOffer(t *testing.T, path string, offer func() Offer) {
 	t.Helper()
 	listener, err := Listen(path)
@@ -64,7 +64,7 @@ func serveOffer(t *testing.T, path string, offer func() Offer) {
 	}
 }
 
-// TestATCPListenerPassedMidAcceptDropsNoQueuedConnection (#2263): connections
+// TestATCPListenerPassedMidAcceptDropsNoQueuedConnection (dev-2263): connections
 // queued on a listener while the old process accepts part of them, then hands
 // the listener over and closes its own descriptor, are accepted by the new
 // process, as is one arriving after; none is lost.
@@ -197,7 +197,7 @@ func waitFor(t *testing.T, ch <-chan struct{}, what string) {
 	}
 }
 
-// TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid (#2264): the running node seals
+// TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid (dev-2264): the running node seals
 // only once the taker cut a position on every track as it did, and a position cut differently
 // ends the takeover before the seal, the taker told. The taker's first position per track began
 // before the forwarding did, so it is never compared.
@@ -243,7 +243,7 @@ func TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid(t *testing.T) {
 				t.Fatalf("the gate decided %v, want agreement %v", err, tc.agrees)
 			}
 			if tc.agrees {
-				// What the running node logs the gate passed on (#2402): each
+				// What the running node logs the gate passed on (dev-2402): each
 				// track's first position compared, with both digests.
 				second := cutOf(track, 2, []byte("second")).Sum
 				want := []Alike{
@@ -257,7 +257,7 @@ func TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid(t *testing.T) {
 			}
 			h.Refuse(h.GateErr())
 			waitFor(t, taking.Sealed(), "the taker reading the refusal")
-			// The refusal names the track cut differently (OUT-8, #2790).
+			// The refusal names the track cut differently (OUT-8, dev-2790).
 			if err := taking.Outcome(); err == nil || !strings.Contains(err.Error(), "refused") ||
 				!strings.Contains(err.Error(), string(track.Track)) {
 				t.Errorf("the refused taker read its outcome as %v, want a refusal naming %s", err, track.Track)
@@ -267,7 +267,7 @@ func TestTheRunningNodeSealsOnlyWhenTheTakerCutEveryTrackAsItDid(t *testing.T) {
 }
 
 // TestTheGateWaitsForEveryTrackItGatesNotOnlyThoseThisNodeHasPackaged is the
-// PDT arm of #2402's lane, seen red once in a parallel run: a
+// PDT arm of dev-2402's lane, seen red once in a parallel run: a
 // gate on a channel's video and audio passed once the video agreed, at a
 // boundary where this node had packaged the video's position and not yet the
 // audio's, so the press sealed with the audio never compared. The gate is
@@ -326,7 +326,7 @@ func TestTheGateWaitsForEveryTrackItGatesNotOnlyThoseThisNodeHasPackaged(t *test
 }
 
 // TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeToTakeBack is
-// ADR-0017's rule (f) at the hand-off (#2264): a taker that closes after the
+// ADR-0017's rule (f) at the hand-off (dev-2264): a taker that closes after the
 // seal without answering is read as gone, the running node's cue to take the
 // writer role back.
 func TestATakerThatGoesAwayAfterTheSealLeavesTheRunningNodeToTakeBack(t *testing.T) {
@@ -412,7 +412,7 @@ func boundSocket(t *testing.T) (key string, conn *net.UDPConn) {
 	return key, conn
 }
 
-// TestAStallAfterTheAnswerEndsWithTheReadsStopped (#2314): a taker that stopped
+// TestAStallAfterTheAnswerEndsWithTheReadsStopped (dev-2314): a taker that stopped
 // reading after it answered is not waited for. End stops this node's reads,
 // then closes the connection rather than send 'E', and the taker reads that end
 // after the seal as its cue to read its sockets.
@@ -456,14 +456,14 @@ func TestAStallAfterTheAnswerEndsWithTheReadsStopped(t *testing.T) {
 	if err := taking.Outcome(); err != nil {
 		t.Errorf("the sealed taker's outcome is %v", err)
 	}
-	taking.Hand() // as takeOverWrites does once its terms are still its own (#2347)
+	taking.Hand() // as takeOverWrites does once its terms are still its own (dev-2347)
 	if q := taking.queues[key]; !q.done || !q.handed {
 		t.Errorf("the taker's queue ended=%v handed=%v, want ended and handed: its socket is its own to read",
 			q.done, q.handed)
 	}
 }
 
-// TestEndSizesTheDatagramsItDiscards (#2689): End sizes what a stall after the
+// TestEndSizesTheDatagramsItDiscards (dev-2689): End sizes what a stall after the
 // seal kept and the taker was not sent, counting only the datagrams whose
 // frames the connection did not take whole, since a short write delivers its
 // head. The taker frees a little of the connection, so End's write is short,
@@ -530,7 +530,7 @@ func TestEndSizesTheDatagramsItDiscards(t *testing.T) {
 	}
 }
 
-// TestEndCountsAFrameItsShortWriteEndsOnAsSent is #2689's boundary, which a
+// TestEndCountsAFrameItsShortWriteEndsOnAsSent is dev-2689's boundary, which a
 // kernel's short write does not land on at will: a write ending exactly where
 // a kept datagram's frame ends delivered that frame whole, so only the frames
 // after it are discarded. A kept frame that is not a datagram is never counted.
@@ -553,7 +553,7 @@ func TestEndCountsAFrameItsShortWriteEndsOnAsSent(t *testing.T) {
 	}
 }
 
-// TestATakeoverOfAnotherProtocolVersionIsRefusedBeforeTheSeal is #2348 on the
+// TestATakeoverOfAnotherProtocolVersionIsRefusedBeforeTheSeal is dev-2348 on the
 // running node's half: the header carries its version, and a taker that
 // answers another, or none (one from before versions, whose first frame is a
 // cut), has the same-cut gate decided against the takeover, with an error
@@ -621,7 +621,7 @@ func TestATakeoverOfAnotherProtocolVersionIsRefusedBeforeTheSeal(t *testing.T) {
 	}
 }
 
-// TestTheHandoffProtocolIsVersion1 is #2402-S2: the header a running node
+// TestTheHandoffProtocolIsVersion1 is dev-2402-S2: the header a running node
 // sends says version 1. A build at another version refuses every takeover by,
 // or of, a build at 1, so moving it is a protocol change made on purpose, here,
 // not a constant that drifted.
@@ -658,7 +658,7 @@ func mustFrame(t *testing.T, kind byte, body any) []byte {
 	return frame
 }
 
-// TestATakerRefusesARunningNodeOfAnotherProtocolVersion is #2348's taker
+// TestATakerRefusesARunningNodeOfAnotherProtocolVersion is dev-2348's taker
 // half: a header of another version, or none (a running node from before
 // versions), ends Takeover with ErrVersion naming both, before any
 // seal, and the taker still answers with its own version for the running node
@@ -751,7 +751,7 @@ func servedHandoff(t *testing.T) (*Handoff, net.Conn) {
 	return <-handed, conn
 }
 
-// TestABadFrameFromTheTakerDecidesTheGateWithItsError is SM5.A9 (#2666): an
+// TestABadFrameFromTheTakerDecidesTheGateWithItsError is SM5.A9 (dev-2666): an
 // unknown frame, or a 'V' or 'C' whose body does not read, ends the running
 // node's wait for the answer with the gate decided by that error, which its
 // caller logs as a refusal before the seal, not as a taker gone away. The taker
@@ -808,7 +808,7 @@ func rawTaking(t *testing.T, key string) (*Taking, net.Conn) {
 }
 
 // TestABadFrameFromTheRunningNodeEndsTheTakeover is SM6.B5 and SM6.B16
-// (#2666): before the seal an unknown frame, or an 'S' whose body does not
+// (dev-2666): before the seal an unknown frame, or an 'S' whose body does not
 // read, is the takeover's outcome and ends the queues unhanded, so the taker
 // reads no socket. After the seal an unknown frame reads as the connection's
 // end with no 'E': no outcome, the queues open until Hand hands them, and no

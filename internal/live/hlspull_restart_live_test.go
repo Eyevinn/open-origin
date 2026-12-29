@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-// This file is #1660: an hls-pull channel keeps its window through a graceful
+// This file is dev-1660: an hls-pull channel keeps its window through a graceful
 // restart of a node with a spill directory.
 
-// TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart is #1660's lane: a
+// TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart is dev-1660's lane: a
 // node with a spill directory and an hls-pull channel that leaves d to its
 // source is stopped with SIGTERM and started again, and its HLS playlist goes
 // on listing a position the previous run produced, with the same bytes. The
@@ -34,11 +34,11 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 	body = strings.Replace(body, `window:      "20s"`, `window:      "60s"
 	hlsWindow:   "60s"`, 1)
 	h := pullHarness(t, []byte(body))
-	// The rule is #2271's: the restarted run rejoins the origin inside a cell the
+	// The rule is dev-2271's: the restarted run rejoins the origin inside a cell the
 	// volume holds, keeps that position's served bytes, and drops the returning
 	// feed's units there, counted on the sink edge.
 	h.expectsDiscards("sink", "the restarted run rejoins the origin inside the newest position the "+
-		"volume holds, which keeps its served bytes, so the feed's units there are dropped (#2271)")
+		"volume holds, which keeps its served bytes, so the feed's units there are dropped (dev-2271)")
 	tracks := []string{"v4000", "v2000", "v1000", "a0", "a1"}
 	waitForLiveChannel(t, h, "uncapped", tracks...)
 
@@ -98,9 +98,9 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 	// is sealed. stopNode kills at 3 s, and in this lane's first gate the
 	// channel took 3.0 s from stopping to stopped, so the node was killed
 	// before it sealed its packs; the next start found them footerless and
-	// reclaimed them, which since #2261 is a recovery of their whole segments
+	// reclaimed them, which since dev-2261 is a recovery of their whole segments
 	// that still loses the positions a crash loses, whatever this lane is about
-	// (#57).
+	// (dev-57).
 	signalled := time.Now()
 	_ = h.node.cmd.Process.Signal(syscall.SIGTERM)
 	requireExit(t, h, signalled, schemaDrainDefault+5*time.Second)
@@ -112,12 +112,12 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 	// Down for downtime·d before the start, so the origin moves past what the
 	// volume holds: a restart within one d rejoins inside the newest position it
 	// holds, and a run with no catch-up then lists no gap either (measured on
-	// #2526). The origin lists 10 segments, and the catch-up reaches back to its
-	// oldest + 2·d (#2520), so 4·d stays inside it.
+	// dev-2526). The origin lists 10 segments, and the catch-up reaches back to its
+	// oldest + 2·d (dev-2520), so 4·d stays inside it.
 	const downtime = 4
 	time.Sleep(downtime * claim.Duration)
 	// The wall clock's position as the node comes back: the downtime lies
-	// below it, and the origin still lists it (#2520).
+	// below it, and the origin still lists it (dev-2520).
 	back := time.Since(time.Unix(0, 0)) / claim.Duration
 	h.restartNode()
 	waitForLiveChannel(t, h, "uncapped", tracks...)
@@ -136,7 +136,7 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 			"bytes served before the stop) err=%v", claim.Number, status, len(served), len(want), err)
 	}
 
-	// #2520: the restarted run catches up through what the origin listed while
+	// dev-2520: the restarted run catches up through what the origin listed while
 	// the node was down, so every track lists the previous run's claim through
 	// the position the node came back at with media, no gap and none skipped.
 	h.WaitFor(40*time.Second, fmt.Sprintf("every track listing position %d, where the node came back", back),
@@ -165,7 +165,7 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 			}
 			if p.Gap || p.Number != claim.Number+int64(i) {
 				t.Errorf("%s lists position %d (gap %v) at %d after the claim %d: the downtime, which the "+
-					"origin still listed, is not caught up (#2520)\n%s", track, p.Number, p.Gap, i,
+					"origin still listed, is not caught up (dev-2520)\n%s", track, p.Number, p.Gap, i,
 					claim.Number, text)
 				break
 			}
@@ -185,7 +185,7 @@ func TestAnHLSPullChannelKeepsItsWindowThroughAGracefulRestart(t *testing.T) {
 	}
 	if depth := advertisedDepth(t, document); depth < age-d {
 		t.Errorf("the MPD after the restart advertises timeShiftBufferDepth %v, and position %d, "+
-			"the previous run's, is %v old: the window restarted rather than resumed (#1660)\n%s",
+			"the previous run's, is %v old: the window restarted rather than resumed (dev-1660)\n%s",
 			depth, claim.Number, age, document)
 	}
 	h.Close()

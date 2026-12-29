@@ -744,7 +744,7 @@ func port(t *testing.T, addr string) int {
 const deliveryPrefix = "/channels/"
 
 // channelList is the one public route not beneath deliveryPrefix: the list of
-// the channels that own it (OUT-13, #2393). It is named exactly, so the
+// the channels that own it (OUT-13, dev-2393). It is named exactly, so the
 // property above still refuses any other top-level path.
 const channelList = "/channels"
 

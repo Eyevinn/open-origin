@@ -112,7 +112,7 @@
 // holding when the input died, stamped with that frame's pre-cut arrival
 // (internal/demux, deliberately: a buffered unit dates from when it arrived),
 // and a run seeded from that stamp would be credited with the whole outage and
-// end the fill inside one tick of the resume (#72). The break, not the
+// end the fill inside one tick of the resume (dev-72). The break, not the
 // transition, is the right fence: a frame held across a later cut inside one
 // span is stamped after the transition and still belongs to a run that is over.
 // The same stamp is still the right clock for lastReal, which is the near end
@@ -126,7 +126,7 @@
 // that matters: the window is one second longer than the timeout, so a return
 // of two seconds that then dies reaches the window before its silence reaches
 // the timeout, and the fill ended on a track receiving nothing, then re-opened
-// a span whose from lay below the last one's to (#71).
+// a span whose from lay below the last one's to (dev-71).
 //
 // The window is applied in both directions, from the last transition. A subject
 // that just came back does not go away again for a window, and vice versa, so

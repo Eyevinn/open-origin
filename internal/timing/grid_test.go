@@ -34,7 +34,7 @@ func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testin
 	out.WriteString("# duration in 240000. The remainder column is a different question — whether\n")
 	out.WriteString("# the segment is a whole number of frames — and it is what PKG-6's alignment\n")
 	out.WriteString("# check reads: non-zero means no IDR cadence can land on every boundary —\n")
-	out.WriteString("# and, since #189, a grid NewGrid refuses to build at all. Every row with a\n")
+	out.WriteString("# and, since dev-189, a grid NewGrid refuses to build at all. Every row with a\n")
 	out.WriteString("# remainder below is a (rate, d) pair no channel can be configured on.\n")
 	out.WriteString("#\n")
 	out.WriteString("#      rate  segmentTicks  frameDuration  framesPerSegment  remainder  framesPerChunk\n")
@@ -78,7 +78,7 @@ func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testin
 			}
 
 			// And the constructor's verdict is the remainder's, in both
-			// directions (#189): every whole pair builds, no other pair does.
+			// directions (dev-189): every whole pair builds, no other pair does.
 			_, buildErr := NewGrid(cfg, 500*time.Millisecond)
 			switch {
 			case remainder == 0 && buildErr != nil:
@@ -97,7 +97,7 @@ func TestEveryBroadcastRateHasAnIntegerFrameDurationInTheGridTimescale(t *testin
 // TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment is the practical
 // consequence of the remainder column, stated once so a reader does not have to
 // derive it: 29.97 fps against a 2 s grid can never put an IDR on every boundary,
-// so since #189 there is no such grid to be had, and 2.002 s is the d there is.
+// so since dev-189 there is no such grid to be had, and 2.002 s is the d there is.
 func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T) {
 	t.Parallel()
 	rate := api.Rational{Num: 30000, Den: 1001}
@@ -110,10 +110,10 @@ func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T)
 	}, 500*time.Millisecond)
 	if err == nil {
 		t.Fatal("a 2 s grid at 29.97 fps was built; 59.94 frames is not a number of frames, and no " +
-			"encoder cadence divides it, so there is no Configuration this grid could carry (#189)")
+			"encoder cadence divides it, so there is no Configuration this grid could carry (dev-189)")
 	}
 	// A refusal that does not say what to type instead leaves the operator to
-	// derive 2.002 s from 8008 and 480000, which is the derivation #189 exists to
+	// derive 2.002 s from 8008 and 480000, which is the derivation dev-189 exists to
 	// spare them.
 	for _, wanted := range []string{"2.002s", "60 whole frames"} {
 		if !strings.Contains(err.Error(), wanted) {
@@ -133,7 +133,7 @@ func TestAThousandAndOneRateNeedsATwoPointZeroZeroTwoSecondSegment(t *testing.T)
 	}
 }
 
-// TestNewGridRefusesEveryPairThatHoldsNoWholeFrame is #189 over the family #179
+// TestNewGridRefusesEveryPairThatHoldsNoWholeFrame is dev-189 over the family dev-179
 // measured rather than over the case that found it.
 //
 // The reversal it pins: NewGrid used to build any of these and leave the fault to
@@ -157,7 +157,7 @@ func TestNewGridRefusesEveryPairThatHoldsNoWholeFrame(t *testing.T) {
 	// The golden's durations plus 1.5 s, which is the misfit that is neither a
 	// 1001-rate nor a 1.001-family d and so is the third shape's only witness,
 	// and 2.1 s, whose next whole-frame d at 30000/1001 is 63 frames and no
-	// whole number of audio ticks (#971).
+	// whole number of audio ticks (dev-971).
 	durations := append(append([]time.Duration{}, segmentDurationTable...),
 		1500*time.Millisecond, 2100*time.Millisecond)
 
@@ -210,7 +210,7 @@ func TestNewGridRefusesEveryPairThatHoldsNoWholeFrame(t *testing.T) {
 				continue
 			}
 			// NewGrid does not know whether the channel carries audio, and an
-			// audio track restates the grid at AudioTimescale (#971): an offer
+			// audio track restates the grid at AudioTimescale (dev-971): an offer
 			// the audio restatement refuses is advice that fails at the next step.
 			if _, audioErr := grid.Track(AudioTimescale); audioErr != nil {
 				t.Errorf("%s fps on %s: the refusal offers %s, which an audio track refuses: %v",
@@ -223,7 +223,7 @@ func TestNewGridRefusesEveryPairThatHoldsNoWholeFrame(t *testing.T) {
 	// refusing would otherwise pass every assertion above by refusing nothing.
 	// 43 is the golden's durations and 1.5 s; 2.1 s adds the five rates it misfits.
 	if want := 48; refused != want {
-		t.Errorf("NewGrid refused %d of the %d pairs, want %d; the family #179 measured has not "+
+		t.Errorf("NewGrid refused %d of the %d pairs, want %d; the family dev-179 measured has not "+
 			"changed, so a different count is this rule firing differently",
 			refused, len(broadcastRates)*len(durations), want)
 	}
@@ -511,7 +511,7 @@ func TestTheRateIsReadOffTheBitstreamExactly(t *testing.T) {
 // 25 fps is 12.5 frames, and 12 is the answer on every node.
 func TestFramesPerChunkIsAFrameCountAndNotWallTime(t *testing.T) {
 	t.Parallel()
-	// Each case carries the d its rate holds whole frames of, because since #189
+	// Each case carries the d its rate holds whole frames of, because since dev-189
 	// there is no grid at the other pairing to ask this of — 29.97 fps lives on
 	// 2.002 s. The answer does not depend on d either way: a chunk is a frame
 	// count, and a frame is the rate's.
@@ -555,7 +555,7 @@ func mustGrid(t *testing.T, num, den int64) Grid {
 	return mustGridWith(t, 2*VideoTimescale, api.Rational{Num: num, Den: den})
 }
 
-// unbuildableGridWith is the Grid value NewGrid refuses to return (#189),
+// unbuildableGridWith is the Grid value NewGrid refuses to return (dev-189),
 // assembled from its fields for the tests whose subject is *why* it is refused —
 // the arithmetic on such a grid still has to be computable to be argued about.
 //
@@ -591,7 +591,7 @@ func mustGridWith(t *testing.T, segment int64, rate api.Rational) Grid {
 	return grid
 }
 
-// TestASegmentDurationThatPutsAPositionOffAWholeNanosecondIsRefused is #1239. A
+// TestASegmentDurationThatPutsAPositionOffAWholeNanosecondIsRefused is dev-1239. A
 // tick is 12500/3 ns, so a position whose start N·d is no multiple of three ticks
 // begins at an instant time.Time cannot hold; InstantOfSegment floors it and
 // SegmentAt floors it again, and position 1 of 50 frames at 24 fps (2.083334 s

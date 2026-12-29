@@ -419,7 +419,7 @@ func render(units []api.MediaUnit) []byte {
 	return []byte(out.String())
 }
 
-// TestTheOverlayCanBeTurnedOff is #13: filler.appearance.overlay reached
+// TestTheOverlayCanBeTurnedOff is dev-13: filler.appearance.overlay reached
 // config.Filler and was translated nowhere, so an operator who turned the clock
 // off kept looking at one.
 //
@@ -427,7 +427,7 @@ func render(units []api.MediaUnit) []byte {
 // says the option changes the picture at all — without it a field that is read
 // and dropped passes every test that only looks at the default path. The second
 // says the default path did not move: the overlay-on rendering is compared
-// against #4's committed determinism golden byte for byte, because a knob whose
+// against dev-4's committed determinism golden byte for byte, because a knob whose
 // "off" works by changing what "on" produces would have broken ARC-3's
 // regenerability for every channel that never set it.
 //
@@ -468,7 +468,7 @@ func TestTheOverlayCanBeTurnedOff(t *testing.T) {
 	golden := filepath.Join("testdata", "TestSlateIsAPureFunctionOfItsArguments", "avc-720p25-bars.golden")
 	committed, err := os.ReadFile(golden)
 	if err != nil {
-		t.Fatalf("reading #4's determinism golden: %v", err)
+		t.Fatalf("reading dev-4's determinism golden: %v", err)
 	}
 	if !bytes.Equal(committed, render(with)) {
 		t.Errorf("the overlay-on rendering no longer matches %s; a channel that configured "+
@@ -606,7 +606,7 @@ func craftAVCSPS(cropBottom uint) []byte {
 	return out.Bytes()
 }
 
-// TestASPSCroppedPastItsOwnSizeIsRefusedRatherThanAllocatedFrom is #48 on this
+// TestASPSCroppedPastItsOwnSizeIsRefusedRatherThanAllocatedFrom is dev-48 on this
 // path, and it is not a manifest-cosmetics problem here.
 //
 // A slate target's parameter sets are the live records themselves — internal/channel's

@@ -33,7 +33,7 @@ import (
 // outside the document (Options.Resolve), write the file atomically, swap the
 // snapshot and install what was resolved, converge the running channels, settle
 // what was resolved, answer with the plan. The routes in handler.go are body decoders in front of it, and
-// the operator console (#1512) saves through those routes — one transaction
+// the operator console (dev-1512) saves through those routes — one transaction
 // implementation, one audit line, one lock.
 //
 // Two properties do not come for free from the machinery underneath, and both
@@ -65,13 +65,13 @@ import (
 // re-opens the document: the composition root loads the sources, and hands the
 // freshly opened *config.Document back through Reload, under this type's own
 // mutex — which the whole reload holds, from load to reconcile, for the reason a
-// transaction holds it (#451). Nothing else moves it. Without that hand-back,
+// transaction holds it (dev-451). Nothing else moves it. Without that hand-back,
 // one edit made behind the node's back would leave every later transaction
 // refused for the life of the process — refused by the very sentence that told
 // the operator to reload — and a hand-back of the bytes alone would be worse
 // still, because the syntax tree a transaction stages into is the one parsed
 // when the document was opened: it would render that stale tree over the
-// operator's edit (#143).
+// operator's edit (dev-143).
 
 // maxChannelDocument bounds the body of a per-channel or per-template PUT. It is
 // far below maxConfigDocument because a channel is not a document: the largest
@@ -174,7 +174,7 @@ type PlanStep struct {
 	// Unfinished is hub.UnfinishedStop on a step whose stop the reapply's
 	// deadline cut, and empty on every other: the channel's old pipeline is
 	// still running, usually a stage stuck on the volume, and the node keeps
-	// waiting for it (#771). A replacement runs beside it all the same.
+	// waiting for it (dev-771). A replacement runs beside it all the same.
 	Unfinished string `json:"unfinished,omitempty"`
 }
 
@@ -206,10 +206,10 @@ type TransactionResult struct {
 	// differently from the one the node's listeners were bound from, by its
 	// document path ("listeners.srt.passphraseRef"). A listener is configured
 	// when it binds, so the plan above ran without them and only a restart
-	// applies them (#494, config.RestartRequired). The logging.* and node.*
-	// fields the node reads only at startup are named the same way (#532), and
+	// applies them (dev-494, config.RestartRequired). The logging.* and node.*
+	// fields the node reads only at startup are named the same way (dev-532), and
 	// so is a restart-only #SecretRef left as the node started with it whose
-	// value was rotated behind it (#669, Options.Resolve). The node's WARN line
+	// value was rotated behind it (dev-669, Options.Resolve). The node's WARN line
 	// names the same list.
 	TakesEffectOnRestart []string `json:"takes_effect_on_restart,omitempty"`
 
@@ -222,11 +222,11 @@ type TransactionResult struct {
 	// Warnings are what a committed transaction was applied with but has to
 	// say, in Errors' shape and never with a value: something the edit left as
 	// the running generation declared it that the next start will refuse — a
-	// #SecretRef that cannot be read any more (#648), or two eRTMP inputs on one
-	// app whose keys were rotated into one value (#733), as Options.Resolve
+	// #SecretRef that cannot be read any more (dev-648), or two eRTMP inputs on one
+	// app whose keys were rotated into one value (dev-733), as Options.Resolve
 	// returns them — or an input whose session a rotated key ended (KeyRotated,
-	// #781). The node logs each at WARN too. So are its windows that do not fit
-	// the tier this node started with (Options.WindowFit, #775), which the
+	// dev-781). The node logs each at WARN too. So are its windows that do not fit
+	// the tier this node started with (Options.WindowFit, dev-775), which the
 	// reconcile logs. A refused transaction has none.
 	Warnings []config.FieldError `json:"warnings,omitempty"`
 
@@ -264,10 +264,10 @@ type Transactions struct {
 	writable atomic.Pointer[writableDocument]
 
 	// held is what the running generation could not apply or has to say: what
-	// the transaction or the reload that applied it was applied with (#648), its
-	// window-fit findings, and the fields only a restart applies (#775). It is
-	// replaced whole by every generation applied after, under mu (#751), and so
-	// cleared by one applied with none of them (#671). GET /api/config and the
+	// the transaction or the reload that applied it was applied with (dev-648), its
+	// window-fit findings, and the fields only a restart applies (dev-775). It is
+	// replaced whole by every generation applied after, under mu (dev-751), and so
+	// cleared by one applied with none of them (dev-671). GET /api/config and the
 	// operator page read it, without mu for writable's reason. Nil is a node on
 	// the generation it started on with nothing to say about it.
 	held atomic.Pointer[heldFindings]
@@ -277,14 +277,14 @@ type Transactions struct {
 	resolve   func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error)
 	load      func(...config.Source) (*config.Config, error) // Options.Load, config.Load when nil
 	windowFit func(*config.Config) []config.FieldError       // Options.WindowFit, nil-safe through fit
-	sources   []config.Source                                // Options.Sources: the chain the dry run loads (#778)
+	sources   []config.Source                                // Options.Sources: the chain the dry run loads (dev-778)
 	logger    *slog.Logger
 
-	// readiness is the node's drain flag, read under mu by Apply (#573) and by
-	// Reload (#606). Nil is a fixture with no drain.
+	// readiness is the node's drain flag, read under mu by Apply (dev-573) and by
+	// Reload (dev-606). Nil is a fixture with no drain.
 	readiness *Readiness
 
-	// takingOver is Options.TakingOver, read under mu by Apply (#2684). Nil is
+	// takingOver is Options.TakingOver, read under mu by Apply (dev-2684). Nil is
 	// a fixture nobody takes over.
 	takingOver func() bool
 
@@ -374,7 +374,7 @@ func newTransactions(o Options) *Transactions {
 // document this node edits is replaced by the one the reload has just opened, or
 // by the reason there is no longer one to edit.
 //
-// The mutex is #451. Without it a reload and a transaction interleaved: a SIGHUP
+// The mutex is dev-451. Without it a reload and a transaction interleaved: a SIGHUP
 // that swapped generation N+1 and was still converging on it let a PUT swap N+2
 // and converge on that, and then the signal path's reconcile carried out its own
 // plan for N+1 — /api/config reported N+2 while the hub ran N+1's channels, and
@@ -382,7 +382,7 @@ func newTransactions(o Options) *Transactions {
 // the whole reload also means there is no moment at which a transaction sees
 // this node's new document beside the old document's bytes.
 //
-// adopt is #143. A *config.Document is the syntax tree parsed when it was opened
+// adopt is dev-143. A *config.Document is the syntax tree parsed when it was opened
 // and onDisk is the file as it was at that moment; neither moves on its own, and
 // before a reload handed them back the only thing that moved onDisk was a
 // commit. So one edit made behind the node's back put this node into 409 for the
@@ -404,10 +404,10 @@ func newTransactions(o Options) *Transactions {
 // with no writable source.
 //
 // A reload that moved the generation ends with the restart warning a
-// transaction logs (#494), which is why the store is read on either side of it.
+// transaction logs (dev-494), which is why the store is read on either side of it.
 //
 // A draining node runs no reload, for Apply's reason and checked the way Apply
-// checks it: first, and under the mutex (#606). A SIGHUP queued behind a
+// checks it: first, and under the mutex (dev-606). A SIGHUP queued behind a
 // transaction when SIGTERM landed takes this mutex before the drain's Quiesce
 // does, and a reload that ran then rebuilt channels the drain was about to stop
 // and spent the drain's deadline converging on them. The signal path has no
@@ -432,8 +432,8 @@ func (t *Transactions) Reload(
 }
 
 // Held is what the running generation could not apply or has to say, which
-// stays until a generation applied with none of it replaces it (#671, #775):
-// warnings are what it was applied with (#648) and its window-fit findings
+// stays until a generation applied with none of it replaces it (dev-671, dev-775):
+// warnings are what it was applied with (dev-648) and its window-fit findings
 // (Options.WindowFit), restart the fields only a restart applies, by the rule
 // TransactionResult.TakesEffectOnRestart states. One read, for Writable's
 // reason: the two lists are one generation's.
@@ -454,16 +454,16 @@ func (t *Transactions) fit(next *config.Config) []config.FieldError {
 
 // UnreadableUnchangedSecret is the WARN line a warning from Options.Resolve is
 // logged under, by a committed transaction here and by the composition root's
-// reload, so the two paths say it in one sentence (#648). A warning is what the
+// reload, so the two paths say it in one sentence (dev-648). A warning is what the
 // edit left as the applied generation had it and a start would refuse: a
-// reference gone bad on disk since (#648), or two eRTMP inputs whose keys were
-// rotated into one value (#733). The line says that much, and its `problem`
+// reference gone bad on disk since (dev-648), or two eRTMP inputs whose keys were
+// rotated into one value (dev-733). The line says that much, and its `problem`
 // attribute says which.
 const UnreadableUnchangedSecret = "the edit left unchanged something the next start will refuse"
 
 // KeyRotated is the one warning from Options.Resolve that is not one the next
 // start will refuse: an input whose live session the generation's install ends,
-// because the key it was admitted with was rotated (#781). Its text is its kind,
+// because the key it was admitted with was rotated (dev-781). Its text is its kind,
 // because config.FieldError, the warnings' JSON shape, has no other field to
 // carry one, and this one constant is what the resolver writes and both
 // readers compare with. A committed transaction and the composition root's
@@ -477,18 +477,18 @@ const KeyRotatedWouldClose = "key rotated: applying this would close the session
 
 // drainingRefusal is what a draining node says to a configuration change: in a
 // transaction's 503 and in a refused reload's log line, one sentence so the two
-// cannot drift into two vocabularies (#573, #606).
+// cannot drift into two vocabularies (dev-573, dev-606).
 const drainingRefusal = "this node is draining and takes no configuration change on its way out"
 
 // TakeoverRefusal is what a node a takeover is under way on says to a
-// configuration change (#2684): in a transaction's 503 here, and in the WARN the
+// configuration change (dev-2684): in a transaction's 503 here, and in the WARN the
 // composition root logs for a SIGHUP it refuses then, one sentence for drainingRefusal's
 // reason. The restart route's 409 says it too.
 const TakeoverRefusal = "a takeover of this node is under way"
 
 // draining is the check Apply and Reload begin with, one expression so the two
 // cannot disagree about what a drain is. The caller holds mu: read under it, the
-// flag and the drain's Quiesce leave no gap (#573). A nil readiness is a fixture
+// flag and the drain's Quiesce leave no gap (dev-573). A nil readiness is a fixture
 // with no drain.
 func (t *Transactions) draining() bool {
 	return t.readiness != nil && !t.readiness.Ready()
@@ -496,13 +496,13 @@ func (t *Transactions) draining() bool {
 
 // Quiesce runs stop under the mutex a transaction holds, so a transaction or a
 // reload already in flight finishes its reconcile first and stop then acts on
-// what it installed (#573). The drain calls it around Hub.Stop.
+// what it installed (dev-573). The drain calls it around Hub.Stop.
 //
-// The wait comes out of the drain's deadline, which is ctx (#577). A holder's
+// The wait comes out of the drain's deadline, which is ctx (dev-577). A holder's
 // reconcile is cut at that deadline by the composition root, but a holder can
 // also be stuck before it — a reload still reading its sources — and a drain
 // that waited for it would never end. So once ctx is done, stop runs without
-// the mutex. That costs nothing #573 needs: Hub.Stop closes the hub, so what
+// the mutex. That costs nothing dev-573 needs: Hub.Stop closes the hub, so what
 // such a holder reconciles afterwards installs nothing.
 //
 // It does not keep the mutex: a transaction or a reload that takes it after it
@@ -530,9 +530,9 @@ func (t *Transactions) Quiesce(ctx context.Context, stop func()) {
 
 // restartRequired names the startup-only settings next holds — the listener,
 // logging and node fields only a restart applies — and says so in one WARN
-// line, for a reload and a transaction alike (#494, #532). rotated are the
+// line, for a reload and a transaction alike (dev-494, dev-532). rotated are the
 // restart-only secret references next declares as the node started with them,
-// whose values Resolve read differently (#669); they are named the same way.
+// whose values Resolve read differently (dev-669); they are named the same way.
 // The rest of the generation is applied; these are not.
 func (t *Transactions) restartRequired(ctx context.Context, next *config.Config, generation uint64,
 	rotated []string) []string {
@@ -546,7 +546,7 @@ func (t *Transactions) restartRequired(ctx context.Context, next *config.Config,
 }
 
 // restartFields is restartRequired's list without its line, which the dry run
-// answers for a candidate it applies nothing of (#775).
+// answers for a candidate it applies nothing of (dev-775).
 func (t *Transactions) restartFields(next *config.Config, rotated []string) []string {
 	return append(config.RestartRequired(t.bound, next), rotated...)
 }
@@ -572,9 +572,9 @@ func (t *Transactions) install(document *config.Document, refusal error) {
 // candidateSources is the precedence chain a reload would load the candidate
 // through: this node's own chain, flag layer included, with the file named by
 // source holding the candidate, or with no source the file a transaction writes
-// (config.CandidateChain, #497). It is the same chain whatever the node may
+// (config.CandidateChain, dev-497). It is the same chain whatever the node may
 // write, so a ConfigMap node or a node of several read-only files is judged as
-// its SIGHUP will judge it, and not on the candidate alone (#778). It returns the
+// its SIGHUP will judge it, and not on the candidate alone (dev-778). It returns the
 // file the candidate replaced.
 //
 // It takes no mutex: sources are fixed at construction, and CandidateChain reads
@@ -610,7 +610,7 @@ func (t *Transactions) Writable() (path, refusal string) {
 // Declared is the text of one channel's or template's declaration as the
 // operator wrote it, with the tag a save of it is pinned against: what
 // GET /api/config/channels/{id} and /templates/{id} answer, for the console's
-// editor (#1512), and the body PUT takes back unchanged.
+// editor (dev-1512), and the body PUT takes back unchanged.
 //
 // It answers the document and never the snapshot: /api/streams reports
 // lifecycle, heartbeat age and a config *hash*, none of which is a field an
@@ -714,7 +714,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// First, and under the mutex. A draining node is stopping its channels, and
 	// a transaction that reconciled after that stop started the whole channel
 	// set again — stopped is terminal, so every channel planned as a restart
-	// (#573). Read under the mutex, the flag and the drain's Quiesce leave no
+	// (dev-573). Read under the mutex, the flag and the drain's Quiesce leave no
 	// gap: a transaction holding it when the drain begins finishes before the
 	// channels stop, and one that takes it after the drain began is refused here.
 	if t.draining() {
@@ -725,7 +725,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// A takeover is checked here for the drain's reason: under the mutex, so a
 	// transaction holding it when the takeover begins finishes first, and one
 	// that takes it after is refused rather than undone at the hand-over or
-	// answered and never applied (#2684).
+	// answered and never applied (dev-2684).
 	if t.takingOver != nil && t.takingOver() {
 		result.Status = http.StatusServiceUnavailable
 		result.Refusal = TakeoverRefusal + "; send the change again once it has ended"
@@ -821,7 +821,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 		return result
 	}
 	// What the generation needs from outside the document, resolved while a
-	// refusal can still leave the node as it was (Options.Resolve, #450). The
+	// refusal can still leave the node as it was (Options.Resolve, dev-450). The
 	// error names a reference and never its value (config.ResolveSecret).
 	install, settle := func() {}, func() {}
 	var warnings []config.FieldError
@@ -830,7 +830,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 		if install, settle, warnings, rotated, err = t.resolve(next); err != nil {
 			result.Status = http.StatusUnprocessableEntity
 			// A refusal that points at fields says so in the fields, as Load's
-			// does (#615); any other is one sentence.
+			// does (dev-615); any other is one sentence.
 			if invalid := (*config.Error)(nil); errors.As(err, &invalid) {
 				result.Errors = invalid.Fields
 			} else {
@@ -873,7 +873,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 	// goes away — curl closed, a tab shut, a proxy timing out — has already had
 	// its generation swapped in, and cutting the drains short would install
 	// replacements and settle while the old pipelines are still finishing
-	// (#491). The drain deadline still bounds it: the reconcile supplies that
+	// (dev-491). The drain deadline still bounds it: the reconcile supplies that
 	// itself (cmd/open-origin's reconcileGeneration), so the answer may outlive
 	// the client, which is harmless.
 	result.Generation = t.store.Swap(next)
@@ -886,7 +886,7 @@ func (t *Transactions) Apply(ctx context.Context, req TransactionRequest) Transa
 			"path", warning.Path, "problem", warning.Msg, "generation", result.Generation)
 	}
 	result.TakesEffectOnRestart = t.restartRequired(ctx, next, result.Generation, rotated)
-	// The window fit is said beside them and logged by the reconcile (#775).
+	// The window fit is said beside them and logged by the reconcile (dev-775).
 	result.Warnings = slices.Concat(warnings, t.fit(next))
 	t.held.Store(&heldFindings{warnings: result.Warnings, restart: result.TakesEffectOnRestart})
 	install()
@@ -1049,7 +1049,7 @@ type writeDeadlineKey struct{}
 // about to run, which may take next's whole drainTimeout. The control listener's
 // writeTimeout runs from when the request was read, and at the defaults the two
 // are equal, so a reconcile that spent its deadline left the server closing the
-// connection before the answer to an applied edit was written (#771). It runs
+// connection before the answer to an applied edit was written (dev-771). It runs
 // here, under the lock, so the wait for the lock is behind it too; the listener's
 // own writeTimeout is then the answer's budget after the reconcile. A listener
 // with no writeTimeout has no deadline to move, and a request that did not come
@@ -1068,7 +1068,7 @@ func (t *Transactions) extendWriteDeadline(ctx context.Context, next *config.Con
 // answer may wait up to wait before it has anything to write: the wait, then
 // the control listener's own writeTimeout, which otherwise runs from when the
 // request was read. moves is false for a listener with no writeTimeout, which
-// has no deadline to move. The mutating routes (#771) and the series routes
+// has no deadline to move. The mutating routes (dev-771) and the series routes
 // both move theirs by it.
 func (t *Transactions) afterWait(wait time.Duration) (by time.Duration, moves bool) {
 	if t.bound == nil {

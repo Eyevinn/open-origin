@@ -46,14 +46,14 @@ func positionsIn(from, to int64) []int64 {
 	return out
 }
 
-// TestARefusedPositionIsMarkedMissingWhenTheRingLetsItGo is #2523: a position
+// TestARefusedPositionIsMarkedMissingWhenTheRingLetsItGo is dev-2523: a position
 // the volume refused is answered "written" to the ring, so once the ring lets
 // it go nothing serves it. This process's floor stops listing it
 // (TestARefusedPackRaisesTheFloorAboveThePacksBelowIt), but the floor is this
 // process's memory: the next one, a restart or a takeover's taker, has none
 // over the hole, serves the packs around it and nothing in it. The session
 // hands the positions over as the ring lets them go, and not before, since
-// until then the ring serves them (#2523), for its writer to log as a closed
+// until then the ring serves them (dev-2523), for its writer to log as a closed
 // missing span.
 func TestARefusedPositionIsMarkedMissingWhenTheRingLetsItGo(t *testing.T) {
 	// Partitions 0 and 1 commit, the quota refuses 2 to 5, and the ring keeps
@@ -99,7 +99,7 @@ func TestARefusedPositionIsMarkedMissingWhenTheRingLetsItGo(t *testing.T) {
 	}
 }
 
-// TestATakersReleaseNamesThePositionsItCouldNotWrite is #2523 after 'E': a
+// TestATakersReleaseNamesThePositionsItCouldNotWrite is dev-2523 after 'E': a
 // taker's held positions were answered "written" to its ring while held, and
 // the ring let the oldest go before Release ran. Release names the ones the
 // quota refused, for the taker's ERROR, and the ring marks each one once it
@@ -130,7 +130,7 @@ func TestATakersReleaseNamesThePositionsItCouldNotWrite(t *testing.T) {
 	}
 }
 
-// TestEachCauseOfAnUnwrittenPositionIsMarkedWhenTheRingLetsItGo is #2523's
+// TestEachCauseOfAnUnwrittenPositionIsMarkedWhenTheRingLetsItGo is dev-2523's
 // scope, one row per place a position is answered "written" and no pack keeps
 // it. Four partitions are written with a window that unlinks nothing, so the
 // ring's hot tail of two keeps 2 and 3, and every position of 0 and 1 that no
@@ -228,7 +228,7 @@ func TestAHeldPutThatFailsInReleaseIsNamedAndMarked(t *testing.T) {
 
 // TestARetiredConfigurationsRefusedPositionsAreMarkedAsTheLiveOneRolls: a
 // Configuration a newer one took over from is swept only on the live one's
-// rolls (#498), so its refused positions are handed over there, to the live
+// rolls (dev-498), so its refused positions are handed over there, to the live
 // session, under their own Configuration.
 func TestARetiredConfigurationsRefusedPositionsAreMarkedAsTheLiveOneRolls(t *testing.T) {
 	memStore, spill, _ := spilling(t, 100*time.Second, packQuota, nil)
@@ -252,8 +252,8 @@ func TestARetiredConfigurationsRefusedPositionsAreMarkedAsTheLiveOneRolls(t *tes
 	}
 }
 
-// TestEveryUnwrittenPositionLeftIsHandedOverAtTheLastCommit is #2576's first
-// case (#2576): a process ends with the ring's hot tail in RAM, so a refused
+// TestEveryUnwrittenPositionLeftIsHandedOverAtTheLastCommit is dev-2576's first
+// case (dev-2576): a process ends with the ring's hot tail in RAM, so a refused
 // position it holds is never let go and never marked, and the next process
 // lists it with no gap mark. Once the last commit has run, the drain's or a
 // takeover's seal, the tier hands over every position still unwritten, the
@@ -283,9 +283,9 @@ func TestEveryUnwrittenPositionLeftIsHandedOverAtTheLastCommit(t *testing.T) {
 	}
 }
 
-// TestATakersReleaseRecordsAHeldPositionTheVolumeLacksBelowTheSeal is #2576's
-// second case (#2523): Release skips a held position at or below the volume's
-// newest committed one, which the running node wrote (#2264). One the volume
+// TestATakersReleaseRecordsAHeldPositionTheVolumeLacksBelowTheSeal is dev-2576's
+// second case (dev-2523): Release skips a held position at or below the volume's
+// newest committed one, which the running node wrote (dev-2264). One the volume
 // lacks, which the running node's quota refused or it never wrote, is recorded
 // unwritten, and the taker's ring, which keeps its copy, marks it as it lets
 // it go. It is not one Release names: Release wrote nothing for it.

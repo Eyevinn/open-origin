@@ -10,7 +10,7 @@ import (
 
 // OUT-13: GET /channels on the public listener lists the node's channels for a
 // viewer page, each with its id, its state and its schedule's now/next, the
-// fields that page reads off /api/streams, and nothing else (#2393). The list
+// fields that page reads off /api/streams, and nothing else (dev-2393). The list
 // is the composition root's (OriginOptions.Channels): the origin holds neither
 // the hub nor the health store, and a route reaching for them would be a
 // control read on the delivery port (SEC-1).

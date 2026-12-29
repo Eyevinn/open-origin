@@ -135,7 +135,7 @@ func TestAControlTransactionIsWhatTheNextSIGHUPReads(t *testing.T) {
 	}
 }
 
-// TestARemovedRenditionOrChannelLeavesNoSeriesBehind is #572 on a real node: a
+// TestARemovedRenditionOrChannelLeavesNoSeriesBehind is dev-572 on a real node: a
 // PUT that drops a rendition restarts the channel, and the dropped track used to
 // keep its last freshness reading for the life of the process — climbing past
 // the readiness bound, so /readyz answered 503 for a channel producing every
@@ -165,7 +165,7 @@ func TestARemovedRenditionOrChannelLeavesNoSeriesBehind(t *testing.T) {
 	_, tag, _ := controlConfig(t, h)
 	edited := time.Now()
 	h.expectsDiscards("timing", "the edit restarts the ladder, so the old pipeline's stage is cancelled with media "+
-		"still held and the restarted one starts again on the live feed (#658)")
+		"still held and the restarted one starts again on the live feed (dev-658)")
 	h.expectsPipelineEndDiscards("the edit restarts the ladder with its feed running")
 	status, body := controlPut(t, h, "/api/config", tag, []byte(strings.Join(kept, "\n")))
 	if status != http.StatusOK || planAction(t, body) != "restart" {

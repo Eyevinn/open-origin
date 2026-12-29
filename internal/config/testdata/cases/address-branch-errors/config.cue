@@ -1,5 +1,5 @@
 // A mistake inside an address is reported at the field that is wrong, for every
-// transport (#300). #Address is a disjunction discriminated on transport, and
+// transport (dev-300). #Address is a disjunction discriminated on transport, and
 // CUE's own report of a failed one says why every branch failed — so each of
 // these also read as its transport being none of the others', and an enum
 // mistake such as mode could lose the line naming it altogether. The loader

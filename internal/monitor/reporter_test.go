@@ -308,7 +308,7 @@ func TestAnImplausiblePTSIsCountedPerTrack(t *testing.T) {
 	}
 }
 
-// TestUnanchorableMediaIsCountedApartFromImplausibleTimestamps is #233's
+// TestUnanchorableMediaIsCountedApartFromImplausibleTimestamps is dev-233's
 // counter split, from the side an operator reads it: the two series answer
 // opposite questions about the same dropped unit — "the feed's timestamps are
 // wrong" against "the feed is fine and this node could not use it" — so a
@@ -343,7 +343,7 @@ func TestUnanchorableMediaIsCountedApartFromImplausibleTimestamps(t *testing.T) 
 	}
 }
 
-// TestAGOPRefusalIsCountedUnderItsOwnReason is #1640's registry row: the GOP
+// TestAGOPRefusalIsCountedUnderItsOwnReason is dev-1640's registry row: the GOP
 // refusal (TIME-9) counts on the unanchorable series under reason="gop-off-grid",
 // one per refusal, beside and apart from the off-map drops A26 reads, with the
 // label set and help text an operator queries by.
@@ -390,7 +390,7 @@ func TestASegmentMissedByDeadlineIsCountedPerTrack(t *testing.T) {
 }
 
 // TestTheReanchorHelpNamesNoPTSWrap: a 33-bit PTS wrap continues the Interval
-// (#1061), so the cause list on /metrics must not offer it as a break (#1067).
+// (dev-1061), so the cause list on /metrics must not offer it as a break (dev-1067).
 func TestTheReanchorHelpNamesNoPTSWrap(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
 	health.Channel("ch-a")
@@ -408,7 +408,7 @@ func TestTheReanchorHelpNamesNoPTSWrap(t *testing.T) {
 
 // TestAReanchorMovesTheChannelScopedCounter: a re-anchor is the channel's
 // Interval boundary rather than a fact about one rendition, so the counter it
-// moves carries no track label. It carries the cause (#759), every cause is
+// moves carries no track label. It carries the cause (dev-759), every cause is
 // exported from zero, and a re-anchor moves only its own.
 func TestAReanchorMovesTheChannelScopedCounter(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
@@ -441,7 +441,7 @@ func TestAReanchorMovesTheChannelScopedCounter(t *testing.T) {
 	}
 }
 
-// TestABlankThumbnailTileIsExportedUnderItsReason pins V3 on #481 at the
+// TestABlankThumbnailTileIsExportedUnderItsReason pins V3 on dev-481 at the
 // scrape: no series before the thumbnail stage reports, every reason it
 // reports at zero exported as 0, and a failure moving only its own reason.
 func TestABlankThumbnailTileIsExportedUnderItsReason(t *testing.T) {
@@ -471,7 +471,7 @@ func TestABlankThumbnailTileIsExportedUnderItsReason(t *testing.T) {
 	}
 }
 
-// TestAReanchorWithNoCauseIsCountedAsTimeline is D4.5 on #955: the stage stamps
+// TestAReanchorWithNoCauseIsCountedAsTimeline is D4.5 on dev-955: the stage stamps
 // a cause on every boundary it opens, so one that arrives with none is that
 // promise broken, and the sink says so as an ERROR naming the channel and the
 // track (TestACauselessReanchorIsSaidAsAnErrorAndCountedAsTimeline). The
@@ -517,7 +517,7 @@ func TestTimingAndFormatHealthAreExportedAtTheirOwningScopes(t *testing.T) {
 	}
 }
 
-// TestAStageBuildDropsTheLastAVDriftReading is #1672's restart: an
+// TestAStageBuildDropsTheLastAVDriftReading is dev-1672's restart: an
 // arrival-time channel reconfigured onto an inherited anchor gets a stage that
 // never reports A/V drift, so a reading kept across Open would be exported,
 // frozen at its last arrival-time value, until the process ends, and would
@@ -543,7 +543,7 @@ func TestAStageBuildDropsTheLastAVDriftReading(t *testing.T) {
 	}
 }
 
-// TestAStageBuildDropsTheLastTrackOffsetReading is #2356's Configuration
+// TestAStageBuildDropsTheLastTrackOffsetReading is dev-2356's Configuration
 // replace, as av_drift's above: a channel reconfigured onto
 // cmaf-ingest-tfdt reports no track offset, so a reading kept across Open would
 // be exported, frozen at its last value, on a channel whose runbook entry says
@@ -569,7 +569,7 @@ func TestAStageBuildDropsTheLastTrackOffsetReading(t *testing.T) {
 }
 
 // TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput is
-// #272's two series at the collector: rejected dials counted per input and
+// dev-272's two series at the collector: rejected dials counted per input and
 // reason, and the negotiated latency held per input.
 func TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput(t *testing.T) {
 	health := NewHealth(timing.NewScriptedClock(healthEpoch))
@@ -593,7 +593,7 @@ func TestAnSRTCallersRejectedDialsAndNegotiatedLatencyAreExportedPerInput(t *tes
 	}
 }
 
-// TestAUDPInputsReceiveBufferIsExportedAsItsLastReadBack is #2266's gauge at
+// TestAUDPInputsReceiveBufferIsExportedAsItsLastReadBack is dev-2266's gauge at
 // the collector: the bytes the kernel read back at the input's last bind, per
 // input, and absent for an input that never bound.
 func TestAUDPInputsReceiveBufferIsExportedAsItsLastReadBack(t *testing.T) {
@@ -637,7 +637,7 @@ func TestAnHLSPullInputsHedgedRequestsAreExportedPerObjectAndOutcome(t *testing.
 }
 
 // TestADTSRecurrenceIsCountedPerInputAndTrackAndAbsentUntilTheFirst is
-// #1096's series: absent until the merge's first reading, then counted per
+// dev-1096's series: absent until the merge's first reading, then counted per
 // input and track, under help text that says it is an assumption under stress
 // and not a loss.
 func TestADTSRecurrenceIsCountedPerInputAndTrackAndAbsentUntilTheFirst(t *testing.T) {
@@ -687,7 +687,7 @@ func TestChannelStateTimeUsesTheInjectedClockAndResetsOnTransition(t *testing.T)
 }
 
 // TestChannelStateTimeKeepsClimbingWhenTheSameStateIsReportedAgain is A4's
-// clock under a re-announce (#1167 C3): presence.announce() re-reports the
+// clock under a re-announce (dev-1167 C3): presence.announce() re-reports the
 // current state at every generation open (internal/channel/generation.go), so a
 // Configuration opened during a filler span reports FILLER again. Only a change
 // may restart channel_state_time_seconds, or A4 never reaches its hour.

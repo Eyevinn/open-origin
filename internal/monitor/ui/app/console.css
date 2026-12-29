@@ -1,4 +1,4 @@
-/* The operator console's one stylesheet (#1550's visual spec): dark by
+/* The operator console's one stylesheet (dev-1550's visual spec): dark by
    default and light when the OS says light, the state colours (green LIVE,
    amber DEGRADED, coral FILLER, grey STOPPED; red only for an error), system
    fonts with tabular figures, and nothing fetched from anywhere else. */
@@ -97,7 +97,7 @@ header .at { font-size: 12px; }
 .seg button[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
 
 /* Banners under the header: what the running generation was applied with
-   (#671), and a node that did not answer. */
+   (dev-671), and a node that did not answer. */
 .banner {
   margin: 12px 16px 0; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--line);
   border-left: 4px solid var(--degraded); background: var(--surface); font-size: 13px;
@@ -129,7 +129,7 @@ header .at { font-size: 12px; }
 /* The player (§5). */
 .place { position: relative; aspect-ratio: 16 / 9; max-height: 60vh; width: 100%; background: #000; }
 .screen { position: absolute; inset: 0; background: #000; }
-/* Docked while its place is out of view (#1550): 30% of the viewport,
+/* Docked while its place is out of view (dev-1550): 30% of the viewport,
    at most 30% of the page's 1200 px, never under the 160 px thumbnail tip; to
    the left while the drawer is open, under it at phone width. */
 .screen.docked {
@@ -207,7 +207,7 @@ header .at { font-size: 12px; }
 }
 
 /* Trends (§7, §8, §12). */
-/* One column per sparkline drawn: one with no point is not drawn (#1550). */
+/* One column per sparkline drawn: one with no point is not drawn (dev-1550). */
 .sparks { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 24px; }
 .spark { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label value" "chart chart"; gap: 2px 8px; }
 .spark .label { grid-area: label; font-size: 12px; color: var(--muted); }
@@ -263,7 +263,7 @@ table.recent td:first-child { width: 160px; white-space: nowrap; }
 table.recent td.kind { width: 110px; }
 tr.stale { opacity: .7; }
 .badge { font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; }
-/* The catch-up programmes (#1551): recording status, health chips and Play. */
+/* The catch-up programmes (dev-1551): recording status, health chips and Play. */
 .prog-table tr.airing td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
 .prog-table tr.recorded td.st { color: var(--live); }
 .prog-table tr.airing td.st { color: var(--accent); }

@@ -7,7 +7,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// restartedFragmentFeed is #2432's shape: a per-fragment CMAF-Ingest encoder
+// restartedFragmentFeed is dev-2432's shape: a per-fragment CMAF-Ingest encoder
 // (ffmpeg's dash muxer, 2 s fragments POSTed whole when complete) runs 2.2 s of
 // media, is killed and started again at once on the timestamps it began on.
 // The restarted encoder's first audio fragment arrives `again` after the first
@@ -46,12 +46,12 @@ func restartedFragmentFeed(again, videoLag time.Duration) []api.MediaUnit {
 }
 
 // TestARestartedAudioMappedOnItsOwnLandsBehindItsOpenPositionWhenItReturnsInsideD
-// is #2432's mechanism at unit level. The restarted audio arrives ahead of its
-// video and takes a map of its own (#233), which puts it back on the offset
+// is dev-2432's mechanism at unit level. The restarted audio arrives ahead of its
+// video and takes a map of its own (dev-233), which puts it back on the offset
 // the Interval gave it: its first unit lands `again` after the first run's
 // first unit. The first run reached 2.2 s, a position past its first boundary,
 // so a return inside d sends units for the position before the one the track
-// holds open, which the packager refuses as settled (#869). The live run that
+// holds open, which the packager refuses as settled (dev-869). The live run that
 // logged it had its restarted audio 1.977 s after the first; the twenty that
 // did not, 2.19 s to 2.62 s.
 func TestARestartedAudioMappedOnItsOwnLandsBehindItsOpenPositionWhenItReturnsInsideD(t *testing.T) {

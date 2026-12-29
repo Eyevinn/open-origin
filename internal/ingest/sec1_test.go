@@ -201,7 +201,7 @@ func TestTheIngestDoorRoutesOnlyBeneathADeclaredPublishingPoint(t *testing.T) {
 // or stream key would be one series per hostile string.
 //
 // The list used to be written out here and said "every constant" while it fell
-// behind, four short until #180 and eleven short by #2036 (the ten hls-pull
+// behind, four short until dev-180 and eleven short by dev-2036 (the ten hls-pull
 // reasons and `draining`), so the checks below ran over fewer reasons than a
 // door could emit. It is now read from the source by the helper
 // refusalreasons_test.go already uses for the count, so a new reason is
@@ -254,7 +254,7 @@ func TestTheDoorsRefusalVocabularyIsAClosedSetOfThisPackagesOwnConstants(t *test
 // TestOneCodecFactEarnsOneReasonAtEveryDoor is MON-12's other half, and it is
 // the check the vocabulary test above structurally cannot make.
 //
-// That one asserts no two *constants* share a string. #180 was the mirror
+// That one asserts no two *constants* share a string. dev-180 was the mirror
 // defect: one fact with two spellings. A codec this build does not package was
 // `fourcc` at the eRTMP door and `unsupported-codec` at the CMAF-Ingest door; a
 // sequence header internal/paramsets refuses was `unsupported-codec` at eRTMP
@@ -333,7 +333,7 @@ func TestOneCodecFactEarnsOneReasonAtEveryDoor(t *testing.T) {
 			}
 			if refused.reason != fact.reason {
 				t.Errorf("the CMAF-Ingest door refused %s as %s and the eRTMP door as %s; "+
-					"one fact, one label (#180)", fact.what, refused.reason, fact.reason)
+					"one fact, one label (dev-180)", fact.what, refused.reason, fact.reason)
 			}
 		})
 	}

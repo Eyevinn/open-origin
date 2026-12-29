@@ -179,7 +179,7 @@ func releaseSenders(w *window, senders ...sender) ([]uint16, int) {
 	return out, lost
 }
 
-// TestARestartedSenderIsFollowedWhereverItsSequenceBegins is #294: a sender
+// TestARestartedSenderIsFollowedWhereverItsSequenceBegins is dev-294: a sender
 // restart behind a bound UDP socket is not a redial, so the window outlives
 // the sender it was built for and has to recognise the next one itself. Every
 // datagram the restarted sender sends is released, in order, and nothing is

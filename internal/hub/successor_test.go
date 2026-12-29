@@ -14,12 +14,12 @@ import (
 )
 
 // The hub never starts a channel's source while its previous run's context is
-// live (#730), on supervised and reload restarts alike. The ingest doors'
+// live (dev-730), on supervised and reload restarts alike. The ingest doors'
 // third route-takeover clause rests on it (internal/ingest's
 // routetakeover_test.go).
 
 // TestASourceNeverStartsBesideItsPredecessorsLiveRun holds the property the
-// ingest doors' third route-takeover clause rests on (#730): every time
+// ingest doors' third route-takeover clause rests on (dev-730): every time
 // a channel's source is started, the context its previous run was started with
 // has already ended. A door refuses a routing entry whose owner is still live
 // as two branches on one route (internal/ingest's

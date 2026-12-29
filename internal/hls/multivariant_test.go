@@ -315,7 +315,7 @@ func TestTheMeasuredPeakRaisesADeclarationItExceeds(t *testing.T) {
 }
 
 // TestTheIFrameColdStartBandwidthIsTheRenditionsWholeSegmentNominal pins the
-// fix for the regression the macOS conformance run caught after #145: before
+// fix for the regression the macOS conformance run caught after dev-145: before
 // any segment has been measured, a derived track's BANDWIDTH used to be its
 // rendition's nominal bitrate divided by the frames in a position — on the
 // theory that one frame is one frame's share of the segment. That theory is
@@ -348,7 +348,7 @@ func TestTheIFrameColdStartBandwidthIsTheRenditionsWholeSegmentNominal(t *testin
 }
 
 // TestTheIFrameColdStartBandwidthCoversTheDerivedSegmentTheIssueMeasured
-// replays the concrete numbers #145's own author measured on this project's
+// replays the concrete numbers dev-145's own author measured on this project's
 // golden fixtures against a channel's real output: a derived segment of
 // about 21 KB against its parent's about 302 KB, over a 2-second grid — this
 // fixture's own (480000/240000). That implies a true peak of 21000*8/2 =
@@ -357,7 +357,7 @@ func TestTheIFrameColdStartBandwidthIsTheRenditionsWholeSegmentNominal(t *testin
 // measured, because a client may fetch the multivariant playlist once at
 // startup and never see a later, corrected figure.
 //
-// The formula #145 shipped with (nominal ÷ frames) failed this for every
+// The formula dev-145 shipped with (nominal ÷ frames) failed this for every
 // rendition in the ladder — 12000, 24000 and 52000 bit/s, all below the
 // 84000 floor. The fix must not.
 func TestTheIFrameColdStartBandwidthCoversTheDerivedSegmentTheIssueMeasured(t *testing.T) {
@@ -850,7 +850,7 @@ func hdrLadder(at time.Time) api.ManifestInput {
 // writer and its reader agree about where the colour description sits.
 //
 // pqParamSets720 is internal/demux/testdata/capture-hevc-hdr10.ts's own VPS, SPS
-// and PPS — the capture #103 produced and #104 read the colour out of — carried
+// and PPS — the capture dev-103 produced and dev-104 read the colour out of — carried
 // here as a literal under this tree's rule that a fixture shared between
 // packages is a fixture neither package can change. The other two were produced
 // the same way, from libx265 4.3 under ffmpeg 9.0.1, and differ from it only in
@@ -862,7 +862,7 @@ func hdrLadder(at time.Time) api.ManifestInput {
 //	keyint=5:min-keyint=5:open-gop=0:repeat-headers=1:info=0" -f hevc -
 //
 // with transfer=arib-std-b67 and size=1280x720 for the HLG one. info=0 is set
-// where #103 deliberately left it out: that capture wants its producer recorded
+// where dev-103 deliberately left it out: that capture wants its producer recorded
 // in an unregistered SEI, and these are three parameter sets with no SEI at all.
 //
 // What each reads back as, which is the whole reason they are here:

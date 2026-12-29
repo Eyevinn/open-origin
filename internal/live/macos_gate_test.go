@@ -39,8 +39,8 @@ var macosVerdictSeverity = map[macosVerdict]int{
 
 // macOSLaneFails reads the step verdicts and nothing else, because
 // `make macos-check` and `make macos-soak` compose the identical report: a
-// measured finding is binding on whichever lane ran it. Until #94 the failure
-// sat behind `if kind == "soak"` in writeMacOSReport, and #86 -- a MUST-level
+// measured finding is binding on whichever lane ran it. Until dev-94 the failure
+// sat behind `if kind == "soak"` in writeMacOSReport, and dev-86 -- a MUST-level
 // framerate finding -- was visible on every check run and binding on none.
 func macOSLaneFails(verdicts []macosVerdict) bool {
 	for _, verdict := range verdicts {
@@ -584,7 +584,7 @@ func TestTheMacOSPlayerStepVerdictComesFromTheSlotsNotTheDriverSummary(t *testin
 // not defects, and are excluded by naming them -- never by softening the gate"
 // -- so each one carries the exact text hlsreport renders and the reason it is
 // configuration. Both were withdrawn as product findings and have been
-// re-measured unchanged in every macOS run since (#95).
+// re-measured unchanged in every macOS run since (dev-95).
 //
 // Naming them is what makes the exclusion auditable: a finding that is not on
 // this list fails the step, an excluded one is still printed in the step's

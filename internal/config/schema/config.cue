@@ -27,7 +27,7 @@ import "time"
 
 	// preview is MON-4's decode budget for /preview.jpg. It is node-scoped
 	// because it is one rule every channel's decodes keep: each channel has its
-	// own decode permit (#1604), and the node's one decoder applies the same
+	// own decode permit (dev-1604), and the node's one decoder applies the same
 	// cadence and deadline to all of them.
 	preview: #Preview
 
@@ -78,7 +78,7 @@ import "time"
 // is by construction the credential the operator has just pasted. Nor does its
 // message for a value that fails a branch's pattern, {env: "s3cr3t"} or
 // {file: "s3cr3t"}: that is the same paste one level down, and the loader names
-// the rule instead (#507).
+// the rule instead (dev-507).
 //
 // Both branches are constrained, not merely typed, because a reference the node
 // cannot resolve is a startup failure and the cheapest place to catch it is

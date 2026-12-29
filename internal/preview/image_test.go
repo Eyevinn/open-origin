@@ -17,7 +17,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The decode-to-image half (#479): Image, Tile and Sheet. What is asserted is
+// The decode-to-image half (dev-479): Image, Tile and Sheet. What is asserted is
 // that a tile decode sits behind the same boundary a `/preview.jpg` decode does,
 // that the tile is the size O4 says, and that a failed tile leaves a blank and
 // not a hole.
@@ -37,7 +37,7 @@ func decodeHEVC(latest *IDR, budget Budget) ([]byte, error) {
 
 // TestImageTakesTheSamePermitAsJPEG: a decode-to-image call holds its channel's
 // permit, so neither that channel's `/preview.jpg` decode nor a second tile
-// decode starts beside it, while another channel's decodes run (#1604). Asserted
+// decode starts beside it, while another channel's decodes run (dev-1604). Asserted
 // by instrumentation: the JPEG work seam counts its calls, and a call that ran
 // would be a decode beside the held one.
 func TestImageTakesTheSamePermitAsJPEG(t *testing.T) {
@@ -140,7 +140,7 @@ func TestImageKeepsTheSPSPixelBudget(t *testing.T) {
 	}
 }
 
-// TestImageMovesNoPreviewSeries (#479): a tile decode, a failed one
+// TestImageMovesNoPreviewSeries (dev-479): a tile decode, a failed one
 // and a panicking one take the permit, deadline and recover, and move none of
 // the open_origin_preview_* series, which keep meaning `/preview.jpg`.
 func TestImageMovesNoPreviewSeries(t *testing.T) {
@@ -334,12 +334,12 @@ func TestATileIs320WideAtThePicturesAspectAndNeverUpscaled(t *testing.T) {
 	}
 }
 
-// TestATileFollowsTheDisplayAspectNotThePixelGrid is #1160: a tile is drawn at
+// TestATileFollowsTheDisplayAspectNotThePixelGrid is dev-1160: a tile is drawn at
 // the size the manifests advertise, so an anamorphic source's tile takes its
 // height from the display width, width·sarWidth/sarHeight. The two SD shapes
 // display 1047.3 and 872.7 samples wide over their full 720-sample width, and
 // both come to 176 rows; 1440x1080 at 4:3 is 1920x1080. Below a tile's width a
-// tile is never wider than the coded picture (#1160): wide samples shorten it
+// tile is never wider than the coded picture (dev-1160): wide samples shorten it
 // instead, and tall ones narrow it to the display width. A 1:1 picture is
 // unchanged.
 func TestATileFollowsTheDisplayAspectNotThePixelGrid(t *testing.T) {

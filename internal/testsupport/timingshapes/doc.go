@@ -1,4 +1,4 @@
-// Package timingshapes is the timing oracle's shape generator (#1254, #1256):
+// Package timingshapes is the timing oracle's shape generator (dev-1254, dev-1256):
 // feeds an encoder, or a ladder of them, could send, described as data and
 // rendered as the []api.MediaUnit the anchoring stage reads, each unit beside the
 // frame it is and its offset from that frame's slot on the lattice.
@@ -10,7 +10,7 @@
 // named shapes (Named): one per defect a fix proved with its own row, and the
 // oracle's own (the RTMP and OBS millisecond clocks, the camera) and the shapes
 // of the open defects the oracle carries as expected red. It also owns what the
-// three packages that hold laws all read (#1256): Outside, whether the input
+// three packages that hold laws all read (dev-1256): Outside, whether the input
 // contract covers a feed, read off what the feed sent, where the domains of laws
 // 1a, 1b, 4, 5 and 8 start; and the expected-red list (ExpectedRed), each class
 // an input predicate tied to its issue, with the Tally every law counts its

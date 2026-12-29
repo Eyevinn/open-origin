@@ -12,7 +12,7 @@ import (
 )
 
 // What a configuration generation could not apply, held at the control
-// plane's edge (#775, beside #671's warnings): window-fit findings and the
+// plane's edge (dev-775, beside dev-671's warnings): window-fit findings and the
 // takes_effect_on_restart list, as GET /api/config (which the console's banner
 // draws), a PUT and the dry run show them. Options.WindowFit stands in for the composition root's
 // check here.
@@ -20,9 +20,9 @@ import (
 // cmd/open-origin/heldfindings_test.go (same basename) runs the real check
 // through the composition root.
 
-// TestEverythingAGenerationCouldNotApplyIsHeld is #775 at the control plane's
+// TestEverythingAGenerationCouldNotApplyIsHeld is dev-775 at the control plane's
 // edge, with Options.WindowFit standing in for the composition root's check
-// (cmd/open-origin's heldfindings_test.go runs the real one). Beside #671's
+// (cmd/open-origin's heldfindings_test.go runs the real one). Beside dev-671's
 // warnings the node holds the running generation's window-fit findings and its
 // takes_effect_on_restart list: a save and a reload set them,
 // GET /api/config shows them, a PUT and the dry run answer them, a refused
@@ -67,7 +67,7 @@ func TestEverythingAGenerationCouldNotApplyIsHeld(t *testing.T) {
 
 	// A refused transaction applies no generation, so it does not move what the
 	// running one was applied with: an operator's mistyped save in the console
-	// must not empty its banner (#671; #1512).
+	// must not empty its banner (dev-671; dev-1512).
 	if refused := node.send(t, http.MethodPut, "/api/config/channels/sports",
 		[]byte(`{heartbeatInterval: "0s"}`), "If-Match", node.etag(t)); refused.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("the refused PUT = %d, want %d: %s", refused.Code, http.StatusUnprocessableEntity, refused.Body)

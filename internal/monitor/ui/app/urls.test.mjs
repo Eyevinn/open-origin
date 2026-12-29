@@ -1,4 +1,4 @@
-// The console reads only from the node that serves it (#1643): every fetch,
+// The console reads only from the node that serves it (dev-1643): every fetch,
 // src and href its files write is under /api/, /origin/ or /preview.jpg, the
 // control listener's own routes (handler.go), the page's own files under /app/
 // or its vendor/ beside player.js, or an in-page #/ route, and no file names
@@ -43,7 +43,7 @@ test('every fetch, src and href is a route of the node or a file of the page', (
 });
 
 // The console changes nothing except through the Control API's declared
-// mutating routes (MON-3, #1512, #2222). The declared set is the one the
+// mutating routes (MON-3, dev-1512, dev-2222). The declared set is the one the
 // server side holds, read from the Go test that walks the control router
 // (monitor/auth_test.go), so a route added there and a call added here meet in
 // one list. A scan, like the one above: every fetch with a `method` names a

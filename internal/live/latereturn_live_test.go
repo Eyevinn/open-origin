@@ -13,7 +13,7 @@ import (
 	"github.com/datarhei/gosrt"
 )
 
-// #502: the live lane for #476, a source that returns late on its own
+// dev-502: the live lane for dev-476, a source that returns late on its own
 // continuing timeline after its session was lost.
 //
 // No other lane reaches that path. The SRT flap's relay drops what it reads
@@ -26,15 +26,15 @@ import (
 // timestamp it placed, seconds late on the wall clock.
 //
 // SRT only. A UDP or RTP source that goes silent keeps its socket and its
-// session, so it is never stamped as a resumption and cannot reach #476's path
+// session, so it is never stamped as a resumption and cannot reach dev-476's path
 // (developer-guide §8.14, runbook A7).
 
 // lateReturnOutage is how long the relay is cut, and so how late its return
 // is: past the packager backstop's 2·d on this grid, which is what made a late
-// return cost positions before #476 (#471).
+// return cost positions before dev-476 (dev-471).
 const lateReturnOutage = 3 * matrixSegment
 
-// TestASourceThatReturnsLateOnItsOwnTimelineReanchors is #476's claim, live.
+// TestASourceThatReturnsLateOnItsOwnTimelineReanchors is dev-476's claim, live.
 //
 // **The claim:** an SRT source whose connection fails and which returns on a
 // new connection more than 2·d late, with its timeline continuing where it
@@ -43,27 +43,27 @@ const lateReturnOutage = 3 * matrixSegment
 // unanchorable (A26), and the viewer's playlist carries on past the return
 // with every position it lists fetchable.
 //
-// Before #476 the return was placed on the anchor it left, its whole length
+// Before dev-476 the return was placed on the anchor it left, its whole length
 // behind its arrival; the packager's backstop had already completed those
-// positions short, and the archive refused each tail (#469, #471).
+// positions short, and the archive refused each tail (dev-469, dev-471).
 func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 	t.Parallel()
 	r := startMatrix(t, scenarioSpec{Transport: "srt", LossTimeout: "10s"}, "ffmpeg")
 	// Bounded here, and required after the return where the fill wrote a
-	// position the return owns (#913, #2744), as on the matrix lanes. Where
+	// position the return owns (dev-913, dev-2744), as on the matrix lanes. Where
 	// the predicate reads false, the audio ahead of the return's first IDR can
-	// still map into the fill's last position and drop (#933): a-main 32, v720
-	// 0, in a head gate of #2744.
+	// still map into the fill's last position and drop (dev-933): a-main 32, v720
+	// 0, in a head gate of dev-2744.
 	returnsReason := "the source is away long enough to fill, and its late return lands in filled positions: " +
 		"32 to 176 units in the runs that first counted it"
 	r.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
 	r.expectsTruncationDiscards(boundedByEvents, "the late return's IDR can land inside the position the old session left open: 34 units in "+
 		"the run that first counted it")
 	r.expectsReanchors("ladder", 1, "late return", requiredAtEvents, "the lane's subject, a rebind: one re-anchor in "+
-		"each of the four archived runs (#1674)")
+		"each of the four archived runs (dev-1674)")
 	r.expectsReanchorDiscards(boundedByEvents, "the late return is re-anchored, which is the lane's subject, and the units no Interval "+
 		"can place, below the new boundary or the closed Interval's tail, are discarded: 9 units "+
-		"in the run that first counted it (#645)")
+		"in the run that first counted it (dev-645)")
 	r.expectsDiscards("ingest-demux",
 		"the cut lands wherever the stream is, and the new session's demuxer starts inside a "+
 			"PES packet the old one had begun")
@@ -71,7 +71,7 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 		"the same half a PES packet, announced once per branch")
 	r.expectsWarning("the input went away; rebinding",
 		"the cut is a closed connection the branch reports, and the rebind after it is what "+
-			"stamps the return as a resumption (#471)")
+			"stamps the return as a resumption (dev-471)")
 
 	relay := newLateSRTRelay(t, r.Harness)
 	relay.connect(t)
@@ -105,7 +105,7 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 	// The rig's own account first (AGENTS.md rule 14): the return continued
 	// the timeline the relay had stopped on, and arrived late by the outage.
 	// A lane whose relay restarted its timeline, or caught up, would pass
-	// here without asking anything of #476.
+	// here without asking anything of dev-476.
 	seam := relay.seam(t)
 	t.Logf("the relay's last video PTS before the cut was %d, its first after the return %d "+
 		"(a step of %s on the source clock), sent %s apart on the wall clock and %s late",
@@ -148,7 +148,7 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 
 	if len(reanchored) == 0 {
 		t.Errorf("no Interval opened after the late return: the node placed it on the anchor it "+
-			"left, %s behind its arrival (#471)", seam.delay)
+			"left, %s behind its arrival (dev-471)", seam.delay)
 	}
 	for track, refused := range seamLoss(after, before, "open_origin_segments_refused_total", r.tracks()) {
 		if refused != 0 {
@@ -198,7 +198,7 @@ func TestASourceThatReturnsLateOnItsOwnTimelineReanchors(t *testing.T) {
 // cut: srtFlapper drops what it reads while it is cut, so its return has
 // stepped by the outage and arrives on time. This one queues it, and after the
 // return sends every datagram as late after it was read as the outage was
-// long, so the timeline carries on where it stopped and arrives late — #469's
+// long, so the timeline carries on where it stopped and arrives late — dev-469's
 // relay, which dialled with the sender's last timestamps, made on purpose.
 //
 // No -output_ts_offset (srtRelayTimelineOffset): the replay is the channel's

@@ -1,5 +1,5 @@
-// probe.mjs, the probe both pages load (#2420): the slate signature against
-// the calibration the player pass measured (#331, #348), the frame hash, the
+// probe.mjs, the probe both pages load (dev-2420): the slate signature against
+// the calibration the player pass measured (dev-331, dev-348), the frame hash, the
 // band's columns, the first-playing rule, and startProbe composing them over
 // a stub page.
 import assert from "node:assert/strict";

@@ -18,8 +18,8 @@
 // steps exactly 40 ms a frame and 1000/40 locks 25/1. A 30000/1001 publisher's
 // steps alternate 33 and 34 ms and no two consecutive steps are ever equal, so
 // the rate lock every other lane relies on is structurally unreachable at this
-// timescale: the tolerant fit that does reach it is #160's and the 29.97 fps
-// assertion over this door is #164's. Changing this to 29.97 would not measure a
+// timescale: the tolerant fit that does reach it is dev-160's and the 29.97 fps
+// assertion over this door is dev-164's. Changing this to 29.97 would not measure a
 // broadcast rate, it would measure the gap.
 listeners: {
 	control: {host: "127.0.0.1", port: @CONTROL_PORT@}

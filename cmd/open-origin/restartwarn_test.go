@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-// These are #494. A listener is configured when it binds, so a reload or a
+// These are dev-494. A listener is configured when it binds, so a reload or a
 // transaction that changes a listener's settings applies the rest of the
 // document and not those: the node says which in a WARN line, and the PUT's
 // answer lists them beside its plan.

@@ -136,7 +136,7 @@ class UnreachableOutcomeTest(unittest.TestCase):
     Its xs:duration reader sums intval() per field, so PT0.5S is zero seconds and
     getEarliestUpdate() reports no live manifest at all. The wrapper drops that one
     outcome for exactly those documents and records why, which is what keeps the
-    cadence golden from being a red lane or a silence (#181).
+    cadence golden from being a red lane or a silence (dev-181).
     """
 
     def test_the_validators_duration_reader_truncates_to_whole_seconds(self):
@@ -173,7 +173,7 @@ class CommittedGoldenCoverageTest(unittest.TestCase):
     """Every committed MPD golden has a recorded verdict for the bytes it holds now.
 
     `make dashif-check` needs Docker and is deliberately outside `make check`, so
-    nothing stopped #161 committing four DASH goldens that never crossed the
+    nothing stopped dev-161 committing four DASH goldens that never crossed the
     validator. This is the cheap half of that gate and it does run in `make check`:
     `make dashif` refuses to write the evidence unless every manifest passed, so
     "the evidence describes exactly the goldens in the tree, by digest" is the same

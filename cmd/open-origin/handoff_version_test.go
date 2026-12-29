@@ -25,7 +25,7 @@ import (
 )
 
 // A concern file: the hand-off protocol version, which a running node and a
-// taker each refuse the other's on, before the seal (#2348).
+// taker each refuse the other's on, before the seal (dev-2348).
 
 // versionFrame is a taker's 'V' frame carrying version.
 func versionFrame(version int) []byte {
@@ -35,7 +35,7 @@ func versionFrame(version int) []byte {
 }
 
 // TestARunningNodeRefusesATakerOfAnotherProtocolVersionBeforeTheSeal is
-// #2348's running node: a taker that answers the
+// dev-2348's running node: a taker that answers the
 // header with another hand-off protocol version is refused before the seal,
 // with one ERROR naming both versions, and the node serves on, its tier never
 // asked to seal.
@@ -80,7 +80,7 @@ func TestARunningNodeRefusesATakerOfAnotherProtocolVersionBeforeTheSeal(t *testi
 	}
 }
 
-// TestARunningNodeRefusesASilentTakerItForwardsNothingTo is #2348: a taker that
+// TestARunningNodeRefusesASilentTakerItForwardsNothingTo is dev-2348: a taker that
 // sends nothing, on a node with no track to cut, never sent a version, which is
 // version 0 and differs. At the same cut's bound it is refused before the seal
 // with one ERROR naming both versions, and the node serves on, its tier never
@@ -126,7 +126,7 @@ func TestARunningNodeRefusesASilentTakerItForwardsNothingTo(t *testing.T) {
 	}
 }
 
-// TestATakerRefusesARunningNodeFromBeforeVersions is #2348's taker: a header
+// TestATakerRefusesARunningNodeFromBeforeVersions is dev-2348's taker: a header
 // with no version, a running node from before versions, ends serve --takeover
 // before any seal with one ERROR naming both versions, and errTakeoverEnded so
 // it is not printed again; it answers its own version for that node first.

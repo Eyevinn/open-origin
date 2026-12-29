@@ -134,7 +134,7 @@ func stampBuild(t *testing.T) {
 	t.Cleanup(func() { version, commit, date = prevVersion, prevCommit, prevDate })
 }
 
-// validate is serve's loader and nothing more (#2586), so a document the node
+// validate is serve's loader and nothing more (dev-2586), so a document the node
 // would refuse at start is refused before it is deployed.
 func TestValidateAcceptsADocumentTheLoaderAccepts(t *testing.T) {
 	stdout, stderr, code := invoke(t, "validate", "-config", "testdata/slate-node.cue")

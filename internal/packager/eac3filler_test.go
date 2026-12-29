@@ -14,14 +14,14 @@ import (
 // front of the conformance oracles, which had never seen one.
 //
 // It is the video filler's sibling (TestAnHEVCFillerSegmentIsAGolden) and it is
-// here although #108 called a committed artifact impossible, because
+// here although dev-108 called a committed artifact impossible, because
 // `internal/packager` cannot import `internal/slate` — an import cycle. **That
 // was wrong.** The dependency is one way outside tests: this package does not
 // import internal/slate, and internal/slate imports this one only from its own
-// test files, so neither test binary has a cycle in it. #101 had already
+// test files, so neither test binary has a cycle in it. dev-101 had already
 // demonstrated it next door. What was owed was the work.
 //
-// The difference a committed reading makes is the whole point of it. #108
+// The difference a committed reading makes is the whole point of it. dev-108
 // measured a filled E-AC-3 span against the digest-pinned GPAC image by hand and
 // recorded what it printed; nothing re-read it, so a change to the fragmenter,
 // to the silence frame or to the grid arithmetic would have left that paragraph

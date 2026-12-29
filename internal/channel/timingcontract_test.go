@@ -9,12 +9,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the channel's side of the timing contract (#1254): the frames a
+// Concern: the channel's side of the timing contract (dev-1254): the frames a
 // channel judges, the reference video it picks, and the off-nominal rates it
 // keeps on air. The stage's own rules are proved in internal/timing.
 
 // TestTheChannelJudgesOneFrame is the DEMUX-10 note's and the user guide's "the
-// frames judged are 1" (#1254): the value every arrival-time channel holds a
+// frames judged are 1" (dev-1254): the value every arrival-time channel holds a
 // suspect keyframe for, derived for the channel and not a setting. The stage
 // honours whatever the policy says, and every other channel test builds its own
 // policy, so only this row reads the derived one.
@@ -36,7 +36,7 @@ func TestTheChannelJudgesOneFrame(t *testing.T) {
 // tell the readings apart: by track name the pick is v-0, input b's; with input
 // b taken first it is v-0 too; with input a's tracks by name it is v-alpha;
 // only input a first, its tracks in the order written, gives v-zeta. In every
-// lane the orders agree, so a pick by any of them passed (#1478).
+// lane the orders agree, so a pick by any of them passed (dev-1478).
 func TestTheReferenceVideoIsTheFirstVideoDeclaredInInputNameOrder(t *testing.T) {
 	t.Parallel()
 	cfg := config.ChannelConfig{Inputs: map[string]config.Input{
@@ -58,11 +58,11 @@ func TestTheReferenceVideoIsTheFirstVideoDeclaredInInputNameOrder(t *testing.T) 
 }
 
 // TestASteadyOffNominalRateStaysOnAir is the TIME-5 note's channel half
-// (#1254): a capture camera whose timestamps run steadily 570 ppm fast against
+// (dev-1254): a capture camera whose timestamps run steadily 570 ppm fast against
 // the 25 fps the channel declares, as the cameras of the 2026-10-26 replay ran
 // against their declared 30, every track on that one clock. Its keyframes are 2
 // s apart in frames and a little more in ticks, so a GOP measured in ticks does
-// not divide d and fails the channel at once (TIME-9's refusal, #1392); counted
+// not divide d and fails the channel at once (TIME-9's refusal, dev-1392); counted
 // in frames it divides, and the channel runs the whole feed and publishes every
 // position the on-rate feed does.
 func TestASteadyOffNominalRateStaysOnAir(t *testing.T) {

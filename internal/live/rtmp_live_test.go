@@ -25,11 +25,11 @@ import (
 // a preference.** At 1000 ticks a second a 25 fps publisher steps exactly 40
 // ticks a frame and 1000/40 locks 25/1 on the exact path. A 30000/1001
 // publisher's steps alternate 33 and 34 ms, and this comment said the wrong
-// thing about them until #164 measured it: two consecutive steps *do* agree —
+// thing about them until dev-164 measured it: two consecutive steps *do* agree —
 // the real quantised sequence `round(k·1001/30)` steps 33, 34, 33, 33, 34 — so
 // the old rule was not unsatisfiable, it was satisfied by the wrong rate and
 // locked 1000/33 ≈ 30.303 fps at the second step. The fit that reaches the right
-// one is #160's, and the assertion over this door is
+// one is dev-160's, and the assertion over this door is
 // ratelock_live_test.go's. A lane that published 29.97 here would be measuring
 // the fit rather than the door, which is why the assertion is its own lane.
 
@@ -116,7 +116,7 @@ func assertRTMPPublishServesTheChannel(t *testing.T, h *Harness) {
 	// and it is asserted where the arithmetic is: RateFromStep(1000, 40) is
 	// exactly 25/1, in internal/ingest's own timescale test. The door-level
 	// assertion — including the 29.97 fps case this lane cannot reach — is
-	// #164's, over #160's tolerant fit.
+	// dev-164's, over dev-160's tolerant fit.
 	//
 	// What this lane does prove about the timescale is stronger than a number:
 	// a producer that rescaled milliseconds on the way in, or a stage that took

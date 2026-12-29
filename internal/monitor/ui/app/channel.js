@@ -1,7 +1,7 @@
 // channel.js is one channel's page (operator console FR-2, SC-2), laid out as
-// #1550's visual spec draws it: one column of the player (#1511), the timeline
-// (#1509), the trends and all trends (#1510), then four folded sections, with
-// the editor (#1512) as a drawer to the right. The header's part for the page
+// dev-1550's visual spec draws it: one column of the player (dev-1511), the timeline
+// (dev-1509), the trends and all trends (dev-1510), then four folded sections, with
+// the editor (dev-1512) as a drawer to the right. The header's part for the page
 // (state pill, reason, now and next, Edit) is drawn here and placed by the
 // router (app.js), which polls /api/streams for every view.
 //
@@ -19,7 +19,7 @@ import { mount as player } from './player.js';
 import { mount as edit } from './edit.js';
 import { clock, escape, keep, read, recall, short, stamp } from './overview.js';
 
-// The folded sections, in their order (user decision, #1550), each with the
+// The folded sections, in their order (user decision, dev-1550), each with the
 // key its open state is remembered under in console.sections.
 export const SECTIONS = [
   ['programme', 'Programme and service'],
@@ -204,10 +204,10 @@ const span = (entry) => `${clock(entry.start, true).slice(0, -1)}–${clock(end(
 // extrasPaths is what the channel page reads besides /api/streams, at the
 // node's instant to (ms): the 12 h before it twice, the timeline's past less
 // the kinds it leaves out (LANE_EXCLUDES) and the recent-events list's newest
-// HISTORY_LIMIT (#1636); the 12 h after it, for the planned programmes and the
+// HISTORY_LIMIT (dev-1636); the 12 h after it, for the planned programmes and the
 // timeline's future; and the programmes the channel's window holds, from the
 // public programmes route through /origin/ (OUT-12), with their health from
-// the control port's catch-up route (#1551).
+// the control port's catch-up route (dev-1551).
 export function extrasPaths(id, to) {
   const iso = (ms) => encodeURIComponent(new Date(ms).toISOString());
   const base = `/api/channels/${encodeURIComponent(id)}`;
@@ -272,7 +272,7 @@ function programme(channel, now, extras) {
   };
 }
 
-// The recording column (#1551): what the programmes route (OUT-12) says of a
+// The recording column (dev-1551): what the programmes route (OUT-12) says of a
 // row, in its own words, or planned for the schedule route's.
 const RECORDING = {
   recorded: ['recorded', 'recorded'],
@@ -287,7 +287,7 @@ const OUTSIDE = 'Its start is before now − the channel\'s window, so the origi
 export const playable = (row) => row.playable && (row.state === 'recorded' || row.state === 'airing');
 
 // programmes is what the channel's window holds to catch up on and what is
-// planned (#1551): every programme the programmes route lists (recorded,
+// planned (dev-1551): every programme the programmes route lists (recorded,
 // airing, or outside the window, over the channel's whole window), then the
 // schedule route's entries
 // of the 12 h ahead not already among them, each with its health from the

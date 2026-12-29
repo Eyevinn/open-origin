@@ -15,11 +15,11 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestCuttingALegUnderARunningFeedOnlyDropsDatagrams is #429's reading of the
+// TestCuttingALegUnderARunningFeedOnlyDropsDatagrams is dev-429's reading of the
 // rig itself: what reaches a node's input when a scenario cuts and restores the
 // leg the audio rides on.
 //
-// #84's audio collapsed on one sub-frame step, and PR #85 left the harness's
+// dev-84's audio collapsed on one sub-frame step, and PR dev-85 left the harness's
 // own cutLeg → reclaimUDP → startTap hand-over as the unconvicted suspect for
 // where that step came from. This test drives exactly those three, unchanged,
 // between a sender playing the committed capture into the hi leg's relay port

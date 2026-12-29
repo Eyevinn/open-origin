@@ -7,7 +7,7 @@ import (
 )
 
 // WaitCap is how long a wait that starts now may block before it fails t on its
-// own: the time left before go test's -timeout alarm, less a tenth of it (#1433).
+// own: the time left before go test's -timeout alarm, less a tenth of it (dev-1433).
 // A cap is there to name what a broken build never delivered, not to judge how
 // fast the machine is, so it is taken from the run's own deadline rather than
 // from a constant tuned on one machine: a loaded runner can make a wait slow,

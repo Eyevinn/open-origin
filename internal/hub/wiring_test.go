@@ -6,8 +6,8 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// This file is #212 over internal/hub — the supervision layer between the
-// composition root (#188) and the stages (#205).
+// This file is dev-212 over internal/hub — the supervision layer between the
+// composition root (dev-188) and the stages (dev-205).
 //
 // What the walk found: the two Options literals this package builds,
 // `ChannelOptions` in hub.go and `StageOptions` in supervise.go, are both
@@ -54,11 +54,11 @@ var deliberatelyZero = map[string]string{
 		"order itself — installChannel appends to it. A hub built with an order would name " +
 		"channels the map beside it does not hold, which is what /api/streams iterates.",
 	"Hub.closed": "false is \"Stop has not run\", which a hub that has not started has not. Stop " +
-		"sets it, under mu, and nothing clears it (#573).",
+		"sets it, under mu, and nothing clears it (dev-573).",
 	"Hub.betweenPutAndStart": "nil is \"nothing runs between put and Channel.Start\", which is production; " +
-		"only the test that puts a Stop there sets it (#619).",
+		"only the test that puts a Stop there sets it (dev-619).",
 	"Hub.betweenLeftoverEndAndForget": "nil is \"nothing runs between a leftover's end and its Forget\", " +
-		"which is production; only the test that re-installs the id there sets it (#771).",
+		"which is production; only the test that re-installs the id there sets it (dev-771).",
 
 	// --- Channel (channel.go) ------------------------------------------------
 
@@ -88,9 +88,9 @@ var deliberatelyZero = map[string]string{
 		"same critical section as graceful so supervise can never read a channel that returned " +
 		"because it was asked to stop as one that failed.",
 	"Channel.reapplied": "false is \"no reapply has stopped this channel\", set by stopChannel " +
-		"under Hub.mu before it stops the channel (#785).",
+		"under Hub.mu before it stops the channel (dev-785).",
 	"Channel.pipelineEnded": "false is \"this channel's pipeline has not ended\", set by " +
-		"Hub.channelEnded under Hub.mu once supervise has returned (#785).",
+		"Hub.channelEnded under Hub.mu once supervise has returned (dev-785).",
 
 	// --- Pipeline (pipeline.go) ----------------------------------------------
 
@@ -99,7 +99,7 @@ var deliberatelyZero = map[string]string{
 		"pipeline nobody taps runs with no observer rather than with a broken one.",
 	"Pipeline.discarded": "nil is no count, on onEvent's footing: WatchDiscards sets it, which " +
 		"runOnce calls with what the stage builder registered through StageOptions.OnDiscard, " +
-		"and a pipeline with none still drains, uncounted (#885).",
+		"and a pipeline with none still drains, uncounted (dev-885).",
 	"Pipeline.startOnce": "a sync.Once's zero value is an Once that has not run; it is what makes " +
 		"Run's handshake fire once however many times Started is read.",
 	"Pipeline.wired": "an atomic.Bool's zero value is false, which is what a pipeline whose " +
@@ -107,7 +107,7 @@ var deliberatelyZero = map[string]string{
 		"wiring from a chain that ran and stopped.",
 }
 
-// TestTheSupervisorWiresEveryFieldOfEveryOptionStructItBuilds is #212 over
+// TestTheSupervisorWiresEveryFieldOfEveryOptionStructItBuilds is dev-212 over
 // internal/hub.
 func TestTheSupervisorWiresEveryFieldOfEveryOptionStructItBuilds(t *testing.T) {
 	testsupport.Wiring{

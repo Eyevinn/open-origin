@@ -15,7 +15,7 @@ import (
 
 // A graceful stop does not cancel the channel's context, so the supervisor
 // keeps running while the channel drains. These tests land the stop in each
-// window where the supervisor used to overwrite "stopping" (#1721): once a stop
+// window where the supervisor used to overwrite "stopping" (dev-1721): once a stop
 // is asked, the lifecycle goes only to stopped, and no new chain is built. The
 // one exception is a verdict of failed already on its way (SM1.L12): it lands,
 // and its reason is kept.

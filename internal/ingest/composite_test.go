@@ -96,7 +96,7 @@ func TestALoopbackUDPInputProducesAccessUnitsOnEveryDeclaredTrack(t *testing.T) 
 			t.Errorf("track %s's first access unit carries no parameter sets", track)
 		}
 		// The arrival is the scripted clock less the datagram's real wait in the
-		// socket's queue (#2290), which is no longer than the test has run.
+		// socket's queue (dev-2290), which is no longer than the test has run.
 		if at := first[track].ArrivalTS; at.After(epoch) || at.Before(epoch.Add(-residency)) {
 			t.Errorf("track %s's first unit is stamped %v, want the scripted clock's %v less at most "+
 				"the %v the datagrams can have waited", track, at, epoch, residency)
@@ -194,7 +194,7 @@ func TestALoopbackRTPInputAccountsForEveryDatagramItDidNotGet(t *testing.T) {
 	}
 	// Two: the datagram the window declared lost, and the one frame its
 	// missing packets tore, which the demuxer dropped at the continuity break
-	// (#2279). The swap costs nothing.
+	// (dev-2279). The swap costs nothing.
 	if dropped := reporter.dropped(edge); dropped != 2 {
 		t.Errorf("the edge reports %d dropped, want 2: the one datagram that was never sent and "+
 			"the one frame it tore", dropped)
@@ -204,7 +204,7 @@ func TestALoopbackRTPInputAccountsForEveryDatagramItDidNotGet(t *testing.T) {
 	}
 }
 
-// TestALoopbackRTPInputFollowsASenderThatRestarts is #294 over a real socket.
+// TestALoopbackRTPInputFollowsASenderThatRestarts is dev-294 over a real socket.
 // A sender restart behind a bound UDP socket is not a redial, so the input's
 // reader and its reorder window outlive the sender. The first sender sends a
 // few datagrams; the restarted one then begins where encoders do, at a new SSRC
@@ -252,7 +252,7 @@ func TestALoopbackRTPInputFollowsASenderThatRestarts(t *testing.T) {
 // /metrics that on a plain-UDP input this series does not see the datagram —
 // ING-1 buys no sequence number, so depacketize has nothing to count by and
 // returns the datagram untouched. What it does see is the frame the demuxer
-// dropped at the continuity break the missing datagram left (#2279).
+// dropped at the continuity break the missing datagram left (dev-2279).
 //
 // So the assertion is one, over exactly the gap the RTP test counts as two: the
 // same capture, the same missing datagram, a different transport. The torn
@@ -505,21 +505,21 @@ type recordingReporter struct {
 	reorders map[string]int
 
 	// recurrences is open_origin_ingest_dts_recurrences_total per input and track
-	// (#1096).
+	// (dev-1096).
 	recurrences map[string]map[api.TrackID]int
 
-	// rejections and latency are the SRT caller's two #272 reports: rejected
+	// rejections and latency are the SRT caller's two dev-272 reports: rejected
 	// dials per input and reason, and the last negotiated latency per input.
 	rejections map[string]map[string]int
 	latency    map[string]time.Duration
 
-	// receiveBuffer is the last UDPReceiveBuffer per input (#2266).
+	// receiveBuffer is the last UDPReceiveBuffer per input (dev-2266).
 	receiveBuffer map[string]int
 
-	// fetchFailures is FetchFailed per "input object reason" (#1248).
+	// fetchFailures is FetchFailed per "input object reason" (dev-1248).
 	fetchFailures map[string]int
 
-	// offsets is the last TrackOffset per track (#2356).
+	// offsets is the last TrackOffset per track (dev-2356).
 	offsets map[api.TrackID]time.Duration
 	// hedges is Hedged per "input object outcome".
 	hedges map[string]int
@@ -1218,9 +1218,9 @@ type scriptedUnsupported struct{ dropped int }
 
 func (s *scriptedUnsupported) UnsupportedCodecs() int { return s.dropped }
 
-// TestACodecTheDemuxCannotPackageIsCountedOnItsOwnTransport is #191: the
+// TestACodecTheDemuxCannotPackageIsCountedOnItsOwnTransport is dev-191: the
 // transport-stream doors move open_origin_ingest_refusals_total for the fact the
-// eRTMP and CMAF-Ingest doors already counted, under the label #180 settled for
+// eRTMP and CMAF-Ingest doors already counted, under the label dev-180 settled for
 // it — unsupported-codec is "a codec this build does not package", at every
 // door.
 //
@@ -1258,7 +1258,7 @@ func TestACodecTheDemuxCannotPackageIsCountedOnItsOwnTransport(t *testing.T) {
 
 			// And nothing was spent on the other door's label, which is what
 			// makes the reason answerable across transports rather than a word
-			// each door uses its own way (#180).
+			// each door uses its own way (dev-180).
 			if got := refusals.count(transport, RefusedInitUnpackageable); got != 0 {
 				t.Errorf("a dropped codec counted %d init-unpackageable refusals, want 0", got)
 			}
@@ -1338,13 +1338,13 @@ func mpeg2VideoDatagram() []byte {
 	return append(tsPSIPacket(0, pat), tsPSIPacket(pmtPID, pmt)...)
 }
 
-// TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter is #191 end to
+// TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter is dev-191 end to
 // end: one datagram in at the branch, one refusal out on the transport it
 // arrived on, with a real demux session in between.
 //
 // It is the test that holds the wire. The unit test above drives
 // reportUnsupportedCodecs directly, so it says nothing about whether the branch
-// still calls it after a datagram — which is the half of #191 that was missing
+// still calls it after a datagram — which is the half of dev-191 that was missing
 // in the first place: the demux knew, and nothing asked it.
 func TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter(t *testing.T) {
 	refusals := newRecordingDoor()
@@ -1377,7 +1377,7 @@ func TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter(t *testing.T) {
 
 	if got := refusals.count(TransportUDP, RefusedUnsupportedCodec); got != 1 {
 		t.Errorf("the branch counted %d %s refusals on %s, want 1 — the demux dropped the "+
-			"stream either way, and #191 is whether anything asked it",
+			"stream either way, and dev-191 is whether anything asked it",
 			got, RefusedUnsupportedCodec, TransportUDP)
 	}
 	if len(units) != 0 {
@@ -1385,7 +1385,7 @@ func TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter(t *testing.T) {
 	}
 }
 
-// TestALegRestatesItsParameterSetsEveryTimeItRegainsTheChannel is #605. A demuxer
+// TestALegRestatesItsParameterSetsEveryTimeItRegainsTheChannel is dev-605. A demuxer
 // announces a track's parameter sets once per session, so a leg that stalls with
 // its socket up and resumes on the same session never announces them again. The
 // channel heard the other leg's sets in between, and the returning leg's media
@@ -1394,7 +1394,7 @@ func TestADatagramCarryingAnUnpackagedCodecMovesTheDoorsCounter(t *testing.T) {
 // active's on the second return exactly as on the first, and the standby's on
 // the second failover exactly as on the first.
 //
-// At a zero hysteresis too (#651), which checkFiller admits: the active is then
+// At a zero hysteresis too (dev-651), which checkFiller admits: the active is then
 // believed back on its first unit after the stall, so none of its units is ever
 // discarded, and it is the switch away from it that owes its sets.
 func TestALegRestatesItsParameterSetsEveryTimeItRegainsTheChannel(t *testing.T) {
@@ -1560,10 +1560,10 @@ func (f *forwarding) drain() []api.MediaUnit {
 	return forwarded
 }
 
-// TestASwitchBackOpensOnTheReturningLegsIDRCarryingItsSets is #825 through
+// TestASwitchBackOpensOnTheReturningLegsIDRCarryingItsSets is dev-825 through
 // forwardLeg: once the active is believed back, none of its P-frames is
 // forwarded; its IDR is, carrying the sets the channel has to hear again
-// (#605), and is the first unit the channel hears from it; and no unit the
+// (dev-605), and is the first unit the channel hears from it; and no unit the
 // standby delivers from that instant on is forwarded.
 func TestASwitchBackOpensOnTheReturningLegsIDRCarryingItsSets(t *testing.T) {
 	g := newColdGroup(t, SwitchBackPreferred, pair("v720", "a128")...)

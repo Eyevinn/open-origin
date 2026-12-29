@@ -78,7 +78,7 @@ type Options struct {
 	// layer included, handed over beside Document or its refusal. The dry run
 	// loads a candidate through it with one file replaced, on every node
 	// whatever it may write, so a ConfigMap node's CI gate gets the SIGHUP's
-	// verdict (#778). A chain with no file, a node configured by flags alone,
+	// verdict (dev-778). A chain with no file, a node configured by flags alone,
 	// takes the candidate as its file layer, under the flags; nil, a fixture's,
 	// judges the candidate on its own.
 	Sources []config.Source
@@ -113,15 +113,15 @@ type Options struct {
 	//
 	// warnings are what it accepted but has to say: something the edit left
 	// unchanged that the next start will refuse — a #SecretRef that cannot be
-	// read any more (#648), or two eRTMP inputs on one app whose keys were
-	// rotated into one value (#733). They do not refuse anything. A
+	// read any more (dev-648), or two eRTMP inputs on one app whose keys were
+	// rotated into one value (dev-733). They do not refuse anything. A
 	// transaction and the dry run answer them as warnings, in Errors' shape and
 	// never with a value, and a transaction logs them at WARN once it has
 	// committed.
 	//
 	// restart names each restart-only #SecretRef the generation declares as
 	// the node started with it, whose value it reads differently now: rotated
-	// behind an unchanged reference, which only a restart applies (#669). A
+	// behind an unchanged reference, which only a restart applies (dev-669). A
 	// transaction and a reload name them with config.RestartRequired's fields,
 	// under takes_effect_on_restart and in the restart WARN line. It names the
 	// reference's path, never a value or a digest.
@@ -131,18 +131,18 @@ type Options struct {
 
 	// Load is how a transaction loads the chain it staged, so a generation it
 	// applies is loaded as a SIGHUP's is: the composition root applies the
-	// first reads of hls-pull channels there (#1248). Nil is config.Load.
+	// first reads of hls-pull channels there (dev-1248). Nil is config.Load.
 	Load func(...config.Source) (*config.Config, error)
 
 	// DryRunLoad is how the dry run loads its candidate: Load's first reads
 	// applied, so a candidate is refused here as the transaction applying it
 	// would refuse it, and nothing kept for a generation the node never runs:
-	// Load's own keeps what a transaction commits (#1635). Nil is config.Load.
+	// Load's own keeps what a transaction commits (dev-1635). Nil is config.Load.
 	DryRunLoad func(...config.Source) (*config.Config, error)
 
 	// FirstReadFailure is the last failure of the first read a channel held out
 	// as awaiting_first_read waits for, or "" while none is held: /api/streams'
-	// reason carries it after the token (#1639). Nil is none held.
+	// reason carries it after the token (dev-1639). Nil is none held.
 	FirstReadFailure func(api.ChannelID) string
 
 	// WindowFit says whether a generation's windows fit the tier this node
@@ -150,7 +150,7 @@ type Options struct {
 	// a spill quota smaller than the windows it has to hold, naming the field
 	// and never a value. It refuses nothing. The node holds an applied
 	// generation's findings among its warnings, a transaction answers them, and
-	// the dry run answers them for its candidate (#775). It logs nothing; the
+	// the dry run answers them for its candidate (dev-775). It logs nothing; the
 	// reconcile logs an applied generation's. Nil is a node with nothing to say.
 	WindowFit func(*config.Config) []config.FieldError
 
@@ -181,36 +181,36 @@ type Options struct {
 
 	// Schedules is the node's table of channel schedules, the one the
 	// Programme producer reads (schedule.Schedules), behind each channel's
-	// programme block (MON-5, #1294). Nil builds a channel's schedule anew on
+	// programme block (MON-5, dev-1294). Nil builds a channel's schedule anew on
 	// every snapshot, which an hourly default answers the same way.
 	Schedules *schedule.Schedules
 
 	// Origin is the public listener's delivery origin, which the console's
-	// player reaches through this port at /origin/ (#1511). It is a handler
+	// player reaches through this port at /origin/ (dev-1511). It is a handler
 	// and not the origin's type because internal/output imports this package
 	// (tls.go).
 	Origin http.Handler
 
 	// Prometheus is the client the console's series route queries a
-	// Prometheus server with (#1510). The server's address is not here: it is
+	// Prometheus server with (dev-1510). The server's address is not here: it is
 	// prometheus.url, read off Store per request, so a reload repoints it.
 	// Nil is http.DefaultClient; a test passes its own.
 	Prometheus *http.Client
 
-	// Restart is the console's Restart (#2397): a press starts serve
+	// Restart is the console's Restart (dev-2397): a press starts serve
 	// --takeover, which takes this node over. Nil is a node with no way to
 	// restart, and the route says so.
 	Restart Restarter
 
 	// TakingOver is whether a process taking this node over is on its hand-off
 	// socket, from when it reaches it until the takeover ends with this node running
-	// on, or for good once it has answered (#2684). A configuration transaction
+	// on, or for good once it has answered (dev-2684). A configuration transaction
 	// is refused while it is true: one applied then would be undone at the
 	// hand-over, or answered and never applied. Nil is a node nobody takes over.
 	TakingOver func() bool
 
 	// PID and StartedAt are the serving process's, which /api/streams
-	// carries (#2397) so a page or a rig can tell a successor from the node
+	// carries (dev-2397) so a page or a rig can tell a successor from the node
 	// it took over.
 	PID       int
 	StartedAt time.Time
@@ -236,7 +236,7 @@ type Options struct {
 // is the syntax tree parsed when it was opened, and the bytes it compares the
 // file against are that moment's bytes; an operator who edits the file behind
 // the node's back and reloads has to be adopted rather than refused for the life
-// of the process (#143, Transactions.Reload).
+// of the process (dev-143, Transactions.Reload).
 //
 // It is still not a mux a caller can add to. The router is a named unexported
 // field rather than an embedded one, so Handle, Mount and Use — the half SEC-1
@@ -266,9 +266,9 @@ func (c *ControlPlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (c *ControlPlane) Routes() []chi.Route          { return c.router.Routes() }
 func (c *ControlPlane) Middlewares() chi.Middlewares { return c.router.Middlewares() }
 
-// Reload runs a reload under the lock a transaction holds (#451), and hands it
+// Reload runs a reload under the lock a transaction holds (dev-451), and hands it
 // the adopt that replaces the writable document with the one the reload has just
-// opened (#143). The two values adopt takes are config.OpenDocument's own,
+// opened (dev-143). The two values adopt takes are config.OpenDocument's own,
 // passed straight through: which source of the precedence chain is writable is
 // the composition root's knowledge and not this package's (ADR-0011). See
 // Transactions.Reload, which states the whole rule.
@@ -280,7 +280,7 @@ func (c *ControlPlane) Reload(
 
 // Quiesce runs stop under the lock a transaction holds, waiting for it no longer
 // than ctx, which is how the drain stops the channels after any transaction in
-// flight (#573, #577). See Transactions.Quiesce.
+// flight (dev-573, dev-577). See Transactions.Quiesce.
 func (c *ControlPlane) Quiesce(ctx context.Context, stop func()) {
 	c.transactions.Quiesce(ctx, stop)
 }
@@ -367,7 +367,7 @@ func NewControlHandler(o Options) *ControlPlane {
 	// every load balancer's and Deployment's probe definition. So anyone gets
 	// the status, one of three words (ready, not ready, draining), which is
 	// what a node has to tell whatever routes to it; the reason, which names this node's
-	// channels and tracks, is the inventory and stays behind the token (#798).
+	// channels and tracks, is the inventory and stays behind the token (dev-798).
 	router.Get("/healthz", h.healthz)
 	router.Get("/readyz", h.readyz)
 
@@ -381,7 +381,7 @@ func NewControlHandler(o Options) *ControlPlane {
 		// unauthenticated caller which channels this node runs would be the
 		// control plane's inventory on the open internet (SEC-1, MON-10). It
 		// edits the configuration through the /api routes below and has no
-		// route of its own that changes anything (#1512).
+		// route of its own that changes anything (dev-1512).
 		guarded.Get("/", h.console)
 		guarded.Get(ui.AppPrefix+"*", h.consoleAsset)
 
@@ -414,12 +414,12 @@ func NewControlHandler(o Options) *ControlPlane {
 			control.Get("/node/series", h.nodeSeriesRoute)          // series.go
 
 			// One member's own declaration and the tag to save it against, for
-			// the console's editor (#1512): the read direction of the two PUTs
+			// the console's editor (dev-1512): the read direction of the two PUTs
 			// below, so what it reads is what they take back.
 			control.Get("/config/channels/{id}", h.getDeclared(PutChannel))
 			control.Get("/config/templates/{id}", h.getDeclared(PutTemplate))
 			// What each of its fields declared as an expression evaluates to, as
-			// the node runs it now (#1547).
+			// the node runs it now (dev-1547).
 			control.Get("/config/channels/{id}/evaluated", h.getEvaluated(PutChannel))
 			control.Get("/config/templates/{id}/evaluated", h.getEvaluated(PutTemplate))
 
@@ -439,7 +439,7 @@ func NewControlHandler(o Options) *ControlPlane {
 			// routes add no cardinality at all.
 			//
 			// Each extends its own write deadline past the reconcile it may
-			// run, so the answer is written (extendsWriteDeadline, #771).
+			// run, so the answer is written (extendsWriteDeadline, dev-771).
 			mutating := control.With(extendsWriteDeadline)
 			mutating.Put("/config", h.replaceConfig)
 			mutating.Put("/config/channels/{id}", h.putChannel)
@@ -487,7 +487,7 @@ type controlHandler struct {
 	auth *Auth
 
 	// transactions is MON-9's one transaction, shared by the five mutating
-	// routes, and the declared text the console's editor reads (#1512).
+	// routes, and the declared text the console's editor reads (dev-1512).
 	transactions *Transactions
 
 	// dryRunLoad is Options.DryRunLoad, config.Load when nil.
@@ -571,16 +571,16 @@ type configResponse struct {
 	// Warnings are what the running generation was applied with but had to
 	// say, in the shape a transaction and the dry run answer them: something
 	// the edit left unchanged that the next start will refuse — a #SecretRef
-	// that cannot be read any more (#648), or two eRTMP inputs on one app
-	// whose keys were rotated into one value (#733) — and its windows that do
-	// not fit the tier this node started with (Options.WindowFit, #775). They
+	// that cannot be read any more (dev-648), or two eRTMP inputs on one app
+	// whose keys were rotated into one value (dev-733) — and its windows that do
+	// not fit the tier this node started with (Options.WindowFit, dev-775). They
 	// stay until a generation applied without any replaces them, however it
-	// arrives (#671, Transactions.Held).
+	// arrives (dev-671, Transactions.Held).
 	Warnings []config.FieldError `json:"warnings,omitempty"`
 
 	// TakesEffectOnRestart names the fields the running generation sets
 	// differently from the one this node started with, which only a restart
-	// applies: TransactionResult's list, held the same way (#775).
+	// applies: TransactionResult's list, held the same way (dev-775).
 	TakesEffectOnRestart []string `json:"takes_effect_on_restart,omitempty"`
 }
 
@@ -607,7 +607,7 @@ func (h *controlHandler) getConfig(w http.ResponseWriter, _ *http.Request) {
 	// this API can honour. A tag over the effective bytes alone would let a
 	// reload that moved only the generation answer with a second representation
 	// under one tag, and that is the one thing a strong tag promises cannot
-	// happen (internal/config/render.go, corrected in #142).
+	// happen (internal/config/render.go, corrected in dev-142).
 	//
 	// The writable half is deliberately outside it. Whether this node has a
 	// document it may write is a fact about the process's sources and not about
@@ -660,7 +660,7 @@ type evaluatedField struct {
 
 // getEvaluated answers, for the console's editor, what each field of a member
 // that is declared as an expression evaluates to as the node runs it now
-// (#1547, #1550): the member's declared text, as getDeclared reads it, and the
+// (dev-1547, dev-1550): the member's declared text, as getDeclared reads it, and the
 // value at the same path in the effective configuration. A field with no value
 // there, an optional one left unset, is not listed. It refuses as getDeclared
 // does, and answers the same ETag, so the editor can tell that both reads saw
@@ -765,7 +765,7 @@ func (h *controlHandler) deleteTemplate(w http.ResponseWriter, r *http.Request) 
 // under the lock, before the reconcile (Transactions.extendWriteDeadline): the
 // listener's writeTimeout runs from when the request was read, and a transaction
 // may wait for the lock and then for the reconcile's whole drainTimeout before
-// it has an answer to write (#771). A writer that cannot move its deadline keeps
+// it has an answer to write (dev-771). A writer that cannot move its deadline keeps
 // the listener's, which is the behaviour before this.
 func extendsWriteDeadline(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -833,7 +833,7 @@ type validateResponse struct {
 
 	// Replaced is the file of this node's chain the candidate was loaded in
 	// place of: the one ?source= named, or the one a transaction writes, on a
-	// node that may write it or not (#778). Empty is a node that loads no file.
+	// node that may write it or not (dev-778). Empty is a node that loads no file.
 	Replaced string `json:"replaced,omitempty"`
 
 	// GenerationWouldBe is what the generation counter would read had this
@@ -846,18 +846,18 @@ type validateResponse struct {
 	// Warnings are what a valid document would be applied with but has to
 	// say, in Errors' shape and never with a value: something the document
 	// leaves as the running generation declares it that the next start will
-	// refuse — a #SecretRef that cannot be read any more (#648), or two eRTMP
-	// inputs on one app whose keys were rotated into one value (#733). They are
+	// refuse — a #SecretRef that cannot be read any more (dev-648), or two eRTMP
+	// inputs on one app whose keys were rotated into one value (dev-733). They are
 	// TransactionResult's warnings, from the same resolve, except that an input
 	// whose session a rotated key would end is KeyRotatedWouldClose: a dry run
-	// closes nothing (#781). The candidate's windows that would not fit the
-	// tier this node started with are among them (Options.WindowFit, #775), and
+	// closes nothing (dev-781). The candidate's windows that would not fit the
+	// tier this node started with are among them (Options.WindowFit, dev-775), and
 	// so is one for each channel whose d is the source's and not read yet,
-	// naming the fields only that read checks (#1635).
+	// naming the fields only that read checks (dev-1635).
 	Warnings []config.FieldError `json:"warnings,omitempty"`
 
 	// TakesEffectOnRestart is what applying the candidate would leave for a
-	// restart, by TransactionResult's rule (#775). The dry run answers no plan.
+	// restart, by TransactionResult's rule (dev-775). The dry run answers no plan.
 	TakesEffectOnRestart []string `json:"takes_effect_on_restart,omitempty"`
 }
 
@@ -874,9 +874,9 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 	// The load a SIGHUP runs, its first reads applied and nothing of them kept
 	// (Options.DryRunLoad), over the same precedence chain — this node's
 	// sources, flag layer included, with one file holding the candidate
-	// (candidateSources, #497, #778) — and the same Resolve, resolved and never
+	// (candidateSources, dev-497, dev-778) — and the same Resolve, resolved and never
 	// installed, so a document the reload or a transaction would refuse is not
-	// reported valid here (#450). One chain and one code path mean one set of
+	// reported valid here (dev-450). One chain and one code path mean one set of
 	// error messages: what an operator sees here is what the reload would log.
 	// Which file is a question only a chain of several files leaves open, and
 	// ?source= answers it; a missing or wrong answer is the request's error.
@@ -896,7 +896,7 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 		if _, _, warnings, rotated, err = h.transactions.resolve(candidate); err != nil {
 			errs := []config.FieldError{{Msg: err.Error()}}
 			if invalid := (*config.Error)(nil); errors.As(err, &invalid) {
-				errs = invalid.Fields // fields, as a transaction answers them (#615)
+				errs = invalid.Fields // fields, as a transaction answers them (dev-615)
 			}
 			h.writeJSON(w, http.StatusUnprocessableEntity, validateResponse{Valid: false, Replaced: replaced, Errors: errs})
 			return
@@ -937,7 +937,7 @@ func (h *controlHandler) validateConfig(w http.ResponseWriter, r *http.Request) 
 // firstReadChecks is one warning per channel of candidate whose d is still the
 // source's, at its segmentDuration: the fields whose rules only the load of its
 // first playlist read checks (config.Config.FirstReadChecks), which a dry run
-// cannot (#1635).
+// cannot (dev-1635).
 func firstReadChecks(candidate *config.Config) []config.FieldError {
 	checks := candidate.FirstReadChecks()
 	var out []config.FieldError
@@ -1029,7 +1029,7 @@ func ViewTime(r *http.Request, clk timing.Clock) (int64, error) {
 // ViewTimePinned reports whether the request pins its view time rather than
 // reading the clock. A pinned instant asks about a fixed moment, so an answer
 // about it cannot change by waiting: the delivery origin holds only a request
-// that reads the clock (#338).
+// that reads the clock (dev-338).
 func ViewTimePinned(r *http.Request) bool {
 	return r.URL.Query().Get(viewTimeParameter) != ""
 }

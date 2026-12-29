@@ -6,9 +6,9 @@ import (
 	"github.com/Eyevinn/open-origin/internal/ingest"
 )
 
-// InputsBehindAnUnboundDoor is checkRouting's door-presence rule (#776), run
+// InputsBehindAnUnboundDoor is checkRouting's door-presence rule (dev-776), run
 // against the doors a running node bound rather than the ones next declares,
-// for #615's reason: a door block is restart-only (RestartRequired names it
+// for dev-615's reason: a door block is restart-only (RestartRequired names it
 // whole), so a door next adds is not open until the node restarts, and an input
 // next adds behind it is one no encoder can reach until then. Its channel would
 // wait out its input timeout and fail. The composition root, which holds the
@@ -80,8 +80,8 @@ func describeDoorInput(address Address) string {
 	return fmt.Sprintf("a %q input", address.Transport)
 }
 
-// InputsOnTheBoundSRTPort is #524's input-versus-door check, run against the
-// SRT door a running node has bound rather than the one next declares (#615).
+// InputsOnTheBoundSRTPort is dev-524's input-versus-door check, run against the
+// SRT door a running node has bound rather than the one next declares (dev-615).
 //
 // Load checks every udp and rtp input against next's listeners.srt
 // (checkListenerPorts), which is the door a start on next would bind. A running
@@ -95,7 +95,7 @@ func describeDoorInput(address Address) string {
 // bound is the door's declaration as it was bound. Inputs are checked against
 // it whatever next declares, a door elsewhere or none at all, since neither
 // moves the bound one. When next declares the door where it is bound, Load has
-// already refused an input on it (#524), so a generation that reaches here has
+// already refused an input on it (dev-524), so a generation that reaches here has
 // none, and this finds nothing to say twice.
 func InputsOnTheBoundSRTPort(bound ListenerConfig, next *Config) []FieldError {
 	var out []FieldError

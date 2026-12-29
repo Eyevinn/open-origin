@@ -8,7 +8,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestARefusedRunHandsItsParameterSetsToTheLegsNextUnit is #562: refuse is one
+// TestARefusedRunHandsItsParameterSetsToTheLegsNextUnit is dev-562: refuse is one
 // of the places the stage declines a unit, so the parameter sets a refused run
 // carried go on to the next unit of its track the way every other decline's do
 // (see drop and carry).
@@ -18,9 +18,9 @@ import (
 // and an out-of-band door — eRTMP's sequence header once per publish,
 // CMAF-Ingest's header once per session — states it nowhere else. The stage
 // refuses that run, because the leg is not the reference and only the
-// reference moves the map (#1262). Then the reference's encoder restarts too,
+// reference moves the map (dev-1262). Then the reference's encoder restarts too,
 // onto the leg's new clock, and its re-anchor places the leg's timeline from
-// its first keyframe that opens its position (band, #1450): the leg's units
+// its first keyframe that opens its position (band, dev-1450): the leg's units
 // before it would open theirs off a sync sample, and are refused with the rest.
 // The first unit the leg places must carry the epoch its encoder restarted
 // with: no later unit restates it, and a Configuration described without it is
@@ -85,9 +85,9 @@ func TestARefusedRunHandsItsParameterSetsToTheLegsNextUnit(t *testing.T) {
 // TestALegRefusedWhoseSiblingsGoStaysRefused is refusedLegFeed with its
 // siblings simply gone at refusedLegSiblingsGone instead of restarting onto
 // the leg's clock: nothing moves the map, since only the reference does
-// (#1262), so the leg stays refused to the input's end and places nothing of
+// (dev-1262), so the leg stays refused to the input's end and places nothing of
 // its new timeline, on A26 throughout (O3). Released at the input's end past
-// the band, it went to positions it opened off a sync sample (#1450).
+// the band, it went to positions it opened off a sync sample (dev-1450).
 func TestALegRefusedWhoseSiblingsGoStaysRefused(t *testing.T) {
 	t.Parallel()
 	gone := stageEpoch.Add(time.Duration(int64(refusedLegSiblingsGone)*videoStep) * time.Second /

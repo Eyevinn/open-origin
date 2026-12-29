@@ -18,7 +18,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A concern file: past filler across a node restart (user guide §6.6, #2379).
+// A concern file: past filler across a node restart (user guide §6.6, dev-2379).
 // Filler is never archived (ARC-2), so the volume holds no pack for a filled
 // position and the only account of it is the log's FillerOpened and
 // FillerClosed rows. Over a surviving timeline.db the restarted node reads

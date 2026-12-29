@@ -72,9 +72,9 @@ type periodSpan struct {
 	takeover bool
 
 	// floored reports that this Period's own retention floor raises its run
-	// (#723): the Period in force, and every Period from the oldest up to the
+	// (dev-723): the Period in force, and every Period from the oldest up to the
 	// first one its floor leaves anything in (heldFrom). A floor spent on a
-	// Period between two others could empty it, and #316's gate would then
+	// Period between two others could empty it, and dev-316's gate would then
 	// take it out of the middle of timeline.mpd, which a dynamic MPD may not
 	// do; its positions under the floor stay listed instead, the cost
 	// internal/hls pays for the same reason.
@@ -146,12 +146,12 @@ func periods(in api.ManifestInput, lock api.TimingLock, now time.Time) []periodS
 //   - The Configuration's first Interval is its first Period, whatever its
 //     policy, as timing.AnchoredAt reads it.
 //   - An Interval whose (ConfigID, IntervalID) the log has already shown opens
-//     nothing. Before #1076 an in-process resume opened its ConfigID again at
+//     nothing. Before dev-1076 an in-process resume opened its ConfigID again at
 //     Interval 1, so a log written then holds an IntervalID twice. The first
 //     row wins, as it does in timing.ConfigChain, and a Period id never repeats.
 //   - An Interval whose anchor is the same map as the Interval before it opens
 //     nothing (timing.SameMap). An in-process resume whose feed ran on through
-//     the restart opens one (#1076), and its media continues the Period in
+//     the restart opens one (dev-1076), and its media continues the Period in
 //     front of it on the timeline that Period already states.
 //   - An Interval that starts at or before the Period in front of it opens
 //     nothing. timing.FillBounds would otherwise drop that Period, which a
@@ -199,7 +199,7 @@ func intervalPeriods(in api.ManifestInput, first periodSpan, now time.Time) []pe
 // reads retention floors by.
 //
 // in.Inits is the programme's ladder, the renditions every Configuration
-// overlapping [From, To) carries (#1503). The Period in force describes it
+// overlapping [From, To) carries (dev-1503). The Period in force describes it
 // already; a retired Period renders its own row's inits, so it is narrowed to
 // the same tracks here.
 func programmePeriods(in api.ManifestInput, spans []periodSpan) []periodSpan {

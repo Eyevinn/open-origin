@@ -20,8 +20,8 @@ import (
 
 // cmafFlapper spends a CMAF-Ingest door's attempt budget: one HTTP POST to
 // the publishing point's manifest, which is routed, counted and dropped. It
-// was the flap scenario's CMAF-Ingest client until #362 made that flap the
-// poster itself reconnecting; #233's lane still uses it to exhaust the door.
+// was the flap scenario's CMAF-Ingest client until dev-362 made that flap the
+// poster itself reconnecting; dev-233's lane still uses it to exhaust the door.
 //
 // It uses one http.Client with keep-alives left on, which is the shape a real
 // encoder has (§5.2 item 19 asks for a persistent connection) and is also the
@@ -131,7 +131,7 @@ func logInstantAfter(t *testing.T, log, marker string, since time.Time) time.Tim
 // went away; rebinding" and "waiting for a cmaf-ingest POST". The window is
 // about a second on this machine, and it is measured here rather than assumed.
 //
-// **#232 went through two answers and this asserts the second.** The first was
+// **dev-232 went through two answers and this asserts the second.** The first was
 // to tell the truth — 503 `rebinding` with a Retry-After, since 404 is what a
 // *misconfigured* encoder earns and the client in that window is almost always
 // the one whose loss opened it. This lane then measured what an encoder does
@@ -152,16 +152,16 @@ func theRebindWindowSaysItIsARebind(t *testing.T, h *Harness, metrics string) ti
 		switch reason {
 		case "rebinding":
 		case "idle":
-			// #235's other half on the same lane: on the per-fragment arm the
+			// dev-235's other half on the same lane: on the per-fragment arm the
 			// door's own idle bound is what reports the loss, and it counts
 			// itself here.
 		case "path-unknown-channel":
 			t.Errorf("ordinary loss recovery moved reason=%q, so an alert on it cannot mean "+
-				"'somebody is posting to the wrong place' (#232)\n%s", reason, metrics)
+				"'somebody is posting to the wrong place' (dev-232)\n%s", reason, metrics)
 		case "attempts":
 			t.Errorf("a two-track encoder was refused under reason=%q by a bound of %d a minute, "+
 				"which is what it spends on itself when every request is an attempt: that is how "+
-				"a channel ends up running on one track with the other refused (#249)\n%s",
+				"a channel ends up running on one track with the other refused (dev-249)\n%s",
 				reason, matrixCMAFAttempts, metrics)
 		default:
 			t.Errorf("the door refused something under reason=%q over an outage with no bounds "+
@@ -197,7 +197,7 @@ func theRebindWindowSaysItIsARebind(t *testing.T, h *Harness, metrics string) ti
 	if !strings.Contains(log, "reason=rebinding") {
 		t.Errorf("a request was refused over this outage and none of it was reason=rebinding; a "+
 			"receiver between a reported loss and its rebind has to be distinguishable from a "+
-			"path that names nothing (#232)\n%s", log)
+			"path that names nothing (dev-232)\n%s", log)
 		return window
 	}
 	refused := logInstant(t, log, `msg="a cmaf-ingest request was refused"`)
@@ -230,7 +230,7 @@ func theRebindWindowSaysItIsARebind(t *testing.T, h *Harness, metrics string) ti
 // and the new Configuration's handover landed on that cell anyway — so the
 // playlist addressed under the new namespace a position whose bytes are under
 // the old one. internal/channel's handoverFloor now clears every position the
-// generator won (#231).
+// generator won (dev-231).
 //
 // So the assertion is the one that was false when this was written: every
 // position the playlist advertises at the join is fetchable at the join. The
@@ -259,7 +259,7 @@ func assertTheJoinServesEveryPositionItAdvertises(
 		if row.Status != 200 {
 			t.Errorf("join: position %d (%s) answered %d at the instant the EXT-X-MAP moved. A "+
 				"position the playlist advertises is one the origin serves, and the boundary the "+
-				"new Configuration opens at is no exception (#231)",
+				"new Configuration opens at is no exception (dev-231)",
 				row.Position.Number, row.Position.Init, row.Status)
 		}
 	}

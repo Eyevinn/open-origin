@@ -10,7 +10,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestARetiredConfigurationOnAnotherDLeavesThePlaylistAtTheHandover (#533).
+// TestARetiredConfigurationOnAnotherDLeavesThePlaylistAtTheHandover (dev-533).
 // A media sequence number is a grid position, so a media
 // playlist never lists two grids: a Configuration on another d than its
 // successor's leaves at the handover, where one on the same d stays one window.
@@ -98,7 +98,7 @@ func TestARetiredConfigurationOnAnotherDLeavesThePlaylistAtTheHandover(t *testin
 	}
 }
 
-// TestADiscontinuityOnARetiredGridIsCountedByItsInstant (#533). A re-anchor
+// TestADiscontinuityOnARetiredGridIsCountedByItsInstant (dev-533). A re-anchor
 // inside the retired Configuration is a boundary a client has passed, and
 // EXT-X-DISCONTINUITY-SEQUENCE counts it once the playlist lists nothing before
 // it. It is a position on the retired grid. Compared as a raw number with the

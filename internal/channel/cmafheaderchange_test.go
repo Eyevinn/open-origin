@@ -27,7 +27,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// DEMUX-10's clean announced switch over CMAF-Ingest (#1173, T-G5): an encoder
+// DEMUX-10's clean announced switch over CMAF-Ingest (dev-1173, T-G5): an encoder
 // posts a new CMAF header mid-session whose avcC describes another resolution,
 // and its fragments run on with the tfdt they were already counting. The
 // decoder's half is internal/ingest's (a changed header opens an epoch); this is

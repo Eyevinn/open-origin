@@ -370,7 +370,7 @@ test("evaluateRecoveryAfterMutation passes once currentTime resumes advancing", 
   assert.equal(outcome.verdict, "passed");
 });
 
-// pdt-step (#1356; ADR-0015's 2026-10-31 amendment): rebuffering across the
+// pdt-step (dev-1356; ADR-0015's 2026-10-31 amendment): rebuffering across the
 // step is the accepted cost, however many `waiting` events it fires. The step
 // is at 1 s and currentTime 40; dash.js at its 5 s target unless a case says
 // otherwise.
@@ -1035,7 +1035,7 @@ test("evaluateReconfigurationRecovery passes once currentTime advances past the 
 // measured at a reconfiguration
 // boundary (a 10-20s freeze) and is exactly what a weaker claim must not
 // paper over.
-// #224: the rung label is read from the manifest once, so across a
+// dev-224: the rung label is read from the manifest once, so across a
 // reconfiguration it is stale. The verdict has to read what the decoder is
 // producing, and the two cases below are the two ways a label-only read goes
 // wrong: a stale label that names a rung the new ladder no longer has, on a
@@ -1228,7 +1228,7 @@ test("killRenditionOutcome preserves a recovery failure when the pin escaped", (
   assert.match(outcome.reason, /fatal error/);
 });
 
-// --- thumbnails (#485) ----------------------------------------------------
+// --- thumbnails (dev-485) ----------------------------------------------------
 
 // A timeline.mpd as internal/dash writes it: a Period handed over at 1000s,
 // whose image set's S run begins with the sheet holding that instant, ten
@@ -1331,7 +1331,7 @@ test("thumbnailFraction is the answered share, and none of nothing is not a shar
   assert.deepEqual(thumbnailFraction([]), { answered: 0, total: 0, fraction: null });
 });
 
-// --- programmes (#1505) -------------------------------------------------
+// --- programmes (dev-1505) -------------------------------------------------
 
 const T0 = Date.parse("2026-11-02T10:00:00Z");
 const iso = (ms) => new Date(ms).toISOString().replace(".000Z", "Z");
@@ -1359,7 +1359,7 @@ test("play-programme picks the newest recorded programme closed two segments", (
 
 test("a programme off the grid is judged over what its documents state, from From's position to To", () => {
   // From and To a second past the grid: the documents start at From's position
-  // and end at To (#1577), nine seconds where To − From is eight.
+  // and end at To (dev-1577), nine seconds where To − From is eight.
   const list = [entry(T0 + 1000, "recorded"), entry(T0 + 9000, "airing")];
   assert.equal(pickProgramme(list, "recorded", T0 + 13000).programme.lengthSeconds, 9);
   assert.equal(pickProgramme(list, "airing", T0 + 14000).programme.lengthSeconds, 9);
@@ -1438,14 +1438,14 @@ test("ended away from the programme's length fails", () => {
   assert.match(out.reason, /not within half a segment/);
 });
 
-test("ended one whole segment short of the programme's length fails (#1525)", () => {
+test("ended one whole segment short of the programme's length fails (dev-1525)", () => {
   const baseline = programmeSnap();
   const out = evaluateProgrammeEnded({ baseline, samples: [programmeSnap({ currentTime: 6.016, ended: true, at: 6100 })], programme: recorded });
   assert.equal(out.verdict, "measured-not-passed");
   assert.match(out.reason, /not within half a segment/);
 });
 
-test("ended with media past the programme's length fails (#1532)", () => {
+test("ended with media past the programme's length fails (dev-1532)", () => {
   const baseline = programmeSnap();
   const out = evaluateProgrammeEnded({
     baseline,
@@ -1456,7 +1456,7 @@ test("ended with media past the programme's length fails (#1532)", () => {
   assert.match(out.reason, /media runs past the programme's 8s/);
 });
 
-test("ended with media stopping a quarter segment short of the programme's length fails (#1577)", () => {
+test("ended with media stopping a quarter segment short of the programme's length fails (dev-1577)", () => {
   const baseline = programmeSnap();
   const short = evaluateProgrammeEnded({
     baseline,
@@ -1487,14 +1487,14 @@ test("a programme first played away from its start fails", () => {
   assert.match(out.reason, /first played at 4.5s/);
 });
 
-test("a programme that jumps away from its start once playing fails (#1532)", () => {
+test("a programme that jumps away from its start once playing fails (dev-1532)", () => {
   const baseline = programmeSnap({ firstPlayingTime: 2, currentTime: 38.1, startedLive: true });
   const out = evaluateProgrammeEnded({ baseline, samples: [programmeSnap({ currentTime: 8, ended: true, at: 8000 })], programme: airing });
   assert.equal(out.verdict, "measured-not-passed");
   assert.match(out.reason, /was at 38.1s once playing/);
 });
 
-test("a programme whose start the channel does not hold is blocked, not failed (#2400)", () => {
+test("a programme whose start the channel does not hold is blocked, not failed (dev-2400)", () => {
   // Step 4b's dash.js: the channel joined the airing programme 210 s late, so
   // its document lists from 210 s and the player rightly started there.
   const programme = { from: iso(T0), to: iso(T0 + 300000), state: "airing", lengthSeconds: 300 };
@@ -1526,7 +1526,7 @@ test("which document the player found open decides who owns the result", () => {
   assert.equal(unknown.verdict, "inconclusive-harness");
 });
 
-// --- node-restart (#2400) ----------------------------------------------
+// --- node-restart (dev-2400) ----------------------------------------------
 
 // pressSnap is one player's sample across a press: a second of play per second
 // of wall time, 25 frames presented a second.
@@ -1616,7 +1616,7 @@ test("node-restart with a programme holds it to its end across the press", () =>
   assert.match(watched.reason, /no press fell/);
 });
 
-test("node-restart on a programme the channel joined late is blocked, not failed, and keeps the press (#2552, #2495)", () => {
+test("node-restart on a programme the channel joined late is blocked, not failed, and keeps the press (dev-2552, dev-2495)", () => {
   // Step 4b's dash.js across a press: the channel holds the airing programme
   // from 210 s, so the player rightly first played there, past the programme's start.
   const programme = { state: "airing", lengthSeconds: 300 };
@@ -1634,7 +1634,7 @@ test("node-restart on a programme the channel joined late is blocked, not failed
   assert.match(listed.reason, /first played at 210.338s/);
 });
 
-// The first live node-restart run (#2486, 2486-observe): the driver samples
+// The first live node-restart run (dev-2486, 2486-observe): the driver samples
 // at once after the start-up baseline, within one frame, so the first sample's
 // frame count equals the baseline's. That is not a stall; frames must rise
 // between the driver's own samples from the first on.
@@ -1648,7 +1648,7 @@ test("playbackFaultAcrossPress does not judge the first sample's frames against 
 });
 
 // A load with fewer than two samples has no frames judged, so it does not pass
-// (#2486): --observe reads a load started after its
+// (dev-2486): --observe reads a load started after its
 // window as press "none" on its first sample (five of six loads in one run).
 test("a node-restart load decided on fewer than two samples is blocked-not-failed, frames not judged; from two on, frames decide", () => {
   const none = { state: "none", decidedAt: 0 };
@@ -1680,7 +1680,7 @@ test("playbackFaultAcrossPress stops judging frames once the player has ended", 
   assert.equal(playbackFaultAcrossPress(pressBaseline, samples), null);
 });
 
-// #2486: --observe on the live edge starts
+// dev-2486: --observe on the live edge starts
 // no load once its --soak-seconds window is over. A load not started is listed,
 // never a pass and never counted; the run is the loads that ran (here
 // attempt 1's hls ran, its dash and attempts 2 and 3 were not started).
@@ -1757,7 +1757,7 @@ test("pressOutcomeBoundSeconds is the node's own bounds: five positions, the sea
   assert.equal(pressOutcomeBoundSeconds(2, 30), 80);
 });
 
-// #2486: an --observe run is graded on whether
+// dev-2486: an --observe run is graded on whether
 // it saw a press decided, not attempt by attempt alone.
 test("an --observe run that saw no press decided is blocked, no press seen; a run passes only with a press handed over and nothing stalled", () => {
   const watched = (state, extra = {}) => evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11, () => extra),
@@ -1783,7 +1783,7 @@ test("an --observe run that saw no press decided is blocked, no press seen; a ru
   assert.equal(observedRunVerdict([watched("handed-over", { stalled: 1 })]).verdict, "measured-not-passed");
 });
 
-// #2486: the run's verdict, as drive.mjs main reports and exits on it.
+// dev-2486: the run's verdict, as drive.mjs main reports and exits on it.
 test("an --observe run's verdict is observedRunVerdict's, and without --observe the attempts' combined verdict", () => {
   const watched = (state) => evaluateNodeRestart({ baseline: pressBaseline, samples: pressSamples(11, () => ({})),
     press: { state, decidedAt: 2, reason: "R" } });

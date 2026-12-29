@@ -10,18 +10,18 @@ import (
 	"github.com/Eyevinn/open-origin/internal/testsupport"
 )
 
-// The route-takeover clauses on every door with a routing table (#730,
-// #452, #495, #556): eRTMP, SRT and CMAF-Ingest each run one table through an
+// The route-takeover clauses on every door with a routing table (dev-730,
+// dev-452, dev-495, dev-556): eRTMP, SRT and CMAF-Ingest each run one table through an
 // adapter. internal/hub's successor_test.go holds the hub-side property clause 3
 // rests on, and internal/live's channelrestart_live_test.go is the same takeover
 // end to end.
 
 // The route-takeover rule, once for every door that keeps a routing table
-// (#730). eRTMP keys its table by app and key, SRT by streamid and
+// (dev-730). eRTMP keys its table by app and key, SRT by streamid and
 // CMAF-Ingest by path prefix, and all three answer the same question when a
 // channel restarts: what becomes of an entry whose owner is on its way out
 // while the successor already asks for it. The answer was missing at one door
-// after another (#452, #495, #556), so the clauses are written here as one
+// after another (dev-452, dev-495, dev-556), so the clauses are written here as one
 // table and every door runs it through a small adapter:
 //
 //  1. The context that registered an entry reuses it.
@@ -30,7 +30,7 @@ import (
 //  4. Cleanup removes only its own entry.
 //
 // CMAF-Ingest is exempt from clause 1: its route lives for one session, and the
-// rebinding mark covers the gap until the branch attaches again (#232).
+// rebinding mark covers the gap until the branch attaches again (dev-232).
 //
 // Clause 3 is safe to hold only because the hub never starts a channel's source
 // while its previous run's context is live; internal/hub's

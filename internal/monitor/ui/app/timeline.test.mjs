@@ -1,7 +1,7 @@
-// The timeline (#1509, drawn as #1550's visual spec §6 has it) and the
+// The timeline (dev-1509, drawn as dev-1550's visual spec §6 has it) and the
 // recent-events list over the events body the Go test records
 // (internal/monitor/testdata) and a schedule answer in the schedule route's
-// shape (#1553), and the spans the panel asks both routes for. Run by
+// shape (dev-1553), and the spans the panel asks both routes for. Run by
 // `make console-check`.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,12 +48,12 @@ test('programmes: those that aired solid with the event\'s sentence, the planned
     { cls: 'planned', style: 'left:66.67%;width:33.33%',
       title: 'Kulturnyheterna, planned from 11:20Z' },
   ]);
-  // The two that aired play when clicked (#1551); the planned one does not.
+  // The two that aired play when clicked (dev-1551); the planned one does not.
   assert.deepEqual([...row(html, 'programme').matchAll(/data-play="([^"]+)"/g)].map((m) => m[1]),
     ['2026-08-14T10:58:30Z', '2026-08-14T10:59:20Z']);
 });
 
-test('a planned entry inside another is drawn after it, on top, and marked nested (#1559)', () => {
+test('a planned entry inside another is drawn after it, on top, and marked nested (dev-1559)', () => {
   const nested = { entries: [
     { title: 'Film', from: '2026-08-14T11:20:00Z', to: '2026-08-14T12:30:00Z' },
     { title: 'Inner', from: '2026-08-14T11:30:00Z', to: '2026-08-14T11:40:00Z' },
@@ -109,7 +109,7 @@ test('every event but programme entries is a glyph of its type; near ones merge 
   ]);
   assert.equal(glyphs[1].tip, escaped(`10:59:30Z  interval.closed\n${text('interval.closed')}`));
   // A format change is a configuration.opened (events.go's describe): its own
-  // glyph, carrying the Go route's sentence (#1643).
+  // glyph, carrying the Go route's sentence (dev-1643).
   assert.equal(glyphs[5].tip, escaped(`10:59:50Z  configuration.opened\n${text('configuration.opened')}`));
   assert.equal(glyphs[0].tip, escaped(`10:59:05Z  filler.opened\n${text('filler.opened')}\n\n10:59:05Z  state.change\n${text('state.change')}`));
   // At the bar's own width the whole minute is within 8 px: one count of ten.
@@ -121,14 +121,14 @@ test('every event but programme entries is a glyph of its type; near ones merge 
 });
 
 test('the bar lists no event by name: each mark names its own, only in its tooltip', () => {
-  // The event legend under the timeline went (#1550): the state
+  // The event legend under the timeline went (dev-1550): the state
   // legend in the head is the bar's only legend.
   const shown = bar({ at, zoom: 1, past, future }).replace(/<[^>]*>/g, ' ');
   assert.doesNotMatch(shown, /opened|closed|change|missing|concealed|PDT|events/);
 });
 
 test('no glyph takes a class the page styles or looks up for something else, so no poll hides a mark', () => {
-  // The segments-missing glyph was .missing (#1550): the stylesheet's
+  // The segments-missing glyph was .missing (dev-1550): the stylesheet's
   // "no such channel" rule gave it 48 px margins, and channel.js's poll found
   // it with $('.missing') and hid it, until the timeline's poll drew it again.
   const source = (name) => readFileSync(new URL(name, import.meta.url), 'utf8');
@@ -239,7 +239,7 @@ test('zoomed cuts a longer read to the zoom as the routes would answer it: in fo
 
 // A read of 09:00 to 11:00 cut to ±1h, so [10:00, 11:00) is drawn: filler
 // opened on configuration 1 at 09:40 and v720 left it at 09:50, which leaves it
-// open (#664); Rapport aired 09:45 to 09:55, over before the zoom.
+// open (dev-664); Rapport aired 09:45 to 09:55, over before the zoom.
 test('zoomed keeps a span open that a row naming tracks left before the zoom, and no programme that ended before it', () => {
   const row = (at, type, event) => ({ at: `2026-08-14T${at}:00Z`, kind: type.split('.')[0], type, event, text: type });
   const filler = row('09:40', 'state.change', { channelID: 'ch-a', state: 'FILLER' });

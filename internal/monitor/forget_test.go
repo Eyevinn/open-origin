@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// The store forgets at the source (#572): a channel that opens a Configuration
+// The store forgets at the source (dev-572): a channel that opens a Configuration
 // keeps only the tracks and inputs it declares, and a channel the hub removed is
 // forgotten whole. Readiness, /api/streams and the scrape all read this store,
 // so each test below reads one of them rather than the maps.
@@ -34,7 +34,7 @@ func TestARemovedRenditionDoesNotHoldReadinessDown(t *testing.T) {
 	first.SegmentProduced("v720", 1, clock.Now())
 	first.SegmentProduced("v1080", 1, clock.Now())
 	first.DTSRecurred("mid", "v1080")
-	first.GOPOffGrid("v1080") // the refusal that failed it, until the Configuration drops v1080 (#1640)
+	first.GOPOffGrid("v1080") // the refusal that failed it, until the Configuration drops v1080 (dev-1640)
 	// The restart's closeGeneration, then the Configuration without v1080.
 	first.State(ChannelStopped)
 	second := health.Open("ch-a", []api.TrackID{"v720"}, []string{"mid"}, false)
@@ -62,7 +62,7 @@ func TestARemovedRenditionDoesNotHoldReadinessDown(t *testing.T) {
 // set, and Channel's promise — series continue rather than reset — still holds
 // for every series but input_active. Which leg carries is cleared at the
 // reopen and absent until the rebuilt stage's arbiter reports its legs, which
-// a stage with no standby never does (#2471).
+// a stage with no standby never does (dev-2471).
 func TestASupervisedRebuildKeepsEveryRemainingSeries(t *testing.T) {
 	clock := timing.NewScriptedClock(healthEpoch)
 	health := NewHealth(clock)

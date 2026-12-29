@@ -24,13 +24,13 @@ import (
 
 // ladderSegmentDuration must match test/live/ladder.cue.tmpl's d. The outage
 // SLI is useful to operators only if it changes before one more segment can be
-// expected after the last media the channel accepted (#1081), so this duration
+// expected after the last media the channel accepted (dev-1081), so this duration
 // is the core of the test's deadline rather than loose margin: see
 // outageEvidenceBound for the terms between that instant and the feed's stop.
 const ladderSegmentDuration = 2 * time.Second
 
 // outageEvidenceBound is how long after the feed's stop the outage evidence may
-// take to be seen, as the sum of the terms between the two instants (#1081):
+// take to be seen, as the sum of the terms between the two instants (dev-1081):
 //
 //   - presence's own bound, d after the last unit the packager accepted: the
 //     sink polls every d/2 (Sink.deadlineCheckInterval) and a poll skips a track
@@ -39,7 +39,7 @@ const ladderSegmentDuration = 2 * time.Second
 //   - the paced stage's release of what it still holds once arrivals stop,
 //     within lostAfter plus one ticker cadence, which is lostAfter again, of
 //     each unit's own instant (timing.LostAfter, the stage's own value at the
-//     feed's rate; #889);
+//     feed's rate; dev-889);
 //   - the feed's lead, how far its last placed units' grid instants were ahead
 //     of their arrivals, which the pacer holds them by; and
 //   - WaitFor's poll, by which a scrape can see the evidence late.
@@ -77,10 +77,10 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	h.expectsFillerReturnDiscards(boundedByEvents, "the restart goes to filler, and the restarted encoder's media for the filled positions is "+
 		"dropped: 256 to 269 units in the run that first counted it")
 	h.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the lane's subject: one re-anchor in each "+
-		"of the four archived runs (#1674)")
+		"of the four archived runs (dev-1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "the restart is re-anchored, and the units of the new session that no Interval can place, "+
 		"ahead of its first IDR or below its boundary, are discarded: 1 unit in the run that first "+
-		"counted it (#645)")
+		"counted it (dev-645)")
 	waitForLive(t, h, "v1080", "v720", "v540", "a-main")
 	before, ok, raw, err := h.reanchors("ladder")
 	if err != nil || !ok {
@@ -127,7 +127,7 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 	// CheckDeadlines on the same tick, so on a channel whose tracks the generator
 	// can stand in for -- which is this ladder, at the schema's own filler
 	// defaults -- every lost position is written before the backstop can give up
-	// on it. The counter is now the set the fill cannot cover (MON-11, #22), and
+	// on it. The counter is now the set the fill cannot cover (MON-11, dev-22), and
 	// this scenario is not in it.
 	//
 	// The eleven runs bounded the *backstop's* arrival and nothing else. The
@@ -152,7 +152,7 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		restarted = body
 		return present && value == before+1, fmt.Sprintf("want=%.0f got=%.0f present=%t\n%s", before+1, value, present, body), err
 	})
-	// Counted as what it is (#759, #814): the restarted encoder came back on a
+	// Counted as what it is (dev-759, dev-814): the restarted encoder came back on a
 	// UDP door's new session, the one after a lost one, and on a timeline of its
 	// own. That is a timeline break and not a rebind, which is a session back
 	// on the timeline the lost one was on.
@@ -171,7 +171,7 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 		observation := fmt.Sprintf("status=%d discontinuities=%d\n%s", status, strings.Count(string(body), "#EXT-X-DISCONTINUITY\n"), body)
 		return err == nil && status == 200 && strings.Count(string(body), "#EXT-X-DISCONTINUITY\n") == 1, observation, err
 	})
-	// DEMUX-10: a re-anchor is a new Interval under the same configID (#1173). The
+	// DEMUX-10: a re-anchor is a new Interval under the same configID (dev-1173). The
 	// restarted encode is the same command, so nothing init-defining changed; the
 	// playlist spanning the discontinuity addresses every segment and map on both
 	// sides of it under the one namespace.
@@ -180,7 +180,7 @@ func TestAnEncoderRestartReanchorsAndPublishesOneDiscontinuity(t *testing.T) {
 			" a re-anchor keeps the configID\n%s", after, configsBefore, spanning)
 	}
 	// RFC 8216 section 4.3.2.5: an I-frames-only playlist states EXT-X-MAP on the
-	// first segment after each discontinuity (#1028). A WaitFor, as the sibling
+	// first segment after each discontinuity (dev-1028). A WaitFor, as the sibling
 	// above, because the I-frame track may close a position after its rendition.
 	h.WaitFor(20*time.Second, "I-frame playlist restating EXT-X-MAP after the discontinuity", func() (bool, string, error) {
 		body, status, err := h.get(h.public, h.publicBase+"/channels/ladder/hls/v1080-iframe.m3u8")
@@ -309,7 +309,7 @@ func advertisedDepth(t *testing.T, document []byte) time.Duration {
 
 var advertisedDepthAttribute = regexp.MustCompile(`timeShiftBufferDepth="PT(?:(\d+)M)?(?:([0-9]+(?:\.[0-9]+)?)S)?"`)
 
-// requireOneAdvertisedWindow is #39's claim, measured, as #1018 restates it:
+// requireOneAdvertisedWindow is dev-39's claim, measured, as dev-1018 restates it:
 // the MPD's depth and the media playlist's oldest position describe one
 // segment set at one moment, and the playlist lists the shorter of that depth
 // and the channel's hlsWindow. DASH lists the window the node keeps and HLS
@@ -341,14 +341,14 @@ func requireOneAdvertisedWindow(t *testing.T, h *Harness, label string) {
 		t.Errorf("%s: the MPD advertises %v of depth and the channel's hlsWindow is %v, so the media "+
 			"playlist reaches back to position %d, and it starts at %d — %d positions apart. The two "+
 			"documents describe one segment set, and the playlist lists the shorter of the two "+
-			"(#39, #1018)\n%s\n%s",
+			"(dev-39, dev-1018)\n%s\n%s",
 			label, depth, hls, reach, listed[0].Number, drift, document, playlist)
 	}
 }
 
 // scenarioHLSWindow is how much of the window the scenario's HLS media playlist
 // lists, read off the document the node was started with and worked out here
-// from #1018's decision rather than by the product's own function, so the
+// from dev-1018's decision rather than by the product's own function, so the
 // assertion is a statement about the published numbers: hlsWindow when the
 // scenario writes it, otherwise config.DefaultHLSWindowSegments segments, and
 // never more than the window.
@@ -397,7 +397,7 @@ func gridPositionAt(at time.Time, d time.Duration) int64 { return at.UnixNano() 
 //     process, so a URL a player held from before the restart is a 404 and the
 //     advertised depth is what has been rebuilt since. This is the half
 //     TestASpilledWindowSurvivesANodeRestart contradicts with segdir configured
-//     — where since #119 the previous window is advertised as well as served —
+//     — where since dev-119 the previous window is advertised as well as served —
 //     and neither is a contract without the other. What spill buys is stated
 //     exactly by the gap between these two tests, so a change that blurred it
 //     would be a change to OUT-8.

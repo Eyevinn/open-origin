@@ -11,7 +11,7 @@ import (
 )
 
 // Concern: a late return whose keyframe stays on the anchor's map opens no new
-// interval (#1421), and the guards that keep a real rate or map change opening one.
+// interval (dev-1421), and the guards that keep a real rate or map change opening one.
 
 // lateCut is one tap cut under a running encoder: video frames [from, to) and
 // the audio beside them never come, and the units after it arrive late by
@@ -69,10 +69,10 @@ func lateReturn(frames int, cuts ...lateCut) []api.MediaUnit {
 	return units
 }
 
-// TestALateReturnWhoseIDRStaysOnTheAnchorsMapOpensNoInterval is #1421. A tap
+// TestALateReturnWhoseIDRStaysOnTheAnchorsMapOpensNoInterval is dev-1421. A tap
 // cut under a running encoder returns on the encoder's own timeline, and a
 // return late by more than DriftTolerance is held and corroborated as a break
-// (anomalous's backward half, #253). The anchor its IDR snaps from its arrival
+// (anomalous's backward half, dev-253). The anchor its IDR snaps from its arrival
 // (ADR-0002, down) lands in the position the anchor in force already maps that
 // IDR to whenever the lateness left the IDR's arrival inside it: the same map.
 // Opened as an Interval, it was an anchor-broken row with nothing moved, which
@@ -113,7 +113,7 @@ func TestALateReturnWhoseIDRStaysOnTheAnchorsMapOpensNoInterval(t *testing.T) {
 			}
 			// The returning video from its IDR on is placed, all of it, and once it
 			// is, every track is on the one map again: the offset the late audio
-			// was given meanwhile (#233's override) goes, as a re-anchor clears it.
+			// was given meanwhile (dev-233's override) goes, as a re-anchor clears it.
 			sent, got := 0, 0
 			for _, unit := range lateReturn(frames, lateCut{from: 503, to: 690, late: tc.late}) {
 				if unit.TrackID == "v720" && unit.PTS >= 700*videoStep {
@@ -174,12 +174,12 @@ func audioOffItsVideo(placed []GridUnit) int {
 	return off
 }
 
-// TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap (#1430): a
+// TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap (dev-1430): a
 // same-map release re-measures every track's Interval offset, as a re-anchor
 // does, and a re-anchor's new Interval measures it from units at or past its
 // boundary. Measured instead from the audio that returned ahead of the IDR,
 // 3.55 s late where the IDR, 19 frames on, was 2.65 s late, the audio's offset
-// sat about 0.9 s off the video's, and the next late return (#233's override,
+// sat about 0.9 s off the video's, and the next late return (dev-233's override,
 // judged from it) put 259 audio units more than 100 ms off their video. Three
 // cuts, each returning late (the seed 98, without its jitter): the first moves
 // the map by d, the second lands its IDR on the map in force, and the third
@@ -203,7 +203,7 @@ func TestALateReturnAfterASameMapReleaseKeepsTheAudioOnItsVideosMap(t *testing.T
 }
 
 // TestARateChangeOnTheMapInForceStillOpensAConfiguration is the guard's other
-// side (#1430): a run that settled at a new frame rate opens a Configuration
+// side (dev-1430): a run that settled at a new frame rate opens a Configuration
 // whatever its anchor, since the rate is the Configuration's (TIME-1). Here
 // the encoder stopped for 10 s and came back at 50 fps on the wall clock, 1.3
 // s late, so its IDR snaps onto the map in force.
@@ -247,8 +247,8 @@ func TestARateChangeOnTheMapInForceStillOpensAConfiguration(t *testing.T) {
 }
 
 // TestAnAudioOverrideAfterASameMapReleaseStaysWithinTheFeedsLateness is the
-// re-measured offset's other half (#1421). The audio's own late return can be
-// repaired by an override (#233) after the video's IDR was released on the map
+// re-measured offset's other half (dev-1421). The audio's own late return can be
+// repaired by an override (dev-233) after the video's IDR was released on the map
 // in force, and every unit placed on that override reads the override's offset.
 // Recorded only from the IDR's PTS on, that reading came seconds into the
 // catch-up, a different phase from the one the override was measured at, and
@@ -286,12 +286,12 @@ func TestAnAudioOverrideAfterASameMapReleaseStaysWithinTheFeedsLateness(t *testi
 	}
 }
 
-// TestALateReturnAfterARestartBelowASameMapReleaseIsStillHeld (#1430): the
+// TestALateReturnAfterARestartBelowASameMapReleaseIsStillHeld (dev-1430): the
 // re-measure a same-map release starts is tied to the anchor it released on.
 // Here the release is at the IDR's PTS P (28 s), and an encoder restarted from
 // zero 40.5 s into the channel re-anchors with a timeline that runs below P.
 // Its next cut returns 1.9 s late: more than DriftTolerance past the restart's
-// own offset, so #253's backward half holds it and its IDR moves the map by d,
+// own offset, so dev-253's backward half holds it and its IDR moves the map by d,
 // as before same-map releases. Untied, no track would record its offset under
 // the restart's anchor until its PTS passed P, so the return was judged from
 // zero, inside a segment plus the tolerance, and placed late on the restart's
@@ -319,15 +319,15 @@ func TestALateReturnAfterARestartBelowASameMapReleaseIsStillHeld(t *testing.T) {
 	}
 }
 
-// TestALateReturnWithNoIDRInItsHoldPutsTheAudioBackOnItsVideosMap is #1429.
+// TestALateReturnWithNoIDRInItsHoldPutsTheAudioBackOnItsVideosMap is dev-1429.
 // Both tracks return 1.3 s late on the encoder's own timeline and are held as a
-// break (#253). The audio cannot break the anchor, so #233 gives it an override
+// break (dev-253). The audio cannot break the anchor, so dev-233 gives it an override
 // shifted by its lateness. The video's run corroborates, but its IDR (frame 700)
 // is not in it when frame 688 reads inside the tolerance again and releases the
 // run onto the anchor in force (send), so breakAnchor never ran and nothing
 // cleared the override: every returning audio unit sat 1.3 s off its video
 // (1556 of 1556). The release clears every override, as a same-map one does
-// (#1430), and the audio is back on its video's map from the video's release on.
+// (dev-1430), and the audio is back on its video's map from the video's release on.
 // What the audio placed during the hold stays where the override put it, and no
 // returning unit is refused.
 func TestALateReturnWithNoIDRInItsHoldPutsTheAudioBackOnItsVideosMap(t *testing.T) {
@@ -360,7 +360,7 @@ func TestALateReturnWithNoIDRInItsHoldPutsTheAudioBackOnItsVideosMap(t *testing.
 }
 
 // TestAnOnTimeReturnAfterANoIDRReleaseIsPlacedWhereItBelongs pins what the
-// no-IDR release keeps (#1429): the overrides go and the Interval offsets stay.
+// no-IDR release keeps (dev-1429): the overrides go and the Interval offsets stay.
 // The anchor did not move, and an offset recorded again at the release reads the
 // lateness at that instant: the video's at the run's first unit, 1.3 s late,
 // against the 0.6 s the snap left it. A later cut whose return is on time then

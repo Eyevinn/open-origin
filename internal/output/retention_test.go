@@ -181,7 +181,7 @@ func spilledRun(t *testing.T, segments int64) (*store.Memory, *store.Spill, *Wri
 		// A node's commits land within the partition after their roll; here the
 		// whole run takes microseconds, so an evicted pack's quota would still be
 		// in flight when the next pack asks for room, and which packs are refused
-		// would follow the scheduler (#2304). Settle gives each segment the time
+		// would follow the scheduler (dev-2304). Settle gives each segment the time
 		// a real partition would.
 		spill.Settle()
 	}
@@ -306,14 +306,14 @@ func TestARingOnlyOriginStillAdvertisesTheWholeWindow(t *testing.T) {
 // instant the depth reaches back to is the position the playlist starts listing
 // at — the same window, spelled the two ways the two protocols spell it.
 
-// afterARestart is #39's fixture: a log that begins `age` before the view
+// afterARestart is dev-39's fixture: a log that begins `age` before the view
 // instant, a window still asking for a minute, and a retention floor a whole
 // minute back because `segdir` swept the previous process's committed packs
 // back in. A restart is exactly that — the standalone profile keeps the log in
 // process — so a node twenty seconds past one is indistinguishable from a
 // channel twenty seconds old.
 //
-// Since #119 that is the shape of a restart that **mints**: an edited
+// Since dev-119 that is the shape of a restart that **mints**: an edited
 // declaration, or a volume with no record of this one, opens a namespace with
 // nothing under it and both documents begin where this process did. A restart
 // that *resumes* writes a different log — its Interval is anchored back where
@@ -391,7 +391,7 @@ func advertisedDepth(t *testing.T, document string) time.Duration {
 // floor at the Configuration's handover. Take the floor out of either one and
 // that document falls back to the start of the window its operator configured
 // while the other stays at the handover — which is precisely the disagreement
-// #39 found, arriving through whichever half regressed.
+// dev-39 found, arriving through whichever half regressed.
 func TestTheAdvertisedDepthAndThePlaylistFloorAreOneWindow(t *testing.T) {
 	view := originEpoch.Add(time.Hour).Add(1300 * time.Millisecond)
 	in := afterARestart(view, 20*time.Second)

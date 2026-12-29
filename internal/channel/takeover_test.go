@@ -24,10 +24,10 @@ import (
 )
 
 // A concern file: a taker's channel beside a running predecessor (ADR-0017,
-// #2264): opening with no gap, the drift test it skips and the half-frame rule it
-// keeps (#2333), and the refusal of audio past the margin on the kept map.
+// dev-2264): opening with no gap, the drift test it skips and the half-frame rule it
+// keeps (dev-2333), and the refusal of audio past the margin on the kept map.
 
-// TestATakerOpensBesideARunningPredecessorWithNoGap is #2264's opening: the
+// TestATakerOpensBesideARunningPredecessorWithNoGap is dev-2264's opening: the
 // taker starts on the volume and timeline the running node is still writing,
 // so the newest Interval is open and its newest listed position is in no pack,
 // as after a SIGKILL. The predecessor runs on and seals it, so nothing it left
@@ -84,10 +84,10 @@ func TestATakerOpensBesideARunningPredecessorWithNoGap(t *testing.T) {
 }
 
 // TestATakerWhosePredecessorStoppedJudgesARestartedFeedOnItsDrift is the
-// ertmp-takeover red on #2340: the encoder's connection dies with the running
+// ertmp-takeover red on dev-2340: the encoder's connection dies with the running
 // node and ffmpeg restarts its timestamps from the top, so the taker's first IDR
 // carries the anchor's own PTS 20 s late. The drift test is skipped only while
-// the predecessor still runs when that IDR is adopted (#2333), not whenever it
+// the predecessor still runs when that IDR is adopted (dev-2333), not whenever it
 // ran when the channel started.
 func TestATakerWhosePredecessorStoppedJudgesARestartedFeedOnItsDrift(t *testing.T) {
 	t.Parallel()
@@ -138,12 +138,12 @@ func TestATakerWhosePredecessorStoppedJudgesARestartedFeedOnItsDrift(t *testing.
 }
 
 // TestATakerKeepsTheRunningNodesMapThoughItsFeedCaughtUpFromALateStart is
-// #2333's red: the map opened on an encoder 2.3 s behind its own timestamps
+// dev-2333's red: the map opened on an encoder 2.3 s behind its own timestamps
 // (ffmpeg at 0.06x under load), which had caught up by the hand-off. The
 // taker reads that node's feed gapless, so it keeps the map on the half-frame
 // rule alone, and its first IDR, 2 s ahead of its arrival on
 // that map, is not broken off it; a cold start onto the same feed still derives
-// afresh, as a live gap that long would (#2260).
+// afresh, as a live gap that long would (dev-2260).
 func TestATakerKeepsTheRunningNodesMapThoughItsFeedCaughtUpFromALateStart(t *testing.T) {
 	t.Parallel()
 	units := readFixture(t)
@@ -186,11 +186,11 @@ func TestATakerKeepsTheRunningNodesMapThoughItsFeedCaughtUpFromALateStart(t *tes
 	}
 }
 
-// TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused is #2341: the map opened on an encoder
+// TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused is dev-2341: the map opened on an encoder
 // further behind its own timestamps than the margin audio with nothing placed is judged on ahead of
 // its map (d + DriftTolerance, evidence.go:440 and :451), and the encoder caught up before the
-// hand-off. The taker keeps the map and its video on it (#2333), but its audio's first unit is not
-// spared (#2341): judged on its drift, it is held and given a map of its own (reanchorTrack), off
+// hand-off. The taker keeps the map and its video on it (dev-2333), but its audio's first unit is not
+// spared (dev-2341): judged on its drift, it is held and given a map of its own (reanchorTrack), off
 // the one the running node cuts it on. So no audio position is cut alike on the two nodes, and the
 // same-cut gate (handoff/takeover.go), which passes only once every forwarded track has a position
 // cut alike, refuses the takeover before the seal. Half a segment past the margin, so the arrival
@@ -285,7 +285,7 @@ func TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused(t *testing.T) {
 }
 
 // TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime is the
-// premise #2402's design rests on: a taker of an hls-pull channel is forwarded
+// premise dev-2402's design rests on: a taker of an hls-pull channel is forwarded
 // nothing and pulls the origin itself, so on an arrival-time channel its
 // positions are byte-identical to the running node's only if the map it keeps
 // from the log places the same media alike though its own fetches arrive later.
@@ -296,7 +296,7 @@ func TestATakerWhoseAudioSitsPastTheMarginOnTheKeptMapIsRefused(t *testing.T) {
 // with no PDT (hlspull.go's pacing), and 0.7 s of a slow fetch. Every position
 // both cut, but the taker's first (which it does not tell, handoff.Taking.Cut)
 // and each one's last, is the same bytes. A taker trailing by 2.3 s here
-// (measured on #2402; 2.1 s still cuts alike) cuts its audio differently, so
+// (measured on dev-2402; 2.1 s still cuts alike) cuts its audio differently, so
 // the same-cut gate refuses it and nothing is lost.
 func TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime(t *testing.T) {
 	t.Parallel()
@@ -364,7 +364,7 @@ func TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime(t *te
 	}
 }
 
-// TestATakerServesTheVolumesBytesForAPositionTheRunningNodeCommitted is #2489:
+// TestATakerServesTheVolumesBytesForAPositionTheRunningNodeCommitted is dev-2489:
 // a taker of a pulled channel opens inside a position, so its cut of that first
 // position, which the running node also cut and committed before its seal,
 // conceals its audio. The same-cut gate never compares that position
@@ -377,7 +377,7 @@ func TestATakerPullingTheOriginItselfCutsAsTheRunningNodeDoesOnArrivalTime(t *te
 // channel cuts; no row or byte is set by hand.
 //
 // On the arrival-time arm the concealed position is in the taker's ring, which
-// gives it up. On the PDT arm (#2491) the taker conceals a position below the
+// gives it up. On the PDT arm (dev-2491) the taker conceals a position below the
 // first it may write (generation.go's held), so it never holds it, and the
 // volume's bytes are served while its row was kept. That arm's grid counts from
 // the Unix epoch, so its arrivals and clocks are put there, as a PDT that is
@@ -560,7 +560,7 @@ func takerServesTheVolumesBytes(t *testing.T, adjust func(*SinkOptions), base ti
 }
 
 // TestATakerWithdrawsTheMissingRowOverAPositionTheRunningNodeCompletes is
-// #2501, the 24 h trial's (#2401) press: the running node has completed P-1
+// dev-2501, the 24 h trial's (dev-2401) press: the running node has completed P-1
 // and not yet begun P when the taker's Configuration opens, so P is not in the
 // taker's handover (trackHandovers reads it once, at the open). The taker's
 // a-main first unit lands at P+1 and it rules P missing; the running node then
@@ -644,7 +644,7 @@ func TestATakerWithdrawsTheMissingRowOverAPositionTheRunningNodeCompletes(t *tes
 		}
 	}
 	if !ruled {
-		t.Fatalf("the held taker ruled no segments.missing row over a-main P=%d: the case is #2501's", p)
+		t.Fatalf("the held taker ruled no segments.missing row over a-main P=%d: the case is dev-2501's", p)
 	}
 
 	// takeOverWrites' release, in its order.

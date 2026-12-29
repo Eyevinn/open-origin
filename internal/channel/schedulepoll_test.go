@@ -18,9 +18,9 @@ import (
 )
 
 // A concern file: the channel's stage owns its schedule's poll loop, starting
-// it with the sink and stopping it when the sink returns (#1402).
+// it with the sink and stopping it when the sink returns (dev-1402).
 
-// TestTheSchedulePollRunsWithItsChannelAndStopsWithIt (#1402): the stage a node
+// TestTheSchedulePollRunsWithItsChannelAndStopsWithIt (dev-1402): the stage a node
 // builds starts the channel's schedule poll loop, which reads the file while
 // the sink runs, and the sink returning stops it, so no goroutine outlives the
 // channel. The sink returns here because its input ended, with the node's
@@ -63,7 +63,7 @@ channels: b: {
 	assertNoGoroutineGrowth(t, baseline)
 }
 
-// TestAScheduleEditIsFollowedWithinOnePollAndStopsTheOldLoop (#1423): a running
+// TestAScheduleEditIsFollowedWithinOnePollAndStopsTheOldLoop (dev-1423): a running
 // channel whose live configuration moves its schedule to another file reads the
 // new file within one poll, and the table /api/streams reads holds it; a
 // removed schedule puts it on the hourly default; and each swap stops the loop
@@ -118,7 +118,7 @@ channels: b: {
 	}
 	// held reports whether the table still holds the schedule that has title on
 	// air, which only the channel's stage installs. A lookup answers whatever
-	// schedule the table holds for the channel (#1637), so the one held is told
+	// schedule the table holds for the channel (dev-1637), so the one held is told
 	// by what it has on air.
 	held := func(title string) bool {
 		now, _ := schedules.Lookup("b", nil).NowNext(clock.Now())

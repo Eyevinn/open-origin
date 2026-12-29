@@ -17,7 +17,7 @@ import (
 // refuses that one for want of its track's header (412, §5.3 item 5c; the
 // runbook's `edge="cmaf-ingest"` row). So the return there is the first upload
 // the successor accepted, which is a header, since it accepts no fragment before
-// one (#1087).
+// one (dev-1087).
 func encoderReturn(log, transport string, since, letGo time.Time) (returned time.Time, strays int, ok bool) {
 	marker := "bound the input"
 	if transport == "cmaf-ingest" {
@@ -45,7 +45,7 @@ func encoderReturn(log, transport string, since, letGo time.Time) (returned time
 	return returned, strays, ok
 }
 
-// The node log of a red per-fragment run (#1087): the reload
+// The node log of a red per-fragment run (dev-1087): the reload
 // landed between two of ffmpeg's uploads, whose next reached the successor 2 ms
 // after the rebuild, bound it and was refused for want of its header; ffmpeg ran
 // on until its next write failed at 30.061, and the relaunched one's headers

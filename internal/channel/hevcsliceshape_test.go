@@ -10,14 +10,14 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #377 is #373's HEVC half. internal/demux strips the VPS, SPS and PPS out of
+// dev-377 is dev-373's HEVC half. internal/demux strips the VPS, SPS and PPS out of
 // every HEVC sample on every transport, so an absorbed HEVC epoch is always
 // decoded against the Configuration's sets. The sets below are libx265 4.3's at
 // 640x360, from the live suite's own command (-preset ultrafast -tune
 // zerolatency -g 50, min-keyint=50:scenecut=0:open-gop=0:repeat-headers=1:
 // weightp=0), with one option added to each: every one of them describes the
 // same init as the plain encode, hvc1.1.6.L63.90, and what an absorbed one
-// decodes to was measured for #377.
+// decodes to was measured for dev-377.
 var (
 	x265VPS = mustHex("40010c01ffff01600000030090000003000003003fba0240")
 	x265SPS = mustHex("42010101600000030090000003000003003fa005020171f2e5ba4a4c2f016808000003000800000300c840")
@@ -98,7 +98,7 @@ func TestAnHEVCEpochIsAbsorbedOnlyIfItCodesTheSameSlices(t *testing.T) {
 			if !slices.Equal(counted.outcomes, []monitor.Adoption{want}) {
 				t.Fatalf("libx265 restarted with %s counted %v, want [%s]: an adopted epoch that codes the "+
 					"same slices costs a boundary for nothing, and an absorbed one that does not is decoded "+
-					"against sets it was not coded for (#377)", tc.name, counted.outcomes, want)
+					"against sets it was not coded for (dev-377)", tc.name, counted.outcomes, want)
 			}
 		})
 	}

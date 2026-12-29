@@ -41,15 +41,15 @@ import { notePlaying, startProbe } from './probe.mjs';
 const params = new URLSearchParams(location.search);
 const channel = params.get('channel') || 'ladder';
 // dash.js loads timeline.mpd unless mpd= names manifest: a PDT channel's
-// manifest.mpd is its SegmentTimeline (#1343, drive.mjs --dash-mpd).
+// manifest.mpd is its SegmentTimeline (dev-1343, drive.mjs --dash-mpd).
 const dashMpd = params.get('mpd') === 'manifest' ? 'manifest' : 'timeline';
 // programme= names one programme by its start, as the programme list spells it
-// (#1505): both players then load that programme's documents and start at its
+// (dev-1505): both players then load that programme's documents and start at its
 // start, whether it has ended or is still airing (start-over). Not encoded: the
 // origin answers one spelling per programme, and a colon is legal in a path.
 const programme = params.get('programme');
 // origin= is the delivery listener the players fetch from, straight: its answers carry
-// Access-Control-Allow-Origin: * and expose Date (#2690), so no proxy stands between. The
+// Access-Control-Allow-Origin: * and expose Date (dev-2690), so no proxy stands between. The
 // node's default public listener when absent.
 const origin = (params.get('origin') || 'http://127.0.0.1:8081').replace(/\/$/, '');
 const documents = origin + (programme ? `/channels/${channel}/programmes/${programme}` : `/channels/${channel}`);
@@ -70,7 +70,7 @@ function instrument(video, log) {
 
 // Where the player first played from, and whether the first document it loaded
 // was live: a programme is judged from its start, and an airing one only if the
-// player found it still open (#1505).
+// player found it still open (dev-1505).
 function opening(video) {
   const state = { firstPlayingTime: null, startedLive: null };
   video.addEventListener('playing', () => notePlaying(state, video));
@@ -100,7 +100,7 @@ function buffered(video) {
 // that follows a format change: both players read their rung table from the
 // manifest once at load and hls.js never reloads the multivariant playlist
 // during live playback, so after a reconfiguration the rung label goes on
-// saying what the ladder *was* (#224 — a 1080p label through a 1080 -> 720 ->
+// saying what the ladder *was* (dev-224 — a 1080p label through a 1080 -> 720 ->
 // 900 change, while the proxy log showed the new Configuration's segments
 // being fetched). videoWidth/videoHeight are what is on screen, now.
 function decoded(video) {
@@ -115,7 +115,7 @@ function logDecodedSize(video, log) {
 }
 
 // A hidden page goes on decoding without compositing, so its frame counts and
-// hashes stop meaning what is on screen; the log names the moment (#348).
+// hashes stop meaning what is on screen; the log names the moment (dev-348).
 function logVisibility(log) {
   document.addEventListener('visibilitychange', () => log(`visibility -> ${document.visibilityState}`, document.hidden));
 }
@@ -211,7 +211,7 @@ let dashState = null;
   const player = dashjs.MediaPlayer().create();
   // dash.js's liveCatchup returns the player to the MPD's delay after a stall, at 0.95–1.05×
   // because its default ±0.5 drained a push channel's d of buffer and stalled it.
-  // Not on a programme (#1532): a start-over viewer is behind the live edge on purpose, and
+  // Not on a programme (dev-1532): a start-over viewer is behind the live edge on purpose, and
   // liveCatchup seeks any player more than its maxDrift (12 s) behind back to the edge.
   player.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: true } }, liveCatchup: { enabled: !programme, playbackRate: { min: -0.05, max: 0.05 } } } });
   player.on(dashjs.MediaPlayer.events.FRAGMENT_LOADING_STARTED, () => {
@@ -271,7 +271,7 @@ let dashState = null;
 })();
 
 /* ---------- probe: what the players' own counters cannot see ----------
- * probe.mjs, the module viewer's page loads too (#2420).
+ * probe.mjs, the module viewer's page loads too (dev-2420).
  */
 const probes = { hls: startProbe(document.getElementById('v-hls')), dash: startProbe(document.getElementById('v-dash')) };
 function probeFields(name) { return probes[name](); }
@@ -408,7 +408,7 @@ window.openOriginHarness = {
       return { start: p.getDvrSeekOffset(0), end: p.getDvrSeekOffset(Number.MAX_SAFE_INTEGER) };
     },
     // dash.js 5.2.1's thumbnail API is provideThumbnail(time, callback), with
-    // `time` relative to the DVR window's start as seek()'s is (#485). This
+    // `time` relative to the DVR window's start as seek()'s is (dev-485). This
     // takes a presentation time, hands dash.js the offset of it, and answers
     // the presentation time dash.js mapped that offset back to beside the
     // thumbnail, so a caller judges the answer against the time it was for.

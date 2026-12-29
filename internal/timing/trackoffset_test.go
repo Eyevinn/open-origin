@@ -9,15 +9,15 @@ import (
 )
 
 // TestTheTrackOffsetGaugeReadsWhereTheNodePutEachTrackAgainstItsReference is
-// #2356 on an arrival-time anchor: open_origin_track_offset_seconds reads how far
+// dev-2356 on an arrival-time anchor: open_origin_track_offset_seconds reads how far
 // each track's map places its timestamps from where the reference's places
 // them, later positive, so the reference reads 0 and a track the node moved
 // off its reference reads the move, with no arrival noise.
 //
-// The pulled rows are #2355's fixture. Each track's last unit is read against
+// The pulled rows are dev-2355's fixture. Each track's last unit is read against
 // its own PTS, as a sample match of source against output reads it, and the
 // gauge must equal the audio's reading less the video's: 0 where the audio
-// stays on its video (#2355's fix; reverted, the audio took the lateness or
+// stays on its video (dev-2355's fix; reverted, the audio took the lateness or
 // the lost segment as a map of its own and the gauge read it), and the step
 // where the audio follows a video whose timestamps stepped on their own. The
 // last row is an audio track whose timestamps stepped alone, 26276 ticks back:
@@ -31,7 +31,7 @@ func TestTheTrackOffsetGaugeReadsWhereTheNodePutEachTrackAgainstItsReference(t *
 		perSeg          int
 		lost, audioLost map[int]time.Duration
 		step            int64
-		onVideo         bool // the audio stays on its video, so reads 0 (#2355's fix)
+		onVideo         bool // the audio stays on its video, so reads 0 (dev-2355's fix)
 	}{
 		{"nhk, one segment given up, back 11.567 s late", 3003, 180, map[int]time.Duration{20: 11567 * time.Millisecond}, nil, 0, true},
 		{"npo1, two breaks 28 s apart", 3600, 100,
@@ -80,7 +80,7 @@ func TestTheTrackOffsetGaugeReadsWhereTheNodePutEachTrackAgainstItsReference(t *
 				t.Errorf("the audio reads %v (reported %t), want %v: where its output sits against its video's", got, ok, want)
 			}
 			if got := report.offsets["a-main"]; row.onVideo && got.Abs() > time.Millisecond {
-				t.Errorf("the audio reads %v, want 0: it stays on its video (#2355's fix)", got)
+				t.Errorf("the audio reads %v, want 0: it stays on its video (dev-2355's fix)", got)
 			}
 		})
 	}
@@ -88,7 +88,7 @@ func TestTheTrackOffsetGaugeReadsWhereTheNodePutEachTrackAgainstItsReference(t *
 	t.Run("an audio track stepped alone takes a map of its own", func(t *testing.T) {
 		t.Parallel()
 		f := timingshapes.Feed{
-			Name: "#1470's example, then the audio alone as far from frame 350", Family: "named",
+			Name: "dev-1470's example, then the audio alone as far from frame 350", Family: "named",
 			Source: timingshapes.MPEGTS, Rate: api.Rational{Num: 25, Den: 1}, Declared: true,
 			GOP: 50, Segment: 2 * time.Second, Frames: 500, Phase: 1858 * time.Millisecond,
 			Legs:  []timingshapes.Leg{{ID: timingshapes.V720, Stepped: true}},
@@ -129,7 +129,7 @@ func TestTheTrackOffsetGaugeReadsWhereTheNodePutEachTrackAgainstItsReference(t *
 	})
 }
 
-// TestAnInheritedTimelineReportsNoTrackOffset is #2356's absence: on an
+// TestAnInheritedTimelineReportsNoTrackOffset is dev-2356's absence: on an
 // inherited timeline (hls-pull PDT, CMAF-Ingest tfdt) every track is placed at
 // its own timestamp over d and no map moves a track off its reference, so the
 // stage reports no track offset. On hls-program-date-time the ingest reports

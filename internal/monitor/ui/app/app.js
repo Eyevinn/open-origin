@@ -7,7 +7,7 @@
 //   #/edit/{id}     the same page with the editor's drawer open (edit.js)
 //
 // Moving between #/channel/{id} and #/edit/{id} only opens or closes the
-// drawer: the page is not remounted, so its player keeps playing (#1550).
+// drawer: the page is not remounted, so its player keeps playing (dev-1550).
 //
 // The router polls /api/streams for every view and hands each answer to the
 // mounted view's update, which answers its part of the header. It is the
@@ -15,7 +15,7 @@
 // from the answer it is handed (NFR-5). When the poll fails, the banner says
 // so and the view draws what it last had, dimmed.
 // Above every view is also the banner of what the running generation was
-// applied with (edit.js held, #671, #775), polled from GET /api/config.
+// applied with (edit.js held, dev-671, dev-775), polled from GET /api/config.
 import { fleet, render, menu, clock, escape, REFRESH_MS } from './overview.js';
 import { mount as channel } from './channel.js';
 import { held } from './edit.js';
@@ -31,7 +31,7 @@ let error = null;
 let current = null;
 let shown = location.hash;
 let menuOpen = false;
-// The Restart in the header (user, 2026-11-25, #2398): a press starts serve
+// The Restart in the header (user, 2026-11-25, dev-2398): a press starts serve
 // --takeover, which takes this node over. pressed is null, or this page's
 // press: the node.restart.at it was made over, and the route's own answer when
 // that was not a 202. loaded is the node.restart.at of the page's first good
@@ -141,7 +141,7 @@ const RECONNECTS = new Set(['srt', 'ertmp', 'cmaf-ingest']);
 
 // restart asks the node to start serve --takeover (POST /api/node/restart),
 // naming first the channels whose carrying input's sender reconnects: a udp
-// channel on its SRT standby is named, one on its udp active is not (#2471).
+// channel on its SRT standby is named, one on its udp active is not (dev-2471).
 // A channel no input reads carrying for (a body rendered between a switch's two
 // reports) is read as carried by every input, so that moment names too many
 // channels and never too few (user, 2026-11-27). The JSON body is what the

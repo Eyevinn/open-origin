@@ -45,7 +45,7 @@ func parseRights(oob []byte) ([]int, error) {
 var errWouldBlock = errors.New("ingest: the socket cannot take the write without waiting")
 
 // writeNow writes b to conn once, never waiting for room: n short of len(b)
-// is what it took, and errWouldBlock is none of it (#2314).
+// is what it took, and errWouldBlock is none of it (dev-2314).
 func writeNow(conn *net.UnixConn, b []byte) (n int, err error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {

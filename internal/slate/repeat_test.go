@@ -11,7 +11,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestAPadNamesThePictureShownLastAndNothingElse is #342 at the slice header.
+// TestAPadNamesThePictureShownLastAndNothingElse is dev-342 at the slice header.
 // After a tail decoded I, P4, B2, the picture shown last (P4) is not the
 // reference decoded last (B2), and a P_Skip copies the default list's first
 // entry, B2. So the first pad frame names P4 in a list-0 modification, the

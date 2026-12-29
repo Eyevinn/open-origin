@@ -238,7 +238,7 @@ func TestATSDucksPresentFollowingPairIsReadAsPresentAndFollowing(t *testing.T) {
 }
 
 // TestTheEITFixtureWriterInThisFileAgreesWithTSDucksGenerator is the assertion
-// issue #42 was actually about, and it is the only one in this package that
+// issue dev-42 was actually about, and it is the only one in this package that
 // tests the fixtures rather than the parser.
 //
 // Every synthesised EIT below is laid out by eitSection and eitEvent, which were

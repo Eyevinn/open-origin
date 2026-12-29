@@ -24,7 +24,7 @@ func loadRestartDocument(t *testing.T, body string) *Config {
 	return cfg
 }
 
-// TestRestartRequiredNamesTheListenerFieldsOnlyARestartApplies is #494: the
+// TestRestartRequiredNamesTheListenerFieldsOnlyARestartApplies is dev-494: the
 // SRT door's passphrase and the CMAF-Ingest door's rate are read when the door
 // binds, so changing them is named; drainTimeout and the RTMP door's fallback
 // key are read again per generation, and a channel is not a listener, so
@@ -63,7 +63,7 @@ func TestRestartRequiredNamesADoorDeclaredOrRemovedWhole(t *testing.T) {
 	}
 }
 
-// TestRestartRequiredNamesTheLoggingAndNodeFieldsOnlyARestartApplies is #532:
+// TestRestartRequiredNamesTheLoggingAndNodeFieldsOnlyARestartApplies is dev-532:
 // the logger's handler and time zone are chosen when serve builds it and the
 // spill tier is opened once, so changing those is named; the level, admission,
 // the restart policy and the inert postgres block are read again per
@@ -139,7 +139,7 @@ func TestRestartRequiredDoesNotReportTheSectionsReadLive(t *testing.T) {
 	}
 }
 
-// TestRestartRequiredWalksEverySectionButTheLiveOnes is #773: the walk is over
+// TestRestartRequiredWalksEverySectionButTheLiveOnes is dev-773: the walk is over
 // the sections of Config and not over three named ones, so a section added
 // tomorrow is reported as taking effect on restart until somebody names it in
 // readLive with its reader. Each walked section's first leaf is changed in turn

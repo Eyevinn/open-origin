@@ -9,16 +9,16 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A lone timestamp outlier inside a restart's debounce window (#822). An encoder
+// A lone timestamp outlier inside a restart's debounce window (dev-822). An encoder
 // restarts after an outage on timestamps begun again at zero, and one unit of the
 // restart is moved forward by 2^17 ticks. The outlier used to break the run's
 // equal steps and conceal the restart onto the anchor it had left, placing
 // audio past every deadline. Both tests compare against an unflipped control:
 // the outlier is dropped and counted once, and on the video track the Interval
 // opens on the control's IDR, as many frames later as the run had held.
-// restartloss_test.go is the same restart with a unit lost instead (#914).
+// restartloss_test.go is the same restart with a unit lost instead (dev-914).
 
-// TestALoneOutlierInARestartsDebounceWindowLeavesItsReanchor is #822: an
+// TestALoneOutlierInARestartsDebounceWindowLeavesItsReanchor is dev-822: an
 // encoder restarts after a 10 s outage on timestamps begun again at zero, with
 // its video or without it, and one AAC unit of the restart has its single
 // timestamp (PTS = DTS) moved forward by 2^17 ticks, at each of the restart's
@@ -81,7 +81,7 @@ func TestALoneOutlierInARestartsDebounceWindowLeavesItsReanchor(t *testing.T) {
 	}
 }
 
-// TestALoneVideoOutlierInARestartsDebounceWindowOpensFramesLater is #822's
+// TestALoneVideoOutlierInARestartsDebounceWindowOpensFramesLater is dev-822's
 // rule on the anchoring track: the same restart with its video, one video unit
 // of the restart (the 4th, inside the debounce window) moved forward by 2^17
 // ticks. It made the video run conceal onto the anchor it had left, 7 units

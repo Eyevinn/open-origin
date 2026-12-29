@@ -8,9 +8,9 @@ import (
 )
 
 // A segmentDuration change mints a Configuration on a live node, and its row
-// carries its own grid (#498). These tests hold the projection's arithmetic to
+// carries its own grid (dev-498). These tests hold the projection's arithmetic to
 // each Configuration's own grid wherever a number of one grid meets a number
-// of another (#533, #539).
+// of another (dev-533, dev-539).
 
 // regrid is pushGrid at another d: the same origin and timescale (TIME-1).
 func regrid(d time.Duration) api.GridConfig {
@@ -83,7 +83,7 @@ func TestFillBoundsStatesEachBoundOnItsOwnSpansGrid(t *testing.T) {
 	}
 }
 
-// TestARetiredConfigurationsOpenSpanIsExtendedOnItsOwnGrid (#539). A retired
+// TestARetiredConfigurationsOpenSpanIsExtendedOnItsOwnGrid (dev-539). A retired
 // Configuration whose outage row was never amended, because its process died
 // before the span closed, is extended to its bound. The frontier that caps the
 // extension is taken on the retired grid. On the live grid after a d increase
@@ -115,7 +115,7 @@ func TestARetiredConfigurationsOpenSpanIsExtendedOnItsOwnGrid(t *testing.T) {
 }
 
 // TestOccupiedOnRestatesAPredecessorsPositionOnTheSuccessorsGrid is OccupiedOn's
-// rounding (#559): the last position of the successor's grid that still holds
+// rounding (dev-559): the last position of the successor's grid that still holds
 // part of the predecessor's, which is the one holding the end of it unless that
 // one begins exactly there.
 func TestOccupiedOnRestatesAPredecessorsPositionOnTheSuccessorsGrid(t *testing.T) {
@@ -140,7 +140,7 @@ func TestOccupiedOnRestatesAPredecessorsPositionOnTheSuccessorsGrid(t *testing.T
 	}
 }
 
-// TestAnAnchorIsPushedPastAHandoverFromAnotherGridByAtMostOneD (#559) is
+// TestAnAnchorIsPushedPastAHandoverFromAnotherGridByAtMostOneD (dev-559) is
 // PushPast fed the way Sink.open feeds it after a segmentDuration change: the
 // predecessor's handover, a position on its own grid, restated by OccupiedOn. An
 // anchor at or past the end of the predecessor's handover cell is left alone,

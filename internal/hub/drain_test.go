@@ -239,7 +239,7 @@ channels: "ch-a": heartbeatInterval: "1h"
 	}
 }
 
-// TestAReconcileAfterStopStartsNothing is #573's floor. Stop leaves every
+// TestAReconcileAfterStopStartsNothing is dev-573's floor. Stop leaves every
 // channel stopped, and stopped is terminal, so a plan made after it marked an
 // unchanged channel restart and a new one start: the measurement was ch-a and
 // ch-b both running after Stop and a Reconcile of the same document plus ch-b.
@@ -284,7 +284,7 @@ func TestAReconcileAfterStopStartsNothing(t *testing.T) {
 			for _, state := range channels.Snapshot() {
 				if state.Lifecycle != LifecycleStopped {
 					t.Errorf("after Stop and a Reconcile, %s is %s: the reconcile started a channel the "+
-						"drain has passed, which nothing will stop before the process exits (#573)",
+						"drain has passed, which nothing will stop before the process exits (dev-573)",
 						state.ID, state.Lifecycle)
 				}
 			}
@@ -295,7 +295,7 @@ func TestAReconcileAfterStopStartsNothing(t *testing.T) {
 	}
 }
 
-// TestAStopBetweenInstallAndStartStartsNothing is #619. put and Channel.Start
+// TestAStopBetweenInstallAndStartStartsNothing is dev-619. put and Channel.Start
 // are not under one lock, so a Stop can land between them — reachable when
 // Quiesce gave up waiting for the transaction lock and stop runs beside an
 // install. That Stop finds the channel never started and marks it stopped, and
@@ -328,20 +328,20 @@ func TestAStopBetweenInstallAndStartStartsNothing(t *testing.T) {
 		t.Fatal("the hook between put and Start never ran, so nothing was stopped there")
 	}
 	if n := built.Load(); n != 0 {
-		t.Errorf("the channel built its pipeline %d time(s) after Stop had drained it (#619)", n)
+		t.Errorf("the channel built its pipeline %d time(s) after Stop had drained it (dev-619)", n)
 	}
 	for _, state := range channels.Snapshot() {
 		if state.Lifecycle != LifecycleStopped {
-			t.Errorf("after a Stop between install and Start, %s is %s; want stopped (#619)",
+			t.Errorf("after a Stop between install and Start, %s is %s; want stopped (dev-619)",
 				state.ID, state.Lifecycle)
 		}
 	}
 	if strings.Contains(logged.String(), "channel started") {
-		t.Errorf("a channel that never started was logged as started (#619):\n%s", logged.String())
+		t.Errorf("a channel that never started was logged as started (dev-619):\n%s", logged.String())
 	}
 }
 
-// TestWhatAStopDiscardsFromTheSinksInputIsCounted is #885's balance. Once the
+// TestWhatAStopDiscardsFromTheSinksInputIsCounted is dev-885's balance. Once the
 // sink returns, the pipeline drains the sink's input so an upstream stage can
 // finish its sends and close what it owns, and every unit it reads there is one
 // the sink never took. Each is counted, with its own track, through the hook the
@@ -412,7 +412,7 @@ func TestWhatAStopDiscardsFromTheSinksInputIsCounted(t *testing.T) {
 	for _, track := range tracks {
 		if sent[track] != consumed[track]+counted[track] {
 			t.Errorf("track %s: sent %d, the sink consumed %d and the drain counted %d; "+
-				"%d units were discarded after the sink returned and never counted (#885)",
+				"%d units were discarded after the sink returned and never counted (dev-885)",
 				track, sent[track], consumed[track], counted[track],
 				sent[track]-consumed[track]-counted[track])
 		}

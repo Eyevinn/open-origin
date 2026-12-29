@@ -15,7 +15,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #2262: two processes on one segdir, each played by its own Spill
+// This file is dev-2262: two processes on one segdir, each played by its own Spill
 // over the same directory. flock excludes two opens in one process as it does
 // two processes, so the pack lock is the real one; the database both read the
 // term from is sharedTerms.
@@ -71,7 +71,7 @@ func fileSize(t *testing.T, file *os.File) int64 {
 	return info.Size()
 }
 
-// TestAWriteOrCommitUnderAStaleTermIsRefusedAndNothingReachesTheFile (#2262):
+// TestAWriteOrCommitUnderAStaleTermIsRefusedAndNothingReachesTheFile (dev-2262):
 // once another process takes the channel's term, the old writer's next Put
 // returns api.ErrStaleTerm and its pack grows by no byte, and its commit writes
 // no index or footer.
@@ -118,7 +118,7 @@ func TestAWriteOrCommitUnderAStaleTermIsRefusedAndNothingReachesTheFile(t *testi
 	}
 }
 
-// TestTwoStoresOnOneSegdirNeverWriteOnePack (#2262): while one process's pack
+// TestTwoStoresOnOneSegdirNeverWriteOnePack (dev-2262): while one process's pack
 // is uncommitted, a second on the same segdir refuses the partition rather than
 // truncate the pack and write into it.
 func TestTwoStoresOnOneSegdirNeverWriteOnePack(t *testing.T) {
@@ -156,7 +156,7 @@ func TestTwoStoresOnOneSegdirNeverWriteOnePack(t *testing.T) {
 }
 
 // TestTheSweepLeavesAPackAnotherProcessIsWriting is ADR-0017 rule (a)'s sweep half
-// (#2262): a start-up sweep neither recovers nor unlinks a footerless pack a
+// (dev-2262): a start-up sweep neither recovers nor unlinks a footerless pack a
 // running process holds, since that process is still writing it.
 func TestTheSweepLeavesAPackAnotherProcessIsWriting(t *testing.T) {
 	dir := t.TempDir()
@@ -172,7 +172,7 @@ func TestTheSweepLeavesAPackAnotherProcessIsWriting(t *testing.T) {
 	// The running process holds its pack's lock for as long as it lives, which
 	// here is only as long as running is reachable: once it is not, a collection
 	// closes the pack's descriptor and with it the flock, and the sweep rightly
-	// takes a pack nobody holds (#2329). A collection is forced here so that the
+	// takes a pack nobody holds (dev-2329). A collection is forced here so that the
 	// KeepAlive below, and not the scheduler, decides it.
 	runtime.GC()
 
@@ -192,7 +192,7 @@ func TestTheSweepLeavesAPackAnotherProcessIsWriting(t *testing.T) {
 	runtime.KeepAlive(running)
 }
 
-// TestATakerStartsAfterTheLastCommittedPack (#2262): the committed packs a
+// TestATakerStartsAfterTheLastCommittedPack (dev-2262): the committed packs a
 // process finds after taking the term end where the old writer's last commit
 // before the fence did, so its first position is the one after them, and the
 // old writer's later positions are nowhere on the volume.
@@ -229,7 +229,7 @@ func TestATakerStartsAfterTheLastCommittedPack(t *testing.T) {
 	}
 }
 
-// TestTheSweepLeavesAPackAWriterReplacedUnderIt (#2262): a writer that unlinks
+// TestTheSweepLeavesAPackAWriterReplacedUnderIt (dev-2262): a writer that unlinks
 // a pack between the sweep's open and its lock, and creates the path again as
 // its own locked pack, is not swept: the sweep acts by path, so it checks that
 // the file it locked is still the one there.
@@ -271,7 +271,7 @@ func TestTheSweepLeavesAPackAWriterReplacedUnderIt(t *testing.T) {
 	}
 }
 
-// TestTheSegdirLockIsAFileOpenForWritingAndNoSweepCountsIt (#2262): HoldSegDir
+// TestTheSegdirLockIsAFileOpenForWritingAndNoSweepCountsIt (dev-2262): HoldSegDir
 // locks a regular file opened for writing, which an exclusive lock needs where
 // flock is a whole-file fcntl lock (Linux NFS), and neither the adopting sweep
 // of a fresh volume nor a later one counts that file as content, so a start
@@ -299,7 +299,7 @@ func TestTheSegdirLockIsAFileOpenForWritingAndNoSweepCountsIt(t *testing.T) {
 	}
 }
 
-// TestATakerResumedAfterATakeBackTakesNothingFromTheSealedTerm is #2331 at the
+// TestATakerResumedAfterATakeBackTakesNothingFromTheSealedTerm is dev-2331 at the
 // spill: once the running node has taken its term back, a taker resuming from
 // the term the seal carried is refused with api.ErrStaleTerm, and one taking
 // from the channel's term as it stands takes it.

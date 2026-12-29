@@ -281,7 +281,7 @@ type countingReport struct {
 	dropped map[string]int
 	rates   int
 
-	// tracks is what DroppedOn was handed, per track (#768).
+	// tracks is what DroppedOn was handed, per track (dev-768).
 	tracks map[api.TrackID]int
 }
 
@@ -292,7 +292,7 @@ func (r *countingReport) Dropped(edge string, n int) {
 	r.dropped[edge] += n
 }
 
-// DroppedOn records the track as well (#768).
+// DroppedOn records the track as well (dev-768).
 func (r *countingReport) DroppedOn(edge string, track api.TrackID, n int) {
 	r.Dropped(edge, n)
 	if r.tracks == nil {
@@ -339,7 +339,7 @@ func TestATooLatePacketIsACountedGapAndNeverAStall(t *testing.T) {
 		// receiver delivers 10, then 14, and 11 to 13 never arrive.
 		sequences: []uint32{10, 14, 15, 16},
 		// And the library's PktRecvDrop climbing all the while by a count of
-		// its own (#1352): the gap this reader reports is the one it read in
+		// its own (dev-1352): the gap this reader reports is the one it read in
 		// the sequence numbers, whatever the library's counter says.
 		drops: []uint64{0, 5, 9, 40},
 	}
@@ -372,7 +372,7 @@ func TestATooLatePacketIsACountedGapAndNeverAStall(t *testing.T) {
 	}
 }
 
-// TestASRTReaderHoldsNoSecondReorderWindow re-asserts #155's property at the
+// TestASRTReaderHoldsNoSecondReorderWindow re-asserts dev-155's property at the
 // arrival of the first ordered transport, which is the point the property could
 // have been quietly spent: a window here would add its own latency in front of
 // a protocol whose whole selling point is a tuned one.
@@ -722,7 +722,7 @@ func TestAPeerTheAllowlistDoesNotNameIsRefusedInAccept(t *testing.T) {
 		{[]string{"10.0.0.4:9000"}, "10.0.0.4:51234", true},
 		{[]string{"10.0.0.4"}, "10.0.0.5:51234", false},
 		{[]string{"10.0.0.4", "10.0.0.5"}, "10.0.0.5:1", true},
-		// Parsed, not compared as strings (#513): one address written two
+		// Parsed, not compared as strings (dev-513): one address written two
 		// ways is one address, and an IPv4 peer is the same peer spelt
 		// IPv4-in-IPv6 on either side.
 		{[]string{"2001:DB8::1"}, "[2001:db8::1]:5000", true},
@@ -742,7 +742,7 @@ func TestAPeerTheAllowlistDoesNotNameIsRefusedInAccept(t *testing.T) {
 	}
 }
 
-// TestTheDoorsThreeBoundsEachRefuseAndAreCounted wires #155's limiter at a door
+// TestTheDoorsThreeBoundsEachRefuseAndAreCounted wires dev-155's limiter at a door
 // for the first time and demonstrates every bound it has (ING-12). Each refusal
 // lands under transport="srt" with the limiter's own reason, which is the
 // closed label set MON-12 asks for.
@@ -843,7 +843,7 @@ func TestAPanicInTheStreamIDParserCostsOneConnectionAndTheDoorGoesOnAccepting(t 
 	var poison atomic.Bool
 	poison.Store(true)
 	// One connection at a time: a panic that leaked its limiter slot would
-	// close the door to the next connection until the node restarted (#780).
+	// close the door to the next connection until the node restarted (dev-780).
 	rig := newSRTRig(t, func(o *SRTDoorOptions) { o.Limits = Limits{Connections: 1} }, func(door *SRTDoor) {
 		door.parse = func(raw string) (SRTRoute, error) {
 			if poison.Load() {
@@ -891,7 +891,7 @@ func (*statsPanicConn) Stats(*srt.Statistics) {
 }
 
 // TestAPanicAfterABranchTakesAnSRTConnectionReleasesItAndTheNextIsAdmitted is
-// #610 on SRT: the branch's guard recovers the panic further up, so only a
+// dev-610 on SRT: the branch's guard recovers the panic further up, so only a
 // defer in dialSRT closes the connection and its door hold. Left open, the
 // reconnecting encoder is refused as a republish of the dead one.
 func TestAPanicAfterABranchTakesAnSRTConnectionReleasesItAndTheNextIsAdmitted(t *testing.T) {
@@ -1008,7 +1008,7 @@ func TestAChannelStoppingRemovesItsRouteAndLeavesEveryOtherChannelConnected(t *t
 
 	// The staying channel's connection is untouched by its neighbour's
 	// teardown: its route is still registered and still held by that
-	// connection, so a new caller for it is refused as a republish (#347) —
+	// connection, so a new caller for it is refused as a republish (dev-347) —
 	// and not as a stopped channel, which is what a dropped route would say.
 	if fresh, err := rig.dial("staying/hi", ""); err == nil {
 		_ = fresh.Close()
@@ -1031,7 +1031,7 @@ func (r stoppingRequest) Accept() (srt.Conn, error) {
 	return conn, err
 }
 
-// TestAConnectionAdmittedWhileItsChannelStopsIsClosedAndReturnsItsSlot is #454:
+// TestAConnectionAdmittedWhileItsChannelStopsIsClosedAndReturnsItsSlot is dev-454:
 // admit found the route registered, released the lock to accept, and the channel
 // stopped in between — its deregistration deleted the route and drained a slot
 // that was still empty. The connection then went into that slot, nothing ever
@@ -1187,11 +1187,11 @@ func TestASecondConnectionForOneRouteKeepsTheIncumbent(t *testing.T) {
 	waitForRefusal(t, rig.report, RefusedRepublish)
 }
 
-// TestASecondCallerWhileTheInputIsBoundIsRefusedAndNotParked is #347, in the
+// TestASecondCallerWhileTheInputIsBoundIsRefusedAndNotParked is dev-347, in the
 // state a running node is in: the branch has taken the first connection off the
 // route's slot and bound it, so the slot is empty while the encoder is live.
 //
-// Until #347 the second caller then filled the slot and was admitted — its
+// Until dev-347 the second caller then filled the slot and was admitted — its
 // handshake accepted, nothing read from it and nothing counted — and it took
 // the channel over the moment the incumbent dropped. Only a third caller met a
 // full slot and was refused. The second is the one refused now, and once the
@@ -1233,7 +1233,7 @@ func TestASecondCallerWhileTheInputIsBoundIsRefusedAndNotParked(t *testing.T) {
 	if second, err := rig.dial("ladder/hi", ""); err == nil {
 		_ = second.Close()
 		t.Fatal("a second caller on a bound input was admitted; it is parked behind the incumbent " +
-			"and takes the channel over when the incumbent drops (#347)")
+			"and takes the channel over when the incumbent drops (dev-347)")
 	}
 	if got := waitForRefusal(t, rig.report, RefusedRepublish); got != 1 {
 		t.Errorf("counted %d republish refusals for one second caller, want 1", got)
@@ -1256,7 +1256,7 @@ func TestASecondCallerWhileTheInputIsBoundIsRefusedAndNotParked(t *testing.T) {
 }
 
 // TestASRTInputDescribesItselfByItsStreamIDAndNeverBySrtColonSlashSlashZero is
-// #155's Address.String() trap, asserted at the transport that sets it: a
+// dev-155's Address.String() trap, asserted at the transport that sets it: a
 // listener-mode input has no host and no port, so a single rendering would have
 // had it logging "srt://:0" for the life of the channel and serving that on
 // /api/streams as its endpoint. The routing key is what it has, so the routing
@@ -1477,7 +1477,7 @@ func TestEveryRouteThisParserAcceptsItsRendererCanReproduce(t *testing.T) {
 	}
 }
 
-// TestTheDoorsDeclaredLatencyIsWhatAnAdmittedPeerNegotiates is #201's half
+// TestTheDoorsDeclaredLatencyIsWhatAnAdmittedPeerNegotiates is dev-201's half
 // inside this package: SRTDoorOptions.Latency is not merely stored, it is the
 // TSBPD delay the handshake settles on.
 //
@@ -1519,7 +1519,7 @@ func TestTheDoorsDeclaredLatencyIsWhatAnAdmittedPeerNegotiates(t *testing.T) {
 // timeout on acknowledgements alone, so the clock that ends it is the door's
 // readHeaderTimeout, and the loss names it. gosrt v0.12.0 broke that: it
 // dropped every periodic ACK the peer had confirmed, both ends went silent, and
-// the peer ended at the idle timeout with a bare EOF (#1359). v0.13.0
+// the peer ended at the idle timeout with a bare EOF (dev-1359). v0.13.0
 // (datarhei/gosrt fc7ea45c9a) repeats a confirmed ACK once a second, which is
 // why the idle timeout here is above a second.
 //
@@ -1595,8 +1595,8 @@ type statsConn struct {
 func (c *statsConn) Stats(s *srt.Statistics) { *s = c.stats }
 
 // TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses is MON-17 on SRT
-// (#1663): the smoothed RTT, the receiver's drops as the holes TSBPD skipped
-// (PktRecvLost, #2239) and not PktRecvDrop, which adds what arrived and was not
+// (dev-1663): the smoothed RTT, the receiver's drops as the holes TSBPD skipped
+// (PktRecvLost, dev-2239) and not PktRecvDrop, which adds what arrived and was not
 // delivered, and its losses as libsrt counts them (PktRecvLoss, recovered or not).
 func TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses(t *testing.T) {
 	t.Parallel()
@@ -1615,7 +1615,7 @@ func TestTheSRTStatisticsReadIsTheConnectionsRTTDropsAndLosses(t *testing.T) {
 }
 
 // TestAnSRTInputHandsOverItsConnectionsStatisticsUntilItCloses is the scrape
-// read's wiring (#1663: read at each scrape): a dial hands the reporter the
+// read's wiring (dev-1663: read at each scrape): a dial hands the reporter the
 // live connection's read, the read answers from the connection, and the
 // session's close takes it back.
 func TestAnSRTInputHandsOverItsConnectionsStatisticsUntilItCloses(t *testing.T) {

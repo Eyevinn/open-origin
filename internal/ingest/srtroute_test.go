@@ -12,7 +12,7 @@ import (
 )
 
 // A restarted channel's branch takes its SRT route over from a predecessor
-// whose deregistration has not run yet (#495, the SRT door's half of #452). The
+// whose deregistration has not run yet (dev-495, the SRT door's half of dev-452). The
 // hub cancels the old run before it starts the next, but the deregistration is a
 // context.AfterFunc on a goroutine nothing waits for, so the new branch can
 // register first. It used to be refused as a second input on the route: a

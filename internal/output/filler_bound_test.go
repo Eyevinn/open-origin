@@ -13,7 +13,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #566: a filler span is open-ended on the log and is a fact about the channel,
+// dev-566: a filler span is open-ended on the log and is a fact about the channel,
 // so a regeneration bounded by nothing else answered every unwritten position of
 // the Configuration with slate — positions days ahead of the view instant, and
 // positions of a track whose input stayed live. These are the two bounds.
@@ -143,7 +143,7 @@ func TestUnderPartialLossOnlyTheFilledTrackIsRegenerated(t *testing.T) {
 	}
 }
 
-// TestATrackThatLeavesAnOpenSpanIsNotRegeneratedFromThere is #664: a span open
+// TestATrackThatLeavesAnOpenSpanIsNotRegeneratedFromThere is dev-664: a span open
 // on two tracks, and video's ingest returns while audio's is still lost, so the
 // span stays open. Video's positions from its return are real media; a read of
 // one that misses the store (a refused or corrupt pack, a RAM-only node past

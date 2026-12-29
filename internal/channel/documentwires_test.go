@@ -9,7 +9,7 @@ import (
 )
 
 // Three fields of a channel document that reach internal/ingest through this
-// package's translation and through nothing else. Until #368 each was held only
+// package's translation and through nothing else. Until dev-368 each was held only
 // by a default `make live` lane, and `make check` does not run the live suite,
 // so a copy dropped here passed every gate a commit is held to.
 //

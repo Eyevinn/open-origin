@@ -14,7 +14,7 @@ import (
 // catchUpResponse is GET /api/channels/{id}/catchup: each programme the
 // public programmes route lists as recorded or airing, with what the timeline
 // holds over its span. They are what an operator can catch up on, which keeps
-// nothing, and not Recordings, which are durable (CONTEXT.md; #1602).
+// nothing, and not Recordings, which are durable (CONTEXT.md; dev-1602).
 type catchUpResponse struct {
 	Channel    string             `json:"channel"`
 	At         string             `json:"at"`
@@ -35,7 +35,7 @@ type catchUpProgramme struct {
 }
 
 // catchUpRoute is GET /api/channels/{id}/catchup, the console's health
-// column (#1551): for every programme the programmes route (OUT-12,
+// column (dev-1551): for every programme the programmes route (OUT-12,
 // internal/output/programmes.go) lists as recorded or airing, the timeline's
 // counts over [from, to), the airing one's up to now:
 //
@@ -43,7 +43,7 @@ type catchUpProgramme struct {
 //     channel's Configurations it ran under, as the timeline's filler strip
 //     draws it (a row naming tracks leaves the span open);
 //   - segments_missing: the positions of missing spans that fall inside the
-//     programme on their Configuration's grid, summed over tracks (#1596). A
+//     programme on their Configuration's grid, summed over tracks (dev-1596). A
 //     span's extent is missingReader's; the programme holds the positions
 //     [SegmentAt(from), SegmentAt(min(to, now))), so a span straddling two
 //     programmes is split between them by position and the airing programme's
@@ -53,7 +53,7 @@ type catchUpProgramme struct {
 //     re-anchor IntervalReason names.
 //
 // It is on the control listener alone, so operator data stays off the public
-// one (#1551). The list is the programmes route's own rule, restated here
+// one (dev-1551). The list is the programmes route's own rule, restated here
 // because internal/output imports this package: a programme's last appended
 // programme.entry row, started by now, whose span ends after the window's
 // floor. ?nowMS pins now, as it does there.
@@ -133,7 +133,7 @@ func (h *controlHandler) catchUpRoute(w http.ResponseWriter, r *http.Request) {
 // later one took over from ends at its handover (timing.FillHandovers), so a
 // span still at one row when its Configuration ended (closeMissingSpan leaves
 // one when nothing was open but positions were unreached, an encoder restarted
-// at another size, #1725) counts to the handover and not on through positions
+// at another size, dev-1725) counts to the handover and not on through positions
 // the successor produced. A Configuration whose positions the
 // successor took over wholly owns none and counts none, as a document lists
 // none of it. Only rows written by now are read, so a successor opened after

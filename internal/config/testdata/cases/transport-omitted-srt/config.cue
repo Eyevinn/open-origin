@@ -1,4 +1,4 @@
-// transport is declared and never sniffed (#311). #Address is a disjunction
+// transport is declared and never sniffed (dev-311). #Address is a disjunction
 // discriminated on transport, and a mode and a streamid fit its SRT branch
 // alone, so without this refusal the address would load as the SRT listener
 // CUE inferred from them.

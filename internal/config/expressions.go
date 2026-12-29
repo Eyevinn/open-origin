@@ -23,7 +23,7 @@ type Expression struct {
 
 // Expressions lists the fields of a member's declared body, the text
 // DeclaredChannel or DeclaredTemplate returns, whose value is an expression
-// rather than a literal (#1547): a reference, an interpolation, arithmetic, a
+// rather than a literal (dev-1547): a reference, an interpolation, arithmetic, a
 // disjunction. The node runs what such a field evaluates to, and the declared
 // text does not show it. A struct or a list is walked into, so a literal within
 // one is not listed. A hidden field or a definition is not configuration and

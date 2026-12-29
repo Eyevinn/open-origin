@@ -21,7 +21,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// This file is #2264's hold, with two processes on one segdir as fence_test.go
+// This file is dev-2264's hold, with two processes on one segdir as fence_test.go
 // plays them: the running node packages and writes until it seals, and the
 // taker packages beside it with its writes held.
 
@@ -78,7 +78,7 @@ func TestATakersHeldPacksAreWrittenPastWhatTheSealCommitted(t *testing.T) {
 // TestASealThatCannotCommitAnOpenPackFails: a running node whose open pack's
 // commit fails at the seal (here its footer is fenced) is told so, and stays
 // held for its caller to release and run on. A pack refused before the seal
-// does not fail it (#2685, sealrefused_test.go).
+// does not fail it (dev-2685, sealrefused_test.go).
 func TestASealThatCannotCommitAnOpenPackFails(t *testing.T) {
 	dir := t.TempDir()
 	terms := newSharedTerms()
@@ -116,7 +116,7 @@ func TestADroppedTierWritesNothingAndReleasesNothing(t *testing.T) {
 	}
 }
 
-// TestATakeoverSealCommitsEveryOpenPackOfAFiveChannelNode is #2359's shape on
+// TestATakeoverSealCommitsEveryOpenPackOfAFiveChannelNode is dev-2359's shape on
 // the takeover's seal: the same loop on the bound derived from the commits the
 // run timed alone (no floor) commits all fifteen packs, so a taker is told 'S'.
 func TestATakeoverSealCommitsEveryOpenPackOfAFiveChannelNode(t *testing.T) {
@@ -137,7 +137,7 @@ func TestATakeoverSealCommitsEveryOpenPackOfAFiveChannelNode(t *testing.T) {
 	}
 }
 
-// TestATakersRingYieldsOnlyThePositionsItCutUnlikeTheVolume is #2489's read
+// TestATakersRingYieldsOnlyThePositionsItCutUnlikeTheVolume is dev-2489's read
 // side of rule (c). The running node commits 0..5 and seals; the taker's ring
 // holds 3..7, with its own cut of 3 and the volume's of 4 and 5. Yield gives up
 // 3 alone, after which the taker reads the volume's bytes there; 4 and 5, whose
@@ -230,7 +230,7 @@ func takerOverTwoTracks(t *testing.T) (*Memory, string) {
 	return ring, dir
 }
 
-// TestYieldSkipsANamespaceSweptWhileItReadsTheVolume (#2491): Yield reads the
+// TestYieldSkipsANamespaceSweptWhileItReadsTheVolume (dev-2491): Yield reads the
 // volume with the ring's lock released, and a sweep that releases a namespace
 // then (partition.go's sweepStaleLocked and SweepRemoved) leaves a track Yield
 // listed with no namespace. Yield skips it rather than panicking. Each track's
@@ -301,7 +301,7 @@ func waitForYieldToOpenAPack(t *testing.T, yielded <-chan error) {
 	t.Fatal("Yield opened no pack by the test's deadline")
 }
 
-// TestAVolumeThatDoesNotReadLeavesTheRingAsItWas (#2491): a read of the volume
+// TestAVolumeThatDoesNotReadLeavesTheRingAsItWas (dev-2491): a read of the volume
 // that fails other than as a miss ends the takeover
 // (cmd/open-origin/takeover.go), and Yield answers it before it drops anything,
 // so the ring is the taker's as it cut it. v0's pack of 0..4 is a directory
@@ -331,7 +331,7 @@ func TestAVolumeThatDoesNotReadLeavesTheRingAsItWas(t *testing.T) {
 	}
 }
 
-// TestAPositionTheVolumeListsButDoesNotReadStaysTheTakers (#2491): a committed
+// TestAPositionTheVolumeListsButDoesNotReadStaysTheTakers (dev-2491): a committed
 // position whose read misses, as one a sweep at the window's tail removes
 // between CommittedPositions and Get, stays in the ring, so the taker serves
 // its own cut and FromVolume does not name it: its concealment row stays with
@@ -361,7 +361,7 @@ func TestAPositionTheVolumeListsButDoesNotReadStaysTheTakers(t *testing.T) {
 	}
 }
 
-// TestYieldNamesThePositionsTheTakerServesFromTheVolume (#2491): a taker's log
+// TestYieldNamesThePositionsTheTakerServesFromTheVolume (dev-2491): a taker's log
 // withdraws its held concealed row for each position FromVolume names
 // (cmd/open-origin/takeover.go), so it names exactly those whose served bytes
 // are the running node's cut. The running node committed 0..8 but 5, and
@@ -408,7 +408,7 @@ func TestYieldNamesThePositionsTheTakerServesFromTheVolume(t *testing.T) {
 	}
 	for seg, want := range map[int64]bool{
 		0: true, 1: true, 4: true, 6: true, 7: true, // (c) held by the volume, never in the ring
-		2: false, // alike: the ring's copy is the volume's (#2490)
+		2: false, // alike: the ring's copy is the volume's (dev-2490)
 		3: true,  // given up
 		5: false, // (a) the volume lacks it: the taker serves its own
 		8: false, // (b) growing at Yield: the ring keeps the taker's cut
@@ -423,7 +423,7 @@ func TestYieldNamesThePositionsTheTakerServesFromTheVolume(t *testing.T) {
 	}
 }
 
-// TestYieldWithNoVolumeKeepsTheRing (#2491): a ring with no durable tier under
+// TestYieldWithNoVolumeKeepsTheRing (dev-2491): a ring with no durable tier under
 // it has no committed bytes to yield to, so Yield gives up nothing and names
 // nothing served from a volume.
 func TestYieldWithNoVolumeKeepsTheRing(t *testing.T) {
@@ -467,7 +467,7 @@ func packSpan(t *testing.T, dir string) int64 {
 	return max(0, hi-lo+1)
 }
 
-// takeoverChain is #2500's short runs as takeovers: four runs, each two
+// takeoverChain is dev-2500's short runs as takeovers: four runs, each two
 // partitions long and so younger than the window, each handing over to a taker
 // that packaged the last three positions beside it, held. crossed is how many
 // partition boundaries the taker's ring crosses between the running node's seal
@@ -533,7 +533,7 @@ func takeoverChain(t *testing.T, window time.Duration, crossed int64) (worst int
 }
 
 // TestThePackSpanAcrossTakeoversIsResidentPlusTheRollsBeforeTheReclaim is the
-// bound on what a segdir holds across takeovers (#2506).
+// bound on what a segdir holds across takeovers (dev-2506).
 // Read after every position, rolls included, a track's packs span resident
 // partitions, since a roll unlinks before the new partition's first pack is
 // written, and across a takeover one more for each partition boundary the
@@ -552,8 +552,8 @@ func TestThePackSpanAcrossTakeoversIsResidentPlusTheRollsBeforeTheReclaim(t *tes
 }
 
 // TestAHeldTiersRollUnlinksNoKeptPackAndTheFirstRollAfterTheReleaseDoes is
-// #2568: a held tier unlinks nothing, a roll's age-out of the kept packs
-// (ageKept, #2500) included, since the process it is held for may still serve
+// dev-2568: a held tier unlinks nothing, a roll's age-out of the kept packs
+// (ageKept, dev-2500) included, since the process it is held for may still serve
 // them. The age-out is not lost: the first roll after the release unlinks every
 // kept pack below its edge, the ones a held roll passed over with them.
 //
@@ -600,7 +600,7 @@ func TestAHeldTiersRollUnlinksNoKeptPackAndTheFirstRollAfterTheReleaseDoes(t *te
 }
 
 // TestAHeldTiersIdleChannelKeepsItsPacksAndTheyLeaveOneWindowAfterTheRelease is
-// #2575: a held tier unlinks nothing, the idle sweep (dropIdleKept, #661)
+// dev-2575: a held tier unlinks nothing, the idle sweep (dropIdleKept, dev-661)
 // included. A channel that holds no namespace keeps its kept packs however long
 // the hold lasts, since the process the tier is held for may still serve them,
 // and its idle clock starts after the release, so they leave one window after it.
@@ -645,7 +645,7 @@ func TestAHeldTiersIdleChannelKeepsItsPacksAndTheyLeaveOneWindowAfterTheRelease(
 	}
 }
 
-// TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack (#2683): a
+// TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack (dev-2683): a
 // taker's start-up sweep runs on a held tier, after the running node's seal and
 // before the answer, and its config lacks channel A. The takeover is taken
 // back: the taker drops and the running node releases and runs on, over every
@@ -701,7 +701,7 @@ func TestAHeldTakersSweepUnlinksNothingAndATakeBackFindsEveryPack(t *testing.T) 
 	}
 }
 
-// TestAHeldTakersBookedRemovalsHappenAtItsRelease (#2683): what a held sweep
+// TestAHeldTakersBookedRemovalsHappenAtItsRelease (dev-2683): what a held sweep
 // booked, a removed channel's pack, record and directories and a configured
 // channel's footerless pack, is unlinked and recovered by the release, and
 // Reclaimed and the recovery series say so then, not before.
@@ -763,7 +763,7 @@ func TestAHeldTakersBookedRemovalsHappenAtItsRelease(t *testing.T) {
 		t.Error("after the release the removed channel's directory is still on the volume")
 	}
 	assertRecovered(t, taker, footerless, segments, order)
-	// Its own channel's, ch-a's, not the last one the walk entered (#2697).
+	// Its own channel's, ch-a's, not the last one the walk entered (dev-2697).
 	if !taker.Unfinished(refFor(trackV0, 1)) {
 		t.Error("after the release Unfinished(ch-a/1/v0) = false: the recovered pack is kept under another channel")
 	}
@@ -775,7 +775,7 @@ func TestAHeldTakersBookedRemovalsHappenAtItsRelease(t *testing.T) {
 	}
 }
 
-// TestAnEvictionAHeldTierPassedOverIsMadeAtTheRelease is #2688: the janitor
+// TestAnEvictionAHeldTierPassedOverIsMadeAtTheRelease is dev-2688: the janitor
 // hands each partition that left the window to EvictPartition once, so one a
 // held tier passes over, a running node's ring rolling between its seal and a
 // take-back, must be unlinked at the release, or it stays on the volume and

@@ -13,7 +13,7 @@ import (
 
 // TestTheFrontiersTableAnswersEachChannelsTarget: the origin reads a PDT
 // channel's presentation delay off the Frontier the channel was built with
-// (#1357). A channel with none, a channel rebuilt with none, a forgotten one
+// (dev-1357). A channel with none, a channel rebuilt with none, a forgotten one
 // and a nil table all answer zero, which leaves the document's 2·d.
 func TestTheFrontiersTableAnswersEachChannelsTarget(t *testing.T) {
 	t.Parallel()
@@ -46,7 +46,7 @@ func TestTheFrontiersTableAnswersEachChannelsTarget(t *testing.T) {
 // TestStagesRecordAPDTChannelsFrontierInTheTable: the stage a node builds for
 // an hls-program-date-time channel records the Frontier it judges positions on,
 // and a rebuild on another anchor drops it, so the origin reads the cap of the
-// clock the channel runs and never a stale one (#1357).
+// clock the channel runs and never a stale one (dev-1357).
 func TestStagesRecordAPDTChannelsFrontierInTheTable(t *testing.T) {
 	t.Parallel()
 	cfg, err := config.Load(config.FromBytes("config.cue", []byte(`

@@ -44,13 +44,13 @@
 // grid either: arrival wall-clock time rides on api.MediaUnit.ArrivalTS, and
 // internal/timing decides what it means (TIME-8). It feeds the two clocks of
 // inputclock. Frontier is the origin-edge clock an hls-program-date-time channel judges
-// its positions on in place of the wall clock (ADR-0015, #1342). It is read from
+// its positions on in place of the wall clock (ADR-0015, dev-1342). It is read from
 // the pulled playlists, which only this package sees, and the follower's
 // deadline, the packager's backstop, the fill and the silence clauses all read
 // it; it says when a position is due and never where it lies, which stays PDT
 // over d. Every other channel has none. Arrivals is the wall clock less the age
 // of the oldest datagram still waiting in an input's socket queue, which only
-// this package can ask (#2265); the same verdicts read it on every channel, and
+// this package can ask (dev-2265); the same verdicts read it on every channel, and
 // it moves no renderer. It does not own classification:
 // a branch reports what its transport lost and its demuxer detected, and the
 // verdict is a channel-level fact one branch cannot see (DEMUX-10).

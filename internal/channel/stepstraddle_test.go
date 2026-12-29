@@ -16,13 +16,13 @@ import (
 // positions, so the audio's media straddles the first one skipped.
 const straddleK = 2
 
-// TestAForwardStepWhoseAudioLandsFirstLeavesEveryVideoPositionFilled is #1344:
+// TestAForwardStepWhoseAudioLandsFirstLeavesEveryVideoPositionFilled is dev-1344:
 // a forward PDT step of k = 2 told for every track of the ladder, its media
 // fed in the order the fixture interleaves it, so the audio's unit reaches the
 // stepped position before any video's. The audio's segments are not a whole
 // number of d, so its media straddles the first skipped position, P−k, and its
 // fill starts at P−k+1. Each video track's step still fills exactly [P−k, P)
-// under the one span, with no missing span over it (#1249), and audio's
+// under the one span, with no missing span over it (dev-1249), and audio's
 // straddled position stays concealed, never half filler.
 func TestAForwardStepWhoseAudioLandsFirstLeavesEveryVideoPositionFilled(t *testing.T) {
 	t.Parallel()
@@ -48,10 +48,10 @@ func TestAForwardStepWhoseAudioLandsFirstLeavesEveryVideoPositionFilled(t *testi
 	}
 }
 
-// TestAStepNeverMovesASpanAVideoTrackIsFilledIn is the bound on #1344's move:
+// TestAStepNeverMovesASpanAVideoTrackIsFilledIn is the bound on dev-1344's move:
 // a span's start is the instant every filled video position's overlay clock
 // counts from, so once a video track is filled in it the start stays, and a
-// later step reaching below it keeps #603's floor. Here v1080 is told a step
+// later step reaching below it keeps dev-603's floor. Here v1080 is told a step
 // of one position, and fills [P−1, P) under the span the audio opened at P−1,
 // before v720's step of two lands.
 func TestAStepNeverMovesASpanAVideoTrackIsFilledIn(t *testing.T) {
@@ -69,10 +69,10 @@ func TestAStepNeverMovesASpanAVideoTrackIsFilledIn(t *testing.T) {
 	}
 }
 
-// TestAStepNeverMovesASpanBelowTheEndOfTheOneThatClosed (#1345): the span this
+// TestAStepNeverMovesASpanBelowTheEndOfTheOneThatClosed (dev-1345): the span this
 // Configuration last closed ended at P−k+1, with the audio filled at P−k under
 // it (a lagging rendition the fill ran ahead of), so the step's span opens at
-// that end (#1082). A video track's step reaching below it keeps #603's floor:
+// that end (dev-1082). A video track's step reaching below it keeps dev-603's floor:
 // a row dated below the closed span's end would sort ahead of its close, and
 // every in-order reader would take the video track as joining the closed span.
 // The closed span is the audio's alone, opened and closed through the sink's

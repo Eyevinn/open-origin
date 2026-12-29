@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// The sender axis (#273): every scenario a transport supports runs with every
+// The sender axis (dev-273): every scenario a transport supports runs with every
 // sender that can carry that transport, and each cell is either measured or
 // named impossible — the transport matrix's own rule, extended from
 // transports to senders.
@@ -17,7 +17,7 @@ import (
 // replays the timestamps it began on, it sends no fourCcList, its dash muxer
 // posts one fragment at a time. A different sender takes different paths
 // through the node — GStreamer's audio reaches the node first on every SRT
-// return and ffmpeg's never does, and #268's stuck-DEGRADED case showed with
+// return and ffmpeg's never does, and dev-268's stuck-DEGRADED case showed with
 // ffmpeg alone — so a sender picked per scenario would have missed one of the
 // two. No sender is tied to a scenario; a hole in this table is visible, and
 // an absent sender is not.
@@ -31,7 +31,7 @@ import (
 // restarts on its own first timestamps does.
 //
 // ffmpeg-bframes is ffmpeg with that file's encode — libx264 with B-frames,
-// has_b_frames=2 — in place of the zero-latency one (#297). ffmpeg's and
+// has_b_frames=2 — in place of the zero-latency one (dev-297). ffmpeg's and
 // GStreamer's live encoders never reorder, so before it the only B-frame
 // content in the matrix was tsduck's, which reaches neither eRTMP nor
 // CMAF-Ingest; a reordered feed's positions decode ahead of d·N, and every
@@ -42,7 +42,7 @@ import (
 // starts them.
 
 // matrixSenders is every sender in scope, in the order a cell's subtests run.
-// OBS and GPAC are out of scope for now (#273).
+// OBS and GPAC are out of scope for now (dev-273).
 var matrixSenders = []string{"ffmpeg", "gstreamer", "tsduck", bframeSender}
 
 // bframeSender is ffmpeg with a B-frame encode (senders_live_test.go).
@@ -51,14 +51,14 @@ const bframeSender = "ffmpeg-bframes"
 // sendersVar is the environment variable that selects the senders a run
 // uses. Unset is ffmpeg and ffmpeg-bframes, which is what plain `make live`
 // runs: the B-frame sender doubles the matrix's ffmpeg cells, measured at about
-// two minutes of a four-way parallel run (#297), and a seam only a reordered
+// two minutes of a four-way parallel run (dev-297), and a seam only a reordered
 // feed shows is the kind of regression the default suite is for. `make
 // live-senders` sets all four.
 const sendersVar = "LIVE_SENDERS"
 
 // senderRepeatsVar is how many times the scenarios whose findings are
 // occasional run each cell. Only the loss and the encoder-restart scenarios
-// read it: #271's seam overlap showed about one run in ten, so a single pass
+// read it: dev-271's seam overlap showed about one run in ten, so a single pass
 // of those two would be a coin toss rather than a measurement. It is per
 // scenario and never per sender, for the axis's own rule.
 const senderRepeatsVar = "LIVE_SENDER_REPEATS"
@@ -87,12 +87,12 @@ type cellShape struct {
 	transport, framing string
 
 	// placesTimeline is a restart that must begin a chosen distance behind
-	// where the first run ended (#269's replay arms), which only a sender whose
+	// where the first run ended (dev-269's replay arms), which only a sender whose
 	// timeline the rig can move is able to do.
 	placesTimeline bool
 
 	// replaysCapture is a cell whose sender sends a committed capture's own
-	// coded bytes instead of encoding colour bars: the colour lane (#366),
+	// coded bytes instead of encoding colour bars: the colour lane (dev-366),
 	// whose subject is what one particular encoder wrote into its VUI and SEI.
 	replaysCapture bool
 
@@ -130,7 +130,7 @@ func replaySenders(value string) ([]string, error) {
 
 // senderCannot is the table of impossible cells: why sender cannot carry a
 // cell of this shape, or "" when it can. Every reason is a fact about the
-// sender, measured on 2026-09-23 (#273), and not a choice about which
+// sender, measured on 2026-09-23 (dev-273), and not a choice about which
 // scenarios it deserves.
 func senderCannot(sender string, cell cellShape) string {
 	switch sender {
@@ -151,7 +151,7 @@ func senderCannot(sender string, cell cellShape) string {
 		case cell.transport == "cmaf-ingest":
 			return "GStreamer has no DASH-IF CMAF-Ingest client"
 		case cell.transport == "ertmp" && cell.hevc:
-			// Measured on 1.28.4 (#273, and again for #381 on the HDR
+			// Measured on 1.28.4 (dev-273, and again for dev-381 on the HDR
 			// capture): eflvmux takes video/x-h265 and writes tags whose first
 			// byte is 0x18, with no extended-header bit, no FourCC and no
 			// hvcC, which ffprobe reads as H.263.
@@ -196,7 +196,7 @@ func senderRepeats(value string) (int, error) {
 
 // TestTheSenderAxisIsFfmpegUnlessAskedAndRefusesAnUnknownSender pins the one
 // property plain `make live` depends on: an unset variable is ffmpeg, with and
-// without B-frames (#297), so the default suite runs the arms it ran before the
+// without B-frames (dev-297), so the default suite runs the arms it ran before the
 // axis and their B-frame twins.
 func TestTheSenderAxisIsFfmpegUnlessAskedAndRefusesAnUnknownSender(t *testing.T) {
 	if got, err := requestedSenders(""); err != nil || !slices.Equal(got, []string{"ffmpeg", bframeSender}) {
@@ -255,9 +255,9 @@ func TestEveryImpossibleCellIsNamed(t *testing.T) {
 }
 
 // TestAReplayCellRunsEverySenderThatCanSendAFile is the colour lane's rows of
-// the grid (#366, #381): an HEVC capture replayed over UDP is carried by every
+// the grid (dev-366, dev-381): an HEVC capture replayed over UDP is carried by every
 // sender on the axis and by tsfeed, whatever plain `make live` runs elsewhere;
-// over eRTMP and CMAF-Ingest by ffmpeg alone, which is #273's two accepted
+// over eRTMP and CMAF-Ingest by ffmpeg alone, which is dev-273's two accepted
 // limits; and every sender left out of a row is named with its reason.
 func TestAReplayCellRunsEverySenderThatCanSendAFile(t *testing.T) {
 	all, err := replaySenders("")

@@ -19,7 +19,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// A resumed hls-pull channel catches up before it goes live (#2520), from an
+// A resumed hls-pull channel catches up before it goes live (dev-2520), from an
 // origin over HTTP: what its follower fetches, and when the clock is told of
 // it. The clocks' own rules are held by inputclock's catchup_test.go.
 
@@ -189,7 +189,7 @@ func TestACatchUpHoldsTheClockUntilItsMediaIsPassedOn(t *testing.T) {
 }
 
 // TestAResumedArrivalTimeFollowersDeadlineMovesWithTheHeldClock is the follower's
-// half of the arrival-time hold (#2520 (3)): two tracks resumed 30 positions (60
+// half of the arrival-time hold (dev-2520 (3)): two tracks resumed 30 positions (60
 // s) behind the listed edge hold the clock by those 60 s, and a segment falls due
 // that much later until both have fetched that edge.
 func TestAResumedArrivalTimeFollowersDeadlineMovesWithTheHeldClock(t *testing.T) {

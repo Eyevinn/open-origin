@@ -15,7 +15,7 @@ import (
 )
 
 // The phase check is the one permanent defect that is decided from the stream
-// rather than from a declaration, and #58 is what that cost before these tests
+// rather than from a declaration, and dev-58 is what that cost before these tests
 // existed: a channel died forever — LifecycleFailed, no retry, restarts_total 0 —
 // because one segment of one rendition opened on a non-sync sample while a foreign
 // transport stream was arriving on its reused UDP port.
@@ -171,7 +171,7 @@ func drainPhase(t *testing.T, stream phaseStream) error {
 	return sink.Drain(t.Context(), in, nil)
 }
 
-// TestOneSegmentOpeningOffASyncSampleDoesNotFailTheChannel is #58's class, minus
+// TestOneSegmentOpeningOffASyncSampleDoesNotFailTheChannel is dev-58's class, minus
 // the reconfiguration: a channel whose encoder is correctly configured loses one
 // IDR, so one segment opens on a non-sync sample and every other one is right.
 //
@@ -197,7 +197,7 @@ func TestOneSegmentOpeningOffASyncSampleDoesNotFailTheChannel(t *testing.T) {
 	}
 }
 
-// TestANewConfigurationsFirstSegmentStartIsAJoin is #58 itself.
+// TestANewConfigurationsFirstSegmentStartIsAJoin is dev-58 itself.
 //
 // A Configuration boundary is a join: the grid, the anchor and the handover are
 // all the new Configuration's (ADR-0004), and the first segment opened under it

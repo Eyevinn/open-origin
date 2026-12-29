@@ -8,7 +8,7 @@ import (
 )
 
 // FuzzALockIsTheSameWhateverOrderItsLogWasAppendedIn searches the law the
-// fixture's future-dated EPG row states once (#1090, law 2): TimingLockAt orders
+// fixture's future-dated EPG row states once (dev-1090, law 2): TimingLockAt orders
 // the log by event time, so a log appended in another order projects the same
 // lock at every instant.
 //

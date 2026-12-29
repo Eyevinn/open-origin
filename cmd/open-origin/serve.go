@@ -103,7 +103,7 @@ func exitFor(err error) int {
 
 func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// The signals are taken first, before anything else this run does, and not
-	// where the loop that reads them begins (#772). Go's default for SIGHUP,
+	// where the loop that reads them begins (dev-772). Go's default for SIGHUP,
 	// SIGINT and SIGTERM ends the process, so a reload or a stop sent to a node
 	// that was still starting killed it with no line, or exited it with no drain.
 	// What arrives before the loop is held by startWatch and acted on once the
@@ -136,7 +136,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	warnExposed(logger, unfilteredInputs(cfg), plaintextDoors(cfg), unboundedDoors(cfg))
 	// Before the sweep, which a running node's packs must not meet (ADR-0017
 	// rule (a)): a plain start on a segdir a running node holds is refused
-	// (#2262), since only serve --takeover takes a running node's role. And before
+	// (dev-2262), since only serve --takeover takes a running node's role. And before
 	// the hand-off, which closes the running node's SRT door: a takeover that
 	// cannot hold the segdir leaves that node whole.
 	releaseSegDir, err := holdSegDir(cfg, flags.takeover, logger)
@@ -157,14 +157,14 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// The restart-only secrets as this start reads them, before the control
 	// token below is the first of them bound: a later generation that reads one
 	// of their references to a different value names it as taking effect on
-	// restart (#669, startedSecrets).
+	// restart (dev-669, startedSecrets).
 	restartOnly := startedSecrets(cfg)
 
 	// MON-10, resolved before anything else is constructed. Two things happen
 	// here and both belong this early: the control token is bound from its
 	// env-or-file reference once, so no request ever reads one (startedSecrets
 	// above, and every later generation's startupSecrets, read the reference
-	// again only to judge it and to name a rotation, #669); and a control
+	// again only to judge it and to name a rotation, dev-669); and a control
 	// listener that would open on a non-loopback address with no credential
 	// ends the run rather than opening. A refusal is only useful before there
 	// is a pipeline to unwind.
@@ -176,7 +176,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	configs := config.NewStore(cfg)
 	metrics := monitor.NewMetrics()
 
-	// The host's own clock discipline (#193), registered here because it needs
+	// The host's own clock discipline (dev-193), registered here because it needs
 	// nothing else: every other collector below waits on a hub, a store or a
 	// decoder, and this one reads the clock this function already holds. It is
 	// what lets an operator watching open_origin_ingest_clock_skew_seconds walk
@@ -189,7 +189,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// and leave two ways: a restart onto a Configuration that dropped a track or
 	// an input cuts that one (monitor.Health.Open), and a reapply that removes
 	// or rejects the channel drops them all through hub.Options.Forget below
-	// (#572). Until then a channel's series stay, so a stopped track's freshness
+	// (dev-572). Until then a channel's series stay, so a stopped track's freshness
 	// climbs rather than vanishing. Built before the store below: the store's own
 	// eviction series (ring fill, evictions, time-shift depth) report through this
 	// same object rather than a per-channel handle — see the doc comment on
@@ -223,7 +223,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// order, because an invariant that is only true at one call site is one
 	// refactor away from not being true at all.
 	//
-	// It is also where a signalled start ends (#772): the reclaim is the one step
+	// It is also where a signalled start ends (dev-772): the reclaim is the one step
 	// of the start that grows with the volume, and the last before anything binds
 	// or writes, so a start stopped here has nothing to drain.
 	//
@@ -237,7 +237,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	events := openTimeline(cfg, logger)
 	defer func() { _ = events.Close() }()
 	// The writer term is held in the log's database, which every process on
-	// the segdir reads (HA-3, #2262).
+	// the segdir reads (HA-3, dev-2262).
 	fenced, _ := spill.(*store.Spill)
 	if fenced != nil {
 		fenced.FenceWith(events)
@@ -245,7 +245,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// A taker packages beside the running node from its start and writes
 	// nothing until that node has sealed: its packs and log rows are held, each
 	// pack it cuts is told to the running node for the same-cut gate, and its
-	// channels read the running node's open packs as that node's (#2264).
+	// channels read the running node's open packs as that node's (dev-2264).
 	predecessor := &atomic.Bool{}
 	if taking != nil {
 		events.Hold()
@@ -268,11 +268,11 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 
 	// A channel a reapply removes writes nothing more, so nothing of its own
 	// sweeps its namespaces; the node clock does, one window after it stopped
-	// (hub.Options.Forget below, #568).
+	// (hub.Options.Forget below, dev-568).
 	go sweepRemovedChannels(channelCtx, clock, segments)
 
 	// The one deadline a SIGTERM gives the whole shutdown, which every reconcile
-	// below is cut at as well as the drain (#577).
+	// below is cut at as well as the drain (dev-577).
 	shutdown := newShutdownDeadline()
 
 	// The node's slate generators, built here rather than inside the stages
@@ -285,7 +285,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	frontiers := channel.NewFrontiers()
 	// Each channel's planned schedule, built here because two things read one:
 	// the Programme producer appends from it, and /api/streams and the age gauge
-	// serve now/next and its last good read from it, on the clock above (#1294).
+	// serve now/next and its last good read from it, on the clock above (dev-1294).
 	schedules := schedule.NewSchedules(logger)
 
 	// MON-4's preview: one table of IDR cells written by the channels and read by
@@ -312,7 +312,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			Schedules: schedules,
 			Preview:   previews,
 			// The same decoder, and so the same permit: a channel's thumbnail tile
-			// and its /preview.jpg never decode at once (MON-4, #481, #1604).
+			// and its /preview.jpg never decode at once (MON-4, dev-481, dev-1604).
 			Thumbnails: previewer,
 			// A served node reads live sources: it binds the sockets an encoder
 			// is sending to, in real time, on the one SystemClock above. Nothing
@@ -324,19 +324,19 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 			// Read as each Interval opens, so an edit applies from the next one.
 			PeriodPolicy: channelPeriodPolicy(configs),
 			// The origin's own lookup, so a thumbnail stage floors a jump at
-			// the window the image playlists list across (#1142).
+			// the window the image playlists list across (dev-1142).
 			LiveWindow: channelWindow(configs),
 			// Read by the channel's schedule poll loop, so a schedule edit
-			// applies with no restart (#1423).
+			// applies with no restart (dev-1423).
 			LiveSchedule: channelSchedule(configs),
-			// True while the node this one takes over still writes (#2264).
+			// True while the node this one takes over still writes (dev-2264).
 			PredecessorRuns: predecessor.Load,
-			// Read once, at start (#1678): the lanes and trials turn it on.
+			// Read once, at start (dev-1678): the lanes and trials turn it on.
 			TimingInvariants: cfg.Node.TimingInvariants,
 		}),
 		// Beside the stages and from the same package, so what /api/streams
 		// says a channel is ingesting is what that channel's own sources say
-		// they are (#166).
+		// they are (dev-166).
 		Describe: channel.DescribeInputs,
 		Forget:   forget,
 		Release:  release,
@@ -382,8 +382,8 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 
 	// The byte budget's burst capacity, which the CMAF-Ingest door's sources
 	// share: sized from the generation the node starts on, and moved by every
-	// later generation (#455, ingestBurst, resolveGeneration). The streaming
-	// doors keep the limiter's one second (#492, doorLimits).
+	// later generation (dev-455, ingestBurst, resolveGeneration). The streaming
+	// doors keep the limiter's one second (dev-492, doorLimits).
 	burst := ingest.NewBurst(ingestBurst(cfg))
 
 	// The SRT door binds before the pair, so a node that cannot take its
@@ -392,7 +392,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// hold (see srtDoor). It binds before the control plane is built, too,
 	// because the keyring the control plane's transactions reinstall the SRT
 	// keys through is the one srtDoor returns: the door it carries exists before
-	// anything can reinstall beside it (#450).
+	// anything can reinstall beside it (dev-450).
 	srt, keyring, err := srtDoor(configs, clock, health, logger, taking != nil)
 	if err != nil {
 		return err
@@ -420,7 +420,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	// document whose stream key cannot be read fails the start here rather
 	// than refusing every publish later (see ertmpAccept). It is built before
 	// the control plane for srtDoor's reason: its keyring is half of what every
-	// later generation resolves (#456).
+	// later generation resolves (dev-456).
 	rtmp, rtmpKeys, err := ertmpAccept(configs, clock, health, logger)
 	if err != nil {
 		return err
@@ -428,13 +428,13 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	resolve := resolveGeneration(keyring, rtmpKeys, burst, level, previewer, configs, restartOnly)
 
 	// Built before the control plane, which serves it to the console's player
-	// beside the public listener (#1511).
+	// beside the public listener (dev-1511).
 	origin, err := newOrigin(segments, events, clock, configs, slates, frontiers, schedules, channels, health, metrics, logger)
 	if err != nil {
 		return err
 	}
 
-	// The console's Restart starts serve --takeover (#2397); serveHandoff
+	// The console's Restart starts serve --takeover (dev-2397); serveHandoff
 	// tells it whether this node can be taken over.
 	restart := newRestarter(cfg, logger, clock, stdout, stderr)
 	control := monitor.NewControlHandler(monitor.Options{
@@ -445,7 +445,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		Store:           configs,
 		Document:        document,
 		DocumentRefusal: documentRefusal,
-		Sources:         sources, // the reload's chain, for the dry run (#778)
+		Sources:         sources, // the reload's chain, for the dry run (dev-778)
 		Channels:        channels,
 		Health:          health,
 		Preview:         previewer,
@@ -471,19 +471,19 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 				return reconcile(ctx, next)
 			}
 		}(controlReconcile(shutdown, channels, logger, cfg.Node, configs)),
-		// The same function the reload runs, for Reconcile's reason (#450).
+		// The same function the reload runs, for Reconcile's reason (dev-450).
 		Resolve: resolve,
 		// The reload's load too, so a transaction's generation carries the
-		// hls-pull first reads a SIGHUP's would (#1248).
+		// hls-pull first reads a SIGHUP's would (dev-1248).
 		Load: reads.load,
 		// The dry run's: the same reads applied, nothing staged, so a dry run
-		// between a transaction's load and its commit voids nothing (#1635).
+		// between a transaction's load and its commit voids nothing (dev-1635).
 		DryRunLoad: reads.check,
 		// The last failure of a held-out channel's first read, which
-		// /api/streams' reason carries (#1639).
+		// /api/streams' reason carries (dev-1639).
 		FirstReadFailure: reads.failure,
 		// Judged as reconcileGeneration judges it, and held with the generation
-		// it judged (#775).
+		// it judged (dev-775).
 		WindowFit: windowFit(cfg.Node),
 	})
 
@@ -543,7 +543,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 
 	// Channels start after the listeners are bound, so a port conflict fails the
 	// run before any pipeline exists to unwind. A start a SIGTERM or SIGINT has
-	// already ended starts none (#772): the loop drains what exists.
+	// already ended starts none (dev-772): the loop drains what exists.
 	running := false
 	select {
 	case <-start.stopped:
@@ -577,7 +577,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 	}
 	// A read that resolves a channel re-applies the generation the node runs,
 	// read again from memory and never from disk, under the lock a transaction
-	// holds (#1248). The method value holds the supervisor as it is built here,
+	// holds (dev-1248). The method value holds the supervisor as it is built here,
 	// which is all a re-apply reads (apply), so the two fields the start's end
 	// sets below race with no read.
 	reapplyHeld := supervisor.reapplyHeld
@@ -587,9 +587,9 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 		}
 	}
 	// A taker accepts once the node it took over has sealed, been answered and
-	// stopped accepting (#2264). It begins its first reads before it waits for
+	// stopped accepting (dev-2264). It begins its first reads before it waits for
 	// the seal, which the same-cut gate gives only once the taker's pull has cut
-	// what the running node's did (#2402): a read begun after the seal would
+	// what the running node's did (dev-2402): a read begun after the seal would
 	// wait on a seal that waits on it. The re-apply a read triggers starts the
 	// pulled channel with the taker's writes held, as every channel of a taker
 	// is until the seal; a read that resolves another d or another rendition
@@ -618,7 +618,7 @@ func serve(stdout, stderr io.Writer, flags *serveFlags) error {
 }
 
 // startWatch reads the signals while the node starts, so none of them reaches
-// Go's default (#772). It acts on none of them but one: a SIGTERM or SIGINT fails
+// Go's default (dev-772). It acts on none of them but one: a SIGTERM or SIGINT fails
 // readiness at once, so a start that was told to stop never answers ready. The
 // rest waits for the loop, which acts on what arrived here once it runs: a SIGHUP
 // is its first reapply, which re-reads the file the sender just wrote, and a
@@ -682,7 +682,7 @@ func (w *startWatch) reclaim(logger *slog.Logger, tier store.WriteThrough, cfg *
 	case <-reclaimed:
 	case <-w.stopped:
 		deadline := cfg.Listeners.DrainTimeout.Duration()
-		expiry := clock.NewTicker(deadline) // one-shot, on the node's clock (#1433)
+		expiry := clock.NewTicker(deadline) // one-shot, on the node's clock (dev-1433)
 		defer expiry.Stop()
 		select {
 		case <-reclaimed:
@@ -712,7 +712,7 @@ func (w *startWatch) reclaim(logger *slog.Logger, tier store.WriteThrough, cfg *
 // same bytes. The watcher's lifetime is the channels' — when they stop, it does.
 //
 // The sink closes a watch that falls a burst behind (a resume rebuilding a long
-// window, #1686), so the logger counts the records it has logged and watches
+// window, dev-1686), so the logger counts the records it has logged and watches
 // again from that count: what the closed watch missed comes back first, in
 // append order, and the log stays complete. Each watch has its own context,
 // cancelled when the watch closes, so the sink's goroutine for a closed watch
@@ -755,7 +755,7 @@ func logTimeline(ctx context.Context, events *timeline.InProcess, logger *slog.L
 }
 
 // openTimeline is the node's log: the timeline's database under segdir, read
-// back so a restart projects the log the previous run left (HA-1, #2259), or
+// back so a restart projects the log the previous run left (HA-1, dev-2259), or
 // one in memory on a node without segdir. A database that will not open — a
 // corrupt file, a volume that refuses it — costs the history and never the
 // start: the log is in memory for this run, and the channels resume through
@@ -806,9 +806,9 @@ type supervision struct {
 
 	// control is the control listener's handler, held for its transaction
 	// lock: the reload runs under it, so a reload and a control-API transaction
-	// never interleave (#451), and hands it the document the reload re-opened
-	// (#143); and the drain stops the channels under it, so a transaction in
-	// flight finishes first (#573). Nil, as in most of the shutdown fixtures in
+	// never interleave (dev-451), and hands it the document the reload re-opened
+	// (dev-143); and the drain stops the channels under it, so a transaction in
+	// flight finishes first (dev-573). Nil, as in most of the shutdown fixtures in
 	// drain_test.go, is a node whose drain has no transaction to wait for.
 	control   *monitor.ControlPlane
 	readiness *monitor.Readiness
@@ -824,7 +824,7 @@ type supervision struct {
 	events api.Timeline
 	// node is the node settings this process started with, which the reload's
 	// window-fit warning judges against: the spill tier above was opened from
-	// them, and a reload does not reopen it (#614). Zero, as in the shutdown
+	// them, and a reload does not reopen it (dev-614). Zero, as in the shutdown
 	// fixtures, is a RAM-only node.
 	node   config.NodeConfig
 	served <-chan error
@@ -839,7 +839,7 @@ type supervision struct {
 	rtmpKeys   *ertmpKeyring
 
 	// resolve is resolveGeneration's: what a reload resolves before it swaps,
-	// with the two installs that bracket its reconcile (#450, #456). The
+	// with the two installs that bracket its reconcile (dev-450, dev-456). The
 	// control plane's transactions run the same function through
 	// monitor.Options.Resolve. Nil, as in the shutdown fixtures, is a node with
 	// nothing to resolve.
@@ -850,24 +850,24 @@ type supervision struct {
 	firstReads *firstReads
 
 	// shutdown is the node's one shutdown deadline: the drain sets it at the
-	// signal, and every reconcile is cut at it (#577). Nil, as in the shutdown
+	// signal, and every reconcile is cut at it (dev-577). Nil, as in the shutdown
 	// fixtures, is a drain bounded by its own deadline alone.
 	shutdown *shutdownDeadline
 
 	// reloadOwed and interrupted are what arrived while the node started
-	// (startWatch, #772): a SIGHUP the loop answers with its first reapply, and
+	// (startWatch, dev-772): a SIGHUP the loop answers with its first reapply, and
 	// the SIGTERM or SIGINT that ends the start in a drain. Zero, as in the
 	// fixtures, is a start nobody signalled.
 	reloadOwed  bool
 	interrupted os.Signal
 
 	// answers is where a takeover this node sealed for, and was answered on,
-	// asks it to stop and exit (serveHandoff, #2264). Nil, as in the fixtures,
+	// asks it to stop and exit (serveHandoff, dev-2264). Nil, as in the fixtures,
 	// is a node nobody takes over.
 	answers <-chan answeredTakeover
 
 	// takingOver is whether a takeover of this node is under way, for which a
-	// SIGHUP's reload is refused (#2684), as monitor.Options.TakingOver refuses a
+	// SIGHUP's reload is refused (dev-2684), as monitor.Options.TakingOver refuses a
 	// transaction. Nil, as in the fixtures, is a node nobody takes over.
 	takingOver func() bool
 }
@@ -882,7 +882,7 @@ type supervision struct {
 // then run the same converge this loop does. Neither is a watcher, and both end
 // at the document on disk.
 //
-// signals is the channel serve took at its top (#772), and not one taken here.
+// signals is the channel serve took at its top (dev-772), and not one taken here.
 func supervise(signals <-chan os.Signal, s supervision) error {
 	return s.loop(signals)
 }
@@ -892,7 +892,7 @@ func supervise(signals <-chan os.Signal, s supervision) error {
 // A SIGHUP's reapply runs beside the loop rather than in it, so a SIGTERM is
 // read the moment it arrives — readiness fails then, and the shutdown deadline
 // starts then — even while a reapply waits on the transaction lock or on a
-// reconcile whose stop hangs (#577, NFR-13). Run inline, the reapply held the
+// reconcile whose stop hangs (dev-577, NFR-13). Run inline, the reapply held the
 // signal in the channel's one slot while the node answered ready for up to two
 // reconciles' deadlines. A SIGHUP that arrives while a reapply runs is folded
 // into one more after it, which is what that slot did: each reapply re-reads
@@ -943,7 +943,7 @@ func (s supervision) loop(signals <-chan os.Signal) error {
 			s.logger.Info("shutting down", "signal", sig.String())
 			// A reapply still running is not waited for: the drain already
 			// waited for the lock it holds as long as the deadline allowed, and
-			// the hub it would reconcile is closed (#577).
+			// the hub it would reconcile is closed (dev-577).
 			return s.drain(signals)
 		}
 	}
@@ -955,7 +955,7 @@ func (s supervision) loop(signals <-chan os.Signal) error {
 // back, which is what makes ADR-0011's guarantee an ordering property rather
 // than machinery.
 //
-// All of it runs under the control plane's transaction lock (#451), because the
+// All of it runs under the control plane's transaction lock (dev-451), because the
 // control API's mutating routes move the same generation and converge the same
 // hub. A reload that ran beside a transaction could swap one generation while
 // the transaction swapped another, and the reconcile that finished last would
@@ -968,11 +968,11 @@ func (s supervision) reapply() {
 // control plane's own install, handed in by ControlPlane.Reload because it is
 // only called with that lock held. It returns what an applied generation was
 // applied with but has to say, which the control plane holds until a generation
-// without any replaces them (#671), and the restart-only references whose value
-// was rotated behind them since the start (#669), which it names with the fields
+// without any replaces them (dev-671), and the restart-only references whose value
+// was rotated behind them since the start (dev-669), which it names with the fields
 // only a restart applies.
 //
-// During a takeover it applies nothing and logs why (#2684): the taker runs the
+// During a takeover it applies nothing and logs why (dev-2684): the taker runs the
 // configuration it loaded at its start, so what this applied would be undone at
 // the hand-over. The check is here, under the lock, and not in
 // ControlPlane.Reload, because a first read's re-apply (reapplyHeld) also runs
@@ -991,7 +991,7 @@ func (s supervision) reload(adopt func(*config.Document, error)) (warnings []con
 // chain it was loaded from, which the control plane's document and dry run read
 // and every later load extends with the tier this load opened (onRunningTier).
 // serve and the test rig (newReapplyNode) both load through it, so a test sees
-// serve's own line (#1531).
+// serve's own line (dev-1531).
 func startLoad(flags *serveFlags, load func(...config.Source) (*config.Config, error)) (*config.Config, []config.Source, error) {
 	sources, err := flags.sources()
 	if err != nil {
@@ -1007,7 +1007,7 @@ func startLoad(flags *serveFlags, load func(...config.Source) (*config.Config, e
 // onRunningTier is a chain loaded for the disk tier this process opened at start
 // from node, which a reload does not reopen: an unset window defaults from that
 // tier and not from the node.segdir the chain's file names, so a reload that adds
-// a segdir leaves a defaulted window at "60s" until the restart (#1523). Every
+// a segdir leaves a defaulted window at "60s" until the restart (dev-1523). Every
 // load after the start's goes through it.
 func onRunningTier(sources []config.Source, node config.NodeConfig) []config.Source {
 	return append(sources, config.RunningTier(node.Spills()))
@@ -1016,7 +1016,7 @@ func onRunningTier(sources []config.Source, node config.NodeConfig) []config.Sou
 // reapplyHeld is reload on the chain the running generation was loaded from,
 // held in memory (firstReads.held), when a first read resolves a channel: the
 // config file is not read again and the writable document is not replaced, so
-// an edit nobody has applied does not land with it (#1248).
+// an edit nobody has applied does not land with it (dev-1248).
 func (s supervision) reapplyHeld(func(*config.Document, error)) (warnings []config.FieldError, restart []string) {
 	return s.apply(s.firstReads.held(), nil, nil)
 }
@@ -1036,7 +1036,7 @@ func (s supervision) apply(sources []config.Source, err error, adopt func(*confi
 	}
 	// What the generation needs from outside the document, resolved before the
 	// swap so a reference that does not resolve is refused like a document that
-	// does not load (#450). Its two installs bracket the reconcile, as a
+	// does not load (dev-450). Its two installs bracket the reconcile, as a
 	// transaction's do (monitor.Options.Resolve).
 	install, settle := func() {}, func() {}
 	if err == nil && s.resolve != nil {
@@ -1080,10 +1080,10 @@ func (s supervision) apply(sources []config.Source, err error, adopt func(*confi
 
 // logUnchangedButBroken logs, once each, what a generation was applied with
 // although a start would refuse it: a reference left unchanged by the edit and
-// gone bad on disk since (#648), or an eRTMP routing pair two unchanged
-// references were rotated into (#733). Each names its field and never a value.
+// gone bad on disk since (dev-648), or an eRTMP routing pair two unchanged
+// references were rotated into (dev-733). Each names its field and never a value.
 // An input whose session the generation ends for a rotated key is logged under
-// its own line (monitor.KeyRotated, #781).
+// its own line (monitor.KeyRotated, dev-781).
 func logUnchangedButBroken(logger *slog.Logger, warnings []config.FieldError, generation uint64) {
 	for _, warning := range warnings {
 		if warning.Msg == monitor.KeyRotated {
@@ -1104,7 +1104,7 @@ func logUnchangedButBroken(logger *slog.Logger, warnings []config.FieldError, ge
 // is the syntax tree parsed when that file was opened. Neither moves on a
 // reload unless it is moved here — so before this existed, one edit made behind
 // the node's back left every later transaction refused for the life of the
-// process by a sentence naming a remedy that did nothing (#143).
+// process by a sentence naming a remedy that did nothing (dev-143).
 //
 // It runs only after config.Load has accepted the reload, and after the swap:
 // what an operator may edit has to be the generation /api/config already
@@ -1130,7 +1130,7 @@ func (s supervision) adoptDocument(sources []config.Source, adopt func(*config.D
 
 // controlReconcile is the control plane's Reconcile: reconcileGeneration on the
 // generation a transaction just swapped in, judged against running, the node
-// settings this process started with (#614). It is a function rather than a
+// settings this process started with (dev-614). It is a function rather than a
 // closure in serve so the test rig wires the control plane with the same code
 // serve does, and a transaction's warning is tested through it.
 func controlReconcile(
@@ -1151,7 +1151,7 @@ func controlReconcile(
 // that hangs must not hold its caller: for a control transaction or a reload it
 // would mean a lock held on the control plane with no bound. And it never runs
 // past the shutdown deadline, set at the signal or while it runs, because the
-// drain waits on that lock before it stops the channels (#577, #573).
+// drain waits on that lock before it stops the channels (dev-577, dev-573).
 //
 // It is a function rather than a method on supervision because it has two
 // callers now: the SIGHUP path above, and the mutating control API, which is
@@ -1162,11 +1162,11 @@ func controlReconcile(
 // for the same reason: window is the one sizing field a running channel takes
 // live (config.LiveFields), so a reapply that grows it, or adds a channel to a node
 // whose quota is node-wide, is an update with no restart, and the startup check
-// alone would never see it (#576). The warning carries generation, which is the
+// alone would never see it (dev-576). The warning carries generation, which is the
 // one the caller just swapped in, so an operator can tell which edit caused it.
 // It judges next's windows against running, the node settings this process
 // started with: segdir and segdirQuota take effect only on restart, so a tier
-// next declares differently is not the tier those windows land in (#614).
+// next declares differently is not the tier those windows land in (dev-614).
 func reconcileGeneration(
 	ctx context.Context, shutdown *shutdownDeadline, channels *hub.Hub, logger *slog.Logger, running config.NodeConfig,
 	next *config.Config, generation uint64,
@@ -1200,7 +1200,7 @@ func reconcileGeneration(
 	attrs := []any{"channels", len(plan), "rebuilt", rebuilt, "updated", updated, "untouched", untouched}
 	if len(unfinished) > 0 {
 		// The channels whose old pipeline the deadline left running, which the
-		// node keeps waiting for (hub.UnfinishedStop, #771). Only when there are
+		// node keeps waiting for (hub.UnfinishedStop, dev-771). Only when there are
 		// any: the line most reapplies are read from stays as it was.
 		attrs = append(attrs, "did_not_finish_stopping", strings.Join(unfinished, ","))
 	}
@@ -1240,7 +1240,7 @@ func drainPhase(delivery, channels, control error) string {
 // sessions. Then delivery drains, so the responses already going
 // out finish. Then the channels stop — and their open spill packs are sealed,
 // which is the one thing in this sequence that is about the *next* process
-// rather than this one's clients (#57, sealOpenPacks). Then the control plane
+// rather than this one's clients (dev-57, sealOpenPacks). Then the control plane
 // drains — last, so /readyz, /metrics and /api/streams are still answering while
 // all of the above happens and a draining node can be watched rather than
 // inferred (MON-14). The doors are closed between the last two, by CloseIngest.
@@ -1252,7 +1252,7 @@ func drainPhase(delivery, channels, control error) string {
 //
 // The deadline is one promise about the node rather than one per phase, and it
 // starts at the signal: the supervise loop calls this the moment one arrives,
-// and a reconcile still in flight then is cut at the same deadline (#577). So
+// and a reconcile still in flight then is cut at the same deadline (dev-577). So
 // three phases can now spend it. Which one did is a field on the overrun line:
 // "the drain ran out of time" without naming the phase sends an operator to
 // lengthen a deadline that was not the problem, and with three phases able to
@@ -1262,7 +1262,7 @@ func drainPhase(delivery, channels, control error) string {
 // process that exits the same way in both cases has told an operator nothing.
 //
 // signals is the loop's, read here for the drain's length so a SIGHUP that
-// arrives during it is refused with a line rather than lost (#772). Nil, as in
+// arrives during it is refused with a line rather than lost (dev-772). Nil, as in
 // the shutdown fixtures, is a drain nobody signals.
 func (s supervision) drain(signals <-chan os.Signal) error {
 	cfg, _ := s.configs.Current()
@@ -1291,7 +1291,7 @@ func (s supervision) drain(signals <-chan os.Signal) error {
 	//
 	// The contribution doors are told first: each refuses a new session as
 	// `draining` and keeps the live ones, so every channel finishes the
-	// position it was writing on its own feed (NFR-13, SM3, #1724). They are
+	// position it was writing on its own feed (NFR-13, SM3, dev-1724). They are
 	// closed after the channel phase, by CloseIngest.
 	if s.cmafIngest != nil {
 		s.cmafIngest.Drain()
@@ -1303,10 +1303,10 @@ func (s supervision) drain(signals <-chan os.Signal) error {
 		s.rtmpKeys.draining.Store(true)
 	}
 	delivery := s.listeners.DrainDelivery(ctx)
-	// Under the transaction lock (#573). A control transaction or a reload in
+	// Under the transaction lock (dev-573). A control transaction or a reload in
 	// flight finishes its reconcile first, and this stop then stops what it
 	// installed. One that takes the lock after readiness failed is refused: a
-	// transaction with 503, a reload with a log line and no apply (#606), and
+	// transaction with 503, a reload with a log line and no apply (dev-606), and
 	// that includes a reload already queued on the lock when the drain began.
 	// The wait is inside the deadline: every holder's reconcile is cut at it
 	// (shutdownDeadline), and Quiesce stops waiting when it passes. Stop closes
@@ -1354,8 +1354,8 @@ func (s supervision) drain(signals <-chan os.Signal) error {
 	return errors.Join(err, served)
 }
 
-// refuseReloads reads signals while the drain runs (#772). A SIGHUP goes to the
-// reapply, whose Transactions.Reload refuses it on a draining node with #606's
+// refuseReloads reads signals while the drain runs (dev-772). A SIGHUP goes to the
+// reapply, whose Transactions.Reload refuses it on a draining node with dev-606's
 // line, so the refusal is the one sentence a queued reload already gets; a
 // second SIGTERM or SIGINT is the drain already under way. The stop it returns
 // waits for a refusal in flight, which takes the transaction lock: no longer than
@@ -1385,7 +1385,7 @@ func (s supervision) refuseReloads(ctx context.Context, signals <-chan os.Signal
 }
 
 // shutdownDeadline is the one deadline a SIGTERM gives the whole shutdown
-// (#577). drainTimeout starts at the signal, and everything still running then
+// (dev-577). drainTimeout starts at the signal, and everything still running then
 // spends that one: the three of the drain's four phases that take it, its wait for the transaction lock,
 // and the reconcile a reapply or a control transaction was in the middle of.
 // Before it, a reconcile in flight at the signal kept a fresh drainTimeout of
@@ -1450,15 +1450,15 @@ type openPackSealer interface {
 }
 
 // sealOpenPacks finishes the spill packs the channels left open, so the next
-// start keeps their media instead of reclaiming it (#57).
+// start keeps their media instead of reclaiming it (dev-57).
 //
 // **It runs after the channels have stopped and only if they stopped**, which is
 // both halves of one condition rather than an ordering preference. A sealed pack
 // is closed and off the tier's open books, so a channel that is still writing
 // opens a second pack beside it for the same partition (store.Spill's
-// createLocked, #119) and leaves that one footerless; and a channels phase that
+// createLocked, dev-119) and leaves that one footerless; and a channels phase that
 // overran its deadline has not established that nobody is writing. The sealed
-// pack itself is not truncated: measured for #573, a write after the seal left
+// pack itself is not truncated: measured for dev-573, a write after the seal left
 // it byte for byte as sealed. In that case the packs stay footerless
 // and the next start recovers them, which is the behaviour this whole change is
 // narrowing — narrowing it to the case where the process really did finish
@@ -1471,12 +1471,12 @@ type openPackSealer interface {
 // alone. A drain that exited non-zero over a pack footer would make a full disk
 // look like a crash to a supervisor.
 //
-// **Its bound is its own, not what the phases before it left** (#2359). The
+// **Its bound is its own, not what the phases before it left** (dev-2359). The
 // channels phase may spend up to one segment duration finishing each channel's
 // position (NFR-13), so a seal on the drain's leftover had 77 ms of a 5 s
 // deadline on a node whose d was 6 s, and sealed 5 of its 15 packs. The bound is
 // the tier's SealBound: the slowest of each track's latest commit times the
-// packs to commit, never below drainTimeout (#2359, #2409), and both lines say
+// packs to commit, never below drainTimeout (dev-2359, dev-2409), and both lines say
 // what it was derived from.
 func (s supervision) sealOpenPacks(drainTimeout time.Duration) {
 	sealer, local := s.spill.(openPackSealer)
@@ -1493,7 +1493,7 @@ func (s supervision) sealOpenPacks(drainTimeout time.Duration) {
 	switch {
 	case err != nil:
 		// The next start's sweep recovers a footerless pack to its whole segments
-		// (store.recoverPack, #2261), and a seal runs only once the channels have
+		// (store.recoverPack, dev-2261), and a seal runs only once the channels have
 		// stopped, so no segment was still being written: what is left unsealed
 		// costs the next start its recovery and its WARN, not media.
 		s.logger.Warn("the drain could not finish sealing this run's open spill packs within its bound: "+
@@ -1512,8 +1512,8 @@ func (s supervision) sealOpenPacks(drainTimeout time.Duration) {
 
 // markUnwritten logs every position the spill tier still holds unwritten as a
 // closed missing span the volume did not keep, at the process's last commit: the
-// drain's seal, or a takeover's once the taker answered (#2576). The ring marks
-// such a position as it lets it go (#2523); one it still holds when the process
+// drain's seal, or a takeover's once the taker answered (dev-2576). The ring marks
+// such a position as it lets it go (dev-2523); one it still holds when the process
 // ends is never let go, and the next process would list it with no gap mark. On a
 // drain it runs after the channels' writers have closed, so its rows follow their
 // IntervalClosed, as a retired Configuration's marks do. A tier with no such books,
@@ -1592,7 +1592,7 @@ func listenerFields(flagName, addr string) (map[string]any, error) {
 //
 // The level it returns is the logger's threshold, and every generation's install
 // sets it (resolveGeneration), so a reload that changes logging.level applies it
-// (#532). A LevelVar is an atomic, so the channels' goroutines read it while a
+// (dev-532). A LevelVar is an atomic, so the channels' goroutines read it while a
 // reload sets it. The handler and utc are fixed here, once: an edit to either
 // takes effect on restart (config.RestartRequired).
 func newLogger(cfg config.LoggingConfig, w io.Writer) (*slog.Logger, *slog.LevelVar) {
@@ -1626,8 +1626,8 @@ func logLevel(cfg config.LoggingConfig) slog.Level {
 
 // newPreviewer is MON-4's decoder over cells, bounded by the document's preview
 // block. It is a function rather than a literal inside serve so that a test can
-// build the node's own decoder from a loaded document (#287). Every later
-// generation's install moves the bounds (#534, resolveGeneration, previewLimits).
+// build the node's own decoder from a loaded document (dev-287). Every later
+// generation's install moves the bounds (dev-534, resolveGeneration, previewLimits).
 func newPreviewer(cells *preview.Cells, clock timing.Scheduler, budget config.PreviewConfig) *preview.Decoder {
 	cadence, limits := previewLimits(budget)
 	return preview.New(preview.Options{
@@ -1666,8 +1666,8 @@ func warnIfHAConfigured(logger *slog.Logger, cfg *config.Config) {
 // WARN line that says so: what anyone who reaches address can do, and the
 // field that closes it. Each rule that finds one returns a list of these, and
 // warnExposed prints them all in one shape, so an operator greps one form for
-// every way a node is reachable (#826, #732). Off loopback is
-// ListenerConfig.Loopback's reading, the one #509 and #364 refuse by.
+// every way a node is reachable (dev-826, dev-732). Off loopback is
+// ListenerConfig.Loopback's reading, the one dev-509 and dev-364 refuse by.
 //
 // These are warnings and not refusals: a contribution network the operator
 // controls is a deployment the document cannot see.
@@ -1684,13 +1684,13 @@ func warnExposed(logger *slog.Logger, exposures ...[]exposure) {
 }
 
 // unfilteredInputs is every unicast udp or rtp input bound off loopback with no
-// allowSources (#826 (c)). A unicast port takes a datagram from anyone who can
+// allowSources (dev-826 (c)). A unicast port takes a datagram from anyone who can
 // reach it, and a second sender puts the channel on slate or puts its own
-// picture on it (#732, #737). A multicast group is left out: it is
+// picture on it (dev-732, dev-737). A multicast group is left out: it is
 // reached by joining.
 //
 // It runs at startup and again on every reapply, beside the window warning and
-// for its reason (#576): a reload or a transaction can add an input, and a
+// for its reason (dev-576): a reload or a transaction can add an input, and a
 // startup check alone would never see it.
 func unfilteredInputs(cfg *config.Config) []exposure {
 	var out []exposure
@@ -1717,7 +1717,7 @@ func unfilteredInputs(cfg *config.Config) []exposure {
 }
 
 // plaintextDoors is the eRTMP door, and the CMAF-Ingest door in bearer or basic
-// mode, bound off loopback with no tls (#826 (e)): the stream key or the
+// mode, bound off loopback with no tls (dev-826 (e)): the stream key or the
 // credential crosses the network readable, to anyone on the path. SRT is not
 // here: its passphrase keys the handshake and never crosses the wire.
 func plaintextDoors(cfg *config.Config) []exposure {
@@ -1741,7 +1741,7 @@ func plaintextDoors(cfg *config.Config) []exposure {
 }
 
 // unboundedDoors is every contribution door bound off loopback with no
-// attemptsPerMinute (#774, #732): one address may present keys as fast as the
+// attemptsPerMinute (dev-774, dev-732): one address may present keys as fast as the
 // door answers them, so nothing but the key's own randomness stands between a
 // guesser and the channel. Door limits are read at bind, so it runs at startup
 // only, beside plaintextDoors.
@@ -1856,7 +1856,7 @@ type segDirReclaimer interface {
 // failed to prevent is precisely the invisible one.
 //
 // It gets log lines and one series, the segments recovered from footerless
-// packs (open_origin_spill_segments_recovered_total, #2261), which the tier
+// packs (open_origin_spill_segments_recovered_total, dev-2261), which the tier
 // reports itself through store.RecoveryReporter rather than through this
 // function. store.Reporter is per-track by construction — every method takes an
 // api.TrackRef — whereas a sweep is about a directory, across channels, before
@@ -1915,13 +1915,13 @@ func reclaimSegDir(logger *slog.Logger, tier store.WriteThrough, cfg *config.Con
 			"mib", mebibytes(done.Bytes))
 	}
 	if done.Unfinished > 0 {
-		// Warn, and not Error, and this is the crash-parity half of #57. A draining
+		// Warn, and not Error, and this is the crash-parity half of dev-57. A draining
 		// process seals its open packs, so a footerless one under a channel this
 		// node still runs is now evidence rather than routine: the previous run did
 		// not reach the end of its drain. That is worth a louder line than the
 		// reclamation above — but it must not be an error and must not stop
 		// anything, because a node whose predecessor was killed is the node that
-		// most needs to start. Since #2261 the sweep keeps their whole segments, so
+		// most needs to start. Since dev-2261 the sweep keeps their whole segments, so
 		// the line says what was kept and what was dropped.
 		logger.Warn("a previous run left spill packs with no commit footer, so it did not finish "+
 			"draining: it was killed, it crashed, or the volume refused a footer. Every whole "+
@@ -1967,12 +1967,12 @@ func reclaimSegDir(logger *slog.Logger, tier store.WriteThrough, cfg *config.Con
 // the spill tier opens (openSpill), so a reapply's windows land in the tier this
 // process started with. Judged against the next document's tier instead, a
 // RAM-only node that reloaded a segdir lost its RAM warning, and a raised quota
-// silenced the refusal warning the old quota still earned (#614).
+// silenced the refusal warning the old quota still earned (dev-614).
 //
 // It returns what it logged as well, one finding per line in the shape a
 // transaction's warnings take, naming the field and never a value: the window
 // of a RAM-only channel, or the node's quota. The control plane holds them for
-// the running generation and the dry run answers them for a candidate (#775,
+// the running generation and the dry run answers them for a candidate (dev-775,
 // windowFit); the startup call only logs.
 func warnIfTheWindowDoesNotFit(logger *slog.Logger, node config.NodeConfig, cfg *config.Config) []config.FieldError {
 	if node.Spills() {
@@ -1981,7 +1981,7 @@ func warnIfTheWindowDoesNotFit(logger *slog.Logger, node config.NodeConfig, cfg 
 	return warnIfTheRAMCannotHoldTheWindows(logger, cfg, visibleMemory())
 }
 
-// warnIfTheRAMCannotHoldTheWindows is the RAM-only half (#2677): every
+// warnIfTheRAMCannotHoldTheWindows is the RAM-only half (dev-2677): every
 // channel's window lands in this one process's RAM, so their projections are
 // summed and compared against the memory the process can see, the quota
 // warning's rule with the machine as the quota. Past it, each channel that
@@ -2028,9 +2028,9 @@ const (
 
 // windowFit is the control plane's WindowFit: warnIfTheWindowDoesNotFit's
 // findings for a generation, judged against running, the node settings this
-// process started with, for reconcileGeneration's reason (#614). It logs nothing:
+// process started with, for reconcileGeneration's reason (dev-614). It logs nothing:
 // an applied generation's lines are reconcileGeneration's, and a dry run applies
-// nothing (#775).
+// nothing (dev-775).
 func windowFit(running config.NodeConfig) func(*config.Config) []config.FieldError {
 	silent := slog.New(slog.DiscardHandler)
 	return func(next *config.Config) []config.FieldError {
@@ -2113,7 +2113,7 @@ func mebibytes(bytes int64) int64 {
 // listeners.srt is the third door the document can declare and it is
 // deliberately not here. SRT is its own UDP socket with its own encryption, and
 // internal/output binds TCP: there is no listener for this function to hand
-// over, so internal/ingest binds it instead (#156). A door this function does
+// over, so internal/ingest binds it instead (dev-156). A door this function does
 // not name is one nothing in this process binds, which is why the absence is
 // stated rather than left to be noticed.
 func ingestDoors(
@@ -2156,7 +2156,7 @@ func ingestDoors(
 // to an operator exactly like an encoder with the wrong key.
 //
 // The door's declared bounds go through doorLimits like the other two, and it is
-// the one door handed the node's burst (#455, #492). The clock is the node's one
+// the one door handed the node's burst (dev-455, dev-492). The clock is the node's one
 // clock: it stamps the instant a POST arrived, which becomes
 // api.MediaUnit.ArrivalTS and is what the timing stage snaps an anchor from
 // (NFR-5, TIME-8).
@@ -2164,7 +2164,7 @@ func ingestDoors(
 // sourceIdleTimeout is handed over here and *not* to internal/output, which is
 // the whole difference between it and readTimeout beside it: the four listener
 // timeouts are http.Server's and are set on the socket, and this one is the
-// door's own bound on how long an input may deliver nothing (#235, #237).
+// door's own bound on how long an input may deliver nothing (dev-235, dev-237).
 func cmafIngestHandler(
 	listeners config.ListenersConfig, burst *ingest.Burst, clock timing.Clock, health *monitor.Health,
 	logger *slog.Logger,
@@ -2184,7 +2184,7 @@ func cmafIngestHandler(
 // cmafIngestOptions is what cmafIngestHandler builds its door with: the
 // document's half of it copied off door, beside the node's. It does nothing but
 // copy, so a test can read what a document reaches the door as, which the door
-// itself does not say (#1166).
+// itself does not say (dev-1166).
 func cmafIngestOptions(
 	door *config.CMAFIngestListenerConfig, credential []byte, burst *ingest.Burst, clock timing.Clock,
 	health *monitor.Health, logger *slog.Logger,
@@ -2205,7 +2205,7 @@ func cmafIngestOptions(
 // changed one takes effect on restart. secretUses reads it with this same
 // function for every generation after, and startupSecrets refuses one the edit
 // adds or changes that would stop the next start, and warns about one it leaves
-// as it was (#641, #648). The error names the field and the reference, never the
+// as it was (dev-641, dev-648). The error names the field and the reference, never the
 // value (OPS-5).
 func cmafIngestCredential(listeners config.ListenersConfig) ([]byte, error) {
 	door := listeners.CMAFIngest
@@ -2223,7 +2223,7 @@ func cmafIngestCredential(listeners config.ListenersConfig) ([]byte, error) {
 // routed through it, or returns nil on a document that declares none. Either
 // way it installs the starting generation's per-input keys and returns the
 // keyring that installed them, which is how every later generation reinstalls
-// them beside this door (#450).
+// them beside this door (dev-450).
 //
 // It is here and not in internal/output because SRT terminates no TLS and binds
 // no net.Listener: its encryption is AES with a pre-shared key negotiated in a
@@ -2237,8 +2237,8 @@ func cmafIngestCredential(listeners config.ListenersConfig) ([]byte, error) {
 // bind, and each SRT input's here for the generation the node starts on. For
 // every generation after it, startupSecrets reads both: the door's to judge it
 // as a start would, refusing one the edit adds or changes and warning about one
-// it leaves as it was (#608, #648), and the inputs' to hand to
-// srtKeyring.bracket, which installs them (#450).
+// it leaves as it was (dev-608, dev-648), and the inputs' to hand to
+// srtKeyring.bracket, which installs them (dev-450).
 // internal/ingest must not import internal/config (its limits.go says why), and
 // the direction is the right one anyway — the one component allowed to read the
 // environment and the filesystem resolves the reference and hands the value
@@ -2267,7 +2267,7 @@ func srtDoor(
 		return nil, nil, err
 	}
 
-	// serve --takeover's door binds once the running node's has closed (#2264).
+	// serve --takeover's door binds once the running node's has closed (dev-2264).
 	options := srtDoorOptions(configs, declared, passphrase, clock, health, logger)
 	options.BindLater = later
 	door, err := ingest.NewSRTDoor(options)
@@ -2282,13 +2282,13 @@ func srtDoor(
 // srtDoorOptions is what srtDoor binds its door with: the document's half of
 // it copied off declared, beside the node's. It does nothing but copy, so a test
 // can read what a document reaches the door as, which the door itself says only
-// for Latency (#1166).
+// for Latency (dev-1166).
 func srtDoorOptions(
 	configs *config.Store, declared *config.SRTListenerConfig, passphrase []byte, clock timing.Clock,
 	health *monitor.Health, logger *slog.Logger,
 ) ingest.SRTDoorOptions {
 	// readTimeout is an override with no default: absent, each connection
-	// takes its channel's lossTimeout at routing (#2677).
+	// takes its channel's lossTimeout at routing (dev-2677).
 	var read *time.Duration
 	if declared.ReadTimeout != nil {
 		read = new(declared.ReadTimeout.Duration())
@@ -2298,12 +2298,12 @@ func srtDoorOptions(
 		Port:       declared.Port,
 		Limits:     doorLimits(declared.Limits, nil),
 		Passphrase: passphrase,
-		// The door's TSBPD delay (#201). Zero here would be gosrt's own
+		// The door's TSBPD delay (dev-201). Zero here would be gosrt's own
 		// default, which is the same 120 ms the schema defaults this field to —
 		// so a document that says nothing changes nothing, and one that says a
 		// number is the only way this knob moves.
 		Latency: declared.Latency.Duration(),
-		// The door's connection deadlines (#285). writeTimeout is not here:
+		// The door's connection deadlines (dev-285). writeTimeout is not here:
 		// this door writes nothing to a peer, so the loader refuses one.
 		ReadHeaderTimeout: declared.ReadHeaderTimeout.Duration(),
 		ReadTimeout:       read,
@@ -2349,7 +2349,7 @@ func srtPassphrases(cfg *config.Config) (map[ingest.SRTRoute][]byte, error) {
 // on a document whose door declares none, or that has no door. srtDoor reads it
 // at bind, and secretUses with this same function for every generation after:
 // startupSecrets refuses one the edit adds or changes that would stop the next
-// start, and warns about one it leaves as it was (#608, #648).
+// start, and warns about one it leaves as it was (dev-608, dev-648).
 func srtDoorPassphrase(cfg *config.Config) ([]byte, error) {
 	if cfg.Listeners.SRT == nil || cfg.Listeners.SRT.PassphraseRef == nil {
 		return nil, nil
@@ -2370,7 +2370,7 @@ type secretUse struct {
 	// field is what a refusal names, and the key two generations' uses are
 	// matched on. For an eRTMP input that falls back to the door's key it is
 	// that, in prose naming the input, so an input moving between its own key
-	// and the door's is a change (#648).
+	// and the door's is a change (dev-648).
 	field string
 	// path is the document path a warning names: field, except for a door
 	// fallback, whose warning is the door's key's, once, naming every input
@@ -2379,7 +2379,7 @@ type secretUse struct {
 	fallback string
 	// identity is the reference as this generation declares it: two
 	// generations' uses at one field with equal identities are the same
-	// reference, unchanged (#648).
+	// reference, unchanged (dev-648).
 	identity string
 	// named is whether resolve's error already names the field (a TLS pair's
 	// names .cert, .keyRef or the block itself).
@@ -2393,7 +2393,7 @@ type secretUse struct {
 // declared is how this generation declares an eRTMP route: the input and where
 // its key comes from (field names both), the reference, and the app. Two
 // generations that declare one route the same read its key from the same place
-// onto the same app (#733).
+// onto the same app (dev-733).
 func (u secretUse) declared() string {
 	return u.field + "\x00" + u.identity + "\x00" + u.rtmp.App
 }
@@ -2401,7 +2401,7 @@ func (u secretUse) declared() string {
 // restartOnly is whether the value is read once, at start, and held until a
 // restart: the SRT door's passphrase, the CMAF-Ingest credential, the control
 // token and each static TLS pair. Only the SRT input keys and the eRTMP stream
-// keys are installed by every generation (#669).
+// keys are installed by every generation (dev-669).
 func (u secretUse) restartOnly() bool { return u.srt == nil && u.rtmp == nil }
 
 // refusal is err as a refusal of this use: naming the field, never the value.
@@ -2452,9 +2452,9 @@ func secretUses(cfg *config.Config) []secretUse {
 							"declares none either", id, name)
 					}
 				} else {
-					// An empty key is reported with the unreadable ones (#490): it
+					// An empty key is reported with the unreadable ones (dev-490): it
 					// can never match, since the door refuses an empty presented key.
-					// A short one is too: it can be guessed (#774).
+					// A short one is too: it can be guessed (dev-774).
 					use.identity = ref.String()
 					use.resolve = func() ([]byte, error) { return resolveDoorSecret(*ref, "stream key") }
 				}
@@ -2482,7 +2482,7 @@ func secretUses(cfg *config.Config) []secretUse {
 	// Every static TLS pair, loaded by the function terminationConfig binds
 	// with (output.StaticKeyPair): the certificate read, the key resolved, the
 	// two matched. Its value is the certificate chain, which the key must match,
-	// so a rotated pair reads as a different value (#669). Load refuses a tls
+	// so a rotated pair reads as a different value (dev-669). Load refuses a tls
 	// block on the SRT door, and an acme keyRef.
 	type terminating struct {
 		name string
@@ -2522,12 +2522,12 @@ type generationSecrets struct {
 
 	// restart is each restart-only reference the generation declares as the
 	// node started with it, whose value it now reads differently: rotated
-	// behind it, which only a restart applies (#669).
+	// behind it, which only a restart applies (dev-669).
 	restart []string
 }
 
 // startedSecret is a restart-only secret as a start read it: its reference,
-// and a digest of its value, which never leaves the process (#669).
+// and a digest of its value, which never leaves the process (dev-669).
 type startedSecret struct {
 	identity string
 	digest   [sha256.Size]byte
@@ -2552,8 +2552,8 @@ func startedSecrets(cfg *config.Config) map[string]startedSecret {
 }
 
 // startupSecrets reads every reference next declares once, and judges each one
-// a start would refuse against applied, the generation the node runs (#648,
-// revising #608 and #641).
+// a start would refuse against applied, the generation the node runs (dev-648,
+// revising dev-608 and dev-641).
 //
 //   - A reference this edit adds or changes — absent from applied at its field,
 //     or declared differently there — is refused as a start would refuse it: the
@@ -2579,7 +2579,7 @@ func startedSecrets(cfg *config.Config) map[string]startedSecret {
 // The same read names, in restart, each restart-only reference next declares
 // as started (startedSecrets) did, whose value no longer digests the same: a
 // key or certificate rotated behind an unchanged reference, which the door, the
-// control plane or the listener holding it applies only on restart (#669).
+// control plane or the listener holding it applies only on restart (dev-669).
 func startupSecrets(next, applied *config.Config, started map[string]startedSecret,
 	srtHeld map[ingest.SRTRoute][]byte, rtmpHeld []ingest.ERTMPKey) (generationSecrets, []config.FieldError, error) {
 	was := map[string]string{}
@@ -2639,7 +2639,7 @@ func startupSecrets(next, applied *config.Config, started map[string]startedSecr
 			unchanged = append(unchanged, wasRoute[use.declared()])
 		}
 	}
-	// Two inputs one publish matches (#733): refused when the edit made the
+	// Two inputs one publish matches (dev-733): refused when the edit made the
 	// pair, by adding either input, moving its app or changing the reference
 	// its key is read from; a warning when both are as applied declared them,
 	// so the pair is applied's own or a value rotated behind them.
@@ -2683,7 +2683,7 @@ func heldValue(use secretUse, srtHeld map[ingest.SRTRoute][]byte, rtmpHeld []ing
 }
 
 // resolveSRTPassphrase reads a declared SRT passphrase, the door's or an
-// input's, and refuses one no SRT peer could present (#490).
+// input's, and refuses one no SRT peer could present (dev-490).
 //
 // Empty is refused because it is not a key: stored for an input, ingest's
 // keyFor reads it as absent and serves the door's key instead, or none, and a
@@ -2707,14 +2707,14 @@ func resolveSRTPassphrase(ref config.SecretRef) ([]byte, error) {
 }
 
 // doorSecretFloor is the fewest bytes a contribution door's secret may have:
-// SRT's own floor, so the three doors share one number (#774, #732).
+// SRT's own floor, so the three doors share one number (dev-774, dev-732).
 const doorSecretFloor = 10
 
 // resolveDoorSecret reads an eRTMP stream key, an input's or the door's, or the
 // CMAF-Ingest credential (in basic mode the whole "user:password", which is what
 // the door compares), and refuses one shorter than doorSecretFloor: the door
 // answers a wrong guess as fast as it can be sent, and with no
-// attemptsPerMinute nothing bounds how many are (#774). what names the kind of
+// attemptsPerMinute nothing bounds how many are (dev-774). what names the kind of
 // secret. The refusal names the reference and the floor, never the value or its
 // length (OPS-5), in resolveSRTPassphrase's shape.
 func resolveDoorSecret(ref config.SecretRef, what string) ([]byte, error) {
@@ -2729,7 +2729,7 @@ func resolveDoorSecret(ref config.SecretRef, what string) ([]byte, error) {
 }
 
 // srtKeyring is the SRT settings this node installed last: the door srtDoor
-// bound, or nil on a node without one, and the per-input keys beside it (#450).
+// bound, or nil on a node without one, and the per-input keys beside it (dev-450).
 //
 // srtDoor resolves the keys for the generation the node starts on. Before this,
 // nothing refreshed them: an SRT input added by SIGHUP or by the control API was
@@ -2744,9 +2744,9 @@ func resolveDoorSecret(ref config.SecretRef, what string) ([]byte, error) {
 // The door is set once, by srtDoor, and never again, so no generation can
 // install a nil door beside a bound one and switch the door's keys off. The keys
 // it remembers are written at startup and then only by bracket's two installs,
-// which both callers run under the control plane's transaction lock (#451). They
+// which both callers run under the control plane's transaction lock (dev-451). They
 // are read without it, though: the dry run resolves outside that lock, and since
-// #648 resolving reads the keys the node holds. So the map is swapped whole
+// dev-648 resolving reads the keys the node holds. So the map is swapped whole
 // behind an atomic pointer, as ertmpKeyring's table is, and never edited once
 // installed.
 type srtKeyring struct {
@@ -2756,12 +2756,12 @@ type srtKeyring struct {
 	// bound is the address the door was bound on, or nil on a node without
 	// one. listeners.srt.host and .port are restart-only, so every later
 	// generation's udp and rtp inputs are checked against it as well as
-	// against the door they declare (config.InputsOnTheBoundSRTPort, #615).
+	// against the door they declare (config.InputsOnTheBoundSRTPort, dev-615).
 	bound *config.ListenerConfig
 }
 
 // install makes keys the node's, beside the keyring's door, and ends each live
-// session the door admitted with a key the route no longer takes (#781). keys
+// session the door admitted with a key the route no longer takes (dev-781). keys
 // is not written again by anyone once it is passed here.
 func (k *srtKeyring) install(keys map[ingest.SRTRoute][]byte) {
 	k.keys.Store(&keys)
@@ -2856,12 +2856,12 @@ func srtRouteDeclaration(configs *config.Store) func(string, string) ingest.Rout
 //
 // burst is not one of them. It is the node's, sized from the whole document by
 // ingestBurst, so that each applied generation re-sizes every budget already
-// open (#455, resolveGeneration), and only CMAF-Ingest is handed it (#492). That
+// open (dev-455, resolveGeneration), and only CMAF-Ingest is handed it (dev-492). That
 // door is the one whose source POSTs a whole segment at line rate. SRT and
 // Enhanced RTMP stream: no read delivers a segment at once, so a segment's burst
 // there would only loosen the bound, and they pass nil, the limiter's one
 // second. A source those doors cut reconnects with a full bucket, so that second
-// is coupled to the branch's redialDelay, which must not be shorter (#793,
+// is coupled to the branch's redialDelay, which must not be shorter (dev-793,
 // ingest.Limits.Burst).
 func doorLimits(limits config.DoorLimits, burst *ingest.Burst) ingest.Limits {
 	return ingest.Limits{
@@ -2874,16 +2874,16 @@ func doorLimits(limits config.DoorLimits, burst *ingest.Burst) ingest.Limits {
 
 // ingestBurst is a CMAF-Ingest source's byte-budget burst for the generation
 // cfg: the longest segmentDuration any channel in it declares, and never less
-// than one second (#455; CMAF-Ingest only, #492). There is no field for it.
+// than one second (dev-455; CMAF-Ingest only, dev-492). There is no field for it.
 //
 // A segment because a contribution feed is paced in segments: a CMAF-Ingest
 // encoder POSTs one whole, at line rate, and a bucket of one second refused a
 // 2 s segment that was well inside its average rate. The longest in the
-// document because one Burst serves the whole door. Since #492 the door picks
+// document because one Burst serves the whole door. Since dev-492 the door picks
 // a source's budget after routing, so it could key a burst per route; it keeps
 // one because one per door is simple, and because a longer burst lets a
 // compliant encoder ride out a network pause: replaying a 2 s channel's encoder
-// through a 3 s pause (#731), the smallest bytesPerSecond that never cut
+// through a 3 s pause (dev-731), the smallest bytesPerSecond that never cut
 // it over the replay was 0.81x its stream rate on a 6 s burst and 1.70x on its
 // own 2 s. That is a short window's margin, not a setting: the average is the
 // rate either way. The
@@ -2913,13 +2913,13 @@ func ingestBurst(cfg *config.Config) time.Duration {
 // inside internal/ingest as bytes with no idea where it came from, and no log
 // line there can name a reference it does not hold (OPS-5).
 //
-// The keys are resolved once per applied generation (#456): here, at bind, for
+// The keys are resolved once per applied generation (dev-456): here, at bind, for
 // the generation the node starts on, so a document naming a reference this node
 // cannot read fails the start rather than refusing every publish with an error
 // nobody is watching for; and by the keyring this returns, for every generation
 // applied after it, so a channel added by SIGHUP or the control API is
 // publishable without a restart. The door reads the keyring's last table on
-// every publish and reads no reference itself: before #456 every publish,
+// every publish and reads no reference itself: before dev-456 every publish,
 // unauthenticated ones included, read every eRTMP input's #SecretRef, and a
 // broken one logged at Error once per connection. A key file rewritten behind
 // an unchanged document therefore takes effect at the next applied generation
@@ -2949,7 +2949,7 @@ func ertmpAccept(
 // ertmpDoorOptions is what ertmpAccept binds its door with: the document's half
 // of it copied off declared, beside the node's. It does nothing but copy, so a
 // test can read what a document reaches the door as, which a bare
-// output.AcceptLoop cannot say (#1166).
+// output.AcceptLoop cannot say (dev-1166).
 func ertmpDoorOptions(
 	declared *config.RTMPListenerConfig, keyring *ertmpKeyring, clock timing.Clock, health *monitor.Health,
 	logger *slog.Logger,
@@ -2958,13 +2958,13 @@ func ertmpDoorOptions(
 		Keys:   keyring.current,
 		Limits: doorLimits(declared.Limits, nil),
 		// The door's patience with an admitted publisher that has stopped
-		// sending (#236). It is read at bind and not per publish, like the
+		// sending (dev-236). It is read at bind and not per publish, like the
 		// bounds beside it: a deadline already armed on a live connection is
 		// not something a SIGHUP can move, so re-reading it would leave the
 		// document and the connections disagreeing.
 		IdleTimeout: declared.IdleTimeout.Duration(),
 		// The door's other two connection deadlines, read at bind for the same
-		// reason (#285). readTimeout is not here: idleTimeout is this door's read
+		// reason (dev-285). readTimeout is not here: idleTimeout is this door's read
 		// deadline, so the loader refuses a second one.
 		ReadHeaderTimeout: declared.ReadHeaderTimeout.Duration(),
 		WriteTimeout:      declared.WriteTimeout.Duration(),
@@ -2979,7 +2979,7 @@ func ertmpDoorOptions(
 }
 
 // ertmpKeyring is the eRTMP door's routing pairs for the generation this node
-// applied last (#456).
+// applied last (dev-456).
 //
 // The table is swapped whole through an atomic pointer, because the door reads
 // it from its own connection goroutines while a generation installs the next one
@@ -2991,7 +2991,7 @@ func ertmpDoorOptions(
 // on a door with none, admits an unencrypted peer. And the table is consulted
 // only when a publish arrives, so a publisher already on air is not affected by
 // its route leaving; the reconcile ends it with its channel. One whose key is
-// replaced is ended by install (#781). Keeping a removed or replaced key through
+// replaced is ended by install (dev-781). Keeping a removed or replaced key through
 // the reconcile would only let a rotated-out key publish for as long as the
 // reconcile takes.
 type ertmpKeyring struct {
@@ -3006,7 +3006,7 @@ type ertmpKeyring struct {
 func (k *ertmpKeyring) current() []ingest.ERTMPKey { return *k.keys.Load() }
 
 // install makes keys the door's table, in one swap, and ends each live publish
-// routed by a key its route no longer takes (#781).
+// routed by a key its route no longer takes (dev-781).
 func (k *ertmpKeyring) install(keys []ingest.ERTMPKey) {
 	table := digested(keys)
 	k.keys.Store(&table)
@@ -3015,7 +3015,7 @@ func (k *ertmpKeyring) install(keys []ingest.ERTMPKey) {
 
 // digested is keys with each key's digest computed here, once per installed
 // generation, so the door digests only the key a publish presents
-// (ERTMPKey.Digest, #777). It fills a copy, so a table the door may be reading
+// (ERTMPKey.Digest, dev-777). It fills a copy, so a table the door may be reading
 // is never written, whoever else holds the slice.
 func digested(keys []ingest.ERTMPKey) []ingest.ERTMPKey {
 	table := make([]ingest.ERTMPKey, len(keys))
@@ -3054,8 +3054,8 @@ func rotatedSessions(srt *srtKeyring, rtmp *ertmpKeyring, secrets generationSecr
 // generation runs after its swap.
 //
 // A key that does not resolve has either refused the generation (the edit
-// added or changed it, #608), been replaced in keys by the key this keyring
-// holds for that route (#648), or, unchanged and held by no value here, been
+// added or changed it, dev-608), been replaced in keys by the key this keyring
+// holds for that route (dev-648), or, unchanged and held by no value here, been
 // warned about by startupSecrets and dropped: keys holds every route but that
 // one, and its publishes are refused as matching no key.
 func (k *ertmpKeyring) installer(keys []ingest.ERTMPKey) (install func()) {
@@ -3067,8 +3067,8 @@ func (k *ertmpKeyring) installer(keys []ingest.ERTMPKey) (install func()) {
 // resolveGeneration is what a generation needs from outside the document: first
 // every reference a start on it would refuse to boot over, refused when the
 // edit adds or changes it and a warning when it leaves it as configs' applied
-// generation declares it (startupSecrets, #608, #648), then the SRT input keys (#450), then the eRTMP stream keys (#456), then the CMAF-Ingest door's
-// byte-budget burst, which cannot fail (#455, #492). The SIGHUP reload and the control plane's
+// generation declares it (startupSecrets, dev-608, dev-648), then the SRT input keys (dev-450), then the eRTMP stream keys (dev-456), then the CMAF-Ingest door's
+// byte-budget burst, which cannot fail (dev-455, dev-492). The SIGHUP reload and the control plane's
 // transactions, and its dry run, all call it, so there is one answer to what a
 // generation resolves however it arrives. Either keyring may be nil, as it is
 // on a node without that door, and so may burst.
@@ -3080,8 +3080,8 @@ func (k *ertmpKeyring) installer(keys []ingest.ERTMPKey) (install func()) {
 // Every open connection reads the burst at its next read, so the settle
 // re-sizes them all once the reconcile is done.
 //
-// Last, the logger's level (#532, newLogger) and the preview decoder's cadence
-// and budget (#534, newPreviewer), which install sets. They are set with the rest
+// Last, the logger's level (dev-532, newLogger) and the preview decoder's cadence
+// and budget (dev-534, newPreviewer), which install sets. They are set with the rest
 // of what the generation installs — after the swap, before the reconcile — so a
 // refused generation, which installs nothing, leaves them as they were. level and
 // previewer may be nil, as they are in a fixture whose logger or decoder is its
@@ -3092,7 +3092,7 @@ func resolveGeneration(
 ) func(*config.Config) (install, settle func(), warnings []config.FieldError, restart []string, err error) {
 	// The generation the node started on and bound its doors from: serve builds
 	// this before anything can swap the store, as monitor's transaction takes
-	// its bound generation (#776).
+	// its bound generation (dev-776).
 	var bound *config.Config
 	if configs != nil {
 		bound, _ = configs.Current()
@@ -3100,7 +3100,7 @@ func resolveGeneration(
 	return func(next *config.Config) (install, settle func(), warnings []config.FieldError, restart []string,
 		err error) {
 		// The generation the node runs: resolve runs before the swap, so the
-		// store still holds it (#648).
+		// store still holds it (dev-648).
 		var applied *config.Config
 		if configs != nil {
 			applied, _ = configs.Current()
@@ -3118,14 +3118,14 @@ func resolveGeneration(
 			return nil, nil, nil, nil, err
 		}
 		warnings = append(warnings, rotatedSessions(srt, rtmp, secrets)...)
-		// The door this node bound, which a reload does not move (#615).
+		// The door this node bound, which a reload does not move (dev-615).
 		if srt != nil && srt.bound != nil {
 			if fields := config.InputsOnTheBoundSRTPort(*srt.bound, next); len(fields) > 0 {
 				return nil, nil, nil, nil, &config.Error{Fields: fields}
 			}
 		}
 		// And an input behind a door it did not bind, which a reload does not
-		// open (#776).
+		// open (dev-776).
 		if bound != nil {
 			if fields := config.InputsBehindAnUnboundDoor(bound.Listeners, next); len(fields) > 0 {
 				return nil, nil, nil, nil, &config.Error{Fields: fields}
@@ -3183,12 +3183,12 @@ func resolveGeneration(
 //
 // It returns what it could resolve alongside the failures, rather than the
 // first failure and nothing. The caller at bind treats any error as fatal. A
-// running node reads the same references through startupSecrets (#648).
+// running node reads the same references through startupSecrets (dev-648).
 //
 // The walk is secretUses', over the config's own sorted accessors, so two runs
 // of one document produce the same list in the same order. Two inputs that
 // declare the same app and resolve to the same key, which the door could route
-// only to the first, are refused (ertmpCollisions, #733): the loader refuses the
+// only to the first, are refused (ertmpCollisions, dev-733): the loader refuses the
 // pair written as one reference, and this the pair written as two references
 // that hold one value.
 func ertmpKeys(cfg *config.Config) ([]ingest.ERTMPKey, error) {
@@ -3220,18 +3220,18 @@ func ertmpKeys(cfg *config.Config) ([]ingest.ERTMPKey, error) {
 
 // secretDigest is a secret's value as this node compares it with another, or
 // with itself as it read it before: SHA-256, which never leaves the process and
-// is never logged, so neither the value nor its length is ever said (#669,
-// #733). It is internal/ingest's CredentialDigest, the one the doors compare a
+// is never logged, so neither the value nor its length is ever said (dev-669,
+// dev-733). It is internal/ingest's CredentialDigest, the one the doors compare a
 // presented credential's with, because the eRTMP door hashes the presented key
 // inside internal/ingest, which cannot import this package: the digest
 // ertmpKeyring.install stores for each key is then the door's by construction
-// (#777).
+// (dev-777).
 func secretDigest(value []byte) [sha256.Size]byte { return ingest.CredentialDigest(value) }
 
 // ertmpCollision is two eRTMP routes, by their positions in a door's table,
 // that one publish matches: one app, and keys whose digests are equal. The door
 // routes such a publish to first alone (internal/ingest's routeForKey), so
-// second is reached by nothing (#733). The loader refuses two inputs whose keys
+// second is reached by nothing (dev-733). The loader refuses two inputs whose keys
 // are read from one reference; this is two references that hold one value.
 type ertmpCollision struct{ first, second int }
 
@@ -3304,7 +3304,7 @@ func announceUnserved(door output.IngestDoor, transport string, logger *slog.Log
 // It is a function rather than a struct literal inside serve because the wiring
 // is the part that has to be tested. Every piece of the filler read path was
 // correct and covered while this one call supplied none of it, so a node 404'd
-// a filler span it had itself just served and no test could see it (#15). A
+// a filler span it had itself just served and no test could see it (dev-15). A
 // delivery edge a test can build is one where that gap fails by name.
 func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock timing.Scheduler,
 	configs *config.Store, slates *channel.Slates, frontiers *channel.Frontiers, schedules *schedule.Schedules,
@@ -3344,7 +3344,7 @@ func channelNext(configs *config.Store, schedules *schedule.Schedules) func(api.
 
 // channelList is the public listener's channel list (OUT-13): every channel
 // the hub holds, in its order, rejected ones too, with the state and now/next
-// /api/streams gives it at the same instant, and nothing else (#2393). A
+// /api/streams gives it at the same instant, and nothing else (dev-2393). A
 // channel no stage has reported on is STOPPED, as internal/monitor's contentOf
 // says.
 func channelList(configs *config.Store, schedules *schedule.Schedules, channels monitor.ChannelStates,
@@ -3375,7 +3375,7 @@ func channelList(configs *config.Store, schedules *schedule.Schedules, channels 
 // takes for the same reason. The cadence is only the fallback: a chunkDuration
 // change resumes the same Configuration, so the live one can be newer than the
 // one a past position was cut at, and each run states its own on its
-// ConfigurationOpened row, which the origin reads first (#499).
+// ConfigurationOpened row, which the origin reads first (dev-499).
 //
 // A channel this node holds no configuration for gets the zero source, which is
 // the 404 a node with no generator gives: nothing here invents an appearance for
@@ -3409,7 +3409,7 @@ func channelWindow(configs *config.Store) func(api.ChannelID) time.Duration {
 }
 
 // channelHLSWindow resolves how much of a channel's window its HLS media
-// playlists list (#1018), from the live snapshot per request for
+// playlists list (dev-1018), from the live snapshot per request for
 // channelWindow's reason: hlsWindow is a live field too (config.LiveFields).
 func channelHLSWindow(configs *config.Store) func(api.ChannelID) time.Duration {
 	return func(id api.ChannelID) time.Duration {
@@ -3467,15 +3467,15 @@ const removedSweepCadence = store.MinPartitionDuration
 //
 // forget is for a channel a reapply removes or no longer admits: it leaves the
 // health store and the preview table with its pipeline, so readiness, the
-// scrape and /api/streams stop reading a channel that is not there (#572); the
-// store marks it for release one window later (#568); and its slate generator
-// goes (#785). views are the health store, the preview cells, the decoder, the
-// hls-program-date-time frontiers (#1357) and the channel schedules (#1294).
+// scrape and /api/streams stop reading a channel that is not there (dev-572); the
+// store marks it for release one window later (dev-568); and its slate generator
+// goes (dev-785). views are the health store, the preview cells, the decoder, the
+// hls-program-date-time frontiers (dev-1357) and the channel schedules (dev-1294).
 //
 // release is for a channel that failed or stopped and stays configured: it
 // keeps its health series, preview and slate, which say why and are rebuilt by
 // the next miss anyway, and gives back its window, packs and quota share one
-// window later (#785).
+// window later (dev-785).
 func channelForgets(
 	segments *store.Memory, slates *channel.Slates, views ...interface{ Forget(api.ChannelID) },
 ) (forget, release func(api.ChannelID)) {
@@ -3489,7 +3489,7 @@ func channelForgets(
 	return forget, segments.Forget
 }
 
-// sweepRemovedChannels drives store.Memory.SweepRemoved until ctx ends (#568).
+// sweepRemovedChannels drives store.Memory.SweepRemoved until ctx ends (dev-568).
 func sweepRemovedChannels(ctx context.Context, clock timing.Scheduler, segments *store.Memory) {
 	ticker := clock.NewTicker(removedSweepCadence)
 	defer ticker.Stop()
@@ -3539,7 +3539,7 @@ func channelRetention(configs *config.Store) func(api.ChannelID) store.Retention
 // composition root's wiring depends on.
 var _ store.Reporter = (*monitor.Health)(nil)
 
-// And the sweep's one series, asked of the same Reporter (#2261).
+// And the sweep's one series, asked of the same Reporter (dev-2261).
 var _ store.RecoveryReporter = (*monitor.Health)(nil)
 
 // And the same statement for the contribution doors' one narrow interface.

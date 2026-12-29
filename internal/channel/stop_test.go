@@ -19,7 +19,7 @@ import (
 // NFR-13 asks a draining node to complete the media it has in flight, and a
 // channel has two ways of being stopped that answer that differently.
 // Cancelling its context stops it where it stands, so whatever position it was
-// writing is concluded short of its boundary — that is what #45 measured and
+// writing is concluded short of its boundary — that is what dev-45 measured and
 // could not fix by reordering the drain. The graceful request these tests drive
 // is the other one: finish the position, then stop. Cancellation is still there
 // underneath, because the drain deadline has to be able to end a channel that
@@ -32,7 +32,7 @@ import (
 // The longest these tests wait for a sink to stop at its boundary is
 // testsupport.WaitCap: a cap on a wait for an observed fact rather than a sleep
 // (a passing run spends almost none of it), there so that a sink which never
-// stops fails by name before the test binary's deadline (#1433).
+// stops fails by name before the test binary's deadline (dev-1433).
 
 // midPosition is where these tests interrupt the six-second capture: half way
 // into the second grid position, so the boundary the channel has to reach is a
@@ -89,7 +89,7 @@ func TestAGracefulStopCompletesThePositionItWasWriting(t *testing.T) {
 	}
 	if !closedInterval {
 		t.Error("a stop that finished at its boundary left its Interval open; only one the deadline cut " +
-			"short ends as a kill (#2318)")
+			"short ends as a kill (dev-2318)")
 	}
 	// The capture runs a whole position past the boundary, so a channel that
 	// kept writing after it would have published one. Nothing past the boundary
@@ -162,9 +162,9 @@ func TestAGracefulStopWhoseInputDiedStopsAtTheFilledBoundary(t *testing.T) {
 
 // TestACancelledGracefulStopAbandonsTheOpenPosition is the deadline's half of
 // NFR-13. A channel cancelled before it reaches its boundary used to conclude the
-// position where it stood (#45), and a restart then served that concealed
-// position as media. #2315 makes it a gap instead, never served half-built, so
-// the stop ends as a SIGKILL would have (#2318): nothing is concealed, and the
+// position where it stood (dev-45), and a restart then served that concealed
+// position as media. dev-2315 makes it a gap instead, never served half-built, so
+// the stop ends as a SIGKILL would have (dev-2318): nothing is concealed, and the
 // Interval stays open for the next process to hold the position as
 // killedBuilding does. The cancellation is still what makes the drain deadline
 // a real bound and not an aspiration.
@@ -186,12 +186,12 @@ func TestACancelledGracefulStopAbandonsTheOpenPosition(t *testing.T) {
 	}
 	if rows := concealedPositions(t, run); len(rows) != 0 {
 		t.Errorf("a cancelled stop concealed %v; a position the stop could not finish is a gap, never "+
-			"served half-built (#2315, #2318)", rows)
+			"served half-built (dev-2315, dev-2318)", rows)
 	}
 	for _, event := range channelEvents(t, run.events) {
 		if row, closed := event.(api.IntervalClosed); closed {
 			t.Errorf("a cancelled stop closed Interval %d (%s); it stays open, so the next process holds "+
-				"the position the stop could not finish as missing (#2318)", row.IntervalID, row.Reason)
+				"the position the stop could not finish as missing (dev-2318)", row.IntervalID, row.Reason)
 		}
 	}
 	// The log's last row stays the open word by design, but the gauge does not:
@@ -202,9 +202,9 @@ func TestACancelledGracefulStopAbandonsTheOpenPosition(t *testing.T) {
 }
 
 // TestAnAbandonedPositionCountsTheUnitsItDroppedOnTheSinkEdge is the count half
-// of the stop above (#2323). Abandoning the open position drops the units it
+// of the stop above (dev-2323). Abandoning the open position drops the units it
 // holds, so each is counted on monitor.EdgeSink as the sink's other teardown
-// drops are (#764, #2318). The hub ledger sees a missing count only when its
+// drops are (dev-764, dev-2318). The hub ledger sees a missing count only when its
 // cancel happens to land inside a position that holds units; here the position
 // is held open by construction and the stop is overrun at a point the test
 // chooses, so the count is read every run.
@@ -256,7 +256,7 @@ func TestAnAbandonedPositionCountsTheUnitsItDroppedOnTheSinkEdge(t *testing.T) {
 
 	if got := run.states.droppedOnTracks(monitor.EdgeSink); !maps.Equal(got, want) {
 		t.Errorf("the abandoned position dropped %v on %q, but the feed less the archive leaves %v; "+
-			"the units a stop gives up are counted where the sink counts its other teardown drops (#2318)",
+			"the units a stop gives up are counted where the sink counts its other teardown drops (dev-2318)",
 			got, monitor.EdgeSink, want)
 	}
 }
@@ -417,7 +417,7 @@ func TestAGracefulStopKeepsSeeingTheTracksItHasFinishedWith(t *testing.T) {
 		}
 	}
 	// The units past the boundary are media the stop cost, so they are counted
-	// rather than silent (#658).
+	// rather than silent (dev-658).
 	if got := run.states.droppedOn(monitor.EdgeSink); got == 0 {
 		t.Errorf("units arrived past the stop's boundary %d and nothing was counted on %q",
 			boundary, monitor.EdgeSink)
@@ -442,7 +442,7 @@ func TestAGracefulStopWaitsForATrackThatRecoversInsideTheWindow(t *testing.T) {
 	// enough for the backstop to conclude what it held — one segment of lateness
 	// plus timing.DeadlineGraceSegments — and short enough that it comes back on
 	// the boundary rather than inside a position, so its first unit opens a
-	// segment instead of being a lost head (#70).
+	// segment instead of being a lost head (dev-70).
 	units = silenceBetween(units, "v540", time.Second, 6*time.Second)
 	run, graceful := startStoppableLadder(t, func(*SinkOptions) {})
 
@@ -555,7 +555,7 @@ func (r *starvedRun) feedPaced(units []fixtureUnit) {
 	for next := 0; next < len(units); {
 		// Everything the source has handed over by the instant the next poll
 		// fires goes in before the clock reaches it. The ordering is
-		// load-bearing, not incidental (#122): starvationThreshold is d - d/2,
+		// load-bearing, not incidental (dev-122): starvationThreshold is d - d/2,
 		// which is exactly pollStep, and checkStarvation's comparison is not
 		// strict. Advancing first showed every poll a gap of exactly the
 		// threshold, so a healthy ladder flapped LIVE/DEGRADED six times and
@@ -672,7 +672,7 @@ func assertPositionIsWhole(t *testing.T, run trunkRun, grid timing.Grid, track a
 }
 
 // TestAGracefulStopOverALegWhoseInputDiesConcludesItAsARunningChannelWould is
-// #52's first decision for the case the two dead-input tests above leave between
+// dev-52's first decision for the case the two dead-input tests above leave between
 // them: one leg of the ladder dies during the stop while its siblings keep
 // producing, and a generator can stand in for it.
 //
@@ -729,7 +729,7 @@ func TestAGracefulStopOverALegWhoseInputDiesConcludesItAsARunningChannelWould(t 
 		if final := positions[len(positions)-1]; final != boundary {
 			t.Errorf("%s ends at position %d and the stop boundary is %d; a leg whose input is alive "+
 				"finishes the boundary position from it and stops there, however long the stop waits on "+
-				"its dead sibling (#52)", track.id, final, boundary)
+				"its dead sibling (dev-52)", track.id, final, boundary)
 		}
 		if filledAt := run.states.filled[track.id]; len(filledAt) != 0 {
 			t.Errorf("%s was filled at %v; its input never stopped, so nothing on it is the generator's",
@@ -743,7 +743,7 @@ func TestAGracefulStopOverALegWhoseInputDiesConcludesItAsARunningChannelWould(t 
 	rows := concealedPositions(t, run)
 	if len(rows) != 1 || rows[0].Track != "v540" || rows[0].Position != boundary {
 		t.Fatalf("the drain concealed %+v; one input died inside the boundary position, so that position "+
-			"on that leg is the one concealment, exactly as on a running channel (GEN-8, #52)", rows)
+			"on that leg is the one concealment, exactly as on a running channel (GEN-8, dev-52)", rows)
 	}
 	if rows[0].Policy != api.ConcealShort {
 		t.Errorf("v540's position %d was concealed by %q; a sink handed no policy runs under the "+
@@ -770,7 +770,7 @@ func TestAGracefulStopOverALegWhoseInputDiesConcludesItAsARunningChannelWould(t 
 	if !equalInt64s(filledAt, want) {
 		t.Errorf("v540 was filled at %v and a running channel would have filled %v. A fill capped at the "+
 			"boundary, or one that took the in-flight position itself, is a draining channel producing "+
-			"something other than a running one would (#52)", filledAt, want)
+			"something other than a running one would (dev-52)", filledAt, want)
 	}
 	positions := storedPositions(written, "v540")
 	if siblings := storedPositions(written, "v1080"); !equalInt64s(positions, append(siblings, filledAt...)) {

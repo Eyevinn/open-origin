@@ -17,7 +17,7 @@ import (
 //
 // The transport itself is the least of what these lanes measure, because the
 // transport is structurally the same as UDP: srtReader is a third
-// datagramReader behind #155's producer seam and the payload reaches the demux
+// datagramReader behind dev-155's producer seam and the payload reaches the demux
 // session UDP already feeds, so "the same bytes arrive" is true by construction
 // and the lanes only have to show that bytes arrive at all.
 //
@@ -43,10 +43,10 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 	h.expectsTruncationDiscards(anyAmount, "the reconnected feed's IDR can land inside the position the old session left open: 50 "+
 		"units in the run that first counted it")
 	h.expectsReanchors("ladder", 1, "reconnect after the disconnect", boundedByEvents, "the reconnected feed begins a "+
-		"timeline of its own: one re-anchor in the one archived run, the survey of #1674")
+		"timeline of its own: one re-anchor in the one archived run, the survey of dev-1674")
 	h.expectsReanchorDiscards(anyAmount, "the feed that reconnects after the disconnect is re-anchored, and the units of the new "+
 		"session that no Interval can place, ahead of its first IDR or below its boundary, are "+
-		"discarded: 1 unit in the run that first counted it (#645)")
+		"discarded: 1 unit in the run that first counted it (dev-645)")
 
 	// The node is the side that binds, so the harness started it with no feed
 	// at all and this is where the feeder joins. startSRTFeed waits for the
@@ -104,13 +104,13 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 	//
 	// Address.String() is what branch's logger is built from, so every node log
 	// line about this input carries it — which is the same string
-	// api.SourceInfo.Endpoint carries, and the trap #155 left behind is that a
+	// api.SourceInfo.Endpoint carries, and the trap dev-155 left behind is that a
 	// listener-mode SRT input has no host and no port and a single rendering
 	// would have logged "srt://:0" for the life of the channel.
 	//
 	// It used to be read off the log **only**, because nothing in non-test code
 	// called api.IngestSource.Describe() and no SourceInfo reached
-	// internal/monitor at all. #166 plumbed it, and the /api/streams half below is
+	// internal/monitor at all. dev-166 plumbed it, and the /api/streams half below is
 	// the assertion that reaches the composition root: it is the one place in the
 	// tree where the node's own describer wiring (cmd/open-origin) is exercised
 	// end to end.
@@ -137,7 +137,7 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 	}
 	if input.TimelineInherited {
 		t.Error("/api/streams says this channel reads its grid rather than estimating it, and " +
-			"the scenario declares no anchorSource, so it is on the arrival-time anchor (#248)")
+			"the scenario declares no anchorSource, so it is on the arrival-time anchor (dev-248)")
 	}
 	// A datagram transport meters arrival, so this one has a rate beside its
 	// description — the pairing the block exists to show.
@@ -217,7 +217,7 @@ func TestASRTListenerModeInputServesAChannelAndADisconnectFillsItAheadOfStarvati
 	// a new ffmpeg is a new *timeline*: its timestamps restart, so the node
 	// closes the interval with `reason: "anchor-broken"` and opens another on a
 	// new anchor (TIME-8). How quickly a re-anchored channel re-reaches LIVE is
-	// the anchoring stage's business and #160's and #161's subject; it is not
+	// the anchoring stage's business and dev-160's and dev-161's subject; it is not
 	// this door's, and asserting it here would make an SRT lane fail for a
 	// reason that has nothing to do with SRT. Measured on the first run of this
 	// lane: the channel re-anchored 14 ms after the re-accept and read DEGRADED
@@ -288,7 +288,7 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 	waitForLive(t, h, "v1080", "a-main")
 
 	// The negotiated latency, read off the node rather than off the peer
-	// (#272): the caller's 300ms beats the feeder's 120ms, so 0.3 says the
+	// (dev-272): the caller's 300ms beats the feeder's 120ms, so 0.3 says the
 	// input's latency was applied and the handshake's result was reported.
 	latencyKey := `open_origin_ingest_srt_latency_seconds{channel="ladder",input="hi"}`
 	if latency, present, body, err := h.metric(latencyKey); err != nil || !present || latency != 0.3 {
@@ -331,7 +331,7 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 	// for the other. Read off the node's log rather than off /api/streams
 	// because the log line is written at bind and this lane's channel may still
 	// be coming up; the listener lane above asserts the same rendering on the
-	// control body, which is where #166 put it.
+	// control body, which is where dev-166 put it.
 	want := fmt.Sprintf("address=srt://127.0.0.1:%d", h.ports.SRT)
 	if log := processText(h.node); !strings.Contains(log, want) {
 		t.Fatalf("no node log line renders the caller's peer as %q:\n%s", want, log)
@@ -343,7 +343,7 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 // transport changes nothing in what the node serves.
 //
 // The claim is structural before it is measured: srtReader is a third
-// datagramReader behind #155's producer seam, b.tsSession wraps it in the demux
+// datagramReader behind dev-155's producer seam, b.tsSession wraps it in the demux
 // session UDP already feeds, and there is one demuxer, one grid and one set of
 // parsers. So the only thing that can differ between two datagram transports is
 // which bytes arrive — and on the same capture, the same bytes do. This lane is
@@ -365,7 +365,7 @@ func TestASRTCallerModeInputDialsItsPeerAndServesAChannel(t *testing.T) {
 // timing.SnapToGrid). Both then number their positions off the same wall
 // clock, so they list the same numbers and the intersection is full; what
 // differs is the media under each number, by exactly one segment, for the life
-// of the anchor. Measured (#219): 1 run in 24 under contention anchored
+// of the anchor. Measured (dev-219): 1 run in 24 under contention anchored
 // `srt at :50Z, udp at :48Z`, and its oldest shared position held 302072 bytes
 // over SRT against 272983 over UDP — the sizes a straight run prints for two
 // *adjacent* positions. So the alignment is read off the producer's own record,
@@ -643,12 +643,12 @@ func channelPositions(h *Harness, channel, track string) ([]Position, string, er
 // Each side's newest entry is left out, because an LL-HLS playlist lists the
 // position that is still being written. The document's upper bound is the wall
 // clock's — internal/hls's mediaRuns lists N once the clock passes d·(N+1) —
-// and the packager completes N some hundreds of milliseconds after that (#183),
+// and the packager completes N some hundreds of milliseconds after that (dev-183),
 // so for that long the newest entry names an open segment. The origin streams
 // an open position to completion (OUT-3) rather than tearing it, which is why
 // reading one never *compared* torn bytes — measured on the SRT/UDP lane, a
 // fetch of the newest entry blocked 429–845 ms against 1–3 ms for the ones
-// below it (#219) — but it makes the comparison wait on the producer against
+// below it (dev-219) — but it makes the comparison wait on the producer against
 // the harness's two-second client, and the rule is to land off the producer,
 // never off a playlist (docs/developer-guide.md section 6). Every entry below
 // the newest is closed as long as the packager keeps pace with the grid, which

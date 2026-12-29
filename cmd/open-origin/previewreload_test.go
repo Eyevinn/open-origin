@@ -13,8 +13,8 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// These are #534. preview.cadence, preview.deadline and preview.maxPixels are
-// set by every generation's install, as logging.level is (#532), so a reload or
+// These are dev-534. preview.cadence, preview.deadline and preview.maxPixels are
+// set by every generation's install, as logging.level is (dev-532), so a reload or
 // a transaction that changes one bounds the node's decoder from then on, and is
 // not named as taking effect on restart. A refused generation and a dry run
 // install nothing and leave the decoder's bounds as they were.

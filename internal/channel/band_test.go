@@ -14,17 +14,17 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the band a non-reference leg must keep to (#1262), seen through the
+// Concern: the band a non-reference leg must keep to (dev-1262), seen through the
 // channel's sink and packager. Its basename is shared with
 // internal/timing/band_test.go, which proves the stage's refusal and recovery
 // rules; this file proves only that a refused leg stays off the air, not the
 // channel.
 
-// TestALegOutsideTheBandStaysOffTheAirNotTheChannel is #1262's band through the
+// TestALegOutsideTheBandStaysOffTheAirNotTheChannel is dev-1262's band through the
 // sink and the packager, on the ladder fixture (40 ms frames, d = 2 s, v1080 the
 // reference as the first video track declared): a leg is outside the band when
 // its keyframes are more than half a frame early or a frame or more late, and is
-// refused there, counted on A26, while the channel stays on air (PR #1449).
+// refused there, counted on A26, while the channel stays on air (PR dev-1449).
 //
 // The early edge is the cut rule's half frame because the packager moves a
 // position's presentation by at most that much (the lip-sync bound): a keyframe
@@ -123,8 +123,8 @@ func TestALegOutsideTheBandStaysOffTheAirNotTheChannel(t *testing.T) {
 	}
 }
 
-// TestALegStartingPastThePackagersGraceIsRefusedNotTheChannel is #1459's bound
-// through the sink (PR #1789): v540 restamped 10.5 s from its start, back or
+// TestALegStartingPastThePackagersGraceIsRefusedNotTheChannel is dev-1459's bound
+// through the sink (PR dev-1789): v540 restamped 10.5 s from its start, back or
 // on, so off phase and more than the packager's grace, two segments, off its
 // map. It keeps the stage's refusal: under startPolicy degraded the channel
 // stays on air and DEGRADED, v540 refused on A26, and nothing dropped at the
@@ -167,7 +167,7 @@ func TestALegStartingPastThePackagersGraceIsRefusedNotTheChannel(t *testing.T) {
 }
 
 // TestAStrictStartFailsOnALegStartingPastThePackagersGrace is the other half of
-// the same bound (#1459, "a strict start fails on it"): the rows above run
+// the same bound (dev-1459, "a strict start fails on it"): the rows above run
 // startPolicy degraded, and the same leg under strict must reject the start,
 // naming the leg, as a permanent defect.
 func TestAStrictStartFailsOnALegStartingPastThePackagersGrace(t *testing.T) {

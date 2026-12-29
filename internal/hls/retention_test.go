@@ -97,7 +97,7 @@ func TestATrackWithNoFloorKeepsTheConfiguredWindow(t *testing.T) {
 
 // TestAFloorPastTheLiveEdgeIsNothingListed: a node that has just lost
 // everything it held has no segment to list, and that is the same "not yet" a
-// Configuration with no segment yet answers (#338) — api.ErrNothingListed, which
+// Configuration with no segment yet answers (dev-338) — api.ErrNothingListed, which
 // the origin holds and then answers 404 — rather than a live playlist with
 // no segment in it, which players do not reload, and never an EXT-X-ENDLIST.
 func TestAFloorPastTheLiveEdgeIsNothingListed(t *testing.T) {

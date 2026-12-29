@@ -12,12 +12,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// TestASourceLostNamesTheInputItCameFrom is #349's half in this package. The
+// TestASourceLostNamesTheInputItCameFrom is dev-349's half in this package. The
 // composite merges every branch's events onto one channel, so a channel fed by
 // several inputs read one input's closed socket as all of them: the audio input
 // of a two-input channel went away and the video input's tracks were filled
 // with slate while their video kept arriving. The SourceLost names its input in
-// the event's Input field (#510), and its error keeps its own text and chain.
+// the event's Input field (dev-510), and its error keeps its own text and chain.
 func TestASourceLostNamesTheInputItCameFrom(t *testing.T) {
 	inputs := ladderTracks()[1:]
 	inputs[0].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}

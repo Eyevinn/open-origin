@@ -1,4 +1,4 @@
-// The hls-pull session's pool size, read at the callers that pass it (#1812).
+// The hls-pull session's pool size, read at the callers that pass it (dev-1812).
 
 package ingest
 
@@ -34,8 +34,8 @@ func madePools(run func()) []int {
 	return got
 }
 
-// TestTheSessionsCallersSizeThePoolFromTheInputsTrackCount is #1616's decision
-// held at its two callers (#1812): ReadFirst and dialHLSPull pass the input's
+// TestTheSessionsCallersSizeThePoolFromTheInputsTrackCount is dev-1616's decision
+// held at its two callers (dev-1812): ReadFirst and dialHLSPull pass the input's
 // track count, so one connection per track stays idle and none churns.
 func TestTheSessionsCallersSizeThePoolFromTheInputsTrackCount(t *testing.T) {
 	server := httptest.NewServer(newPullOrigin(t))

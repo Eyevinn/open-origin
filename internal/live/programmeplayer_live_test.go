@@ -13,11 +13,11 @@ import (
 	"time"
 )
 
-// The viewer page's player lane (#1505): hls.js and dash.js each play a
+// The viewer page's player lane (dev-1505): hls.js and dash.js each play a
 // programme from its start to its end through the programme's own documents
 // (/channels/{channel}/programmes/{from}/…), a recorded one and the airing one,
 // and stop with `ended` within half a segment of its length and with no media
-// past it (#1532). The live channel is the other TestPlayers* lanes',
+// past it (dev-1532). The live channel is the other TestPlayers* lanes',
 // unchanged.
 //
 // The channel's schedule is a run of short programmes, so within one lane a
@@ -25,7 +25,7 @@ import (
 // off the origin's programme list (test/player/assertions.mjs, pickProgramme)
 // and loads the page with programme=<from>.
 
-// programmeLength is the fixture's programme length (#1505): 4 ×
+// programmeLength is the fixture's programme length (dev-1505): 4 ×
 // segmentDuration, the shortest span that holds a whole GOP chain and keeps the
 // lane under a minute per player.
 const programmeLength = 4 * matrixSegment
@@ -57,7 +57,7 @@ const (
 // playhead on a programme shorter than its long-form threshold (600 s).
 const dashBufferAtTopQuality = 30 * time.Second
 
-// behindProgrammeLength is the behind-the-edge lane's programme (#1532). Its
+// behindProgrammeLength is the behind-the-edge lane's programme (dev-1532). Its
 // player starts between four and two segments before To (pickProgramme's
 // "behind"), so plays at least behindProgrammeLength − 4·d behind the live
 // edge. That is dash.js's buffer plus 6·d: 2·d of the dynamic document after
@@ -73,7 +73,7 @@ const behindProgrammeLength = dashBufferAtTopQuality + 10*matrixSegment
 const behindLaneWindow = 2*behindProgrammeLength + 2*matrixSegment + harnessWait + playerStartup
 
 // offGridOffset is how far past the grid the off-grid lane's programmes start
-// and end (#1577): half a segment, whole seconds as XMLTV spells them.
+// and end (dev-1577): half a segment, whole seconds as XMLTV spells them.
 const offGridOffset = matrixSegment / 2
 
 // writeShortProgrammes writes the lane's XMLTV schedule: back-to-back programmes
@@ -83,9 +83,9 @@ const offGridOffset = matrixSegment / 2
 // once per 30 s, and a file that appears after the first poll is read up to
 // 30 s late (as writeProgrammeFixture). The schedule starts offset past the
 // epoch-aligned grid, so with offset 0 every From and To falls on a position
-// boundary (#1527), and with offGridOffset every one is off it (#1577). The
+// boundary (dev-1527), and with offGridOffset every one is off it (dev-1577). The
 // position holding an off-grid To completes after To, so no dynamic MPD before
-// To lists the last position either way, which #1525 needs.
+// To lists the last position either way, which dev-1525 needs.
 func writeShortProgrammes(t *testing.T, programmeLength, offset time.Duration) string {
 	t.Helper()
 	const layout = "20060102150405 -0700"
@@ -188,7 +188,7 @@ func waitForAProgrammeAiringSinceLive(t *testing.T, h *Harness, live time.Time, 
 		})
 }
 
-// TestPlayersPlayAProgramme is #1505: hls.js and dash.js each play a recorded
+// TestPlayersPlayAProgramme is dev-1505: hls.js and dash.js each play a recorded
 // programme from 0 to its length and fire `ended`, three times.
 func TestPlayersPlayAProgramme(t *testing.T) {
 	t.Parallel()
@@ -196,7 +196,7 @@ func TestPlayersPlayAProgramme(t *testing.T) {
 	playAProgramme(t, "play-programme")
 }
 
-// TestPlayersStartOverAProgramme is #1505: each plays the airing programme from
+// TestPlayersStartOverAProgramme is dev-1505: each plays the airing programme from
 // its start, still playing past its To, and reaches its end once the document
 // closes, three times.
 func TestPlayersStartOverAProgramme(t *testing.T) {
@@ -205,7 +205,7 @@ func TestPlayersStartOverAProgramme(t *testing.T) {
 	playAProgramme(t, "start-over")
 }
 
-// TestPlayersStartOverAProgrammeBehindTheLiveEdge is #1532: each plays the
+// TestPlayersStartOverAProgrammeBehindTheLiveEdge is dev-1532: each plays the
 // airing programme from its start, begun between four and two segments before
 // its To and so further behind the live edge than dash.js buffers
 // (behindProgrammeLength), and fires `ended` within half a segment of its
@@ -242,14 +242,14 @@ func TestPlayersStartOverAProgrammeBehindTheLiveEdge(t *testing.T) {
 	}
 }
 
-// TestPlayersPlayAProgrammeOffTheGrid is #1577's lane: every programme starts
+// TestPlayersPlayAProgrammeOffTheGrid is dev-1577's lane: every programme starts
 // and ends half a segment past the grid, so its documents start at the position
 // holding From and end on the position holding To, trimmed at To. hls.js and
 // dash.js each play a recorded one and start over the airing one to its end,
 // dash.js on both MPDs, and fire `ended` within half a segment of what the
 // documents state, To less the start of From's position (pickProgramme), with
 // no media past it and none stopping a quarter segment short of it, three times
-// each. The last is what sees #1577: ending at the grid position before To is
+// each. The last is what sees dev-1577: ending at the grid position before To is
 // half a segment short here, which the half-segment bound on currentTime admits
 // (evaluateProgrammeEnded). Its window is programmeLaneWindow plus the offset,
 // which that length adds to evaluateProgrammeEnded's timeout.

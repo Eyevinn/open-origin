@@ -124,7 +124,7 @@ type trackSpec struct {
 	// arrived has to name the address that produced nothing, because that is the
 	// field the operator mistyped. On a pair they are the track's active, and
 	// standbys are the other legs that declare it, in name order: the message
-	// names every address that was waited on, the active first (#2754).
+	// names every address that was waited on, the active first (dev-2754).
 	input    string
 	address  string
 	standbys []inputLeg
@@ -132,7 +132,7 @@ type trackSpec struct {
 	// pair is whether the channel declares a standby, which makes every input
 	// it declares one leg of a redundant pair: internal/ingest's arbiter
 	// answers for them as one, and a SourceLost it says names a declared
-	// active (lostTracks, #1723). active is, on a pair, the active input that
+	// active (lostTracks, dev-1723). active is, on a pair, the active input that
 	// declares this track, and empty for a track no active declares.
 	pair   bool
 	active string
@@ -164,7 +164,7 @@ type SinkOptions struct {
 	// position boundary rather than at once (NFR-13). It is a second request the
 	// context cannot carry: cancelling stops the sink where it stands, which
 	// concludes the position it was writing short of its boundary — the whole of
-	// what #45 could not fix by reordering the drain's phases.
+	// what dev-45 could not fix by reordering the drain's phases.
 	//
 	// The two are not alternatives. The graceful request is raised first, and
 	// cancellation is what the drain deadline degrades it to, so a channel that
@@ -181,7 +181,7 @@ type SinkOptions struct {
 	// or empty for a channel that declared none, whose reference is then the
 	// first video track in Tracks (referenceTracks). It is stated on the
 	// ConfigurationOpened row only when set, so a channel that does not declare
-	// one writes the row it wrote before the field existed (#1664).
+	// one writes the row it wrote before the field existed (dev-1664).
 	ReferenceVideo api.TrackID
 
 	// SegmentDuration and ChunkDuration are the grid's d and the CMAF chunk
@@ -199,7 +199,7 @@ type SinkOptions struct {
 	// It reaches exactly one number — the starvation threshold — and through
 	// that number both of its consumers, presence's absolute clause and the loss
 	// detector's Silence. That is why it is one bit on the sink rather than a
-	// second threshold anywhere: #175 was a CMAF-Ingest channel reported
+	// second threshold anywhere: dev-175 was a CMAF-Ingest channel reported
 	// DEGRADED half the time with nothing wrong with it, and two thresholds
 	// would have been two answers to how long its encoder may be quiet.
 	SegmentGranular bool
@@ -208,21 +208,21 @@ type SinkOptions struct {
 	// input carries when it is longer than d: an hls-pull source's EXTINF, read
 	// off the first read (config.ChannelConfig.SourceSegmentDuration). Zero, and
 	// anything up to d, is one segment per delivery, which is every other
-	// transport's and so every channel's before #1285. It widens the same one
+	// transport's and so every channel's before dev-1285. It widens the same one
 	// number SegmentGranular does, by k = ceil(EXTINF / d) deliveries' worth.
 	SourceSegment time.Duration
 
 	// Pulled says every input of this channel is hls-pull, whose followers deliver
 	// each track a whole segment at a time in the order their fetches complete, so
 	// audio that fills the anchoring stage's hold before any video is that order's
-	// and not the feed's, and a new join is retried (#2528). stages.go reads it
+	// and not the feed's, and a new join is retried (dev-2528). stages.go reads it
 	// off the inputs (pulled).
 	Pulled bool
 
 	// AnyPulled says at least one input of this channel is hls-pull, so a resumed
-	// channel's catch-up (#2520) can feed the sink: on the arrival-time anchor an
+	// channel's catch-up (dev-2520) can feed the sink: on the arrival-time anchor an
 	// hls-pull leg beside a pushed one joins it too. maxObservationUnits reads it
-	// (#2677). stages.go reads it off the inputs (anyPulled).
+	// (dev-2677). stages.go reads it off the inputs (anyPulled).
 	AnyPulled bool
 
 	// SourceTimescale is the timescale inbound timestamps are counted in — the
@@ -244,7 +244,7 @@ type SinkOptions struct {
 
 	// LiveWindow resolves the channel's window from the live configuration,
 	// the one the renderers list an image track's sheets across, read each
-	// time the thumbnail stage raises a sheet the window has passed (#1142).
+	// time the thumbnail stage raises a sheet the window has passed (dev-1142).
 	// Nil, or a 0 from it, floors at Window.
 	LiveWindow func(api.ChannelID) time.Duration
 
@@ -253,7 +253,7 @@ type SinkOptions struct {
 	PeriodPolicy func(api.ChannelID) string
 
 	// TimingInvariants is timing.StageOptions.TimingInvariants, handed to the
-	// stage this sink builds (node.timingInvariants, #1678).
+	// stage this sink builds (node.timingInvariants, dev-1678).
 	TimingInvariants bool
 
 	// Classification is ADR-0008's threshold set, published on
@@ -302,7 +302,7 @@ type SinkOptions struct {
 	// only the transport's own verdict, which is what a caller that has nothing
 	// to say about slate means. Silence is not the caller's to set: NewSink
 	// fills it in from the sink's own starvation threshold, so the detector and
-	// presence read one number (#71).
+	// presence read one number (dev-71).
 	Filler fillerPolicy
 
 	// FrameRate is the grid's frame rate as the operator declared it, and the
@@ -328,28 +328,28 @@ type SinkOptions struct {
 
 	// Resumed is timing.StageOptions.Resumed, handed to the stage this sink
 	// runs: which discontinuities the ingest stamped on a session's first unit
-	// after a lost one (#471). Nil answers no.
+	// after a lost one (dev-471). Nil answers no.
 	Resumed func(api.MediaUnit) bool
 
 	// PDT is what the channel's hls-pull inputs tell of their PDT, appended to
 	// the timeline under the Configuration open when the next deadline poll
-	// reads it (#1249). Nil tells nothing.
+	// reads it (dev-1249). Nil tells nothing.
 	PDT *ingest.PDTFacts
 
 	// Frontier is the clock an hls-program-date-time channel judges its
 	// positions and its silence on: the origin's live edge, read from its
-	// inputs' playlists (#1342). Nil, every other channel's, is the wall clock,
+	// inputs' playlists (dev-1342). Nil, every other channel's, is the wall clock,
 	// and every call below then passes the tick's own instant through.
 	Frontier *inputclock.Frontier
 
 	// Arrivals is the clock a push channel judges its positions and its
 	// silence on while input waits in a socket's queue: the oldest waiting
-	// datagram's arrival, and the wall clock once nothing waits (#2265). Nil
+	// datagram's arrival, and the wall clock once nothing waits (dev-2265). Nil
 	// reads the wall clock. It is not a Frontier, so no renderer follows it.
 	Arrivals *inputclock.Arrivals
 
 	// Schedule is the channel's planned schedule, whose Programmes each
-	// generation's writer records (output.WriterOptions.Schedule, #1293). Nil
+	// generation's writer records (output.WriterOptions.Schedule, dev-1293). Nil
 	// records none.
 	Schedule output.Schedule
 
@@ -371,7 +371,7 @@ type SinkOptions struct {
 	// is every channel that did not declare one (see thumbnail.go).
 	Thumbnails TileDecoder
 	// PredecessorRuns answers true while the process this one takes over from
-	// still runs and writes (#2264): an opening then records no gap for what
+	// still runs and writes (dev-2264): an opening then records no gap for what
 	// that process left unsettled or was building. Nil is never a takeover.
 	PredecessorRuns func() bool
 }
@@ -450,11 +450,11 @@ type Sink struct {
 
 	// gopJudged is the IDR cadence each track was last judged against d at. Judged
 	// again whenever the stage re-locks a different one, because an encoder
-	// restarted mid-run with another -g is a new answer (#1168): a cadence that
+	// restarted mid-run with another -g is a new answer (dev-1168): a cadence that
 	// no longer divides d is refused exactly as it would be at startup. The stage
 	// re-locks only on two agreeing IDR steps that are not torn, and it tears a
 	// step on a transport break, a gap in the track's arrivals longer than d, or a
-	// step spanning frames that never arrived (timing's cadence, #73), so input
+	// step spanning frames that never arrived (timing's cadence, dev-73), so input
 	// loss does not move the number this reads.
 	//
 	// Per track rather than once for the channel, because a ladder is N encodes:
@@ -487,7 +487,7 @@ type Sink struct {
 	// that moves on the first unit written rather than on the Configuration
 	// opening), and — at a reconfiguration — the position below the one the change
 	// was first seen at, which is what keeps an inherited anchor from opening a
-	// Configuration tens of seconds behind its own first segment (#172, see
+	// Configuration tens of seconds behind its own first segment (dev-172, see
 	// commitReconfigure).
 	//
 	// It outlives the generation for the same reason configID does: the question it
@@ -537,7 +537,7 @@ func NewSink(o SinkOptions) *Sink {
 	}
 	// The detector breaks a filled track's recovery on the silence presence
 	// would have seen on a live one, so it is handed presence's own threshold
-	// and not a number from the channel document (#71, loss.go).
+	// and not a number from the channel document (dev-71, loss.go).
 	s.options.Filler.Silence = s.starvationThreshold()
 	s.options.Filler.Poll = s.deadlineCheckInterval()
 	s.options.Filler.SegmentGranular = s.options.SegmentGranular
@@ -551,16 +551,16 @@ func (s *Sink) Units() int64 { return s.units.Load() }
 // verdict about a position (the packager's backstop, the fill's floor and
 // ceiling) and every silence (the loss detector, presence's starvation) is
 // judged at. On an hls-program-date-time channel it is the origin's live edge,
-// bounded by the media this sink has been handed (inputclock.FrontierView, #1342);
+// bounded by the media this sink has been handed (inputclock.FrontierView, dev-1342);
 // on every other channel it is wall, less the age of the oldest datagram still
-// waiting in an input's socket (inputclock.Arrivals, #2265), and wall once nothing
+// waiting in an input's socket (inputclock.Arrivals, dev-2265), and wall once nothing
 // waits.
 //
 // No renderer reads it. This value moves back k·d at a backward listing, which
 // every consumer here tolerates and a renderer does not (a window or a gap mark
 // must never retract). So the renderers read what the backstop ruled at it
 // instead: the resolved-through checkpoint the writer publishes on this anchor
-// alone (output.WriterOptions.Resolved, #1343), which is monotone because a
+// alone (output.WriterOptions.Resolved, dev-1343), which is monotone because a
 // ruling is never taken back.
 func (s *Sink) frontierAt(wall time.Time) time.Time {
 	return s.frontier.At(s.options.Arrivals.At(wall))
@@ -571,16 +571,16 @@ func (s *Sink) frontierAt(wall time.Time) time.Time {
 // (inputclock.FrontierView.AtFor), not frontierAt's minimum over every track. A
 // sibling that holds the shared reading back must not age this track's media:
 // after a forward step it did, by the sibling's hold, and the fill wrote this
-// track's next position over media on its way (#1342). Verdicts stay on
+// track's next position over media on its way (dev-1342). Verdicts stay on
 // frontierAt; on every other channel both are wall, held by a catch-up's lag as
-// frontierAt is (inputclock.Arrivals.Lag, #2520).
+// frontierAt is (inputclock.Arrivals.Lag, dev-2520).
 func (s *Sink) stampAt(track api.TrackID, wall time.Time) time.Time {
 	s.letGo()
 	return s.frontier.AtFor(track, wall.Add(-s.stampHold))
 }
 
 // letGo moves the stamps presence and the loss detector keep forward by as
-// much of the catch-up's hold as was let go since they were taken (#2520).
+// much of the catch-up's hold as was let go since they were taken (dev-2520).
 // Taken Lag behind the wall, they would read that much as silence: a
 // catch-up ending at once let 2·d go and filled the next position on every
 // track over its own media.
@@ -662,15 +662,15 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 		Clock:         s.options.Clock,
 		Report:        s.options.Report,
 		Logger:        s.channelLog(),
-		// node.timingInvariants (#1678): counted and logged, nothing else.
+		// node.timingInvariants (dev-1678): counted and logged, nothing else.
 		TimingInvariants: s.options.TimingInvariants,
 		Resumed:          s.options.Resumed,
-		// OUT-8 (#2260): the map the log was left on, kept if the feed continues it.
+		// OUT-8 (dev-2260): the map the log was left on, kept if the feed continues it.
 		Adopt: s.leftAnchor(),
 		// ING-12 calls giving up "the supervisor's to report"; this is what the
 		// supervisor gets to report it with. Without it the closed output is
 		// indistinguishable from the source having ended, and consume returns
-		// nil for both (#75).
+		// nil for both (dev-75).
 		Fault: func(err error) { gaveUp = err },
 	})
 	if err != nil {
@@ -695,7 +695,7 @@ func (s *Sink) Drain(ctx context.Context, in <-chan api.MediaUnit, events <-chan
 	consumed := s.consume(ctx, placed, events)
 	// What the sink still holds here was waiting for a Configuration that never
 	// opened — a strict refusal, or a pipeline that ended first — so it is
-	// dropped, and counted (#764).
+	// dropped, and counted (dev-764).
 	for _, held := range s.held {
 		s.discarded(held.Unit.TrackID)
 	}
@@ -812,8 +812,8 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 				return err
 			}
 			// From here every verdict is on the channel's clock, which is now
-			// itself on every channel but an hls-program-date-time one (#1342)
-			// while no input waits in a socket's queue (#2265).
+			// itself on every channel but an hls-program-date-time one (dev-1342)
+			// while no input waits in a socket's queue (dev-2265).
 			at := s.frontierAt(now)
 			s.presence.checkStarvation(at, s.starvationThreshold())
 			// Before the backstop, not after (GEN-4). A silent loss is decided
@@ -869,7 +869,7 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 				// Dropped, but not unseen: the track is still producing, and
 				// the thresholds the tick arm evaluates are measured from when
 				// it was last seen. Counted, because it is media the stop
-				// cost (#658).
+				// cost (dev-658).
 				s.stillArriving(placed)
 				s.discarded(placed.Unit.TrackID)
 				if s.boundaryReached() {
@@ -887,7 +887,7 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 			}
 			// After the unit is placed, so a forward move of the channel's
 			// clock reaches this sink only behind the stepped segment's first
-			// unit, whose fillStep reads the clock as it stood (#1342).
+			// unit, whose fillStep reads the clock as it stood (dev-1342).
 			if s.frontier != nil {
 				s.frontier.Handed(placed.Unit.TrackID, ingest.UnitEnd(placed.Unit), s.arrival(placed.Unit))
 			}
@@ -916,11 +916,11 @@ func (s *Sink) arrival(unit api.MediaUnit) time.Time {
 // A heartbeat does not earn one. It moves the edge and nothing else (internal/
 // loss's package doc), and a decision it triggered was a second decision inside
 // the tick's poll: the delivery evidence the tick had already spent, and an edge
-// moved past stamps the pacer's lead holds behind the clock (#185), read a track
+// moved past stamps the pacer's lead holds behind the clock (dev-185), read a track
 // still delivering as silent and broke the run its recovery needs. Every five
 // seconds against a five-second hysteresis that broke every run, and an eRTMP
 // channel that came back from filler stayed DEGRADED for as long as its feed ran
-// (#268). The other kinds keep their evaluation: dropping it for every kind but
+// (dev-268). The other kinds keep their evaluation: dropping it for every kind but
 // SourceLost gapped audio positions in the twenty-cycle failover lane, three runs
 // of three.
 //
@@ -932,13 +932,13 @@ func (s *Sink) arrival(unit api.MediaUnit) time.Time {
 func (s *Sink) sourceSaid(event api.SourceEvent) error {
 	// The detector is built only as the first Configuration opens (open,
 	// coldStart), and a reconfiguration closes and opens in one call, so past
-	// this return one is always open. An event before it is dropped (#2767).
+	// this return one is always open. An event before it is dropped (dev-2767).
 	if s.detector == nil {
 		return nil
 	}
 	// On the channel's clock (frontierAt). An arrival is stamped on its
 	// track's own reading instead (stampAt), which on a push channel is the
-	// wall clock, at or ahead of this one while input waits (#2265); the
+	// wall clock, at or ahead of this one while input waits (dev-2265); the
 	// detector keeps its edge as a maximum, so the event's earlier instant
 	// moves nothing back.
 	if !event.At.IsZero() {
@@ -957,7 +957,7 @@ func (s *Sink) sourceSaid(event api.SourceEvent) error {
 }
 
 // lostTracks is the declared tracks a SourceLost speaks for: those of the input
-// whose socket closed (#349). On a channel fed by one input that is every
+// whose socket closed (dev-349). On a channel fed by one input that is every
 // track, as it always was. On one fed by several it is not, and reading it as
 // every track was a whole-channel fill for one input's loss: the audio input of
 // a two-input channel went away, the video input's open position was padded
@@ -969,8 +969,8 @@ func (s *Sink) sourceSaid(event api.SourceEvent) error {
 // On a redundant pair it is the tracks the named active declares, and every
 // track no active declares: a track's input says where it was declared, not
 // which leg carries it now, and the arbiter says a loss
-// for each active whose tracks no leg carries (#1723). On a split ladder that is
-// one active's tracks while a sibling still carries its own (#1992).
+// for each active whose tracks no leg carries (dev-1723). On a split ladder that is
+// one active's tracks while a sibling still carries its own (dev-1992).
 //
 // Nil, which is every track, for any other event, and for an input that
 // declared none of them.
@@ -989,7 +989,7 @@ func (s *Sink) lostTracks(event api.SourceEvent) []api.TrackID {
 }
 
 // recordPDT appends what the channel's hls-pull inputs told of their PDT, under
-// the open Configuration (#1249): the input numbers positions but knows no
+// the open Configuration (dev-1249): the input numbers positions but knows no
 // ConfigID. It runs before each unit is placed, so a step's row lands beside the
 // first unit it placed and a forward step is noted before that unit is pushed
 // (noteStep, fillStep), and on each deadline poll, so a fact with no unit
@@ -1046,7 +1046,7 @@ func (s *Sink) starvationThreshold() time.Duration {
 // (ingest.SegmentGranular is where that property is stated, and why). A producer
 // that delivers a whole segment at a time is silent between deliveries by
 // construction, so a threshold below d cannot be met by a healthy track at all:
-// #175 measured a CMAF-Ingest channel that never missed a fragment, never
+// dev-175 measured a CMAF-Ingest channel that never missed a fragment, never
 // disconnected and produced every position, reporting DEGRADED for about half of
 // every fragment interval for as long as it ran.
 //
@@ -1054,7 +1054,7 @@ func (s *Sink) starvationThreshold() time.Duration {
 // reason its own comment gives rather than by analogy. One delivery behind is
 // where a track spends most of the interval between two of them, and it is also
 // where the pipeline holds a track whose neighbour is the one the grid is
-// anchored on — #175's lane measured its audio track a whole fragment behind its
+// anchored on — dev-175's lane measured its audio track a whole fragment behind its
 // video for exactly that reason (TIME-4), with nothing wrong with either. Two
 // means a whole delivery was skipped.
 //
@@ -1067,9 +1067,9 @@ func (s *Sink) starvationThreshold() time.Duration {
 //
 // A delivery may carry more than one segment: an hls-pull source whose EXTINF is longer than
 // the channel's d, which d defaulting to 2 s on arrival-time makes of any longer source with
-// nothing pinned (#1285). A delivery is then k = ceil(source / d) segments, so a healthy track
+// nothing pinned (dev-1285). A delivery is then k = ceil(source / d) segments, so a healthy track
 // is silent for k·d between two of them, and missingLag deliveries is 2·k·d: d/2 + 2·k·d on
-// the d/2 poll, which is the 2.5·d above at k = 1 (#1285; ADR-0015).
+// the d/2 poll, which is the 2.5·d above at k = 1 (dev-1285; ADR-0015).
 func starvationThreshold(segment, poll time.Duration, granular bool, source time.Duration) time.Duration {
 	threshold := segment - poll
 	if threshold <= 0 {
@@ -1270,11 +1270,11 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 	// every held unit replays as if it arrived after the open: a re-anchor judged
 	// while the sink waited opens Interval 2 through the re-anchor path rather
 	// than Interval 1, which left the media held before it below the handover,
-	// dropped (#1952). Each track keeps the first packageable parameter sets it
+	// dropped (dev-1952). Each track keeps the first packageable parameter sets it
 	// stated for the same reason: a held restatement replays as a reconfiguration,
 	// not as the init of a Configuration opened on an older grid, and a held epoch
 	// no sample entry can carry replays into the quarantine, not into the open's
-	// failure (#2101). A track with no packageable epoch keeps its last one, which
+	// failure (dev-2101). A track with no packageable epoch keeps its last one, which
 	// fails the open as it always did.
 	if len(s.held) == 0 {
 		s.observed.grid, s.observed.anchor, s.observed.drift = placed.Grid, placed.Anchor, placed.Drift
@@ -1322,7 +1322,7 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 // segment more. A stream arriving at its own pace therefore meets the grace first,
 // at every d and on any ladder, and a stream past this count is not describing its
 // tracks. At the default d = 2 s one 50 fps video and one audio track hold 2850
-// (#2677); a fixed 4096 fired before the grace on a ladder at d = 6 s.
+// (dev-2677); a fixed 4096 fired before the grace on a ladder at d = 6 s.
 //
 // The span also covers the window of a channel with an hls-pull input. A resumed
 // hls-pull input fetches its catch-up back to back, so the stamps span the
@@ -1331,7 +1331,7 @@ func (s *Sink) observe(ctx context.Context, placed timing.GridUnit) error {
 // catch-up's video before any grace fires. The catch-up starts no further back
 // than the window (internal/ingest's catchUpStart), so the window is its extent;
 // the reader's playlist cap of W/d + 3 segments is what bounds such a channel's
-// hold where the window is long (#2677).
+// hold where the window is long (dev-2677).
 func (s *Sink) maxObservationUnits() int {
 	fps := s.observed.grid.Config().FrameRate
 	rate := 0.0
@@ -1356,7 +1356,7 @@ func (s *Sink) openWithHeld(ctx context.Context) error {
 	s.adoptFills()
 	// A catch-up starts before the channel opens on anything else, or never: a
 	// session that joins later, a failover's or a first dial that failed, would
-	// fetch from a seed the volume has moved past (#2520).
+	// fetch from a seed the volume has moved past (dev-2520).
 	s.options.Frontier.Disarm()
 	s.options.Arrivals.Disarm()
 
@@ -1586,14 +1586,14 @@ func (s *Sink) presentTracks() []trackSpec {
 //
 // A unit below the open Configuration's handover is dropped, and so is a
 // quarantined track's and an absent one's; every unit this function drops is
-// counted on the sink edge (#658, #764). The handover drop is the write side of the rule open states: a
+// counted on the sink edge (dev-658, dev-764). The handover drop is the write side of the rule open states: a
 // Configuration whose handover had to be pushed past its predecessor's does not
 // own the positions it was pushed over, so it must not write into them either.
 func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 	track := placed.Unit.TrackID
 	// A track whose epoch cannot be packaged is quarantined until one that can
 	// arrives: the epoch's own unit and every one after it are dropped, and
-	// counted (#658).
+	// counted (dev-658).
 	if s.unpackageable[track] && placed.Unit.ParamSets == nil {
 		s.discarded(track)
 		return nil
@@ -1659,12 +1659,12 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		// ADR-0002's snap residual plus the pipeline. So a recovery usually
 		// comes back into a position the fill has reached, but not always: a
 		// return that re-anchors on a boundary before the fill's tick owns the
-		// position, and none of its video is dropped here (#913). A unit that
-		// presents ahead of its first IDR, an audio frame (#933), can still
+		// position, and none of its video is dropped here (dev-913). A unit that
+		// presents ahead of its first IDR, an audio frame (dev-933), can still
 		// map into the fill's last position and be dropped here: 1 to 52
-		// audio units in the runs archived on #2074 and #2075.
+		// audio units in the runs archived on dev-2074 and dev-2075.
 		// Where the fill did write the unit's position, writing the media
-		// anyway was #79: refused by the archive where the fill had completed
+		// anyway was dev-79: refused by the archive where the fill had completed
 		// the position — a corruption ticket (runbook A7) per outage on a
 		// healthy input — and appended behind the slate where the fill still
 		// held it open, a hundred frames in a fifty-frame position that nothing
@@ -1678,7 +1678,7 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		// the ingest reached the position, which is true. Not an SLI, like
 		// the handover drop below — what an operator sees is the filler span
 		// closing — but counted, because it is real media that never reaches
-		// a viewer (#658).
+		// a viewer (dev-658).
 		s.discarded(track)
 		return nil
 	}
@@ -1708,7 +1708,7 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		// Not an SLI, like place's own drop and for the same reading: a frame
 		// of media from before a boundary is not one. What is visible is the
 		// boundary itself, which is a ConfigurationOpened row, and the units
-		// are counted (#658).
+		// are counted (dev-658).
 		s.discarded(track)
 		return nil
 	}
@@ -1718,14 +1718,14 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 		// process packaged. That position was served, and a URL a player or a
 		// CDN already holds keeps its bytes (OUT-8), so the unit is dropped and
 		// counted as one below the handover is, and the position is served from
-		// the pack (#2271).
+		// the pack (dev-2271).
 		s.discarded(track)
 		return nil
 	}
 	if s.absent[track] {
 		// A track the degraded start opened without, still undescribed: the
 		// Configuration has no fragmenter for it, so the unit is dropped here and
-		// counted rather than handed to a packager that would ignore it (#764).
+		// counted rather than handed to a packager that would ignore it (dev-764).
 		// Its sets, when they arrive, adopt it above.
 		s.discarded(track)
 		return nil
@@ -1734,7 +1734,7 @@ func (s *Sink) push(ctx context.Context, placed timing.GridUnit) error {
 }
 
 // discarded counts one unit of track the sink dropped, on monitor.EdgeSink
-// (#658, #768).
+// (dev-658, dev-768).
 func (s *Sink) discarded(track api.TrackID) {
 	if s.options.Report != nil {
 		s.options.Report.DroppedOn(monitor.EdgeSink, track, 1)
@@ -1925,7 +1925,7 @@ func (s *Sink) reconfigureForRate(placed timing.GridUnit) {
 	// reconfigureIfChanged has just absorbed and counted. Those sets are the
 	// encoder's current ones, so the new init holds them. Keeping the old ones
 	// would also count the absorption again when the commit replays this unit
-	// (#1864).
+	// (dev-1864).
 	if incoming := placed.Unit.ParamSets; incoming != nil {
 		s.pending.record(placed.Unit.TrackID, *incoming)
 	}
@@ -2044,7 +2044,7 @@ func (s *Sink) commitReconfigure(ctx context.Context, placed timing.GridUnit) er
 	// timing.PushPast clears only s.occupied — the predecessor's own handover. A
 	// Configuration that changed format twenty-eight seconds into a run therefore
 	// opened one position after the channel started, twenty-eight seconds behind
-	// its own first segment (#172, measured on #161's adoption lane: cfg-2 opened
+	// its own first segment (dev-172, measured on dev-161's adoption lane: cfg-2 opened
 	// at 12:15:56 announcing a takeover at 12:15:28). What that costs is not
 	// latency — it is a Period claiming a run of positions its own namespace holds
 	// nothing in, and the predecessor's Period truncated to the same run of its
@@ -2082,9 +2082,9 @@ func (s *Sink) commitReconfigure(ctx context.Context, placed timing.GridUnit) er
 }
 
 // recordDrift appends the open Interval's drift when the stage read it again
-// on the same anchor: a same-map release (#1421) judges the feed's gaps from
+// on the same anchor: a same-map release (dev-1421) judges the feed's gaps from
 // the new reading, so the log records it for a restart to be judged from the
-// same one (OUT-8, #2260). A boundary records its drift on its IntervalOpened.
+// same one (OUT-8, dev-2260). A boundary records its drift on its IntervalOpened.
 func (s *Sink) recordDrift(placed timing.GridUnit, at time.Time) error {
 	if placed.Drift == nil || s.current.drift == nil || *placed.Drift == *s.current.drift ||
 		placed.Anchor.Published(placed.Grid) != s.current.anchor {
@@ -2132,8 +2132,8 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 	// (live-wins), and a document has already listed them. Left at the snapped
 	// anchor, the Interval's boundary landed in the past. HLS inserted an
 	// EXT-X-DISCONTINUITY before a segment it had already listed without one
-	// (#1080), and under periodPolicy "interval" DASH cut the end off a Period
-	// it had published (#1063). PushPast moves both halves of the map by whole
+	// (dev-1080), and under periodPolicy "interval" DASH cut the end off a Period
+	// it had published (dev-1063). PushPast moves both halves of the map by whole
 	// cells, so every unit lands on the position it did before. Only where the
 	// Interval begins moves: to the first position the fill did not write,
 	// which is where the content breaks. The stage's own anchor stays in
@@ -2152,7 +2152,7 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 		// name where the content actually changed — a follower replaying these
 		// rows derives its own timing lock from them. The writer floors the
 		// *stamp* on the rows at the instant its Configuration opened (a
-		// re-anchor in the first cell snaps to before it, #222); the Anchor
+		// re-anchor in the first cell snaps to before it, dev-222); the Anchor
 		// carried here is what says where the content changed.
 		//
 		// The snapped anchor, not the pushed one. ADR-0002 snaps down, so the
@@ -2162,7 +2162,7 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 		// that cell: a reconfiguration's Configuration opened ahead of the
 		// Interval in front of it, the projection read an Interval opening
 		// under a Configuration no longer in force, and every manifest answered
-		// 500 for good (#1063, #222 from the other side).
+		// 500 for good (dev-1063, dev-222 from the other side).
 		At: anchor.At,
 	})
 	if err != nil {
@@ -2178,10 +2178,10 @@ func (s *Sink) reanchor(placed timing.GridUnit) error {
 }
 
 // reanchorCause is the cause a re-anchor is counted under. The anchoring stage
-// stamps one on every boundary it opens (#759), so a boundary with none is that
+// stamps one on every boundary it opens (dev-759), so a boundary with none is that
 // promise broken: it is said once, as an ERROR naming the channel and the track
 // whose unit opened it, and counted under timeline, every corroborated break
-// that is not a rebind (#955). A label of its own, cause="unknown", was a
+// that is not a rebind (dev-955). A label of its own, cause="unknown", was a
 // series nobody read for a fault the log names.
 func (s *Sink) reanchorCause(placed timing.GridUnit, interval api.IntervalID) timing.ReanchorCause {
 	if placed.Cause != "" {
@@ -2240,7 +2240,7 @@ func (s *Sink) closeGeneration() error {
 
 // stopOverran reports whether the channel was asked to stop at its boundary and
 // was cancelled before every track reached it: the drain deadline cut a graceful
-// stop short (#2318). The request may still be untaken when the cancellation
+// stop short (dev-2318). The request may still be untaken when the cancellation
 // wins consume's select, so it is read here as well. A channel with nothing
 // open has nothing to cut short.
 func (s *Sink) stopOverran() bool {
@@ -2259,7 +2259,7 @@ func (s *Sink) stopOverran() bool {
 // over (hub.ErrTakenOver). The taker writes from the answer on, so the position
 // open here is finished for no one and is abandoned as an overrun stop's is: a
 // reader of it retries against the taker rather than being served a copy
-// concealed here that differs from the taker's (#2770). A channel with nothing
+// concealed here that differs from the taker's (dev-2770). A channel with nothing
 // open has nothing to abandon.
 func (s *Sink) takenOver(ctx context.Context) bool {
 	return s.current != nil && errors.Is(context.Cause(ctx), hub.ErrTakenOver)
@@ -2267,9 +2267,9 @@ func (s *Sink) takenOver(ctx context.Context) bool {
 
 // abandonGeneration ends the open Configuration as a SIGKILL would have
 // (generation.abandon): nothing is completed or recorded, so the position the
-// stop could not finish is the next process's gap (#2318). The units that
+// stop could not finish is the next process's gap (dev-2318). The units that
 // position held are dropped by that decision, so they are counted where the
-// sink counts the other units its teardown drops (#764): on monitor.EdgeSink.
+// sink counts the other units its teardown drops (dev-764): on monitor.EdgeSink.
 func (s *Sink) abandonGeneration() error {
 	if s.current != nil && s.options.Report != nil {
 		for track, n := range s.current.packager.OpenUnits() {
@@ -2314,8 +2314,8 @@ func (s *Sink) closeForReconfigure() error {
 }
 
 // stoppedBetweenConfigurations reports the channel stopped when a
-// reconfiguration failed to close the old Configuration (#1978) or to open the
-// next one (#1720). No Configuration is open, which is what STOPPED means, and
+// reconfiguration failed to close the old Configuration (dev-1978) or to open the
+// next one (dev-1720). No Configuration is open, which is what STOPPED means, and
 // closeGeneration, which says so on every other way out, finds nothing to close.
 //
 // The old writer has already closed its Interval with reason reconfigured and
@@ -2356,7 +2356,7 @@ func (s *Sink) gridDuration() int64 {
 // runs before the sink has decided anything about absence, and a track that starts
 // arriving after a degraded Configuration opened without it still has to be placed
 // on the grid — the packager holds no fragmenter for it, so push drops its units,
-// counted, rather than misfiling them (#764), and adopting it would be a new
+// counted, rather than misfiling them (dev-764), and adopting it would be a new
 // Configuration rather than an adjustment to this one.
 func (s *Sink) stageTracks() map[api.TrackID]timing.Track {
 	tracks := make(map[api.TrackID]timing.Track, len(s.options.Tracks))

@@ -34,7 +34,7 @@ type Config struct {
 
 	// Preview is MON-4's decode budget for /preview.jpg. It is node-scoped
 	// because the one decoder that holds every channel's decode permit is
-	// (#1604).
+	// (dev-1604).
 	Preview PreviewConfig `json:"preview"`
 
 	// Prometheus is the server the operator console's trends query (MON-16),
@@ -119,8 +119,8 @@ type DoorLimits struct {
 	// before the demux. On SRT and Enhanced RTMP a source is its connection;
 	// on CMAF-Ingest its requests share one budget. The burst it may deliver
 	// at once is not a field: on CMAF-Ingest the composition root sizes it
-	// from the channels' segmentDuration (#455, listeners.cue), and the
-	// streaming doors' is one second (#492).
+	// from the channels' segmentDuration (dev-455, listeners.cue), and the
+	// streaming doors' is one second (dev-492).
 	BytesPerSecond int `json:"bytesPerSecond"`
 }
 
@@ -136,14 +136,14 @@ type SRTListenerConfig struct {
 	PassphraseRef *SecretRef `json:"passphraseRef,omitempty"`
 
 	// Latency is the door's TSBPD delay, the one number an SRT deployment is
-	// tuned by (#201). It is the same knob #Address.Latency is on a caller-mode
+	// tuned by (dev-201). It is the same knob #Address.Latency is on a caller-mode
 	// input's dial, applied to the other direction; the schema defaults both to
 	// the protocol's own 120 ms.
 	Latency Duration `json:"latency"`
 
 	// ReadTimeout is the door-wide override of each connection's payload
 	// clock, and nil when the document wrote none: each connection then takes
-	// the lossTimeout of the channel its route admits it to (#2677).
+	// the lossTimeout of the channel its route admits it to (dev-2677).
 	// "0s" still switches the clock off. It shadows ListenerConfig's field,
 	// which is never decoded for this door, because an absent value and "0s"
 	// mean different things here and nowhere else.
@@ -167,7 +167,7 @@ type CMAFIngestListenerConfig struct {
 
 	// SourceIdleTimeout is how long a track of a bound input may deliver
 	// nothing before the door counts it idle; the input is reported gone when
-	// every track is (#235, #237, #1271). Zero leaves the door without a clock
+	// every track is (dev-235, dev-237, dev-1271). Zero leaves the door without a clock
 	// of its own; the schema's default is "8s".
 	//
 	// It belongs to this door and not to #Listener because it is not a listener
@@ -251,7 +251,7 @@ func (l ListenerConfig) Loopback() bool {
 }
 
 // AuthModeBearer requires a bearer token on every control route but /healthz,
-// and on /readyz for its reason only: its status answers anyone (#798).
+// and on /readyz for its reason only: its status answers anyone (dev-798).
 // It is named here so that internal/monitor, cmd/open-origin and this package's
 // own loader compare against a constant rather than against a string literal
 // repeated in three places. The other mode #Auth permits, "none", needs no
@@ -366,7 +366,7 @@ type NodeConfig struct {
 	Postgres *PostgresConfig `json:"postgres,omitempty"`
 
 	// TimingInvariants turns on the timing stage's invariant check on every
-	// channel (#1678): open_origin_timing_invariant_violations_total and one WARN
+	// channel (dev-1678): open_origin_timing_invariant_violations_total and one WARN
 	// per invariant per Interval, and nothing else changes. On in every live
 	// lane; off by default, in release and in the demo.
 	TimingInvariants bool `json:"timingInvariants"`
@@ -504,8 +504,8 @@ type SecretRef struct {
 // String renders the reference, never a value. It is safe to log once the
 // reference has resolved, which shows an env one names a variable that is set;
 // an unresolved one is never rendered, because an unset variable's name may be a
-// credential pasted where the field wants a name (#799). It is also the identity
-// two generations' references are compared by (#669).
+// credential pasted where the field wants a name (dev-799). It is also the identity
+// two generations' references are compared by (dev-669).
 func (s SecretRef) String() string {
 	switch {
 	case s.Env != "":

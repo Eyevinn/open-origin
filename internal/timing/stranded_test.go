@@ -20,10 +20,10 @@ import (
 // from. Mapped through the anchor that replaced the one it was numbered on, it
 // lands wherever the two encoders' timestamps happen to sit relative to each
 // other: below the new anchor, where place already drops it, or above it, where
-// until #186 it was placed.
+// until dev-186 it was placed.
 //
 // Above is the expensive direction, and it was measured on a live channel
-// (#186): the tail opened a position the clock had not reached, and the resuming
+// (dev-186): the tail opened a position the clock had not reached, and the resuming
 // feed's real audio for the position *before* it was then refused by the
 // packager as a unit for a position already settled. Real media lost, the
 // retired encoder's published in its place, and a warning that says only that
@@ -31,9 +31,9 @@ import (
 //
 // The rule that drops it has to leave the new timeline's own media alone, and
 // the last tests here are that side, each unit continuing within a segment of
-// where the closed Interval stopped: a torn return's audio (#1102) and the IDR a
-// re-anchor was taken from (#1121), which the new anchor places behind their
-// arrival, and the audio after a splice its encoder signalled (#1062), which
+// where the closed Interval stopped: a torn return's audio (dev-1102) and the IDR a
+// re-anchor was taken from (dev-1121), which the new anchor places behind their
+// arrival, and the audio after a splice its encoder signalled (dev-1062), which
 // arrives ahead of its video and so is placed ahead of its own arrival too.
 
 // strandingLadder is the ladder restarting with the retired encode's audio tail
@@ -108,7 +108,7 @@ func strandingLadderAt(restartAt, frames, delay, tail int, offset int64, phase t
 	return units
 }
 
-// TestTheRetiredEncodesTailIsNotPlacedThroughTheAnchorThatReplacedIt is #186.
+// TestTheRetiredEncodesTailIsNotPlacedThroughTheAnchorThatReplacedIt is dev-186.
 //
 // The assertion is the packager's own invariant stated where it can be checked:
 // one track's grid positions never go backwards. The retired encode's tail maps
@@ -147,7 +147,7 @@ func TestTheRetiredEncodesTailIsNotPlacedThroughTheAnchorThatReplacedIt(t *testi
 	}
 
 	// The tail is dropped and nothing else is. Both halves matter: dropping the
-	// resuming encode's audio with it is #176's stranded track, which is what the
+	// resuming encode's audio with it is dev-176's stranded track, which is what the
 	// first bound alone would have cost.
 	stale, resumed := 0, 0
 	for _, unit := range placed {
@@ -190,7 +190,7 @@ func TestTheRetiredEncodesTailIsNotPlacedThroughTheAnchorThatReplacedIt(t *testi
 // the closed Interval stopped, and what arrives after that is placed however the
 // new anchor maps it. That is a real cost — a segment of audio this stage would
 // otherwise have placed — and it is the price of the bound: without it this
-// shape is #176's stranded track again, a whole track for the rest of its life.
+// shape is dev-176's stranded track again, a whole track for the rest of its life.
 //
 // What is lost is audio the new anchor would have published seconds from where
 // its own arrival puts it, which is the same mis-placement the tail above costs
@@ -238,7 +238,7 @@ func TestAudioThatNeverRestartedResumesWithinOneSegmentOfTheVideosReanchor(t *te
 	}
 }
 
-// TestARetiredTailInsideTheToleranceIsNotPlaced is the tail of #186 on the side
+// TestARetiredTailInsideTheToleranceIsNotPlaced is the tail of dev-186 on the side
 // the plausibility margin does not reach. The new encode starts its timestamps
 // 1.38 to 1.68 s below where the old one stopped, so the anchor that replaced the
 // old one puts the retired tail up to one DriftTolerance ahead of its own
@@ -296,7 +296,7 @@ func TestARetiredTailInsideTheToleranceIsNotPlaced(t *testing.T) {
 }
 
 // tornReturn is one encoder, video and audio on the same clock, cut and
-// restored while it keeps running: the filler lane's gap (#1088). Each track's
+// restored while it keeps running: the filler lane's gap (dev-1088). Each track's
 // feed lags its own lag0 behind the wall clock until the anchor is in, the
 // first half second; the lag then closes linearly to lag1 by media 20 s; the
 // cut drops the media from 4 s to toIDR ahead of the IDR at media 46 s; and the
@@ -357,12 +357,12 @@ func (c tornReturn) units() []api.MediaUnit {
 	return units
 }
 
-// TestATornReturnsAudioResumesAtTheVideosPosition is #1102. A return the feed's
-// closing lag moved off its anchor is re-anchored on its video's IDR (#471,
-// #198), channel-wide (ADR-0012), and the audio that follows is the same
+// TestATornReturnsAudioResumesAtTheVideosPosition is dev-1102. A return the feed's
+// closing lag moved off its anchor is re-anchored on its video's IDR (dev-471,
+// dev-198), channel-wide (ADR-0012), and the audio that follows is the same
 // encoder's, on the same clock: it belongs at the new Interval's first
 // position, beside the video, and is not the closed Interval's tail. The two
-// arms are the two shapes #1099 measured off the filler lane's runs.
+// arms are the two shapes dev-1099 measured off the filler lane's runs.
 func TestATornReturnsAudioResumesAtTheVideosPosition(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
@@ -455,7 +455,7 @@ func signalledSpliceAhead() []api.MediaUnit {
 }
 
 // TestASignalledSplicesAudioAheadOfItsVideoIsNotTheTail is a splice its
-// encoder signalled inside the step tolerance (#1062) on a paced two-track
+// encoder signalled inside the step tolerance (dev-1062) on a paced two-track
 // feed at GOP 1 s, with the audio arriving 500 ms ahead of its video. The
 // channel re-anchors on the video's IDR, and the audio after it continues the
 // timeline it was on, a step on: the same encode. The new anchor places that
@@ -482,7 +482,7 @@ func TestASignalledSplicesAudioAheadOfItsVideoIsNotTheTail(t *testing.T) {
 	}
 }
 
-// TestAReanchorsOwnIDRIsNotTheClosedIntervalsTail is #1121. An encoder step of
+// TestAReanchorsOwnIDRIsNotTheClosedIntervalsTail is dev-1121. An encoder step of
 // about a second at GOP 1 s re-anchors on the next IDR, which lands within a
 // segment of the last frame the old anchor placed, and the old anchor puts it
 // nearer its arrival than the new anchor's snap does. Read as the closed
@@ -521,7 +521,7 @@ func TestAReanchorsOwnIDRIsNotTheClosedIntervalsTail(t *testing.T) {
 				// Or none, where the IDR lands on the map in force: a judged
 				// step keeps the position the old map puts its IDR in, and an
 				// IDR on that position's start snaps to the anchor in force,
-				// which opens no Interval (#1421). The IDR is placed either way.
+				// which opens no Interval (dev-1421). The IDR is placed either way.
 				boundaries := boundaryUnits(placed)
 				idrPlaced := slices.ContainsFunc(placed, func(unit GridUnit) bool {
 					return unit.Unit.TrackID == "v720" && unit.Unit.DTS == idrDTS
@@ -554,7 +554,7 @@ func TestAReanchorsOwnIDRIsNotTheClosedIntervalsTail(t *testing.T) {
 // the anchoring run's first emitted unit alone fails it twice over. Every other
 // track reached the packager on a map no unit of its own said had opened. And
 // when the anchoring run emitted nothing (its IDR stranded as the closed
-// Interval's tail, #1121), the anchor moved with no Boundary at all.
+// Interval's tail, dev-1121), the anchor moved with no Boundary at all.
 func TestEveryTrackOpensTheIntervalItsAnchorMovedTo(t *testing.T) {
 	t.Parallel()
 	type shape struct {
@@ -571,9 +571,9 @@ func TestEveryTrackOpensTheIntervalItsAnchorMovedTo(t *testing.T) {
 	} {
 		options := lateReturnOptions(true)
 		options.Resumed = func(unit api.MediaUnit) bool { return unit.Discontinuity }
-		shapes = append(shapes, shape{fmt.Sprintf("#1102 %+v", arm), arm.units(), options, "v720"})
+		shapes = append(shapes, shape{fmt.Sprintf("dev-1102 %+v", arm), arm.units(), options, "v720"})
 	}
-	shapes = append(shapes, shape{"#1062 splice, audio ahead", signalledSpliceAhead(), lateReturnOptions(true), "v720"})
+	shapes = append(shapes, shape{"dev-1062 splice, audio ahead", signalledSpliceAhead(), lateReturnOptions(true), "v720"})
 	segment := time.Duration(twoTracks().SegmentDuration) * time.Second / time.Duration(VideoTimescale)
 	for _, step := range []feed{{gop: 25, at: 263, step: 90090}, {gop: 10, at: 263, step: 108000}} {
 		for phase := time.Duration(0); phase < segment; phase += segment / 20 {
@@ -584,14 +584,14 @@ func TestEveryTrackOpensTheIntervalItsAnchorMovedTo(t *testing.T) {
 			}
 			options := twoTracks()
 			options.Classification = ladderPolicy()
-			shapes = append(shapes, shape{fmt.Sprintf("#1121 step %d gop %d phase %v", step.step, step.gop, phase),
+			shapes = append(shapes, shape{fmt.Sprintf("dev-1121 step %d gop %d phase %v", step.step, step.gop, phase),
 				units, options, "v720"})
 		}
 	}
 	for offsetMS := -1000; offsetMS <= 4000; offsetMS += 500 {
 		for _, phase := range []time.Duration{0, 600 * time.Millisecond, 1200 * time.Millisecond, 1800 * time.Millisecond} {
 			offset := int64(offsetMS) * MPEG2TSTimescale / 1000
-			shapes = append(shapes, shape{fmt.Sprintf("#186 ladder offset %d ms phase %v", offsetMS, phase),
+			shapes = append(shapes, shape{fmt.Sprintf("dev-186 ladder offset %d ms phase %v", offsetMS, phase),
 				strandingLadderAt(100, 300, 12, 6, offset, phase), ladderTracks(), legMid})
 		}
 	}
@@ -637,13 +637,13 @@ func TestEveryTrackOpensTheIntervalItsAnchorMovedTo(t *testing.T) {
 	t.Logf("%d of %d shapes re-anchored", reanchored, len(shapes))
 }
 
-// TestARetiredTailBeyondTheToleranceIsNotPlaced is #1137: the retired encode's
+// TestARetiredTailBeyondTheToleranceIsNotPlaced is dev-1137: the retired encode's
 // tail landing more than DriftTolerance ahead of its own arrival under the new
 // anchor, which a rule asking only "placed ahead, and better explained by the
 // abandoned anchor" places, because the new encode's offset puts it nearer the
 // new anchor's map. Placed, it opens a position the clock has not reached and
 // the resuming audio for the position before it goes backwards, which the
-// packager refuses (#186's harm). The track did not lead its video in the
+// packager refuses (dev-186's harm). The track did not lead its video in the
 // closed Interval, so its own lead does not explain the placement.
 func TestARetiredTailBeyondTheToleranceIsNotPlaced(t *testing.T) {
 	t.Parallel()

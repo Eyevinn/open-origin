@@ -24,7 +24,7 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// #381: an HDR10 encoder over eRTMP or CMAF-Ingest describes its mastering
+// dev-381: an HDR10 encoder over eRTMP or CMAF-Ingest describes its mastering
 // display and content light level in SEI inside the access units, and each door
 // has to lift that SEI into the epoch the way the transport stream path does.
 // Before the fix, both doors' epochs held the parameter sets alone, and the
@@ -376,7 +376,7 @@ func cmafHDRBody(t *testing.T, units []api.MediaUnit, vps, sps, pps, switched []
 	return body
 }
 
-// #557: an encoder that switches its transfer mid-publish. The capture runs as
+// dev-557: an encoder that switches its transfer mid-publish. The capture runs as
 // x265 wrote it to unit 60; there the door is handed a new decoder
 // configuration whose SPS is the capture's own with its colour description
 // rewritten, and from there on the access units carry no SEI 137 or 144 — which

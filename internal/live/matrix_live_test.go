@@ -133,7 +133,7 @@ func (r *matrixRun) tracks() []string { return []string{r.video, r.audio} }
 // a committed capture and whose CMAF arm posted a fixture would be comparing
 // two measurements of two different things, and the transport would be the one
 // variable it was not isolating. Mono is here rather than in the cold-start
-// arm alone because it costs nothing elsewhere and is load-bearing there (#77).
+// arm alone because it costs nothing elsewhere and is load-bearing there (dev-77).
 type matrixFeed struct {
 	size string
 	rate int
@@ -148,7 +148,7 @@ type matrixFeed struct {
 	// offset is ffmpeg's -output_ts_offset, which moves where the encoder's
 	// timeline begins. The restart scenario's replay arms set it so that the
 	// restarted encoder begins a chosen distance behind where the first run
-	// ended, rather than wherever the rig's timing happened to leave it (#269).
+	// ended, rather than wherever the rig's timing happened to leave it (dev-269).
 	offset time.Duration
 
 	// rtp pins where an RTP sender's numbering begins; nil leaves it to the
@@ -183,7 +183,7 @@ func (r *matrixRun) launchFeed(feed matrixFeed) (what, marker string) {
 	r.t.Helper()
 	if r.transport == "cmaf-ingest" && feed.chunked {
 		// A built binary, once per arm: the flap relaunches the poster every cycle
-		// inside a 10 s bind window, and `go run` would compile and link each time (#1193).
+		// inside a 10 s bind window, and `go run` would compile and link each time (dev-1193).
 		if r.poster == "" {
 			r.poster = buildThePoster(r.Harness)
 		}
@@ -225,7 +225,7 @@ func (r *matrixRun) feedArgs(feed matrixFeed) []string {
 		"-map", "0:v", "-map", "1:a", "-pix_fmt", "yuv420p"}
 	if r.sender == bframeSender {
 		// The encode `make live-senders` generates tsduck's feed with, B-frames
-		// and all (has_b_frames=2), rather than a zero-latency one (#297).
+		// and all (has_b_frames=2), rather than a zero-latency one (dev-297).
 		args = append(args, "-c:v", encoderX264, "-preset", "veryfast", "-bf", "3",
 			"-keyint_min", "50", "-sc_threshold", "0")
 	} else {
@@ -296,7 +296,7 @@ func (r *matrixRun) declareOutageNoise() {
 	r.expectsDiscards("ingest-demux",
 		"a cut lands wherever the stream is, and a message boundary is not a PES one")
 	// The packager's cut is each lane's own declaration, bounded where one
-	// position a re-anchor holds (#769): one unbounded declaration here
+	// position a re-anchor holds (dev-769): one unbounded declaration here
 	// would lift every lane's bound.
 	r.expectsWarning("a transport packet on this input could not be demuxed",
 		"the same half a PES packet, announced once per branch")
@@ -307,17 +307,17 @@ func (r *matrixRun) declareOutageNoise() {
 	}
 	if r.transport == "cmaf-ingest" {
 		// The branch withdraws its route while it rebinds, and the encoder's
-		// other track retries into that window. Since #232 that is answered
+		// other track retries into that window. Since dev-232 that is answered
 		// 503 rebinding rather than 404 path-unknown-channel, which is what
 		// theRebindWindowSaysItIsARebind asserts; here it is only permitted.
 		r.expectsWarning("a cmaf-ingest request was refused",
 			"the encoder's other track retries into the second in which the branch has "+
-				"withdrawn its route and not yet rebound it (#232)")
-		// #235: on a per-fragment encoder the door's own idle bound is what
+				"withdrawn its route and not yet rebound it (dev-232)")
+		// dev-235: on a per-fragment encoder the door's own idle bound is what
 		// reports the loss, and it logs a line of its own for it.
 		r.expectsWarning("a cmaf-ingest input delivered nothing for the door's idle bound",
 			"a per-fragment encoder that goes away closes no connection, so the door's "+
-				"sourceIdleTimeout is what notices (#235)")
+				"sourceIdleTimeout is what notices (dev-235)")
 	}
 }
 
@@ -352,15 +352,15 @@ type matrixArm struct {
 	// itself said so, in tens of milliseconds. Non-zero is a door-side clock,
 	// and the only arm with one is the per-fragment CMAF encoder: its
 	// disappearance closes no connection, so nothing announces it and the
-	// door's own idle bound is what notices (#235).
+	// door's own idle bound is what notices (dev-235).
 	reportedAfter time.Duration
 
 	// replayBehind is, on the restart scenario's replay arms, how far behind
-	// the end of the first run the restarted encoder's timeline begins (#269).
+	// the end of the first run the restarted encoder's timeline begins (dev-269).
 	replayBehind time.Duration
 
 	// rtpRestart is, on the restart scenario's placed RTP arms, where the
-	// restarted sender's numbering begins; the first run's is feed.rtp (#294).
+	// restarted sender's numbering begins; the first run's is feed.rtp (dev-294).
 	rtpRestart *rtpPlacement
 }
 
@@ -372,7 +372,7 @@ const matrixRTPSSRC = 0x4C414444
 // an encoder restart. The cut itself costs a handful — half a PES packet that
 // the demuxer finds when the next sender's datagrams arrive — and the defect
 // this bounds counted the whole jump in sequence numbers, 19,800 on the placed
-// arm that lands ahead, and every datagram of the arm that lands behind (#294).
+// arm that lands ahead, and every datagram of the arm that lands behind (dev-294).
 const matrixRTPRestartLoss = 100
 
 // cell is what this arm asks of its sender.
@@ -392,10 +392,10 @@ func (a matrixArm) cell() cellShape {
 const matrixCMAFIdle = 5 * time.Second
 
 // matrixCMAFAttempts is the attempt bound the loss scenario holds its
-// CMAF-Ingest arms to, and it is there to catch #249 rather than to measure
+// CMAF-Ingest arms to, and it is there to catch dev-249 rather than to measure
 // the bound.
 //
-// **An attempt on this door was one HTTP request until #249, and a
+// **An attempt on this door was one HTTP request until dev-249, and a
 // per-fragment encoder makes about ninety of them a minute** — two tracks of
 // fragments plus a manifest per segment — so a two-track encoder spent its own
 // budget on itself and the node ran with one track live and the other refused
@@ -422,7 +422,7 @@ const matrixCMAFAttempts = 20
 // waited the whole written-down lossTimeout out: 10.6 s against a 10 s timeout,
 // which is the starvation path to the millisecond.
 //
-// **#235 gave the door a clock, so the pair now measures something else.** Both
+// **dev-235 gave the door a clock, so the pair now measures something else.** Both
 // rows are reported, and what differs is *what does the reporting*: the chunked
 // row is reported by the transport, at the speed a closed connection is, and
 // the per-fragment row by the door's own sourceIdleTimeout, at the bound the
@@ -474,8 +474,8 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			}, sender)
 			r.declareOutageNoise()
 			// Bounded here, and required after the return where the fill wrote
-			// a position the return owns (#913), in every arm and for every
-			// sender (#2091).
+			// a position the return owns (dev-913), in every arm and for every
+			// sender (dev-2091).
 			returnsReason := "the encoder that went away comes back into positions the fill wrote over the outage: " +
 				"94 to 278 units in the run that first counted it"
 			r.expectsFillerReturnDiscards(boundedByEvents, returnsReason)
@@ -483,13 +483,13 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 				"50 units on SRT in the run that first counted it")
 			if arm.name == "cmaf-ingest-chunked" {
 				r.expectsDiscards("timing-reanchor", "a chunked CMAF-Ingest re-anchor has measured past one position: "+
-					"147 to 149 units at one re-anchor, against 144 for a position of both tracks (#889)")
+					"147 to 149 units at one re-anchor, against 144 for a position of both tracks (dev-889)")
 			}
 			r.expectsReanchorDiscards(boundedByEvents, "the feed that returns after the outage is re-anchored, and the units of the new session "+
 				"that no Interval can place, ahead of its first IDR or below its boundary, are discarded: "+
-				"1 unit an arm, 17 on chunked CMAF-Ingest, in the run that first counted it (#645)")
+				"1 unit an arm, 17 on chunked CMAF-Ingest, in the run that first counted it (dev-645)")
 			r.expectsReanchors("ladder", 1, "return after the outage", requiredAtEvents, "the encoder that comes back "+
-				"begins a timeline of its own: one re-anchor in every arm of the four archived runs (#1674)")
+				"begins a timeline of its own: one re-anchor in every arm of the four archived runs (dev-1674)")
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			// Settled before the cut: a cut that lands in the same instant the
@@ -611,9 +611,9 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			// Live-wins drops only the return's media for a position the fill
 			// wrote. A return that re-anchors on a boundary before the fill's
 			// next tick owns the position after the fill's last and drops
-			// nothing (#913). Over 770 archived runs of these arms, sink moved
+			// nothing (dev-913). Over 770 archived runs of these arms, sink moved
 			// in all 731 where returnLandedInFill reads true and in none of
-			// the 39 where it reads false (#2075).
+			// the 39 where it reads false (dev-2075).
 			if returnLandedInFill(t, r.Harness, intervalsBefore) {
 				r.expectsFillerReturnDiscards(requiredAtEvents, returnsReason)
 			} else {
@@ -627,7 +627,7 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 			report, err := ProbeAvailability(t.Context(), r.public, positions)
 			requireCompleteAvailability(t, transport+" after the return", positions, report, err)
 			// The slate → live seam the return just made is in this window, and
-			// it is the one #297 overlapped on a feed with B-frames.
+			// it is the one dev-297 overlapped on a feed with B-frames.
 			requireOnePositionOfMedia(t, r.Harness, arm.name+" after the return", positions)
 
 			final, err := r.metrics()
@@ -638,7 +638,7 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 				t.Fatalf("%s: the channel restarted %v times across the outage and the return "+
 					"(was %v)", transport, restarts, restartsBefore)
 			}
-			// #232, measured on the door that produces it: a branch that has
+			// dev-232, measured on the door that produces it: a branch that has
 			// reported a loss withdraws its route while it rebinds, and an
 			// encoder retrying inside that window is now told to come back
 			// rather than told its publishing point does not exist. Every
@@ -680,13 +680,13 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 // cleared the connection's deadline once the routing pair was known and put
 // nothing in its place — no idle timeout, no keepalive, no read deadline — so a
 // frozen publisher was indistinguishable from a slow one for as long as its
-// process existed, and it held its connection slot the whole time. #236
+// process existed, and it held its connection slot the whole time. dev-236
 // replaced that deadline rather than dropping it: `listeners.rtmp.idleTimeout`,
 // re-armed on every message the branch reads, defaulting to the same five
 // seconds gosrt gives the SRT door.
 //
 // CMAF-Ingest had the only *configurable* clock and it was the wrong one. Since
-// #237 it is `sourceIdleTimeout` and not `readTimeout`: the latter is a
+// dev-237 it is `sourceIdleTimeout` and not `readTimeout`: the latter is a
 // deadline on the whole request, measured from the instant it started, so on a
 // door where a healthy chunked POST lasts as long as the programme it cut
 // healthy encoders on a timer, blamed them for it under `fragment-malformed`,
@@ -700,18 +700,18 @@ func TestAnInputThatGoesAwayFillsAndComesBackOnEveryTransport(t *testing.T) {
 //
 //	udp                                  starvation: the channel's own lossTimeout
 //	srt                                  gosrt's 5 s peer-idle timeout, reported
-//	ertmp                                the door's own 5 s idleTimeout, reported (#236)
+//	ertmp                                the door's own 5 s idleTimeout, reported (dev-236)
 //	cmaf-ingest, sourceIdleTimeout 0s    starvation: the door was asked for no
 //	                                     patience, and readTimeout 5s on the same
 //	                                     arm does not stand in for one
-//	cmaf-ingest, sourceIdleTimeout 5s    the door's own idle bound, reported (#237)
+//	cmaf-ingest, sourceIdleTimeout 5s    the door's own idle bound, reported (dev-237)
 func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 	t.Parallel()
 	// The door-side clock the three reporting arms are measured against. Five
 	// seconds three times over: gosrt's default, written out here because the
 	// library is the node's dependency and not this test's subject; the RTMP
 	// door's own idleTimeout, whose schema default is deliberately that same
-	// number (#236); and the CMAF door's sourceIdleTimeout set to it so the arms are
+	// number (dev-236); and the CMAF door's sourceIdleTimeout set to it so the arms are
 	// comparable at a glance.
 	const doorClock = matrixCMAFIdle
 	for _, arm := range []struct {
@@ -745,7 +745,7 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 		// The arm this scenario's finding came from, now asserting the fix:
 		// the door reaps the frozen publisher on its own idleTimeout and the
 		// branch reports the loss, instead of the channel starving into one
-		// while the connection slot stays spent (#236).
+		// while the connection slot stays spent (dev-236).
 		{"ertmp", "ertmp", defaultMatrixFeed(), "", "", doorClock, true, 0, ""},
 		// The knob off, with a readTimeout of five seconds beside it so the arm
 		// says both things at once: a door asked for no idle patience starves,
@@ -755,7 +755,7 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 			matrixFeed{size: "640x360", rate: 25, chunked: true}, "0s", "5s",
 			matrixLossTimeout, false, 0, ""},
 		// The knob on: the arm the readTimeout one was written to be, and was
-		// not until #237. See theIdleBoundEndedTheOutageAndNamedItself.
+		// not until dev-237. See theIdleBoundEndedTheOutageAndNamedItself.
 		{"cmaf-ingest-idle-bound", "cmaf-ingest",
 			matrixFeed{size: "640x360", rate: 25, chunked: true}, doorClock.String(), "0s",
 			doorClock, true, matrixSegment, ""},
@@ -780,25 +780,25 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 				// The line this arm's whole subject produces: the door letting
 				// go of a publisher that stopped sending, named as a reaping so
 				// that an operator can tell it from a client that hung up and
-				// from one refused for a fault of its own (#236).
+				// from one refused for a fault of its own (dev-236).
 				r.expectsWarning("the rtmp door reaped a publisher that delivered nothing",
 					"the door's own idleTimeout ending a frozen publisher, which is what "+
 						"this arm measures")
 			}
 			if arm.transport == "cmaf-ingest" {
 				// Two different refusals on this door, and the arm declares
-				// whichever it has earned: the rebind window's 503 (#232) when
+				// whichever it has earned: the rebind window's 503 (dev-232) when
 				// the loss is reported, and the door ending its own request
 				// when either of its two deadlines expires — reason=idle
-				// since #237, which is what the two helpers below assert
+				// since dev-237, which is what the two helpers below assert
 				// rather than merely permit.
 				r.expectsWarning("a cmaf-ingest request was refused",
-					"either the rebind window's 503 (#232) or the door ending its own request "+
-						"when one of its deadlines expired (#237)")
+					"either the rebind window's 503 (dev-232) or the door ending its own request "+
+						"when one of its deadlines expired (dev-237)")
 				r.expectsWarning("a cmaf-ingest input delivered nothing for the door's idle bound",
 					"on the arm that declares one, these are the door's idle lines: one per track "+
 						"that passes the bound while another is still inside it, then the one "+
-						"reporting the wedged encoder gone — the measurement itself (#235, #1271)")
+						"reporting the wedged encoder gone — the measurement itself (dev-235, dev-1271)")
 			}
 
 			r.startFeed(arm.feed)
@@ -865,14 +865,14 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 			for _, reason := range refusalReasons(string(body)) {
 				switch reason {
 				case "rebinding":
-					// #232's rebind window, on the arms whose loss is reported.
+					// dev-232's rebind window, on the arms whose loss is reported.
 					// It is rare now that a request arriving in that window is
 					// held rather than refused, and it is still legitimate: a
 					// rebind slower than the door's patience earns it.
 				case "idle":
 					// A door letting go of a source that stopped sending: the
 					// eRTMP door's own idleTimeout reaping a wedged publisher
-					// (#236), or this door's sourceIdleTimeout expiring (#237).
+					// (dev-236), or this door's sourceIdleTimeout expiring (dev-237).
 					// It is the arm's whole subject wherever one of those is
 					// configured, and a finding anywhere else.
 					if arm.transport != "ertmp" && (arm.idle == "" || arm.idle == "0s") {
@@ -881,7 +881,7 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 					}
 				case "request-deadline":
 					// listeners.readTimeout ending a whole request, which is
-					// not a loss and not the encoder's fault (#237). Only the
+					// not a loss and not the encoder's fault (dev-237). Only the
 					// arm that declares a readTimeout may produce it.
 					if arm.readTimeout == "" || arm.readTimeout == "0s" {
 						t.Errorf("%s: the door ended a request on a whole-request deadline with no "+
@@ -890,7 +890,7 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 				case "fragment-malformed":
 					t.Errorf("%s: the door refused a fragment as malformed over a source that was "+
 						"merely silent — a receiver-side deadline has a reason of its own since "+
-						"#237, and this is the label a genuinely bad fragment earns\n%s",
+						"dev-237, and this is the label a genuinely bad fragment earns\n%s",
 						arm.name, body)
 				default:
 					t.Errorf("%s: the door refused under %q while the source was merely silent\n%s",
@@ -935,11 +935,11 @@ func TestAWedgedSourceIsEndedByWhicheverClockIsShortest(t *testing.T) {
 func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T) {
 	t.Parallel()
 	arms := matrixOutageArms()
-	// The replay arms are #269's shape, placed rather than sampled: the
+	// The replay arms are dev-269's shape, placed rather than sampled: the
 	// restarted encoder begins a fixed distance behind where the first run
 	// ended, whatever the run's length, so its units step back by less than
 	// the drift tolerance — an encoder restarted less than the tolerance into
-	// its run. Before #269 that step read as a continuation and the replay was
+	// its run. Before dev-269 that step read as a continuation and the replay was
 	// placed on the anchor it abandoned: refused for a settled position on
 	// UDP, dropped behind the fill on SRT, with no discontinuity either way.
 	//
@@ -960,10 +960,10 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			}
 		}
 	}
-	// The RTP arms whose numbering is placed rather than sampled (#294). A
+	// The RTP arms whose numbering is placed rather than sampled (dev-294). A
 	// restarted RTP sender begins at a new sequence number, and a reader that
 	// follows sequence numbers has to recognise the new sender rather than
-	// read the jump as reordering or loss: before #294 a new number behind the
+	// read the jump as reordering or loss: before dev-294 a new number behind the
 	// old one had every datagram dropped as late until it caught up, and one
 	// ahead counted the jump as loss. Both runs keep one SSRC, so what
 	// recognises the new sender here is the jump alone and not the SSRC
@@ -982,7 +982,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 	// whether the outage is reported — is the loss scenario's: the chunked row
 	// is the suite's own poster replaying one capture, so the per-fragment row
 	// is the only one on which an encoder on the sender axis restarts, and a
-	// restart with B-frames reaches CMAF-Ingest nowhere else (#297).
+	// restart with B-frames reaches CMAF-Ingest nowhere else (dev-297).
 	for _, arm := range arms {
 		runCell(t, arm.name, arm.cell(), arm.feed.chunked, occasionalRepeats(t), func(t *testing.T, sender string) {
 			r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
@@ -991,8 +991,8 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			returnsReason := "a restart the transport reports goes to filler, and the restarted encoder's media for " +
 				"the filled positions is dropped: 144 to 278 units in the run that first counted it"
 			// Required where the fill wrote a position the return owns, read off
-			// the node's log after the return (below, #913), in every reported
-			// arm and for every sender (#2091).
+			// the node's log after the return (below, dev-913), in every reported
+			// arm and for every sender (dev-2091).
 			if r.reported() {
 				// On SRT and CMAF-Ingest the restart can land past the filled
 				// positions.
@@ -1002,34 +1002,34 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 				"50 to 148 units in the run that first counted it")
 			r.expectsDiscards("packager", "a restart's cut has measured past one position: a per-fragment "+
 				"CMAF-Ingest restart with B-frames cut 98 units of audio against 94 at one re-anchor, and "+
-				"gstreamer's 145 against 144 (#889)")
+				"gstreamer's 145 against 144 (dev-889)")
 			if arm.name == "cmaf-ingest-chunked" {
 				r.expectsDiscards("timing-reanchor", "a chunked CMAF-Ingest re-anchor has measured past one position: "+
-					"147 to 149 units at one re-anchor, against 144 for a position of both tracks (#889)")
+					"147 to 149 units at one re-anchor, against 144 for a position of both tracks (dev-889)")
 			}
 			if arm.name == "cmaf-ingest-per-fragment" {
 				// The restarted audio arrives ahead of its video and takes a map
-				// of its own on the Interval's offset (#233), so its media 0 lands
+				// of its own on the Interval's offset (dev-233), so its media 0 lands
 				// as far after the first run's as its first fragment arrived
 				// after the first run's. Inside d, with the first run past its
 				// first boundary, its head is for the position before the one the
-				// track holds open, and the packager refuses it (#869): 2 of about
-				// 190 archived runs, both under contention, returning 1.97 s after (#2432).
+				// track holds open, and the packager refuses it (dev-869): 2 of about
+				// 190 archived runs, both under contention, returning 1.97 s after (dev-2432).
 				r.expectsWarning(settledRefusalWarning, "a restarted per-fragment encoder whose audio returns "+
-					"less than d after the first run's lands its head in a settled position (#2432)")
+					"less than d after the first run's lands its head in a settled position (dev-2432)")
 			}
 			r.expectsReanchorDiscards(boundedByEvents, "the restart is re-anchored, and the units of the new session that no Interval can place, "+
 				"ahead of its first IDR or below its boundary, are discarded: 1 to 5 units an arm, 18 on "+
-				"chunked CMAF-Ingest, in the run that first counted it (#645)")
+				"chunked CMAF-Ingest, in the run that first counted it (dev-645)")
 			r.expectsReanchors("ladder", 1, "encoder restart", requiredAtEvents, "the restarted encoder begins a "+
-				"timeline of its own: one re-anchor in every arm of the four archived runs (#1674)")
+				"timeline of its own: one re-anchor in every arm of the four archived runs (dev-1674)")
 			r.startFeed(arm.feed)
 			waitForLive(t, r.Harness, r.tracks()...)
 			live := time.Now()
 			waitForPublishedHLSPlaylists(t, r.Harness)
 			// The feed runs longer than the channel's drift tolerance (half a
 			// segment) before it is restarted, and that is controlled rather
-			// than sampled (#253). ffmpeg restarts on the timestamps it began
+			// than sampled (dev-253). ffmpeg restarts on the timestamps it began
 			// on, so the step back is the length of the run; a run shorter than
 			// the tolerance is a step no different from a continuation, the
 			// replay is placed on the old anchor and dropped behind the fill,
@@ -1047,7 +1047,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			// The restart, as short as the rig can make it: the encoder is
 			// killed and started again at once, which is what an operator
 			// bouncing an encoder does and is short enough that the return is
-			// not the long-outage path (#233).
+			// not the long-outage path (dev-233).
 			stopped := time.Now()
 			first := r.feed
 			r.stopFeed()
@@ -1081,23 +1081,23 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 				})
 			recovered := time.Since(stopped)
 			// Every archived eRTMP run moved sink while the paced stage held
-			// the lost session's tail. Released on time (#889), a B-frame
+			// the lost session's tail. Released on time (dev-889), a B-frame
 			// sender's last frames can reach the position after the loss's,
 			// the fill writes nothing the return then anchors in, and sink
-			// stays 0 (3 of 3 ffmpeg-bframes runs on #928). Live-wins drops
+			// stays 0 (3 of 3 ffmpeg-bframes runs on dev-928). Live-wins drops
 			// only the return's media for a position the fill wrote, so the
 			// move is required exactly there, as in the go-away lane. Over 160
 			// archived eRTMP runs, sink moved in all 135 where returnLandedInFill
 			// reads true; of the 25 where it reads false, 24 stayed at 0 and one
-			// moved a single audio unit that landed early (#2075). The eRTMP
-			// count is the original evidence: #2091's sweep of 481 archived
+			// moved a single audio unit that landed early (dev-2075). The eRTMP
+			// count is the original evidence: dev-2091's sweep of 481 archived
 			// restart runs found none of the SRT, chunked CMAF and non-ffmpeg
 			// runs where it reads true with sink at 0. A per-fragment CMAF-Ingest
 			// encoder closes no connection, so a restart this short does
 			// re-anchor before the door's idle bound fires, which is the
 			// schema's 8 s since this lane writes no SourceIdleTimeout: no
 			// fill, no return from it, and nothing for the predicate to read
-			// (4 of 4 runs of each ffmpeg sender, #2091).
+			// (4 of 4 runs of each ffmpeg sender, dev-2091).
 			noFill := arm.name == "cmaf-ingest-per-fragment" &&
 				len(recordsOfType(withoutFillerJoins(timelineRecords(t, r.Harness)), "filler.closed")) == 0
 			if noFill {
@@ -1116,7 +1116,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 				if !exported {
 					// A transport edge's one series is always exported; a
 					// missing key is this reader out of step with the label
-					// set (#768), and would read as nothing dropped.
+					// set (dev-768), and would read as nothing dropped.
 					t.Fatalf("%s: no %s in the scrape", arm.name, droppedKey)
 				}
 				dropped := after - droppedBefore
@@ -1124,7 +1124,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 				if dropped > matrixRTPRestartLoss {
 					t.Errorf("%s: the ingest edge counted %.0f units dropped across an encoder restart, "+
 						"and the cut itself costs a handful: the reorder window read the restarted "+
-						"sender's new numbering as loss (#294)", arm.name, dropped)
+						"sender's new numbering as loss (dev-294)", arm.name, dropped)
 				}
 			}
 
@@ -1164,7 +1164,7 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 			requireCompleteAvailability(t, arm.name+" after the encoder restart", positions, report, err)
 			requireOnePositionOfMedia(t, r.Harness, arm.name+" after the encoder restart", positions)
 			discontinuities := strings.Count(playlist, "#EXT-X-DISCONTINUITY")
-			// Asserted rather than logged since #253: the UDP arm published none in
+			// Asserted rather than logged since dev-253: the UDP arm published none in
 			// every run measured, because the feed is restarted about two seconds
 			// in and ffmpeg replays the timestamps it began on, which fitted
 			// inside the margin anomalous allowed behind arrival. The replay was
@@ -1191,10 +1191,10 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 }
 
 // requireOnePositionOfMedia holds every video position a playlist lists to
-// one position of media (#271): its samples decode across no more than d plus
+// one position of media (dev-271): its samples decode across no more than d plus
 // a frame, and they end at the next position's first decode time: not after
 // it, which is media presented twice, and not before it, which is a decode gap
-// no playlist states (#327: a tail cut mid-reorder ended one to three frames
+// no playlist states (dev-327: a tail cut mid-reorder ended one to three frames
 // short of the next IDR, padded or not).
 //
 // The wholeness assertions check that a position is not short. This is the
@@ -1206,8 +1206,8 @@ func TestAnEncoderThatRestartsIsAbsorbedWithoutRestartingTheChannel(t *testing.T
 // needs nothing the playlist does not already name.
 //
 // It also logs each position's lead — how far before d·N its first sample
-// decodes. Since #304 that is zero on every feed, B-frames or not (TIME-3); a
-// feed with B-frames used to read its reorder depth here (#297).
+// decodes. Since dev-304 that is zero on every feed, B-frames or not (TIME-3); a
+// feed with B-frames used to read its reorder depth here (dev-297).
 func requireOnePositionOfMedia(t *testing.T, h *Harness, label string, positions []Position) {
 	t.Helper()
 
@@ -1250,7 +1250,7 @@ func requireOnePositionOfMedia(t *testing.T, h *Harness, label string, positions
 		d := first.DecodeTime / uint64(position.Number)
 		if held := last.DecodeTime + uint64(last.Dur) - first.DecodeTime; held > d+uint64(first.Dur) {
 			t.Errorf("%s: position %d holds %d samples spanning %d ticks, more than one position "+
-				"(%d ticks) and a frame: media placed twice at a seam (#271)",
+				"(%d ticks) and a frame: media placed twice at a seam (dev-271)",
 				label, position.Number, len(samples), held, d)
 		}
 	}
@@ -1260,12 +1260,12 @@ func requireOnePositionOfMedia(t *testing.T, h *Harness, label string, positions
 		next, listed := spans[number+1]
 		if listed && this.end > next.first+this.frame/2 {
 			t.Errorf("%s: position %d decodes to %d, past position %d's first sample at %d: "+
-				"%d ticks of media are presented twice (#271)",
+				"%d ticks of media are presented twice (dev-271)",
 				label, number, this.end, number+1, next.first, this.end-next.first)
 		}
 		if listed && this.end+this.frame/2 < next.first {
 			t.Errorf("%s: position %d decodes to %d, short of position %d's first sample at %d: "+
-				"a %d-tick decode gap between two listed positions (#327)",
+				"a %d-tick decode gap between two listed positions (dev-327)",
 				label, number, this.end, number+1, next.first, next.first-this.end)
 		}
 	}
@@ -1307,11 +1307,11 @@ func lastOutTime(t *testing.T, log string) time.Duration {
 // node: how long after a restart the channel is serving again once the encoder
 // has reconnected, and whether the grid the player was using survived it.
 //
-// Each arm runs twice: as a restart, and as a takeover (ADR-0017, #2264), where
+// Each arm runs twice: as a restart, and as a takeover (ADR-0017, dev-2264), where
 // serve --takeover starts beside the running node on a spill directory and the
 // running node hands over and exits. The takeover is graded on the two udp
 // arms, TS and RTP, where the feed runs on through it: no position a gap and no
-// EXT-X-DISCONTINUITY (#2794). On a door the encoder's connection ends at the
+// EXT-X-DISCONTINUITY (dev-2794). On a door the encoder's connection ends at the
 // seal and it reconnects to the taker, a restart for that encoder (ADR-0017),
 // whose gaps and discontinuities are recorded.
 func TestANodeRestartRepublishesTheSameGridOnEveryTransport(t *testing.T) {
@@ -1337,12 +1337,12 @@ func nodeRestartRepublishesTheSameGrid(t *testing.T, arm matrixArm, sender, how 
 	r := startMatrix(t, scenarioSpec{Transport: arm.transport, Framing: arm.framing, LossTimeout: "10s",
 		Passphrase: arm.transport == "srt", SegDir: takeover}, sender)
 	if arm.transport == "cmaf-ingest" {
-		// Declared ahead of declareOutageNoise's #232 line, which the
+		// Declared ahead of declareOutageNoise's dev-232 line, which the
 		// same WARN would match first: the sweep takes the first match.
 		r.expectsWarning("reason=fragment-malformed",
 			"the node's graceful stop closes the encoder's in-flight POST inside a fragment, "+
 				"or the encoder cuts it between Drain and CloseIngest, and the door refuses "+
-				"that fragment-malformed (#1958, #1790; #1960)")
+				"that fragment-malformed (dev-1958, dev-1790; dev-1960)")
 	}
 	r.declareOutageNoise()
 	r.expectsTruncationDiscards(anyAmount, "the encoder is taken away with the node wherever the stream is, "+
@@ -1411,12 +1411,12 @@ func nodeRestartRepublishesTheSameGrid(t *testing.T, arm matrixArm, sender, how 
 	if takeover && arm.transport == "udp" {
 		if len(gapped) != 0 {
 			t.Errorf("%s: positions %v are gaps after the takeover; the feed ran on through it and "+
-				"the taker read on from the running node's seal, so none is lost (#2264, #2794)\n%s",
+				"the taker read on from the running node's seal, so none is lost (dev-2264, dev-2794)\n%s",
 				arm.name, gapped, listed)
 		}
 		if marks != 0 {
 			t.Errorf("%s: the playlist lists %d EXT-X-DISCONTINUITY after the takeover; the taker carries on "+
-				"the running node's Interval (OUT-8, #2794)\n%s", arm.name, marks, listed)
+				"the running node's Interval (OUT-8, dev-2794)\n%s", arm.name, marks, listed)
 		}
 	}
 	dir := r.persistReport("matrix-node-"+how+"-"+arm.name, map[string]any{
@@ -1450,7 +1450,7 @@ func mustScrape(t *testing.T, h *Harness) []byte {
 // defect.** `cmafIngest.readTimeout` was the only door-side patience with a
 // silent encoder any of the four transports offered, so the original arm set it
 // to five seconds against a ten-second lossTimeout expecting the door to end
-// the outage at five. It did not, in three measured ways (#237): it is handed
+// the outage at five. It did not, in three measured ways (dev-237): it is handed
 // to http.Server.ReadTimeout and so measured from the instant the request
 // *starts* — the POST began at 15:55:00.579 and was cut at 15:55:05.581, which
 // is 5.002 s later and 3.5 s after the encoder froze, where an idle deadline
@@ -1467,10 +1467,10 @@ func mustScrape(t *testing.T, h *Harness) []byte {
 //     `reason="idle"`, and `fragment-malformed` must not appear at all: a
 //     receiver-side deadline and a bad fragment are now different lines and
 //     different counters. The counter and not the `reason=idle` log line,
-//     because the door's lines are rate-limited per reason and route (#1153)
+//     because the door's lines are rate-limited per reason and route (dev-1153)
 //     and the counter carries every refusal: when the watchdog's own idle line
 //     has just spoken for the same route, the 408's line is folded into it
-//     (#1276).
+//     (dev-1276).
 //   - **It is reported as a loss.** "the input went away; rebinding" follows,
 //     which is what the branch turns into a SourceLost and what the fill
 //     decision is made on.
@@ -1489,7 +1489,7 @@ func theIdleBoundEndedTheOutageAndNamedItself(t *testing.T, r *matrixRun, idle, 
 			idle, idleRefusals, counted, body)
 	}
 	if strings.Contains(log, `reason=fragment-malformed`) {
-		t.Errorf("a receiver-side deadline was filed under fragment-malformed, which is what #237 "+
+		t.Errorf("a receiver-side deadline was filed under fragment-malformed, which is what dev-237 "+
 			"was about: the operator is told their encoder sent garbage when this node's own "+
 			"clock ran out\n%s", log)
 	}
@@ -1518,7 +1518,7 @@ func theIdleBoundEndedTheOutageAndNamedItself(t *testing.T, r *matrixRun, idle, 
 // The arm carries `readTimeout: "5s"` precisely so this can be said rather than
 // assumed. The deadline still fires — it is http.Server's, and it still cuts a
 // request five seconds after that request began, which on a healthy chunked
-// encoder is a cut on a timer. Since #237 it is no longer filed under
+// encoder is a cut on a timer. Since dev-237 it is no longer filed under
 // `fragment-malformed`; it has a reason of its own, `request-deadline`, and
 // that reason is deliberately *not* the idle bound's.
 //
@@ -1534,7 +1534,7 @@ func theWholeRequestDeadlineIsNotAnIdleBound(t *testing.T, r *matrixRun, fill ti
 	t.Helper()
 	log := processText(r.node)
 	if strings.Contains(log, `reason=fragment-malformed`) {
-		t.Errorf("a receiver-side deadline was filed under fragment-malformed (#237)\n%s", log)
+		t.Errorf("a receiver-side deadline was filed under fragment-malformed (dev-237)\n%s", log)
 	}
 	if !strings.Contains(log, `reason=request-deadline`) {
 		t.Errorf("a readTimeout of 5s ended no request over a freeze this long, or ended one under "+
@@ -1543,7 +1543,7 @@ func theWholeRequestDeadlineIsNotAnIdleBound(t *testing.T, r *matrixRun, fill ti
 	}
 	if strings.Contains(log, `reason=idle`) {
 		t.Errorf("a whole-request deadline was counted as the door's idle bound, which promises "+
-			"the input has been reported gone (#237)\n%s", log)
+			"the input has been reported gone (dev-237)\n%s", log)
 	}
 	if strings.Contains(log, "the input went away; rebinding") {
 		t.Errorf("a whole-request deadline was reported as a loss; a healthy chunked encoder meets "+
@@ -1587,12 +1587,12 @@ func theWholeRequestDeadlineIsNotAnIdleBound(t *testing.T, r *matrixRun, fill ti
 //	cmaf-ingest the poster itself is stopped and started again each cycle
 //
 // **Each admitted reconnect carries media, and the channel is producing when
-// the flap starts (#362).** A cycle is a 500 ms cut, the reconnect, the wait
+// the flap starts (dev-362).** A cycle is a 500 ms cut, the reconnect, the wait
 // for the node to bind it, and flapHeld of media on the bound connection. The
 // wait is the part that matters: a door takes an admitted connection from
 // half a second (SRT, CMAF-Ingest: the branch's 1 s redial delay after the
 // cut) to two and a half seconds (eRTMP, measured 2026-09-25) to bind, and
-// until #362 every door arm cut on a fixed clock that landed within
+// until dev-362 every door arm cut on a fixed clock that landed within
 // milliseconds of the bind or before it. No admitted connection on any of the
 // three doors ever delivered a unit: SRT's relay was bound for 0–9 ms per
 // cycle, eRTMP's flap was bare TCP dials and CMAF-Ingest's was manifest POSTs,
@@ -1610,7 +1610,7 @@ func theWholeRequestDeadlineIsNotAnIdleBound(t *testing.T, r *matrixRun, fill ti
 // the debounce ends the fill on the first units of every admitted reconnect and
 // opens it again at the next cut: with the channel's hysteresis forced to zero
 // every door arm recorded eight transitions into FILLER, seven out and seven or
-// eight spans, and failed here (#362, measured 2026-09-25).
+// eight spans, and failed here (dev-362, measured 2026-09-25).
 func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing.T) {
 	t.Parallel()
 	for _, arm := range []struct {
@@ -1627,12 +1627,12 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 		// loop legitimately provokes on this transport, named here so that
 		// any reason not in the list is a finding rather than noise. It is
 		// empty on every row. CMAF-Ingest listed "path-unknown-channel" until
-		// #362, from manifest POSTs landing in the rebind window (#232); the
+		// dev-362, from manifest POSTs landing in the rebind window (dev-232); the
 		// flap there is now the poster reconnecting, and the branch's redial
 		// takes its POSTs, so nothing else has been refused (measured
 		// 2026-09-25).
 		//
-		// SRT listed "republish" here until #347, and every one of those was
+		// SRT listed "republish" here until dev-347, and every one of those was
 		// the relay's own dial accepted and closed behind the matrix sender it
 		// was never bound past. The door now lets a route go when the session
 		// holding it ends, and the relay re-dials half a second after closing
@@ -1654,7 +1654,7 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 		// notice if it stops happening. The arm chosen is SRT's because its
 		// flapper re-dials under a live encoder, so the recovery it measures
 		// is the door admitting a source rather than a feeder restarting. Until
-		// #347 the dial that "cleared" was accepted and closed behind the
+		// dev-347 the dial that "cleared" was accepted and closed behind the
 		// matrix sender like every other; since, it is bound (the node logs
 		// `bound the input` for it).
 		recovers bool
@@ -1708,11 +1708,11 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 			if arm.transport == "cmaf-ingest" {
 				r.expectsDiscards("timing-reanchor", "a re-anchor on the chunked CMAF-Ingest arm costs about one audio fragment, "+
 					"94 frames and a straddling one, against a position of 95 units: 667 against a bound of 665 "+
-					"at 7 re-anchors, 95.3 a re-anchor, when the door's count left one fewer re-anchor (#889, #1056)")
+					"at 7 re-anchors, 95.3 a re-anchor, when the door's count left one fewer re-anchor (dev-889, dev-1056)")
 			}
 			if r.reported() {
 				// Unbounded: the reconnects return into one open span, which
-				// closes once on the timeline (#769).
+				// closes once on the timeline (dev-769).
 				r.expectsFillerReturnDiscards(anyAmount, "each reported loss in the flap fills, and the next reconnect returns into the filled "+
 					"positions: 821 to 1903 units in the run that first counted it")
 			}
@@ -1734,7 +1734,7 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 				// 7 on eRTMP and 7 or 8 on CMAF-Ingest in the four archived runs.
 				// A flap under a live encoder is the same timeline, and none.
 				r.expectsReanchors("ladder", cycles, "reconnect", boundedByEvents, "each admitted reconnect is a new session "+
-					"on its own timeline, and the door refuses the rest (#1674)")
+					"on its own timeline, and the door refuses the rest (dev-1674)")
 			}
 			for cycle := range cycles {
 				if err := flap.cycle(); err != nil && firstRefusal.IsZero() {
@@ -1782,7 +1782,7 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 					t.Fatalf("%s: the bound refused a source and counted nothing\n%s", arm.name, body)
 				}
 				// The log is the witness the counter is not: a door logs the
-				// first refusal of a reason on its route (#1153), so a bound
+				// first refusal of a reason on its route (dev-1153), so a bound
 				// that refused logged its "on attempts" line at least once.
 				if !strings.Contains(processText(r.node), "on attempts") {
 					t.Fatalf("%s: the door counted %v refusals under reason=attempts and logged no "+
@@ -1812,11 +1812,11 @@ func TestAFlappingSourceDoesNotFlapTheChannelAndIsRefusedByABoundDoor(t *testing
 					"connectionless transport a silence that short is never a loss",
 					arm.name, matrixLossTimeout, len(spans))
 			}
-			// Nor does the state word flap with the link (#372). A cut that
+			// Nor does the state word flap with the link (dev-372). A cut that
 			// swallows a boundary IDR loses the head of that video position,
 			// which the packager then publishes nothing for, so the track
 			// really is past its deadline and DEGRADED is the true word. What
-			// is not true is LIVE in between: before #372 the backstop's
+			// is not true is LIVE in between: before dev-372 the backstop's
 			// verdict was withdrawn by the next arriving unit, which the
 			// packager dropped too, and the channel read DEGRADED and LIVE by
 			// turns at every other poll, 3–5 times over the flap (measured
@@ -1917,8 +1917,8 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 			"the flap crosses attemptsPerMinute, which is half of what this scenario is about")
 	case "cmaf-ingest":
 		r.expectsWarning("a cmaf-ingest request was refused",
-			"the flap crosses attemptsPerMinute, and #233's lane spends it with manifest POSTs, "+
-				"which the rebind window (#232) can refuse too")
+			"the flap crosses attemptsPerMinute, and dev-233's lane spends it with manifest POSTs, "+
+				"which the rebind window (dev-232) can refuse too")
 	}
 	if r.transport != "udp" {
 		r.expectsDiscards("ingest-demux",
@@ -1927,17 +1927,17 @@ func (r *matrixRun) declareFlapNoise(survives bool) {
 		r.expectsReanchorDiscards(boundedByEvents, "each reconnect is a session the channel re-anchors on, and the units of the new session "+
 			"that no Interval can place, ahead of its first IDR or below its boundary, add up over the "+
 			"flap: 7 units on eRTMP, about 60 on SRT and 590 on CMAF-Ingest in the run that first "+
-			"counted it (#645)")
+			"counted it (dev-645)")
 	} else {
 		// UDP reconnects nothing, so a re-anchor here is only the feed's own
-		// catch-up (#1088): a feed that started behind the clock returns
+		// catch-up (dev-1088): a feed that started behind the clock returns
 		// mapped off its anchor, and its units ahead of the first IDR have no
 		// Interval. Whether it happens turns on how late the feed started,
 		// which is load, so the declaration is bounded by the re-anchors the
 		// timeline shows and a run with none is held at zero.
 		r.expectsReanchorDiscards(boundedByEvents, "a feed that started behind the clock and caught up during the flap "+
 			"returns off its anchor and is re-anchored on, and its units ahead of the first IDR have no Interval: "+
-			"18 units of a-main and 21 of v720 on udp-rtp/ffmpeg-bframes in one run (#1303, #1088)")
+			"18 units of a-main and 21 of v720 on udp-rtp/ffmpeg-bframes in one run (dev-1303, dev-1088)")
 	}
 }
 
@@ -1974,7 +1974,7 @@ func (r *matrixRun) flapper(t *testing.T, feed matrixFeed) *matrixFlapper {
 	case "srt":
 		// The matrix sender goes first here too, though this encoder survives
 		// its connection: the door keeps an input's route for the connection
-		// holding it and refuses a second caller as a republish (#347), so a
+		// holding it and refuses a second caller as a republish (dev-347), so a
 		// relay dialling beside a live sender is refused at its first connect.
 		// The relay dials once the branch has reported the sender's connection
 		// gone, which is the instant the door let the route go.
@@ -2019,7 +2019,7 @@ func (r *matrixRun) flapper(t *testing.T, feed matrixFeed) *matrixFlapper {
 		//
 		// A refusal is read off the attempt bound's counter moving, and not off
 		// the door's refusal line: the door logs a reason's repeats at most once
-		// a minute (#1153), and the counter counts every one.
+		// a minute (dev-1153), and the counter counts every one.
 		attempts := fmt.Sprintf(`open_origin_ingest_refusals_total{reason="attempts",transport=%q}`, r.transport)
 		refusedSince := func(before float64) func() bool {
 			return func() bool {
@@ -2050,7 +2050,7 @@ func (r *matrixRun) flapper(t *testing.T, feed matrixFeed) *matrixFlapper {
 
 // requireANewMap fails the lane when the SRT relay's return kept the matrix
 // sender's map, which is the rig splicing two encoders into one timeline
-// rather than the flap this lane measures (#469): the latest Interval opened
+// rather than the flap this lane measures (dev-469): the latest Interval opened
 // after `stopped` must place timestamps other than the sender's last did.
 func (r *matrixRun) requireANewMap(t *testing.T, stopped time.Time) {
 	t.Helper()
@@ -2119,7 +2119,7 @@ func (r *matrixRun) holdBoundReconnect(t *testing.T, since time.Time, refusal fu
 }
 
 // TestAColdStartedChannelServesSlateAndAdoptsItsEncoderOnEveryTransport is the
-// user guide's "cold start with no feed" (§6.5) and #168's counter-case, on every
+// user guide's "cold start with no feed" (§6.5) and dev-168's counter-case, on every
 // transport at once.
 //
 // **The claim:** a channel that declares its format goes on air on slate
@@ -2127,7 +2127,7 @@ func (r *matrixRun) holdBoundReconnect(t *testing.T, since time.Time, refusal fu
 // route still offered, and adopts the encoder that finally arrives — one
 // filler span, no restart, and one Configuration boundary with a
 // discontinuity, or none at all when the encoder's sets describe the declared
-// init and are absorbed (#755).
+// init and are absorbed (dev-755).
 //
 // The transports differ in what "the route is still offered" can even be read
 // from, and each arm reads the strongest thing its door allows: no refusal of
@@ -2146,15 +2146,15 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 				Window: "1m", Passphrase: transport == "srt"}, sender)
 			started := firstNodeLogInstant(t, r.Harness)
 			// Bounded on every arm and required on none, eRTMP included
-			// (#933). A return's sink move is required only where the
+			// (dev-933). A return's sink move is required only where the
 			// timeline shows the fill wrote a position the return owns
-			// (#913), and a join's rows cannot show it: its interval.opened
+			// (dev-913), and a join's rows cannot show it: its interval.opened
 			// states the Configuration's handover, past the fill, and not the
 			// anchor the join was placed on. On eRTMP the join moved sink one
 			// position (v720 50, a-main 94) where the fill had written the
 			// position it binds in, and sink stayed 0, with no other edge
 			// found moving, where it bound in one the fill had not reached
-			// (#921's red run). Both runs' rows read the same.
+			// (dev-921's red run). Both runs' rows read the same.
 			r.expectsFillerReturnDiscards(boundedByEvents, "the channel starts on slate, and the encoder that joins it arrives into positions the "+
 				"fill already wrote: 144 units in the run that first counted it")
 
@@ -2234,7 +2234,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			// --- the join --------------------------------------------------
 			//
 			// The join is one of two kinds, and the node's own counter says
-			// which (#755). An encoder whose sets describe another init than
+			// which (dev-755). An encoder whose sets describe another init than
 			// the declaration's is adopted: a Configuration boundary, a new
 			// EXT-X-MAP and a discontinuity. One whose sets describe the
 			// declared init and ride in band, as libx264's Constrained Baseline
@@ -2276,7 +2276,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			settled := assertTheJoinServesEveryPositionItAdvertises(t, r.Harness, r.video, positions)
 			// The join is a slate → live seam, and on a feed with B-frames it
 			// overlapped by the reorder depth while live positions decoded before
-			// d·N (#304).
+			// d·N (dev-304).
 			requireOnePositionOfMedia(t, r.Harness, transport+" after the join", positions)
 
 			metrics, err := r.metrics()
@@ -2297,7 +2297,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			}
 			// The audio half opens no boundary: the declaration's one channel
 			// at 48 kHz gives a synthesised AudioSpecificConfig byte-identical
-			// to ffmpeg's, which is why every arm's feed is mono (#77).
+			// to ffmpeg's, which is why every arm's feed is mono (dev-77).
 			//
 			// **One absorbed adoption on CMAF-Ingest, and none on the other
 			// three.** Measured on 2026-09-21: the three transport-stream arms
@@ -2338,7 +2338,7 @@ func TestAColdStartedChannelServesSlateAndAdoptsItsEncoder(t *testing.T) {
 			}
 			// A healthy join goes FILLER → LIVE. Its tracks' fills end a few
 			// frames apart, and a poll between the two used to read DEGRADED
-			// for one poll on a feed that had lost nothing (#319).
+			// for one poll on a feed that had lost nothing (dev-319).
 			var states []string
 			for _, record := range recordsOfType(after, "state.change") {
 				state, _ := record.Payload["state"].(string)
@@ -2384,7 +2384,7 @@ func (r *matrixRun) assertTheRouteIsStillOffered(t *testing.T) {
 			continue
 		}
 		t.Fatalf("%s: a door refused something before anything reached it: %s = %v. A cold-started "+
-			"channel must hold its route through the start deadline (#168, user guide §6.5):\n%s",
+			"channel must hold its route through the start deadline (dev-168, user guide §6.5):\n%s",
 			r.transport, name, value, metrics)
 	}
 	readout, body, err := streamsChannel(r.Harness, "ladder")
@@ -2402,7 +2402,7 @@ func (r *matrixRun) assertTheRouteIsStillOffered(t *testing.T) {
 	}
 	// The endpoint carries the routing key the encoder will present, and the
 	// assertion is that it carries *something* addressable rather than the
-	// empty rendering an input with no peer used to have (#155's trap, which
+	// empty rendering an input with no peer used to have (dev-155's trap, which
 	// each door has its own version of).
 	want := map[string]string{"udp": "127.0.0.1", "srt": matrixStreamID,
 		"ertmp": matrixApp, "cmaf-ingest": matrixIngestPath}[r.transport]
@@ -2415,10 +2415,10 @@ func (r *matrixRun) assertTheRouteIsStillOffered(t *testing.T) {
 	// scenarioDocument declares no anchorSource, so all four transports answer
 	// false here, the CMAF-Ingest one included: this node estimates the grid
 	// from arrival on every one of them. It read true for cmaf-ingest until
-	// #248, which was the door answering a question about the timing stage.
+	// dev-248, which was the door answering a question about the timing stage.
 	if input.TimelineInherited {
 		t.Errorf("/api/streams says timelineInherited=true for a %s input on a channel that "+
-			"declares no anchorSource, and whose grid is therefore estimated from arrival (#248)",
+			"declares no anchorSource, and whose grid is therefore estimated from arrival (dev-248)",
 			r.transport)
 	}
 	if strings.Contains(body, rtmpLaneStreamKey) || strings.Contains(body, srtLanePassphrase) {

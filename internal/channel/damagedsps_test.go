@@ -12,7 +12,7 @@ import (
 )
 
 // TestADamagedSPSCostsTwoConfigurationsOnlyWhenItStillBuildsAnInit is
-// DEMUX-10's note on one corrupted SPS (#1065, #1113): on a continuous
+// DEMUX-10's note on one corrupted SPS (dev-1065, dev-1113): on a continuous
 // timeline, the third GOP's IDR states a damaged copy of the channel's SPS and
 // the fourth GOP's IDR states the intact one again.
 //

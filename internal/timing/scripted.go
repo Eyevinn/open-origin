@@ -81,7 +81,7 @@ func (c *ScriptedClock) Advance(d time.Duration) time.Time {
 // land on a poll. Sink.starvationThreshold is d − d/2 against a d/2 poll cadence,
 // so under a clock that only ever stopped on the grid, a generation opening
 // always coincided with a poll and presence's seeded last-seen instant was worth
-// exactly nothing that the zero value was not (#63, #64). Every production
+// exactly nothing that the zero value was not (dev-63, dev-64). Every production
 // reconfiguration opens between two polls; this is how a test does.
 //
 // The tickers' own grid is untouched — next is not moved — so the cadence after
@@ -91,7 +91,7 @@ func (c *ScriptedClock) Advance(d time.Duration) time.Time {
 // It panics when there is no such instant: with no ticker registered there is no
 // grid to be off, and a ticker due within a nanosecond leaves nowhere strictly
 // between. Both are a test asking for a case it has not set up, and discovering
-// that as a silently on-grid run is how #63's survivor happened in the first
+// that as a silently on-grid run is how dev-63's survivor happened in the first
 // place.
 func (c *ScriptedClock) AdvanceBetweenTicks() time.Time {
 	c.mu.Lock()

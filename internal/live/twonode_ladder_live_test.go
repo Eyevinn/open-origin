@@ -18,36 +18,36 @@ import (
 )
 
 // Concern: two nodes fed by the same two-encoder ladder serve an identical
-// reference rendition (#1452).
+// reference rendition (dev-1452).
 
 // TestTwoNodesFedByATwoEncoderLadderServeAnIdenticalReferenceRendition is
-// #1452: two nodes, each running the two-encoder ladder's channel (#1255), fed
+// dev-1452: two nodes, each running the two-encoder ladder's channel (dev-1255), fed
 // by the same two encoders. Each leg's datagrams are copied to both nodes, so
 // the legs share one clock and both nodes read the same bytes, each copy
 // through that node's own tap and input socket.
 //
-// #1260's input contract: two-node byte identity holds for one encoder
+// dev-1260's input contract: two-node byte identity holds for one encoder
 // (TestTwoNodesFedByOneEncoderServeByteIdenticalSegments) and, for a
 // multi-encoder ladder, only on the reference rendition. The channel's map is
-// the reference's alone (#1262), so v1080, the first declared video, and
+// the reference's alone (dev-1262), so v1080, the first declared video, and
 // a-main, the audio its encoder carries, are asserted byte-identical on both
 // nodes over the window: the same keys listed on both (edges trimmed, as
 // runTwoNodeIdentity does), the same init and the same bytes at each, and a
 // position served on one node only fails too. a-main is placed from its own PTS
 // on the reference's map, so lo's arrival order reaches it only where it
-// reaches v1080 as well (#1452, PR #1453).
+// reaches v1080 as well (dev-1452, PR dev-1453).
 //
-// This is the reference-identity lane. It does not measure #1449's order
+// This is the reference-identity lane. It does not measure dev-1449's order
 // dependence (law 6), where the sibling is placed differently depending on how
 // its units fall among the reference's. That needs the map to move while lo's
 // keyframe of the same instant is within a frame of hi's IDR, and here neither
 // happens: hi is unjittered, so the reference never re-anchors, and lo is held
-// back until both nodes place hi's video, 0.6 to 1.9 s behind it (#1448's rig). v540
+// back until both nodes place hi's video, 0.6 to 1.9 s behind it (dev-1448's rig). v540
 // is compared and each difference logged, not asserted, and its count is
 // expected to be 0. A sibling difference that refuses or drops a unit, as all
-// 165 measured on #1449 were, would fail the teardown sweep rather than be
+// 165 measured on dev-1449 were, would fail the teardown sweep rather than be
 // logged. The arm that makes the sibling's arrival order differ between the
-// nodes is the next lane (#1454).
+// nodes is the next lane (dev-1454).
 //
 // The legs are TestALegOutsideTheBandIsAlarmedNotArbitrated's inside the band:
 // hi unjittered and carrying the audio, lo 30 ms late jittering ±1 ms, held
@@ -201,10 +201,10 @@ func twoNodeLadder(t *testing.T, start func(left, right *Harness), before func(n
 					}
 					if asserted[track] {
 						t.Fatalf("%s, from the reference encoder, is NOT byte-identical on the two nodes: %s. The channel's map is "+
-							"the reference's alone (#1262) and both nodes read the same bytes from the same encoders", key, why)
+							"the reference's alone (dev-1262) and both nodes read the same bytes from the same encoders", key, why)
 					}
 					differ[track] = append(differ[track], key.String())
-					t.Logf("measured, not asserted (#1452): %s differs on the two nodes, %s: %s", key, siblingCause(left, right, l, r), why)
+					t.Logf("measured, not asserted (dev-1452): %s differs on the two nodes, %s: %s", key, siblingCause(left, right, l, r), why)
 				}
 			}
 		}
@@ -275,16 +275,16 @@ func twoNodeLadder(t *testing.T, start func(left, right *Harness), before func(n
 }
 
 // TestTwoNodesFedByATwoEncoderLadderInOpposingArrivalOrdersServeAnIdenticalReferenceRendition
-// is #1454: the two-node ladder with the sibling's arrival order flipped
-// between the nodes, so the arm reaches #1449's order dependence (law 6) that
+// is dev-1454: the two-node ladder with the sibling's arrival order flipped
+// between the nodes, so the arm reaches dev-1449's order dependence (law 6) that
 // the reference-identity lane above cannot. It changes three things together
-// (PR #1453):
+// (PR dev-1453):
 //
 //   - Both legs start together, from one ffmpeg with an output each, so frame
 //     k of each leaves the process together and no exec race is between them.
 //   - hi jitters ±1 ms on seed 1262, TestALegOutsideTheBandIsAlarmedNotArbitrated's
 //     reference, so the reference moves the map now and then by itself (at its
-//     keyframes 10, 14, 22, 24 and 44 s in there; #1101, and #1450's fix).
+//     keyframes 10, 14, 22, 24 and 44 s in there; dev-1101, and dev-1450's fix).
 //   - The copier holds every hi datagram half a frame to both nodes, and every
 //     lo datagram a whole frame to the right node only. On the left, lo's
 //     keyframe of each instant then arrives about half a frame ahead of hi's
@@ -294,9 +294,9 @@ func twoNodeLadder(t *testing.T, start func(left, right *Harness), before func(n
 //     arrivals on both nodes.
 //
 // lo is a quarter frame late, inside the band (a frame late, half a frame
-// early) and clear of its edges and of ±1 ms on each leg. #1451's early first
+// early) and clear of its edges and of ±1 ms on each leg. dev-1451's early first
 // keyframe, which lost its GOP below the channel's first Interval, is placed at
-// the anchor since #1938; what stays of that class is a lone mid-stream early
+// the anchor since dev-1938; what stays of that class is a lone mid-stream early
 // step with no anchor.
 // The offset moves lo's PTS and not when ffmpeg writes it, so it is not in the
 // arrival order.
@@ -327,21 +327,21 @@ func TestTwoNodesFedByATwoEncoderLadderInOpposingArrivalOrdersServeAnIdenticalRe
 	twoNodeLadder(t, func(left, right *Harness) {
 		// Each declaration permits every track's series or line; the
 		// reference's are held at zero by the lane itself, below.
-		const held = "; it permits every track's, and the lane holds the reference's at zero itself (#1454)"
+		const held = "; it permits every track's, and the lane holds the reference's at zero itself (dev-1454)"
 		for _, h := range []*Harness{left, right} {
 			h.expectsCounterToMove("open_origin_units_unanchorable_total", "the sibling's units are refused on one "+
-				"node and not the other where its keyframe falls on the other side of the reference's IDR (#1449)"+held)
+				"node and not the other where its keyframe falls on the other side of the reference's IDR (dev-1449)"+held)
 			for _, edge := range []string{"timing", "timing-reanchor", "packager"} {
 				h.expectsDiscards(edge, "the sibling's units are dropped on one node and not the other where its "+
-					"keyframe falls on the other side of the reference's IDR (#1449)"+held)
+					"keyframe falls on the other side of the reference's IDR (dev-1449)"+held)
 			}
 			h.expectsReanchors("twoencoders", 0, "judged jump on hi", anyAmount, jitterReanchors+": hi is sent with "+
 				"jitter 1 on seed 1262, which re-anchored each node 5 times, at hi's keyframes 10, 14, 22, 24 and 44 s, in "+
-				"the run that first counted it (#1890, #1674's sweep)")
+				"the run that first counted it (dev-1890, dev-1674's sweep)")
 			h.expectsWarning(outOfBandWarning, "the band refuses the sibling's media once its keyframes stop "+
-				"opening their positions, and says so once (#1262), the refused shape of #1449"+held)
+				"opening their positions, and says so once (dev-1262), the refused shape of dev-1449"+held)
 			h.expectsWarning(settledRefusalWarning, "the packager refuses a sibling unit for a position already "+
-				"settled, once per position (#869), a dropped shape of #1449"+held)
+				"settled, once per position (dev-869), a dropped shape of dev-1449"+held)
 		}
 		copiers = left.startLadderLegsOnEach(map[string][]time.Duration{"hi": {frame / 2, frame / 2}, "lo": {0, frame}},
 			[]ladderLeg{{input: "hi", size: "640x360", audio: true, jitter: 1, seed: 1262},
@@ -379,7 +379,7 @@ func TestTwoNodesFedByATwoEncoderLadderInOpposingArrivalOrdersServeAnIdenticalRe
 		t.Logf("lo's keyframe arrived on opposite sides of hi's IDR on the two nodes at %d of %d instants", flipped, both)
 		if flipped == 0 {
 			t.Errorf("lo's keyframe never arrived on opposite sides of hi's IDR on the two nodes (%d instants): the arm "+
-				"did not flip the sibling's order, so its differences say nothing about #1449", both)
+				"did not flip the sibling's order, so its differences say nothing about dev-1449", both)
 		}
 		for _, name := range []string{"left", "right"} {
 			h := nodes[name]
@@ -411,7 +411,7 @@ func TestTwoNodesFedByATwoEncoderLadderInOpposingArrivalOrdersServeAnIdenticalRe
 }
 
 // TestTwoNodesWhoseArrivalsStraddleABoundaryAnchorExactlyOneSegmentApart is
-// ADR-0002's straddle (#1479): two nodes anchoring on arrival time agree unless
+// ADR-0002's straddle (dev-1479): two nodes anchoring on arrival time agree unless
 // their arrival of the same anchoring IDR falls either side of a grid boundary,
 // and then they differ by exactly one segment for the life of the anchor, which
 // open_origin_channel_anchor_nondeterministic = 1 says. The copier holds every
@@ -500,7 +500,7 @@ func TestTwoNodesWhoseArrivalsStraddleABoundaryAnchorExactlyOneSegmentApart(t *t
 }
 
 // settledRefusalWarning is the WARN line the packager writes once per position
-// when it refuses a unit for a position already settled (#869).
+// when it refuses a unit for a position already settled (dev-869).
 const settledRefusalWarning = "packager: refusing a unit for a position already settled"
 
 // referenceTrack matches a sweep finding that names the reference rendition's
@@ -564,11 +564,11 @@ func (h *Harness) startLadderLegsOnEach(holds map[string][]time.Duration, legs [
 // startLadderHiThenLoOnEach is startLadderLegsOnEach for hi and lo from two
 // senders, started together, with nothing of lo passed to any node until every
 // node has placed hi's video, so each anchors on hi whichever sender encodes
-// first (#1390). Started one after the other, the start-ups added up on the
+// first (dev-1390). Started one after the other, the start-ups added up on the
 // node's clock: hi's, each node's placement of hi, then lo's. A cold ffmpeg
 // takes 1 to 3.5 s on a loaded Mac, and the right node's holds add to the sum,
 // so it overran the node's start grace, which fails a strict channel's
-// declared input that has sent nothing (#2127, as #2126 found for
+// declared input that has sent nothing (dev-2127, as dev-2126 found for
 // startLadderHiThenLo). Together, the grace holds the longer start-up and the
 // placements. lo's sender writes through startHeldLeg's relay into lo's
 // copier, which applies its holds to each datagram as the relay passes it on,

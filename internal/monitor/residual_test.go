@@ -9,12 +9,12 @@ import (
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
 
-// Concern: the monitor's half of the PTS-residual signal (#1259). Its basename is
+// Concern: the monitor's half of the PTS-residual signal (dev-1259). Its basename is
 // shared with internal/timing/residual_test.go, which proves the stage's
 // arithmetic; this file proves only that the monitor exports the resulting
 // series, from zero.
 
-// TestTheInputsShapeIsExportedFromZero is #1259's export: the residual
+// TestTheInputsShapeIsExportedFromZero is dev-1259's export: the residual
 // histogram, noise gauge and shadow counter exist at zero for a video track
 // from the stage's first report (FrameNoise at 0), and the identity counter for
 // every declared track and both identities from Open, before anything moves

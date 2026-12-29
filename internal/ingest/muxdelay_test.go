@@ -18,7 +18,7 @@ import (
 )
 
 // TestEachVideoFramesMuxDelayReachesTheReporterUnderItsInput is MON-17's wire
-// (#1662): the demux keeps what it measured and takes no reporter, so a sample
+// (dev-1662): the demux keeps what it measured and takes no reporter, so a sample
 // reaches monitoring only if the branch drains the session after each datagram.
 // The committed capture, fed as a muxer would send it, reports one delay per
 // video frame it opens, under the input's name, each where the demux's own test
@@ -73,7 +73,7 @@ func TestEachVideoFramesMuxDelayReachesTheReporterUnderItsInput(t *testing.T) {
 }
 
 // TestAnRTPAndAnSRTInputEachReportTheMuxDelayUnderItsName is MON-17's family
-// on the two transports the test above does not dial (#2242). Neither has a mux
+// on the two transports the test above does not dial (dev-2242). Neither has a mux
 // delay wire of its own: dialRTP and dialSRT each hand their reader to
 // b.tsSession, whose produce drains the session after each datagram, as UDP's
 // does. So each arm is the real dial over loopback, the capture's first

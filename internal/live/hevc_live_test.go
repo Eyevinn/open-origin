@@ -24,7 +24,7 @@ import (
 // Everything the filler lane (filler_live_test.go) measures is measured here
 // again on the other codec, and that is the point rather than duplication:
 // every property that lane proves runs through internal/slate's backend
-// dispatch, and #101 added a second arm to it. The hermetic tests in
+// dispatch, and dev-101 added a second arm to it. The hermetic tests in
 // internal/slate assert that arm against parameter sets a test wrote down.
 // Nothing but this lane asserts it against parameter sets an encoder wrote.
 //
@@ -32,9 +32,9 @@ import (
 //
 // hi265 v0.5.0 could not code a P-skip against a picture parameter set with
 // weighted prediction set, and x265 sets it from the `veryfast` preset upward,
-// so ffmpeg's own default `medium` has it and only `ultrafast` escapes (#111). A
+// so ffmpeg's own default `medium` has it and only `ultrafast` escapes (dev-111). A
 // channel fed by such an encoder was not fillable at all: the track was DEGRADED
-// rather than FILLER (#24), and a lane that only counted filler spans would find
+// rather than FILLER (dev-24), and a lane that only counted filler spans would find
 // zero and expect zero, and pass: a vacuous gate. hi265 v0.6.0 codes the
 // P-skip, so the trap is now the opposite one: a lane fed at `ultrafast` fills
 // against a PPS no default encode carries and stays green if that support
@@ -114,7 +114,7 @@ func assertVideoIsHEVCOnTheWire(t *testing.T, h *Harness) {
 // did not work.
 //
 // Until hi265 v0.6.0 the claim the lane rested on was that this channel's
-// parameter sets admit a P-skip, which a weighted-prediction PPS did not (#111),
+// parameter sets admit a P-skip, which a weighted-prediction PPS did not (dev-111),
 // and the guard was `weightp=0` in the harness's flag set plus a unit test
 // pinning the flag. **A mutation probe found that insufficient.** Removing the
 // flag and running this lane produced a green run — because the flag was never
@@ -127,7 +127,7 @@ func assertVideoIsHEVCOnTheWire(t *testing.T, h *Harness) {
 //	medium + weightp=0     PPS 4401c172b0624000   weighted_pred_flag clear
 //
 // The claim is now the reverse: this channel is filled against the PPS x265
-// writes by default, weighted prediction on, which is the P-skip #111 asked for.
+// writes by default, weighted prediction on, which is the P-skip dev-111 asked for.
 // The harness pins `weightp=1` to get it at `ultrafast`, and this reads the
 // property rather than the flag: the picture parameter set out of the init
 // segment the channel is actually publishing, parsed with mp4ff. A preset
@@ -163,10 +163,10 @@ func assertTheFeedUsesWeightedPrediction(t *testing.T, h *Harness, configID, tra
 	}
 	if !pps.WeightedPredFlag {
 		t.Fatalf("the %s feed's PPS clears weighted_pred_flag (%x), so this lane would fill against a PPS no "+
-			"default x265 encode carries and #111's P-skip would go unexercised. Check the harness's "+
+			"default x265 encode carries and dev-111's P-skip would go unexercised. Check the harness's "+
 			"-x265-params: `weightp=1` is what makes the lane independent of the preset", track, ppsNALUs[0])
 	}
-	t.Logf("the feed's PPS is %x — weighted_pred_flag set, so the filler codes #111's P-skip", ppsNALUs[0])
+	t.Logf("the feed's PPS is %x — weighted_pred_flag set, so the filler codes dev-111's P-skip", ppsNALUs[0])
 }
 
 // refusalCount reads open_origin_segments_refused_total for the whole channel.
@@ -250,7 +250,7 @@ func waitForFillToAdvance(t *testing.T, h *Harness, before map[string]float64, t
 // judgeGaps holds every currently-marked position against *the* span's opening
 // and calls anything more than two segments away a hole inside a materialised
 // span. That is exactly right for a scenario with one outage in it. It composes
-// badly with twenty, because a gap is never taken back (#21): the position each
+// badly with twenty, because a gap is never taken back (dev-21): the position each
 // earlier outage began inside stays marked and stays 404 for as long as it is in
 // the window, and this channel's window is sixty seconds against a cycle of
 // about nine. So from the third transit onward the playlist legitimately carries
@@ -299,7 +299,7 @@ func judgeGapsAcrossSpans(t *testing.T, h *Harness, observation spanObservation,
 
 // lateReturns counts the returns every node this harness started held as later
 // than its drift tolerance and re-anchored on: the stage's one INFO line per
-// such return (#1432).
+// such return (dev-1432).
 func lateReturns(h *Harness) int {
 	count := 0
 	for _, process := range h.nodeProcesses() {
@@ -315,7 +315,7 @@ func lateReturns(h *Harness) int {
 const heldReturn = 2 * hevcSegment
 
 // holdLeg puts a cut leg back as restoreLeg does, except that every datagram
-// reaches the node late by late after this relay read it (#1445). A tap cut
+// reaches the node late by late after this relay read it (dev-1445). A tap cut
 // alone returns on time with its timeline stepped by the outage, so the node
 // re-anchors on nothing; held, the step arrives behind its Interval's offset,
 // which is the return the stage holds as late and re-anchors on.
@@ -366,9 +366,9 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	h.expectsFillerReturnDiscards(requiredAtEvents, "each of the twenty outages ends in a return into filled positions: 2227 to 3560 units in "+
 		"the run that first counted it")
 	h.expectsReanchors("ladder", 1, "held return", requiredAtEvents, "the held-return arm's last cycle comes back "+
-		"later than the drift tolerance, which re-anchors by design (#1445)")
+		"later than the drift tolerance, which re-anchors by design (dev-1445)")
 	h.expectsReanchorDiscards(boundedByEvents, "the held return re-anchors, and its units ahead of the returning IDR, "+
-		"which no Interval can place, are discarded: 34 v720 and 17 a-main units in the run that first counted it (#1445)")
+		"which no Interval can place, are discarded: 34 v720 and 17 a-main units in the run that first counted it (dev-1445)")
 	waitForLive(t, h, "v720", "a-main")
 	waitForPublishedHLSPlaylists(t, h)
 	waitForCompletedSegments(t, h, "v720", "a-main")
@@ -412,14 +412,14 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 		// generated for it and no player is told to skip slate. judgeGaps is the
 		// assertion this lane actually wants, and it is sharp: a marked position the
 		// origin *serves* is a fatal finding, and so is a marked position away from
-		// the span's head, which is a hole inside a materialised span (#21, #70,
-		// #71).
+		// the span's head, which is a hole inside a materialised span (dev-21, dev-70,
+		// dev-71).
 		observation := observeAcrossSpan(t, h, hevcSegment, tracks...)
 		polls += observation.polls
 		gapPolls += observation.gaps
 		judgeGapsAcrossSpans(t, h, observation, openings, hevcSegment)
 
-		// The last cycle is the held-return arm (#1445): both legs come back
+		// The last cycle is the held-return arm (dev-1445): both legs come back
 		// heldReturn late, so the node holds one return as late and re-anchors
 		// on it, and the allowance below is exercised at a count of one. Last,
 		// because every later return would have to be held as late again to
@@ -468,8 +468,8 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	// the lane measured a healthy channel through part of its run; more means
 	// the channel flapped, which is a different defect and not a better one.
 	// Spans, not rows: a track joining an open span writes a filler.opened of
-	// its own (#566), and since #692 one does whenever its ingest wrote the
-	// position the span opens at, a quarter or so of these cycles (#703).
+	// its own (dev-566), and since dev-692 one does whenever its ingest wrote the
+	// position the span opens at, a quarter or so of these cycles (dev-703).
 	// withoutFillerJoins drops those and keeps a span that closes and reopens.
 	if len(opened) != hevcCycles || len(closed) != hevcCycles {
 		t.Fatalf("%d cycles produced %d filler.opened and %d filler.closed, want exactly %d of each; evidence in %s",
@@ -480,12 +480,12 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 			last, hevcCycles, refusals, dir)
 	}
 
-	// #91's invariants, on the positions nothing is wrong with. They are the
-	// reason this lane reads bytes at all: #84 and #86 both satisfied every
+	// dev-91's invariants, on the positions nothing is wrong with. They are the
+	// reason this lane reads bytes at all: dev-84 and dev-86 both satisfied every
 	// playlist-level assertion in this suite, and both were holes in served
 	// media.
 	//
-	// #91's re-anchor arm is not called here. Cutting a tap under a running
+	// dev-91's re-anchor arm is not called here. Cutting a tap under a running
 	// encoder returns PTS that continues the anchor already in force, so on cycles
 	// 1 to 19 TIME-8 has nothing to re-anchor and no interval.closed row is
 	// written — the commoner of the two recoveries an operator sees, and the one
@@ -493,11 +493,11 @@ func TestAnHEVCChannelFillsAndRecoversTwentyTimes(t *testing.T) {
 	// Cycle 20 is the held-return arm: its return comes back later than the drift
 	// tolerance and re-anchors by design, so every run now has exactly one
 	// boundary. Whether to call assertBytesEitherSideOfEachReanchor on it is left
-	// to a later change (#1445).
+	// to a later change (dev-1445).
 	//
-	// The one Interval a cut may open is declared (#1432): a return the node held
+	// The one Interval a cut may open is declared (dev-1432): a return the node held
 	// as later than its drift tolerance whose IDR moves the map re-anchors by
-	// design (#253, ADR-0002), and the node says so in one line per such return.
+	// design (dev-253, ADR-0002), and the node says so in one line per such return.
 	// Each line allows one row, read from the node, never from a constant here;
 	// any other row is red. The held-return arm makes the count one at least.
 	assertHealthyPositionsAreWhole(t, h, records, hevcSegment, tracks...)
@@ -549,12 +549,12 @@ func TestPlayersStayContinuousAcrossAnHEVCFillerSpan(t *testing.T) {
 	requirePlayerDriver(t)
 	h := newHarnessWith(t, "filler", feedChoice{videoEncoder: encoderX265})
 	h.expectsFillerReturnDiscards(boundedByEvents, "each of the three restarts returns into positions the fill wrote: 100 "+
-		"units of v720 and 188 to 198 of a-main in the three runs that first counted it (#1003)")
+		"units of v720 and 188 to 198 of a-main in the three runs that first counted it (dev-1003)")
 	h.expectsReanchors("ladder", 3, "encoder restart", boundedByEvents, "each restarted encoder begins a timeline of "+
-		"its own: three in the one archived run, of 2026-11-03 (#1674)")
+		"its own: three in the one archived run, of 2026-11-03 (dev-1674)")
 	h.expectsReanchorDiscards(boundedByEvents, "each restarted encoder is re-anchored on, and the units of the new "+
 		"session that no Interval can place are discarded: 2 to 3 units of a-main in the three runs that first "+
-		"counted it (#645, #1003)")
+		"counted it (dev-645, dev-1003)")
 	h.expectsDiscards("ingest-demux", feedRestartedOnItsSession)
 	waitForLive(t, h, "v720", "a-main")
 	waitForPlayableWindow(t, h, "v720", "a-main")

@@ -113,7 +113,7 @@ func shownURL(raw string) string {
 
 // endpoint is the address as /api/streams shows it: String(), except an
 // hls-pull master, which is its host alone, since an origin's token can ride in
-// its path (#2538). The logs keep String()'s host and path.
+// its path (dev-2538). The logs keep String()'s host and path.
 func (a Address) endpoint() string {
 	if a.Transport != TransportHLSPull {
 		return a.String()
@@ -123,7 +123,7 @@ func (a Address) endpoint() string {
 
 // MastersAsHosts is text as /api/streams shows it: each of these hls-pull
 // masters, wherever text names it with its path, as an address or as a URI, is
-// its host alone, as endpoint shows it (#2538). A channel's reason passes
+// its host alone, as endpoint shows it (dev-2538). A channel's reason passes
 // through it; the logs keep the path.
 func MastersAsHosts(text string, masters ...string) string {
 	shown := make([]string, 0, len(masters))
@@ -144,7 +144,7 @@ func MastersAsHosts(text string, masters ...string) string {
 // IP address, with an optional port dropped, IPv6 bracketed or not, and
 // IPv4-in-IPv6 unmapped so the two spellings of one IPv4 peer are one value.
 // Anything else — a CIDR prefix, a host name — is an error: the allowlist names
-// exact addresses and resolves nothing (#513).
+// exact addresses and resolves nothing (dev-513).
 //
 // Exported because internal/config refuses an entry this does not parse, and
 // the loader and the accept path must read an entry the same way.

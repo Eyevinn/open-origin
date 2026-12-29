@@ -14,9 +14,9 @@ import (
 
 // An hls-program-date-time channel's positions are ruled on the origin's live
 // edge, which runs behind the wall clock by a lag that varies (ADR-0015, the
-// #1342 amendment). Its documents are rendered from what is closed: the
+// dev-1342 amendment). Its documents are rendered from what is closed: the
 // watermark and the resolved-through checkpoint its writer publishes, never a
-// frontier on the view instant (#1343). These tests drive the origin over such
+// frontier on the view instant (dev-1343). These tests drive the origin over such
 // a channel at lags that are not whole positions.
 //
 // internal/channel, internal/packager and internal/timeline have a
@@ -146,7 +146,7 @@ func TestALaggedPDTChannelsPlaylistKeepsThreeTargetDurations(t *testing.T) {
 	}
 }
 
-// TestALaggedPDTChannelMarksNoGapItHasNotRuled is #21 on the lagged clock. The
+// TestALaggedPDTChannelMarksNoGapItHasNotRuled is dev-21 on the lagged clock. The
 // backstop has ruled one position of an open span, and the view instant is 3.3 s
 // past the next one's deadline on the wall clock. A frontier on the view instant
 // marked that next position EXT-X-GAP, and took the mark back when the lagged
@@ -253,7 +253,7 @@ func TestAPDTChannelsDASHManifestIsASegmentTimeline(t *testing.T) {
 
 // TestAPDTPositionAboveWhatIsClosedIsNotRegenerated: inside an open filler span,
 // a position below the view instant but above what the lagged channel has closed
-// can still receive the media it waits for, so it is not slate (#1343).
+// can still receive the media it waits for, so it is not slate (dev-1343).
 func TestAPDTPositionAboveWhatIsClosedIsNotRegenerated(t *testing.T) {
 	live := fillLive(t)
 	reopened := spanTo + 10
