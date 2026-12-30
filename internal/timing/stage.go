@@ -1361,8 +1361,8 @@ func newStage(o StageOptions) (*stage, error) {
 // What it costs is stated where it is paid: with no cadence measured, gopOf
 // answers 0 for every track, so PKG-6's checkGOP and checkSegmentStart return
 // early and neither check runs on such a channel. The door refuses instead — a
-// video fragment whose first sample is not a sync sample earns
-// ingest.RefusedNotSyncStart — which is what makes that acceptable.
+// video fragment that opens a position on a sample that is not a sync sample
+// earns ingest.RefusedNotSyncStart — which is what makes that acceptable.
 func (s *stage) estimating() bool { return !s.options.InheritedTimeline }
 
 // placing reports whether this stage has both facts a grid position needs: the

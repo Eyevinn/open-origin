@@ -115,6 +115,10 @@ func main() {
 		"with -shape per-fragment, how many fragments one POST carries after the header")
 	padBytes := flag.Int("pad-bytes", 0,
 		"unreferenced bytes appended to every fragment's mdat, to make a fragment that large")
+	chunks := flag.Int("chunks", 1,
+		"split every fixture fragment into this many CMAF chunks, each posted when its own last sample "+
+			"ends: a low-latency encoder's segments, of which only the first chunk opens on a sync sample. "+
+			"Not with -oversize, -stall-track or -switch-fixture")
 	switchFixture := flag.String("switch-fixture", "",
 		"a second fixture: each track it also holds changes to its CMAF header and fragments once, "+
 			"mid-session, on the decode time the first had reached")
@@ -149,6 +153,16 @@ func main() {
 			}
 			log.Printf("cmafposter: track %s retimed from mdhd timescale %d to %d",
 				tracks[i].Name, from, tracks[i].Timescale)
+		}
+	}
+	if *chunks > 1 {
+		if *oversize > 0 || *stallTrack != "" || *switchFixture != "" {
+			log.Fatal("cmafposter: -chunks does not go with -oversize, -stall-track or -switch-fixture")
+		}
+		for i := range tracks {
+			if tracks[i], err = chunk(tracks[i], *chunks); err != nil {
+				log.Fatalf("cmafposter: %v", err)
+			}
 		}
 	}
 	switchTo := map[string]fixtureTrack{}
@@ -194,6 +208,7 @@ func main() {
 					oversizeAt:    0,
 					oversizeBytes: *oversizeBytes,
 					perPost:       *perPost,
+					chunks:        *chunks,
 					padBytes:      *padBytes,
 				}
 				if track.Name == *restartTrack && *restartAfter > 0 {
@@ -565,6 +580,50 @@ func retime(track fixtureTrack, to uint32) (fixtureTrack, error) {
 	return track, nil
 }
 
+// chunk splits each of a track's fragments into n, in decode order and as
+// evenly as the sample count goes. The samples keep their bytes, times and
+// flags, so only the first chunk of a video fragment opens on its sync sample.
+func chunk(track fixtureTrack, n int) (fixtureTrack, error) {
+	header, err := mp4.DecodeFile(bytes.NewReader(track.Init))
+	if err != nil {
+		return track, err
+	}
+	if header.Moov == nil || header.Moov.Mvex == nil {
+		return track, fmt.Errorf("track %s: the CMAF header carries no mvex", track.Name)
+	}
+	var chunks [][]byte
+	for _, body := range track.Fragments {
+		fragment, err := parseFragment(body)
+		if err != nil {
+			return track, err
+		}
+		samples, err := fragment.GetFullSamples(header.Moov.Mvex.Trex)
+		if err != nil {
+			return track, err
+		}
+		if len(samples) < n {
+			return track, fmt.Errorf("track %s: a fragment of %d samples does not make %d chunks",
+				track.Name, len(samples), n)
+		}
+		for i := range n {
+			part, err := mp4.CreateFragment(uint32(len(chunks)+1), fragment.Moof.Traf.Tfhd.TrackID)
+			if err != nil {
+				return track, err
+			}
+			for _, sample := range samples[i*len(samples)/n : (i+1)*len(samples)/n] {
+				part.AddFullSample(sample)
+			}
+			var out bytes.Buffer
+			if err := part.Encode(&out); err != nil {
+				return track, err
+			}
+			chunks = append(chunks, out.Bytes())
+		}
+	}
+	track.Fragments = chunks
+	return track, nil
+}
+
 // feeder posts one track.
 // wallclockBase is the instant the wall-clock mode counts from: now, floored to
 // a multiple of wallclockAlign seconds.
@@ -625,6 +684,10 @@ type feeder struct {
 	// as several CMAF chunks, at a size a contribution bitrate reaches (dev-553).
 	perPost  int
 	padBytes int
+
+	// chunks is how many of the track's fragments make one segment (-chunks),
+	// one or zero for the fixture's own. A session starts on a segment.
+	chunks int
 
 	// from is added to every decode time this track posts, in the track's own
 	// timescale: zero for the fixture's own timeline, and the wall clock for an
@@ -706,8 +769,17 @@ func (f feeder) endOf(index int) (time.Time, error) {
 	return time.Unix(int64(ticks/scale), int64(ticks%scale*uint64(time.Second)/scale)), nil
 }
 
+// segmentFrom is the first fragment at or after index that opens a segment: where
+// an encoder that sends segments as chunks can start, or start again.
+func (f feeder) segmentFrom(index int) int {
+	if f.chunks <= 1 {
+		return index
+	}
+	return (index + f.chunks - 1) / f.chunks * f.chunks
+}
+
 // liveFrom is the fragment being captured at now: the first whose end has not
-// passed. The ones before it are the past of an encoder that was already
+// passed, and that opens a segment. The ones before it are the past of an encoder that was already
 // running, and posting them would put the timeline behind the grid by however
 // far into its eight-second bucket wallclockBase floored now. After a
 // -switch-fixture has taken effect it counts on the switched track.
@@ -721,7 +793,7 @@ func (f feeder) liveFrom(now time.Time) (int, error) {
 			return 0, err
 		}
 		if !end.Before(now) {
-			return index, nil
+			return f.segmentFrom(index), nil
 		}
 	}
 }
@@ -817,7 +889,7 @@ func (f feeder) run() error {
 			f.restartAt = time.Time{}
 			log.Printf("cmafposter: track %s: ending its session %s in, on purpose, at fragment %d",
 				f.track.Name, f.restartAfter, next)
-			from = next + 1
+			from = f.segmentFrom(next + 1)
 			continue
 		}
 		if err == nil {
@@ -825,7 +897,7 @@ func (f feeder) run() error {
 		}
 		log.Printf("cmafposter: track %s: attempt %d ended at fragment %d: %v",
 			f.track.Name, attempt+1, next, err)
-		from = next + 1
+		from = f.segmentFrom(next + 1)
 		time.Sleep(retryDelay)
 	}
 	return fmt.Errorf("track %s gave up after %d attempts", f.track.Name, maxFeederAttempts)

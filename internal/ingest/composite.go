@@ -181,11 +181,12 @@ type CompositeOptions struct {
 	// SegmentDuration is the channel's grid d, and it is set only for a channel
 	// whose anchor is the encoder's own timeline (ING-14).
 	//
-	// A door that knows d can check that a fragment boundary lands on the grid,
-	// and that is the one thing an inherited timeline needs of its encoder that
-	// nothing downstream can check for it: the position is tfdt / d, so a
-	// boundary between two positions is a fragment no anchor can place, and
-	// re-fragmenting it here would be re-timing (PKG-6). The refusal therefore
+	// A door that knows d can check that a segment's first fragment lands on the
+	// grid and its later ones inside that segment, and that is the one thing an
+	// inherited timeline needs of its encoder that nothing downstream can check
+	// for it: the position is tfdt / d, so a segment that starts between two
+	// positions is one no anchor can place, and re-fragmenting it here would be
+	// re-timing (PKG-6). The refusal therefore
 	// belongs where the bytes are — named, counted, the fragment dropped and the
 	// channel still running.
 	//

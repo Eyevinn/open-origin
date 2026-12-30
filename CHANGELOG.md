@@ -132,6 +132,8 @@ Changes since the latest release are listed in [changelog.d](changelog.d/).
   the active first, where it named the leg that sorts first
 - During a reload whose stop of the old pipeline overruns, the channel reports that pipeline's
   state, where a rejected or stopped record could sit beside its LIVE content
+- On `cmaf-ingest-tfdt`, a segment may hold several fragments or chunks. Every video fragment after
+  its first was refused `off-grid`, while the channel said `LIVE`
 
 ### Security
 

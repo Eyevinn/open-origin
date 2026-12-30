@@ -175,9 +175,10 @@ hot/standby only: `role` is `active` or `standby`, and neither hot/hot nor the S
 **ING-14.** The row has `tfdt` inherited verbatim and no IDR-alignment work. The build inherits the
 anchor only on a channel that declares `anchorSource: "cmaf-ingest-tfdt"`; the default,
 `arrival-time`, anchors a CMAF-Ingest channel on arrival like any other. On the inherited anchor the
-door does alignment work the row says is not needed: it refuses a video fragment whose boundary is
-not a multiple of the segment duration (`off-grid`) or whose first sample is not a sync sample
-(`not-sync-start`), because on that path nothing downstream checks either. Decided in the
+door does alignment work the row says is not needed: the first video fragment of a segment must
+start on a multiple of the segment duration (`off-grid`) and on a sync sample (`not-sync-start`),
+and the segment's later fragments must lie inside it (`off-grid`), because on that path nothing
+downstream checks any of it. Decided in the
 `anchorSource` default (`internal/config/schema/channel.cue`) and in the header of
 `internal/ingest/cmafread.go`. ADR-0002's 2026-10-23 addendum adds a second condition on byte
 identity, a track whose sample step is not constant in its own timescale; it is documented and not

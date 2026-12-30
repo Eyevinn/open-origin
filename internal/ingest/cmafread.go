@@ -97,18 +97,21 @@ import (
 // two obligations on this door, both of them checks nothing downstream can
 // make:
 //
-//  1. **A video fragment whose boundary is not a multiple of d is refused**
-//     (RefusedOffGrid). No anchor can place it: timing.InheritedSegment is the
-//     one division both this door and the anchor read, so a boundary this door
-//     takes is one the anchor can place. Re-fragmenting it to fit would be
-//     re-timing (PKG-6), so the fragment is dropped whole and the channel keeps
-//     running. Audio is exempt by arithmetic and not by choice — an AAC frame
-//     at 48 kHz never lands on a 2 s boundary (93.75 frames in), which is the
-//     same fact TIME-4 states from the packaging side.
-//  2. **A fragment whose first sample is not a sync sample is refused on a
-//     video track** (RefusedNotSyncStart). On an inherited timeline the stage
-//     estimates nothing, so it locks no IDR cadence — and PKG-6's checkGOP and
-//     checkSegmentStart both return early on a zero cadence, which silently
+//  1. **A video fragment has to belong to one position, or it is refused**
+//     (RefusedOffGrid). Its boundary is a multiple of d and it opens a
+//     position, or it lies wholly inside the position this track's last such
+//     fragment opened: a CMAF segment may hold several fragments or chunks,
+//     and only the first of them starts on the grid. timing.InheritedSegment
+//     is the one division both this door and the anchor read, so a boundary
+//     that opens a position here is one the anchor can place. Re-fragmenting
+//     any other to fit would be re-timing (PKG-6), so it is dropped whole and
+//     the channel keeps running. Audio is exempt by arithmetic and not by
+//     choice — an AAC frame at 48 kHz never lands on a 2 s boundary (93.75
+//     frames in), which is the same fact TIME-4 states from the packaging side.
+//  2. **A video fragment that opens a position on a sample that is not a sync
+//     sample is refused** (RefusedNotSyncStart). On an inherited timeline the
+//     stage estimates nothing, so it locks no IDR cadence — and PKG-6's checkGOP
+//     and checkSegmentStart both return early on a zero cadence, which silently
 //     disables the two checks that would otherwise catch a segment starting on
 //     a non-random-access sample. This door is where that is checked instead.
 //
@@ -175,14 +178,16 @@ const (
 	// of several seconds per input on a single worker too.
 	RefusedTooManySamples = "too-many-samples"
 
-	// RefusedOffGrid is a *video* fragment whose boundary is not a multiple of
-	// the channel's segment duration, on a channel that declared the inherited
-	// anchor and therefore told this door what d is.
+	// RefusedOffGrid is a *video* fragment that belongs to no one position, on a
+	// channel that declared the inherited anchor and therefore told this door
+	// what d is: its boundary is not a multiple of d, and it is not wholly inside
+	// the position this track's last on-grid fragment opened.
 	//
-	// It is the encoder's own numbering that is refused and not its media: the
-	// position of a fragment on such a channel is tfdt / d (ING-14), so a
-	// boundary between two positions is a fragment no anchor can place, and
-	// re-fragmenting it is re-timing this packager does not do (PKG-6). The
+	// It is the encoder's own numbering that is refused and not its media: a
+	// position on such a channel is tfdt / d (ING-14) and starts on a sync
+	// sample. A fragment inside a position nothing opened has none to decode
+	// from, and one that runs into the next position would have to be
+	// re-fragmented, which is re-timing this packager does not do (PKG-6). The
 	// fragment is dropped whole and the channel keeps running.
 	//
 	// Audio is not held to it, because it arithmetically cannot be: 2 s is
@@ -204,8 +209,9 @@ const (
 	// is a restart every few seconds (runbook A25).
 	RefusedTfdtNotWallclock = "tfdt-not-wallclock"
 
-	// RefusedNotSyncStart is a video fragment whose first sample is not a sync
-	// sample, on a channel that declared the inherited anchor.
+	// RefusedNotSyncStart is a video fragment on a multiple of the segment
+	// duration whose first sample is not a sync sample, on a channel that
+	// declared the inherited anchor.
 	//
 	// A segment can only start on a random-access point. On this path nothing
 	// downstream checks that any more — the stage locks no IDR cadence, so
@@ -1220,6 +1226,11 @@ type cmafTrack struct {
 	// file's header and CompositeOptions.SegmentDuration.
 	grid int64
 
+	// openUntil is the end, in delivered ticks, of the position this track's last
+	// on-grid video fragment opened, and zero until one has. A fragment off the
+	// grid is taken only inside that position.
+	openUntil int64
+
 	// backstop is CompositeOptions.DeadlineBackstop, which the wall-clock
 	// bound is derived from (wallclockPositions), and judged the clock it is
 	// measured on (branch.judged); nil measures on the arrival instant.
@@ -1738,9 +1749,11 @@ func (t *cmafTrack) units(
 
 	// The boundary, on a video track of a channel that told this door its grid:
 	// the position is tfdt / d and timing.InheritedSegment is the division the
-	// anchor makes, so what is accepted here is exactly what the anchor can
-	// place. Before GetFullSamples, because a fragment that cannot be placed is
-	// not a fragment to allocate samples for.
+	// anchor makes, so a fragment that opens a position here is exactly one the
+	// anchor can place. One off the grid is a later fragment of the segment when
+	// the position it falls in is the one last opened. Before GetFullSamples,
+	// because a fragment that cannot be placed is not a fragment to allocate
+	// samples for.
 	//
 	// **Video only, and that is arithmetic rather than a policy choice.** An
 	// audio fragment boundary cannot be a multiple of d at all: a 2 s segment
@@ -1756,11 +1769,17 @@ func (t *cmafTrack) units(
 	// rescaleTicks floors (dev-795). So from a track counting above 90 kHz, a
 	// boundary less than one delivered tick (11 µs) past N·d is on the grid and
 	// is delivered exactly on N·d; one any amount before N·d is refused.
-	if t.grid > 0 && t.video {
-		boundary, _ := t.rescale(base)
-		if _, err := timing.InheritedSegment(boundary, t.grid); err != nil {
+	gridded := t.grid > 0 && t.video
+	var boundary int64
+	opens := false
+	if gridded {
+		boundary, _ = t.rescale(base)
+		_, err := timing.InheritedSegment(boundary, t.grid)
+		opens = err == nil
+		if !opens && (boundary < t.openUntil-t.grid || boundary >= t.openUntil) {
 			return 0, refuse(RefusedOffGrid,
-				"a video fragment boundary is not on the channel's grid: %v", err)
+				"a video fragment boundary is not on the channel's grid, and no fragment before it "+
+					"opened the position it falls in: %v", err)
 		}
 	}
 
@@ -1789,11 +1808,22 @@ func (t *cmafTrack) units(
 	// grid this door knows nothing downstream is left to say so: the stage
 	// estimates no IDR cadence on an inherited timeline, so PKG-6's two checks
 	// see a zero cadence and return early. See this file's header.
-	if t.grid > 0 && t.video &&
-		mp4.DecodeSampleFlags(samples[0].Flags).SampleIsNonSync {
-		return 0, refuse(RefusedNotSyncStart,
-			"a video fragment at tfdt %d opens on a sample marked non-sync, so no segment can "+
-				"start on it", base)
+	if opens {
+		if mp4.DecodeSampleFlags(samples[0].Flags).SampleIsNonSync {
+			return 0, refuse(RefusedNotSyncStart,
+				"a video fragment at tfdt %d opens on a sample marked non-sync, so no segment can "+
+					"start on it", base)
+		}
+		t.openUntil = boundary + t.grid
+	} else if gridded {
+		// A later fragment of a segment ends where the segment does. By its last
+		// sample's decode time and not its end, since a writer estimates the
+		// duration of the last sample it has.
+		if last, _ := t.rescale(int64(samples[len(samples)-1].DecodeTime)); last >= t.openUntil {
+			return 0, refuse(RefusedOffGrid,
+				"a video fragment at tfdt %d starts inside a position of the channel's grid and runs %d "+
+					"ticks of %d Hz past its end", base, last-t.openUntil, deliveredTimescale)
+		}
 	}
 
 	inexact := 0

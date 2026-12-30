@@ -17,9 +17,10 @@ import (
 )
 
 // The door's half of the inherited timeline (ING-14): a channel whose anchor is
-// its encoder's own tfdt tells this receiver its d, and a fragment whose
-// boundary is not a multiple of it is refused here — named, counted and dropped
-// — because no anchor can place it and re-fragmenting it is re-timing (PKG-6).
+// its encoder's own tfdt tells this receiver its d, and a video fragment that
+// neither starts on a multiple of it nor lies inside a segment that did is
+// refused here — named, counted and dropped — because no anchor can place it and
+// re-fragmenting it is re-timing (PKG-6).
 // A channel that states no d checks nothing, which is every arrival-time
 // channel.
 
@@ -107,6 +108,110 @@ func TestAnOffGridFragmentBoundaryIsRefusedAndTheNextFragmentStillArrives(t *tes
 	}
 	if len(units) != 4 {
 		t.Errorf("the door produced %d units over two accepted fragments, want 4", len(units))
+	}
+}
+
+// TestASegmentOfSeveralFragmentsIsTakenWhole: a segment sent as CMAF chunks has
+// one fragment on the grid, and only that one opens on a sync sample. The ones
+// after it are inside a position the first opened, so they are taken, each at
+// its own tfdt.
+//
+// Fixture claim: chunked-segment-on-an-inherited-grid.
+func TestASegmentOfSeveralFragmentsIsTakenWhole(t *testing.T) {
+	const frame, perChunk, chunks = int64(3600), 5, 10 // 25 fps, 0.2 s chunks, 2 s segments
+	track := testVideoTrack(t, testGridTicks)
+	arrival := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	base := int64(wallclockTfdt(arrival, testGridTicks))
+
+	var units []api.MediaUnit
+	for i := range int64(2 * chunks) {
+		samples := testVideoSamples(perChunk, uint32(frame))
+		if i%chunks != 0 {
+			samples[0].Flags = nonSyncSample
+		}
+		fragment := decodeTestFragment(t,
+			testFragment(t, uint32(i+1), uint64(base+i*perChunk*frame), samples, 48))
+		if _, err := track.units(fragment, arrival, &units); err != nil {
+			t.Fatalf("fragment %d of a segment of %d: %v", i%chunks, chunks, err)
+		}
+	}
+	if len(units) != 2*chunks*perChunk {
+		t.Fatalf("two segments of %d fragments gave %d units, want %d", chunks, len(units), 2*chunks*perChunk)
+	}
+	for i, unit := range units {
+		if want := base + int64(i)*frame; unit.DTS != want {
+			t.Fatalf("unit %d decodes at %d, want %d: a fragment is placed by its own tfdt", i, unit.DTS, want)
+		}
+		if want := i%(chunks*perChunk) == 0; unit.RandomAccess != want {
+			t.Errorf("unit %d has RandomAccess %v, want %v", i, unit.RandomAccess, want)
+		}
+	}
+}
+
+// TestAFragmentInsideAPositionNeedsThatPositionOpened: a fragment off the grid
+// is taken only inside the position this track's last on-grid fragment opened.
+// Any other has no sync sample to decode from, or belongs to two positions, and
+// is refused off-grid. Every case ends on a whole segment, which is taken: a
+// refusal costs its own position and nothing after it.
+func TestAFragmentInsideAPositionNeedsThatPositionOpened(t *testing.T) {
+	const frame, d = int64(3600), int64(testGridTicks)
+	arrival := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	base := int64(wallclockTfdt(arrival, testGridTicks))
+
+	type sent struct {
+		at     int64 // from base
+		frames int
+		sync   bool
+		reason string // empty is taken
+	}
+	for _, c := range []struct {
+		name string
+		sent []sent
+	}{
+		{"joined inside a segment", []sent{
+			{d / 2, 25, false, RefusedOffGrid}, {d, 25, true, ""}, {d + d/2, 25, false, ""},
+		}},
+		{"the opening fragment missing", []sent{
+			{0, 25, true, ""}, {d / 2, 25, false, ""},
+			{d + d/2, 25, false, RefusedOffGrid}, {2 * d, 50, true, ""},
+		}},
+		{"the opening fragment refused", []sent{
+			{0, 25, false, RefusedNotSyncStart}, {d / 2, 25, false, RefusedOffGrid}, {d, 50, true, ""},
+		}},
+		{"past the end of the position", []sent{
+			{0, 25, true, ""}, {d / 2, 26, false, RefusedOffGrid}, {d, 50, true, ""},
+		}},
+		{"sent again from the start", []sent{
+			{0, 25, true, ""}, {0, 25, true, ""}, {d / 2, 25, false, ""}, {d, 50, true, ""},
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			track := testVideoTrack(t, testGridTicks)
+			for i, s := range c.sent {
+				samples := testVideoSamples(s.frames, uint32(frame))
+				if !s.sync {
+					samples[0].Flags = nonSyncSample
+				}
+				var units []api.MediaUnit
+				_, err := track.units(decodeTestFragment(t,
+					testFragment(t, uint32(i+1), uint64(base+s.at), samples, 48)), arrival, &units)
+
+				reason, want := "", s.frames
+				var refused *errIngestRefused
+				if errors.As(err, &refused) {
+					reason = refused.reason
+				} else if err != nil {
+					t.Fatalf("fragment %d: %v, which is no named refusal", i, err)
+				}
+				if s.reason != "" {
+					want = 0
+				}
+				if reason != s.reason || len(units) != want {
+					t.Errorf("fragment %d at %d gave %q and %d units, want %q and %d",
+						i, s.at, reason, len(units), s.reason, want)
+				}
+			}
+		})
 	}
 }
 

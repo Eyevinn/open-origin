@@ -324,7 +324,7 @@ timeline. Its one credential is door-wide, so the door is single-tenant: run a n
 
 | Field or rule | Default | What it decides |
 |---|---|---|
-| `anchorSource: "cmaf-ingest-tfdt"` | `"arrival-time"` | builds the grid from `tfdt`, so two nodes fed the same bytes agree. Needs the whole format declared, and `segmentDuration` a whole multiple of the fragment duration, or fragments are refused `off-grid` |
+| `anchorSource: "cmaf-ingest-tfdt"` | `"arrival-time"` | builds the grid from `tfdt`, so two nodes fed the same bytes agree. Needs the whole format declared, and `segmentDuration` a whole multiple of the encoder's segment duration, or fragments are refused `off-grid`. A segment may be sent as several fragments or chunks |
 | keyframe interval, `arrival-time`, any door | — | a cadence that does not divide `segmentDuration` fails the channel on the third keyframe ("GOP 3s does not divide segmentDuration 2s"; runbook A14). Fix `-g` or `segmentDuration` |
 | delivery lateness on `cmaf-ingest-tfdt` | 2·`d` after the position | later loses every audio position (runbook A7); fix the encoder's clock or latency |
 | B-frames on `cmaf-ingest-tfdt` | — | a positive IDR composition offset without an `elst` shifts video earlier; turn on the encoder's edit list |
@@ -428,7 +428,7 @@ On `cmaf-ingest-tfdt` and `hls-program-date-time`:
 |---|---|---|---|
 | Jitter, steps, gaps | the encoder's timestamps are the positions | contract; ING-14 | not judged |
 | Drift | never corrected | ADR-0008's 2026-10-12 addendum | the skew gauge reads delivery latency |
-| Segment boundaries | a video segment on d·N | ING-14 | refused `off-grid` / `pdt-off-grid` |
+| Segment boundaries | a video segment on d·N, its later fragments inside it | ING-14 | refused `off-grid` / `pdt-off-grid` |
 | Epoch alignment | timestamps on the Unix epoch | DASH-IF Live Media Ingest; TIME-1 | refused `tfdt-not-wallclock` / `pdt-missing` |
 
 The noise band is measured, not enforced: runbook

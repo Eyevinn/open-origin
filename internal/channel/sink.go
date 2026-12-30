@@ -1123,10 +1123,10 @@ func (s *Sink) place(ctx context.Context, placed timing.GridUnit) error {
 // it estimates nothing (ING-14, timing.StageOptions.InheritedTimeline), so this
 // check and checkSegmentStart below both return early for every unit of such a
 // channel. Neither PKG-6 check runs on it. What pays for that is the door: a
-// cmaf-ingest fragment whose boundary is off the grid or whose first sample is
-// not a sync sample is refused there by name, before any of it is packaged
-// (ingest.RefusedOffGrid, ingest.RefusedNotSyncStart), which is the same two
-// facts these two checks would otherwise be looking for.
+// cmaf-ingest video fragment that opens a position on a sample that is not a sync
+// sample, or lies in no position one opened, is refused there by name, before
+// any of it is packaged (ingest.RefusedOffGrid, ingest.RefusedNotSyncStart),
+// which is the same two facts these two checks would otherwise be looking for.
 //
 // Every video track is judged, not just the first to lock one. A ladder is N
 // encodes and one leg's -g can be wrong by itself, which is a channel that cannot
