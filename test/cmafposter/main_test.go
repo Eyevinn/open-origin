@@ -569,6 +569,60 @@ func TestPaddingAFragmentGrowsItsMdatAndNothingElse(t *testing.T) {
 	}
 }
 
+// Splitting the fixture into chunks loses no sample and moves none: the chunks
+// of a fragment follow each other in decode time from the fragment's own, and
+// their media is its media. A feed starts, and starts again, on a segment.
+func TestSplittingAFragmentIntoChunksKeepsItsSamples(t *testing.T) {
+	tracks, err := readFixture("testdata")
+	if err != nil {
+		t.Fatalf("reading the fixture: %v", err)
+	}
+	const n = 4
+	media := func(body []byte) []byte {
+		fragment, err := parseFragment(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fragment.Mdat.Data
+	}
+	for _, track := range tracks {
+		split, err := chunk(track, n)
+		if err != nil {
+			t.Fatalf("splitting %s: %v", track.Name, err)
+		}
+		if len(split.Fragments) != n*len(track.Fragments) {
+			t.Fatalf("%s: %d fragments became %d chunks, want %d each",
+				track.Name, len(track.Fragments), len(split.Fragments), n)
+		}
+		for i, whole := range track.Fragments {
+			at, joined := mustDecodeTime(t, whole), []byte(nil)
+			for _, part := range split.Fragments[i*n : (i+1)*n] {
+				if got := mustDecodeTime(t, part); got != at {
+					t.Errorf("%s: a chunk of fragment %d is at %d, want %d", track.Name, i, got, at)
+				}
+				span, err := fragmentDuration(part)
+				if err != nil {
+					t.Fatal(err)
+				}
+				at, joined = at+span, append(joined, media(part)...)
+			}
+			if span, err := fragmentDuration(whole); err != nil || at != mustDecodeTime(t, whole)+span {
+				t.Errorf("%s: fragment %d's chunks end at %d, not where it does (%v)", track.Name, i, at, err)
+			}
+			if !bytes.Equal(joined, media(whole)) {
+				t.Errorf("%s: fragment %d's chunks do not carry its media", track.Name, i)
+			}
+		}
+	}
+
+	f := feeder{chunks: n}
+	for index, want := range map[int]int{0: 0, 1: n, n: n, n + 1: 2 * n} {
+		if got := f.segmentFrom(index); got != want {
+			t.Errorf("a feed that could start at chunk %d starts at %d, want %d", index, got, want)
+		}
+	}
+}
+
 func mustDecodeTime(t *testing.T, body []byte) uint64 {
 	t.Helper()
 	at, err := decodeTime(body)

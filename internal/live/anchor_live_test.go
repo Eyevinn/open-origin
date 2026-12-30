@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,6 +75,32 @@ const identitySegmentTicks = 2 * 240000
 func TestTwoNodesFedByOneEncoderServeByteIdenticalSegments(t *testing.T) {
 	t.Parallel()
 	runTwoNodeIdentity(t, 0)
+}
+
+// TestASegmentSentInChunksIsPackagedAsTheSameBytes feeds one node the fixture's
+// segments whole and the other the same segments in four chunks, counted from
+// the same instant, and holds what they serve byte-identical. Only a segment's
+// first chunk is on the grid and opens on a sync sample. The door used to refuse
+// the others off-grid while the channel said LIVE, so its video held the first
+// chunk of every segment and nothing else.
+func TestASegmentSentInChunksIsPackagedAsTheSameBytes(t *testing.T) {
+	t.Parallel()
+	for name, shape := range map[string][]string{
+		"in one long request":        {"-shape", "chunked"},
+		"in one request per segment": {"-shape", "per-fragment", "-per-post", "4"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			left := newHarness(t, "cmaf-ingest-anchored")
+			right := newHarness(t, "cmaf-ingest-anchored")
+			// The base two posters started at once would choose, unless an
+			// eight-second boundary fell between them (dev-1304).
+			timeline := []string{"-wallclock", "-base", strconv.FormatInt(time.Now().Unix()/8*8, 10)}
+			left.startCMAFIngestFeed(timeline...)
+			right.startCMAFIngestFeed(slices.Concat(timeline, shape, []string{"-chunks", "4"})...)
+			assertTwoFeedsIdentical(t, left, right)
+		})
+	}
 }
 
 // TestTwoNodesStayByteIdenticalForTheWholeWindow is the thirty-minute

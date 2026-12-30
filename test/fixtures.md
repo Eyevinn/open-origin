@@ -169,6 +169,7 @@ that has the property that caused it, and that fixture gets a row.
 | `avc-bt601-matrix` — primaries not equal to matrix, 1/1/6 | `capture-avc-bt601-matrix.ts` | `TestTheBT601MatrixCaptureStatesItsPrimariesAndItsMatrixApart` | hermetic |
 | `cadence-changes-mid-run` — one rendition's encoder restarts mid-run at another -g | `withCadenceChange` | `TestAMidRunCadenceThatNoLongerDividesDFailsTheChannel` | hermetic |
 | `cadence-longer-than-d` — a 3 s GOP into a 2 s grid, so every second position has no keyframe to open on | `gopFeed` | `TestAThreeSecondGOPIntoATwoSecondGridIsRefusedOnItsThirdKeyframe` | hermetic |
+| `chunked-segment-on-an-inherited-grid` — a video segment of ten CMAF fragments, only the first on the grid and on a sync sample | `testFragment` every 0.2 s | `TestASegmentOfSeveralFragmentsIsTakenWhole` | hermetic |
 | `dashif-common-attribute-placement` — DASH common attributes appear at one level | captured DASH-IF Schematron FAIL JSON | `test_rejects_the_captured_schematron_failure` | hermetic |
 | `dolby-fill` — a filled AC-3 or E-AC-3 segment carries the live one's tfdt and sample count | `internal/slate/silence/` frames read off `capture-ac3.ts` and `capture-eac3.ts` | `TestAFilledDolbySegmentIsIndistinguishableFromALiveOne` | hermetic |
 | `eac3-multichannel-audio` — a channel count no AAC fixture produces | `capture-eac3.ts` | `TestTheEAC3CaptureCarriesMultichannelAudioEndToEnd` | hermetic |

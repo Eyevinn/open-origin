@@ -975,9 +975,9 @@ fragment is dropped whole and the channel keeps running:
 
 | reason | what happened | what to do |
 |---|---|---|
-| `off-grid` | a video fragment whose boundary is not a multiple of the segment duration (400); audio is not held to it | fragment on whole multiples of d at the encoder |
+| `off-grid` | a video fragment that neither starts on a multiple of the segment duration nor lies inside a segment whose first fragment was taken (400); audio is not held to it | start a segment on every whole multiple of d at the encoder, and end its last fragment there |
 | `tfdt-not-wallclock` | the first fragment of a session has a `tfdt` more than ⌈`window` ÷ `d`⌉ positions (the `window` the channel started with; 30, 60 s, at the defaults) from the clock the channel judges positions on, which is this node's clock less what an `hls-pull` catch-up or listing holds it back by (400; on `hls-pull` a WARN `an hls-pull object was refused` and the segment's position lost): an encoder counting from zero, or media older than anything the channel lists | a wall-clock-derived timeline ([A25](#a25-anchor-not-deterministic)) |
-| `not-sync-start` | a video fragment whose first sample is not a sync sample (400) | start every video fragment on an IDR |
+| `not-sync-start` | a video fragment on a multiple of the segment duration whose first sample is not a sync sample (400) | start every video segment on an IDR |
 | `no-init` | a fragment for a track whose CMAF header has not arrived (412) | send the track's CMAF header before its fragments |
 | `timescale-unusable` | an init whose `mdhd` timescale is zero or negative (400) | the encoder's init |
 | `box-too-large` | a box that is not an `mdat` and is over 256 KiB (400): a `moof` or `moov` no encoder produces | a broken or hostile peer, not the fragment duration: find what is posting |

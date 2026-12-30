@@ -203,11 +203,18 @@ func TestTwoHLSBridgesFeedTwoNodesByteIdenticalSegments(t *testing.T) {
 	master := startHLSOrigin(t)
 	left := newHarness(t, "cmaf-ingest-anchored")
 	right := newHarness(t, "cmaf-ingest-anchored")
-	nodes := map[string]*Harness{"left": left, "right": right}
 	bridge := append([]string{"-source", "hls", "-master", master}, bridgeTracks...)
 	left.startCMAFIngestFeed(bridge...)
 	right.startCMAFIngestFeed(bridge...)
+	assertTwoFeedsIdentical(t, left, right)
+}
 
+// assertTwoFeedsIdentical compares two nodes that a feed of its own each has
+// started on, over the positions both hold past their start-up, until six on
+// every track are byte-identical. It closes both nodes.
+func assertTwoFeedsIdentical(t *testing.T, left, right *Harness) {
+	t.Helper()
+	nodes := map[string]*Harness{"left": left, "right": right}
 	for name, node := range nodes {
 		waitForLiveChannel(t, node, identityChannel, identityTracks...)
 		assertAnchorIsDeterministic(t, name, node)

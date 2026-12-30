@@ -192,19 +192,17 @@ channels: {
 				{name: "stream1", kind: "audio", bandwidth: 128_000, language: "en", channels: 2},
 			]
 		}
-		// **Two seconds, and it must match the encoder's fragment duration —
-		// this is the field to get right before anything else on this
-		// transport.** On the inherited anchor a fragment's position is its own
-		// `tfdt` over `d`, so a fragment boundary that is not a multiple of `d`
-		// is not on the grid at all and the door refuses it, `off-grid`, 400,
-		// with the arithmetic in the line: "a fragment at tfdt N is 180000 ticks
-		// past position P of a 360000-tick grid". test/cmafposter's fixture
-		// fragments are two seconds, so a four-second grid refuses every second
-		// one — measured, on this file, before this comment existed.
+		// **Two seconds: the encoder's segment duration, or a whole multiple of
+		// it — this is the field to get right before anything else on this
+		// transport.** On the inherited anchor a segment's position is its first
+		// `tfdt` over `d`, so an encoder that starts no segment on a multiple of
+		// `d` is refused, `off-grid`, 400, with the arithmetic in the line: "a
+		// fragment at tfdt N is 90000 ticks past position P of a 180000-tick
+		// grid".
 		//
-		// `segmentDuration` may be a whole multiple of the fragment duration
-		// (2 s fragments into a 4 s grid would work if the encoder emitted them
-		// on 4 s boundaries); what it may not be is unrelated to it.
+		// A segment may hold several fragments, as a low-latency encoder's
+		// chunks do: the first starts on the multiple of `d` and on an IDR, and
+		// the others lie inside the segment.
 		segmentDuration: "2s"
 		window: "60s"
 		// The one anchor that is not arrival-time (ADR-0002). A CMAF-Ingest

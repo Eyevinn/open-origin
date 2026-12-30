@@ -68,7 +68,7 @@ video stepped with it, dropping about the step of audio on a step back.
 | Clause | Predicate | Node |
 |---|---|---|
 | timestamps are the positions | the encoder's tfdt or PDT, on the Unix epoch | never judged for jitter, steps or gaps (ING-14); drift never corrected; the skew gauge reads delivery latency |
-| segment boundary | a video segment's tfdt on d·N (less than one delivered tick past N·d counts as on it) | else refused `off-grid` or `pdt-off-grid` |
+| segment boundary | a video segment's first tfdt on d·N (less than one delivered tick past N·d counts as on it), its later fragments before d·(N+1) | else refused `off-grid` or `pdt-off-grid` |
 | epoch | tfdt or PDT on the Unix epoch | else refused `tfdt-not-wallclock` or `pdt-missing` |
 | PDT anchor | each segment placed by its own PDT within the printed resolution of a whole d | no state places a segment; a PDT step against decode times is told, moves nothing |
 

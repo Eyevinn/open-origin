@@ -300,3 +300,11 @@ being judged (which never corroborated) among them, is concealed as before.
 `TestALadderReferenceRestartingAloneUnderTheBoundIsRefusedWhenTheInputEnds` pins it on the same
 ladder with the input ending 75 units after the restart: v720 and v540 each refuse those 75 units,
 hold no Configuration-2 segment, and are named once. No behaviour changes with this note.
+
+## Correction (2026-12-30): a segment's later fragments are off d·N and taken
+
+Appended, nothing above is rewritten. The 2026-10-29 correction says that CMAF-Ingest refuses any video
+fragment whose boundary is not on d·N. That now holds for a segment's first fragment. A later one is
+taken when it lies inside the position that first fragment opened, since a CMAF segment may hold
+several fragments or chunks, and is refused `off-grid` otherwise. A segment is still never placed off
+d·N, so the alignment that note describes is unchanged.
