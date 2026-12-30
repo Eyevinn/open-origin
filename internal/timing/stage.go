@@ -997,6 +997,10 @@ type stage struct {
 	// per track, until a unit of that track does go out. See drop.
 	carried pendingSets
 
+	// cues holds the SCTE-35 cues of those units, which are handed on as their
+	// parameter sets are (cue.go).
+	cues pendingCues
+
 	// owed holds, per track, the parameter sets of a unit refused before the
 	// grid (forward) until the next unit of its track is held, or, if none is
 	// by then, until replay has placed every unit held before it.
@@ -2004,6 +2008,7 @@ type placedUnit struct {
 // places, and what to do with its parameter sets in none of them.
 func (s *stage) drop(unit api.MediaUnit) {
 	s.carried.keep(unit)
+	s.cues.keep(unit)
 }
 
 // discard drops units a re-anchor left with no Interval to place them in, and
@@ -2035,6 +2040,10 @@ func (s *stage) discardOn(edge string, units ...api.MediaUnit) {
 // two, so the older must not ride on the bare unit after it (dev-605).
 func (s *stage) carry(unit api.MediaUnit) api.MediaUnit {
 	s.carried.give(&unit)
+	if lost := s.cues.give(&unit, s.options.SourceTimescale, s.options.driftTolerance()); lost > 0 {
+		s.note("an SCTE-35 cue came with media this stage dropped at a break in its timeline, and is lost with it",
+			"track", string(unit.TrackID), "cues", lost)
+	}
 	return unit
 }
 

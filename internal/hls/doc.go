@@ -1,13 +1,13 @@
 // Package hls owns the HLS rendering of a timeline: multivariant and media
 // playlists over hls-m3u8, EXT-X-MAP for the CMAF init, the sliding window and
 // its version auto-calculation, EXT-X-MEDIA rendition groups, I-frame and image
-// playlists for trick play, and the EXT-X-DISCONTINUITY and EXT-X-GAP markers a
-// re-anchor, a Configuration change or a missing segment produces (PKG-5,
-// PKG-12).
+// playlists for trick play, the EXT-X-DISCONTINUITY and EXT-X-GAP markers a
+// re-anchor, a Configuration change or a missing segment produces, and the
+// EXT-X-DATERANGE tags of the input's SCTE-35 cues (PKG-5, PKG-12, AD-4).
 //
 // Owed, not written: nothing in this package emits LL-HLS parts, preload hints
-// or blocking reload (EXT-X-PART, EXT-X-PRELOAD-HINT: PKG-10), or
-// EXT-X-DATERANGE cue signalling and interstitials (AD-4, AD-6).
+// or blocking reload (EXT-X-PART, EXT-X-PRELOAD-HINT: PKG-10), interstitials
+// (AD-6), or the older EXT-X-CUE-OUT and EXT-OATCLS-SCTE35 tags (AD-4).
 //
 // One structural rule is HLS-specific and easy to lose: the rendition set is
 // held constant across Configurations. A player does not reload a multivariant

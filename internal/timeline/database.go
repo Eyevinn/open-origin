@@ -42,10 +42,11 @@ import (
 
 // schemaVersion is the format this binary writes. testdata/timeline-v<N>.db is
 // a file written at version N, which every later binary must go on reading.
-// Version 2 adds api.IntervalDriftMeasured (dev-2260). Every row this binary
-// writes is stamped 2, so a version-1 binary refuses any file this binary wrote
-// to by its version, not by a row it cannot parse.
-const schemaVersion = 2
+// Version 2 adds api.IntervalDriftMeasured (dev-2260), and version 3
+// api.SpliceCue. Every row this binary writes is stamped 3, so an older binary
+// refuses any file this binary wrote to by its version, not by a row it cannot
+// parse.
+const schemaVersion = 3
 
 // schema creates the two tables. timeline_term holds each channel's writer term,
 // the spill's fence (TakeTerm, dev-2262).

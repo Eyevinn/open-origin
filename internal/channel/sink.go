@@ -434,6 +434,12 @@ type Sink struct {
 	// one row rather than one per unit.
 	published api.ChannelState
 
+	// waitingCues are the SCTE-35 cues not yet logged, recentCues the newest ones
+	// that are, nil until the first is, and cueComplained is whether the log has
+	// said that one could not be read (cue.go).
+	waitingCues, recentCues []api.SpliceCue
+	cueComplained           bool
+
 	// absent are the declared tracks whose inputs never arrived, under the
 	// degraded start policy. They are not in the Configuration's track set — a
 	// Configuration is the track set as observed — but they are still declared,
@@ -883,6 +889,11 @@ func (s *Sink) consume(ctx context.Context, in <-chan timing.GridUnit, events <-
 				return err
 			}
 			if err := s.place(ctx, placed); err != nil {
+				return err
+			}
+			// After the unit is placed, which may be what opens the generation
+			// the cues are logged under.
+			if err := s.noteCues(placed); err != nil {
 				return err
 			}
 			// After the unit is placed, so a forward move of the channel's

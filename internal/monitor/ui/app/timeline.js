@@ -46,6 +46,7 @@ export const GLYPHS = {
   'segments.missing': 'segmissing',
   'pdt.offset-changed': 'pdtstep',
   'pdt.missing': 'pdtmissing',
+  'splice.cue': 'cue',
 };
 
 // mount draws the bar over [now − zoom, now + zoom), now being the node's own

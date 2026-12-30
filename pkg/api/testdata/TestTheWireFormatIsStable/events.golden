@@ -9,4 +9,5 @@ pdt	pdt.offset-changed	{"configID":7,"track":"a1","position":916,"step":-6400000
 programme	programme.entry	{"programmeID":"prog-8814","from":"2026-08-14T12:22:33.456789Z","to":"2026-08-14T13:22:33.456789Z","title":"Kvällsnytt"}
 concealed	segment.concealed	{"configID":7,"track":"v0","position":914,"policy":"splice","shortfall":1366666666,"concealed":"2026-08-14T11:23:23.456789Z"}
 missing	segments.missing	{"configID":7,"track":"v0","from":480000,"to":960000,"detected":"2026-08-14T11:23:13.456789Z"}
+cue	splice.cue	{"splice":"2026-08-14T11:23:43.456789Z","section":"/DARAA==","announced":"2026-08-14T11:23:38.456789Z"}
 state	state.change	{"channelID":"ch-a","state":"running","reason":"restart 2 after a stage panicked","changed":"2026-08-14T11:23:03.456789Z"}

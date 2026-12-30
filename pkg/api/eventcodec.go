@@ -109,6 +109,11 @@ var eventTable = map[EventType]eventSpec{
 		e.Detected = e.Detected.UTC()
 		return e
 	}),
+	EventSpliceCue: spec(KindCue, func(e SpliceCue) SpliceCue {
+		e.Splice = e.Splice.UTC()
+		e.Announced = e.Announced.UTC()
+		return e
+	}),
 }
 
 // MarshalEvent renders an event as its wire discriminator and a stable JSON
@@ -177,6 +182,7 @@ func EventTypes() []EventType {
 		EventPDTOffsetChanged,
 		EventPDTMissing,
 		EventIntervalDriftMeasured,
+		EventSpliceCue,
 	}
 }
 

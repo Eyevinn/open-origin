@@ -17,7 +17,9 @@
 // whole multiplex (DEMUX-6, serviceinfo.go). The EIT is picked out the same way
 // and then read by nothing: in-band EIT is not an EPG source, now/next is the
 // channel's planned schedule's (internal/schedule; DEMUX-12, dev-1291), and the
-// decode stays, unread (dev-1294). It stops there: the instant of the SDT's
+// decode stays, unread (dev-1294). An SCTE-35 section is delivered whole and
+// unparsed, on the next video unit (DEMUX-7, cue.go); what it says is
+// internal/ads's. It stops there: the instant of the SDT's
 // observation travels with it and how old is too old is internal/monitor's
 // rule, decided at the surface that renders it.
 //

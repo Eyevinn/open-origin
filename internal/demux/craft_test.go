@@ -69,10 +69,9 @@ func TestRecognizedButUnmappedPIDsAreLoggedOnceAndOtherwiseUntouched(t *testing.
 		for _, pkt := range [][]byte{
 			psiPacket(0, round&0x0F, patSection(1, craftedPMTPID)),
 			psiPacket(craftedPMTPID, round&0x0F, pmtSection(1, 0, craftedVideoPID, streams)),
-			// Payload on the unmapped PIDs. Whatever it is, nothing may come of
-			// it: an SCTE-35 section and a teletext page are both things the demuxer
-			// names and does not carry.
-			pesPacket(craftedSCTEPID, round&0x0F, true, []byte{0xFC, 0x30, 0x11, 0x00}),
+			// Payload on the PIDs no track maps. A teletext page is named and not
+			// carried, and an SCTE-35 section makes no unit of its own.
+			psiPacket(craftedSCTEPID, round&0x0F, spliceNull(t)),
 			pesPacket(craftedTTXPID, round&0x0F, true, []byte{0x00, 0x00, 0x01, 0xBD, 0x00, 0x04, 0x80, 0x00, 0x00}),
 		} {
 			if err := session.Feed(pkt, arrival, &units); err != nil {
@@ -85,7 +84,7 @@ func TestRecognizedButUnmappedPIDsAreLoggedOnceAndOtherwiseUntouched(t *testing.
 		t.Errorf("the unmapped PIDs produced %d access units; they must be ignored entirely", len(units))
 	}
 
-	for _, want := range []string{"SCTE-35", "teletext"} {
+	for _, want := range []string{"carries SCTE-35 cues", "teletext"} {
 		if said := log.count(want); said != 1 {
 			t.Errorf("the log names %s %d times over 20 repetitions of the program information, want once",
 				want, said)

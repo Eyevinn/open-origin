@@ -408,6 +408,10 @@ const (
 	// EventPDTMissing is a pulled track's playlist ceasing to carry the PDT
 	// its anchor places media by.
 	EventPDTMissing EventType = "pdt.missing"
+
+	// EventSpliceCue is an SCTE-35 cue the input announced: a splice point on
+	// the channel wall clock, which moves no media boundary.
+	EventSpliceCue EventType = "splice.cue"
 )
 
 // EventKind is the coarse ARC-3 taxonomy: the families the event types fall
@@ -458,6 +462,9 @@ const (
 	// EXT-X-PROGRAM-DATE-TIME did to the positions its media is placed at, on
 	// the hls-program-date-time anchor (ADR-0015).
 	KindPDT EventKind = "pdt"
+
+	// KindCue is the ad-signalling family: the SCTE-35 cues of the input.
+	KindCue EventKind = "cue"
 )
 
 // TimelineEvent is one occurrence on a channel's timeline, and the taxonomy is
@@ -1050,6 +1057,45 @@ func (e PDTMissing) Type() EventType { return EventPDTMissing }
 func (e PDTMissing) At() time.Time { return e.Detected }
 
 func (e PDTMissing) isTimelineEvent() {}
+
+// SpliceCue records one SCTE-35 cue of the channel's input: the section as it
+// was sent, and where its splice point falls on the grid.
+//
+// The section is stored and not what it says, for InitRef's reason: what a
+// manifest states about a cue is derived from it (internal/ads), and a
+// derivation can be corrected later for a cue already logged.
+//
+// The row names no Configuration. A splice point is an instant on the channel
+// wall clock, as a Programme's bounds are, and a cue announced before a
+// reconfiguration still holds after it. A cue the sender repeats is one row, and
+// a cancellation is a row of its own, since the log is never edited.
+//
+// Stability: frozen
+//
+// Designed against: AD-1 (the cue model), AD-3 and AD-4 (both manifests signal
+// it), ARC-3 (a manifest's cues are a function of the log), HA-4 (two nodes
+// render one cue alike), AD-5 and AD-6 (a guided ad break is derived from it).
+type SpliceCue struct {
+	// Splice is the splice point on the channel wall clock. For a section that
+	// states no time, a splice_immediate or a cancellation, it is the
+	// presentation instant of the picture the section arrived with.
+	Splice time.Time `json:"splice"`
+
+	// Section is the splice_info_section, table_id through CRC_32.
+	Section []byte `json:"section"`
+
+	// Announced is when the node logged the cue, before Splice by the sender's
+	// pre-roll. A manifest for an earlier instant does not state it.
+	Announced time.Time `json:"announced"`
+}
+
+// Type implements TimelineEvent.
+func (e SpliceCue) Type() EventType { return EventSpliceCue }
+
+// At implements TimelineEvent.
+func (e SpliceCue) At() time.Time { return e.Announced }
+
+func (e SpliceCue) isTimelineEvent() {}
 
 // Timeline is the event log's seam: an in-process sink today, a Postgres table
 // when HA is built, and — because the codec lives here rather than in each

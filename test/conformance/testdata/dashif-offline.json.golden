@@ -941,6 +941,100 @@
           "result": "PASS"
         }
       ],
+      "document": "internal/dash/testdata/TestTheBreaksAreAGolden/manifest.mpd.golden",
+      "sha256": "f37c3def7ee0fa5203bc4ebf18e31cbf672925699b11fb7734513420b041acb9",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
+      "document": "internal/dash/testdata/TestTheBreaksAreAGolden/timeline.mpd.golden",
+      "sha256": "206bb76726b8b05736e5e212d49b668c66588c9699a2952400beac16e48907ce",
+      "verdict": "PASS"
+    },
+    {
+      "checks": [
+        {
+          "kind": "verdict",
+          "path": "$",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.BeforeMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.LiveMPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.MPEG-DASH Common.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron",
+          "result": "PASS"
+        },
+        {
+          "kind": "verdict",
+          "path": "$.Schematron.MPD",
+          "result": "PASS"
+        },
+        {
+          "kind": "state",
+          "path": "$.Schematron.MPD.test[0]",
+          "result": "PASS"
+        }
+      ],
       "document": "internal/dash/testdata/TestTheHDRLadderIsAGolden/manifest.mpd.golden",
       "sha256": "8b59338c6ffab7be746e456b88582aad3b8cfa945991276ad2737fafdfd32a71",
       "verdict": "PASS"

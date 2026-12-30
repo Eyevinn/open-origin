@@ -5,9 +5,10 @@
 // periodPolicy "interval"), and the tiled-thumbnail AdaptationSet (PKG-4, PKG-12).
 //
 // Owed, not written: nothing in this package emits LL-DASH signalling
-// (availabilityTimeOffset, ServiceDescription, Resync: PKG-9), EventStream or
-// emsg carriage of cues (AD-3, PKG-11, PKG-14's EventStream/emsg default), or the
-// Alternative-MPD form of an SGAI break (AD-5). Two Period policies are built, and a
+// (availabilityTimeOffset, ServiceDescription, Resync: PKG-9), emsg carriage of
+// cues (AD-3, PKG-11), or the Alternative-MPD form of an SGAI break (AD-5). An
+// SCTE-35 cue is an Event of an MPD EventStream (AD-3, cue.go) and opens no Period
+// (PKG-14). Two Period policies are built, and a
 // channel's periodPolicy selects between them: "configuration" (the default,
 // api.PeriodPerConfiguration) is one Period per Configuration, and "interval"
 // (api.PeriodPerInterval) splits a Configuration's Period further at each

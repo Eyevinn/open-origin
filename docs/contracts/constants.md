@@ -95,11 +95,13 @@ transport-stream demux and the parameter-set reader.
 | KI.49 | `datagramSize` | `internal/ingest/udp.go` | `7 * demux.PacketSize` | **DERIVED.** 7 × 188 = 1316, the most whole TS packets under a 1500-byte MTU. | none |
 | KI.50 | `readBufferSize` | `internal/ingest/udp.go` | `4*datagramSize + 1` | **DERIVED.** +1 makes a kernel-truncated oversized datagram an odd length, which the mod-188 check refuses. The factor 4 is margin with no stated source. | none |
 | KI.51 | `sockbuf.UDP` | `internal/ingest/sockbuf/sockbuf.go` | `4 << 20` | **RATIFIED.** Argued from a 6 Mbps feed. A grant smaller than the ask is a WARN (decided 2026-11-18); that decision did not set the size. | `internal/ingest/srtbuffer_test.go`, `internal/ingest/handoff_test.go` |
-| KI.52 | TS demux limits | `internal/demux/limits.go` | MaxSectionLen 1021, MaxEITSectionLen 4093, MaxPESFrame 8 MiB, MaxNALU 8 MiB, MaxPIDsPerProgram 64 | **RATIFIED.** 8 MiB is "several times the largest access unit" and 64 PIDs "a full DVB multiplex"; 1021 and 4093 are ISO/IEC 13818-1 §2.4.4.5 and EN 300 468 §5.1.4. A parameter set is held to 65,535 B on this path too (KI.22). | none |
+| KI.52 | TS demux limits | `internal/demux/limits.go` | MaxSectionLen 1021, MaxEITSectionLen 4093, MaxCueSectionLen 4093, MaxPESFrame 8 MiB, MaxNALU 8 MiB, MaxPIDsPerProgram 64 | **RATIFIED.** 8 MiB is "several times the largest access unit" and 64 PIDs "a full DVB multiplex"; 1021 and 4093 are ISO/IEC 13818-1 §2.4.4.5 and EN 300 468 §5.1.4, and a splice_info_section is a private section, whose bound is 4093 too. A parameter set is held to 65,535 B on this path too (KI.22). | none |
 | KI.53 | `MaxArrivalSilence` | `internal/demux/session.go`; `patInterval`, same file | 2 × `patInterval` (500 ms) = 1 s | **DERIVED.** Twice TR 101 290's PAT_error bound, so an input of any bitrate silent that long is not merely sparse, and below every loss timeout a transport-stream channel may carry: the loader refuses a lossTimeout at or under it on a channel with a UDP, RTP or SRT input (`checkArrivalSilence`, `internal/config/load.go`). | `internal/demux/boundpins_test.go`, `internal/config/arrivalsilence_test.go` |
 | KI.54 | `MinAACChannelConfiguration` | `internal/paramsets/paramsets.go` | `1` | **DERIVED.** The codes are 14496-3's (1 = mono, 2 = stereo). The range [1, 2] is the channel set internal/slate has silence for, not a spec bound. | `internal/paramsets/paramsets_test.go`, `internal/paramsets/bounds_test.go` |
 | KI.55 | `MaxAACChannelConfiguration` | `internal/paramsets/paramsets.go` | `2` | **DERIVED.** As `MinAACChannelConfiguration` (KI.54): the slate's mono and stereo silence. | `internal/paramsets/paramsets_test.go`, `internal/paramsets/bounds_test.go` |
 | KI.56 | `maxCodedDimension` | `internal/paramsets/paramsets.go` | `32768` | **DERIVED.** 2 × the next power of two above 16 888, which is Sqrt(MaxLumaPs·8) at level 6.2 (ISO 14496-10 A.3.1, ISO 23008-2 A.4.1). It also keeps the product of two sides below 2^30. Preview uses a different bound for the same quantity (KP.18). | none |
+| KI.57 | `maxWaitingCues` | `internal/demux/cue.go` | `16` | **DECIDED** 2026-12-31 as a memory bound (ING-12): SCTE-35 sections held for the next video unit. An encoder announces one or two splices at a time and a unit takes them every frame. | `internal/demux/cue_test.go` |
+| KI.58 | `samePoint` | `internal/ads/breaks.go` | `10 * time.Millisecond` | **DERIVED.** Half a frame at 50 fps: two splice points closer than that name one picture. | `internal/ads/ads_test.go` |
 
 ### KI, values a spec fixes
 
@@ -137,6 +139,9 @@ transport-stream demux and the parameter-set reader.
 | KI.S30 | `internal/paramsets/paramsets.go` | `AACLCObjectType` = `2`, `MaxAACSampleEntryRate` = `1<<16 - 1` | 14496-3 object type 2; 14496-12 §12.2.3.2: the integer sample rate is 16 bits | `internal/paramsets/paramsets_test.go`, `internal/paramsets/bounds_test.go` |
 | KI.S31 | `internal/paramsets/paramsets.go` | `unspecifiedCICP` = `2` | H.264 E.2.1 and H.265 E.3.1: the three fields are inferred to be 2 when colour_description_present_flag is 0 | `internal/paramsets/paramsets_test.go` |
 | KI.S32 | `internal/paramsets/paramsets.go` | `TransferPQ` = `16`, `TransferHLG` = `18` | H.273 Table 3 | `internal/paramsets/paramsets_test.go` |
+| KI.S33 | `internal/demux/psi/psi.go` | `SpliceTableID` = `0xFC` | SCTE 35: the splice_info_section's table_id | `internal/demux/cue_test.go` |
+| KI.S34 | `internal/ads/section.go` | `commandInsert` = `0x05`, `commandTimeSignal` = `0x06`, `headerLen` = `14`, `crcLen` = `4`, `lengthUnstated` = `0xFFF`, `segmentationTag` = `0x02`, `identifierCUEI` = `"CUEI"` | SCTE 35: the splice_info_section and its segmentation_descriptor | `internal/ads/ads_test.go`, on sections TSDuck built |
+| KI.S35 | `internal/ads/section.go`, `breaks.go` | `PTSWrap` = `1 << 33`, `ticksPerSecond` = `90000`, `longest` = `PTSWrap / ticksPerSecond` s | ISO/IEC 13818-1: a PTS is 33 bits at 90 kHz, and SCTE 35 counts splice times and durations the same way | `internal/ads/ads_test.go` |
 
 ## KT. Timing
 
@@ -173,6 +178,7 @@ transport-stream demux and the parameter-set reader.
 | KT.27 | `defaultMaxPaced` | `internal/timing/stage.go` | ⌈maxLead × `fastestUnitRate`⌉ + 1, with `fastestUnitRate` = 48000/256: 5626 at the default 30 s lead | **DERIVED.** The count bound follows the duration bound, so the duration bound always meets a legal feed first; the fastest unit rate is E-AC-3 at 48 kHz with 256 samples a unit. A fixed 4096 would refuse a legal E-AC-3 track about 22 s ahead by count. | `internal/timing/pace_test.go` |
 | KT.28 | inline | `internal/timing/ticker.go` (`awaitTaken`) | `time.Millisecond` | **DUP.** Same value and role as internal/testsupport/goroutines.go DefaultPollInterval, which this package cannot import. Any value up to the SettleTicks timeout is equivalent. | none |
 | KT.29 | inline | `internal/timing/window.go` (`MinimumThumbnailWindow`) | `time.Second` | **DERIVED.** A GridConfig in nanoseconds (Timescale 1e9, SegmentDuration = d in ns) so SheetSpan can be read off d. | `internal/timing/window_test.go` |
+| KT.30 | `maxPendingCues` | `internal/timing/cue.go` | `16` | **DUP.** The demuxer's bound (KI.57), for the cues of units the stage drops. | `internal/timing/cue_test.go` |
 
 ### KT, values a spec fixes
 
@@ -203,6 +209,7 @@ transport-stream demux and the parameter-set reader.
 | KC.10 | `refusalAnnounceEvery` | `internal/channel/stages.go` | `time.Minute` | **RATIFIED.** A rate limit rather than once per process. internal/ingest's refusal log uses the same value (KI.43), and the runbook states "at most once a minute". | `internal/channel/stages_test.go` |
 | KC.11 | playlistEntries' stand-in for an unread d | `internal/channel/stages.go` (`playlistEntries`); `timing.MinSegmentDuration`, `internal/timing/window.go` | `timing.MinSegmentDuration` = 1 s | **DUP.** The loader's 1 s floor on segmentDuration, exported from `internal/timing` (KN.10). Reached in production: an hls-pull channel's first read, before d is resolved, bounds the playlist at window/1 s + 3 segments. | `internal/channel/stages_test.go`, `cmd/open-origin/firstreadbound_test.go` |
 | KC.12 | `noBoundary` | `internal/channel/stop.go` | `math.MinInt64` | **DERIVED.** Below every real position. -1 would not do: it is a real grid position, since an anchor before the epoch sits below zero, as `unoccupied` and `noNextUnit` also assume. | `internal/channel/stop_test.go` |
+| KC.13 | `maxRecentCues` | `internal/channel/cue.go` | `64` | **DECIDED** 2026-12-31 as a memory bound: the logged cues a new one is compared with. A break is two and a sender repeats a cue within seconds, so it is many breaks back. | none |
 
 ### KC, values a spec fixes
 
@@ -255,7 +262,7 @@ transport-stream demux and the parameter-set reader.
 
 | ID | Name | Where | Value | Source | Held by |
 |---|---|---|---|---|---|
-| KS.1 | `schemaVersion` | `internal/timeline/database.go` | `2` | **DERIVED.** The format's revision count: version 2 added IntervalDriftMeasured (database.go). | `internal/timeline/database_test.go` |
+| KS.1 | `schemaVersion` | `internal/timeline/database.go` | `3` | **DERIVED.** The format's revision count: version 2 added IntervalDriftMeasured, version 3 SpliceCue (database.go). | `internal/timeline/database_test.go` |
 | KS.2 | `watcherBuffer` | `internal/timeline/inproc.go` | `64` | **RATIFIED.** A burst can reach it (one resume appended about 65 rows), and a watcher it disconnects is designed to recover through WatchRecordsFrom. | none |
 | KS.3 | `textBlock` | `internal/slate/appearance.go` | `8` | **DERIVED.** Not a spec field: it is hi264's 2x font cell (yuv.GridToPlaneGridBS at appearance.go), half the 16-sample macroblock. | `internal/slate/avc_test.go` |
 | KS.4 | `clockCeiling` | `internal/slate/appearance.go` | `100*time.Hour - time.Second` | **DERIVED.** The largest HH:MM:SS with two-digit hours, which keeps the overlay a fixed width (appearance.go). It is visible on the slate. | `internal/slate/clockceiling_test.go` |

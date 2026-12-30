@@ -70,6 +70,7 @@ type MediaUnit struct
 	SignalledDiscontinuity bool
 	Duration int64
 	ParamSets *ParamSets
+	Cues [][]byte
 
 type Protocol string
 
@@ -292,6 +293,14 @@ type PDTMissing struct
 	func (PDTMissing) At() time.Time
 	func (PDTMissing) Type() EventType
 	func (PDTMissing) isTimelineEvent()
+
+type SpliceCue struct
+	Splice time.Time `json:"splice"`
+	Section []byte `json:"section"`
+	Announced time.Time `json:"announced"`
+	func (SpliceCue) At() time.Time
+	func (SpliceCue) Type() EventType
+	func (SpliceCue) isTimelineEvent()
 
 type Timeline interface
 	OpenAppend(context.Context, WriteScope) (TimelineAppender, error)

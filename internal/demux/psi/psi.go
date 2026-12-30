@@ -423,6 +423,25 @@ func validate(section []byte, wantTables ...uint8) error {
 	return nil
 }
 
+// SpliceTableID is the table_id of an SCTE-35 splice_info_section.
+const SpliceTableID = 0xFC
+
+// CheckSplice reports whether section is a whole splice_info_section. It has the
+// short form of a section, with none of the version and numbering fields validate
+// reads, so it has its own check. What it says is internal/ads's to read.
+func CheckSplice(section []byte) error {
+	if len(section) < sectionHeaderLen+minSectionLen {
+		return fmt.Errorf("%w: %d bytes is too short to be a section at all", ErrShortSection, len(section))
+	}
+	if section[0] != SpliceTableID {
+		return fmt.Errorf("psi: table_id 0x%02x is not a splice_info_section's", section[0])
+	}
+	if CRC32(section) != 0 {
+		return fmt.Errorf("%w: table_id 0x%02x, %d bytes", ErrBadCRC, section[0], len(section))
+	}
+	return nil
+}
+
 // parseDescriptors walks one descriptor loop, bounded by the bytes that actually
 // arrived rather than by what the loop says about itself.
 //

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" id="cfg-7" profiles="urn:mpeg:dash:profile:isoff-live:2011" type="dynamic" availabilityStartTime="1970-01-01T00:00:00Z" publishTime="2026-08-14T11:00:40Z" minimumUpdatePeriod="PT2S" minBufferTime="PT2S" timeShiftBufferDepth="PT40S" suggestedPresentationDelay="PT4S">
+  <Period id="cfg-7" start="PT0S">
+    <EventStream schemeIdUri="urn:scte:scte35:2014:xml+bin" timescale="240000">
+      <Event presentationTime="428809249920000" duration="7200000" id="2281802122">
+        <Signal xmlns="http://www.scte.org/schemas/35">
+          <Binary>/DAlAAAAAAAAAP/wFAUAABI0f+/+AA27oP4AKTLgAAEAAAAA/vT2Iw==</Binary>
+        </Signal>
+      </Event>
+      <Event presentationTime="428809252320000" duration="0" id="714998921">
+        <Signal xmlns="http://www.scte.org/schemas/35">
+          <Binary>/DAgAAAAAAAAAP/wDwUAABI0f0/+ADbugAABAAAAAEK6rZI=</Binary>
+        </Signal>
+      </Event>
+      <Event presentationTime="428809255200000" duration="14400000" id="1932301065">
+        <Signal xmlns="http://www.scte.org/schemas/35">
+          <Binary>/DBXAAAAAAAAAP/wBQb+AA27oABBAhRDVUVJAAAAB3//AABSZcAAACIBAQIpQ1VFSQAAAAh//wAAKTLgDxNodHRwczovL2EuZXhhbXBsZS8xNAEBAABsfCRw</Binary>
+        </Signal>
+      </Event>
+      <Event presentationTime="428809258560000" duration="7200000" id="2934855034">
+        <Signal xmlns="http://www.scte.org/schemas/35">
+          <Binary>/DAlAAAAAAAAAP/wFAUAABI0f+/+AA27oP4AKTLgAAEAAAAA/vT2Iw==</Binary>
+        </Signal>
+      </Event>
+    </EventStream>
+    <AdaptationSet contentType="video" segmentAlignment="true" startWithSAP="1">
+      <Representation id="v720" bandwidth="200000" width="480" height="270" frameRate="25" mimeType="video/mp4" codecs="avc1.64001F">
+        <SegmentTemplate media="../7/v720/$Number$.m4s" initialization="../7/v720/init-1.mp4" duration="480000" startNumber="0" timescale="240000"></SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="audio" segmentAlignment="true" startWithSAP="1">
+      <Representation id="a-main" bandwidth="128000" audioSamplingRate="48000" mimeType="audio/mp4" codecs="mp4a.40.2">
+        <SegmentTemplate media="../7/a-main/$Number$.m4s" initialization="../7/a-main/init-1.mp4" duration="96000" startNumber="0" timescale="48000"></SegmentTemplate>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+  <UTCTiming schemeIdUri="urn:mpeg:dash:utc:http-head:2014" value="manifest.mpd"></UTCTiming>
+  <UTCTiming schemeIdUri="urn:mpeg:dash:utc:direct:2014" value="2026-08-14T11:00:40Z"></UTCTiming>
+</MPD>

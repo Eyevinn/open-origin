@@ -35,6 +35,7 @@ mid-run, and the channel stays failed until the encoder is fixed and the channel
   same bytes. On `hls-program-date-time`, `manifest.mpd` is the SegmentTimeline document. Every
   segment carries a grid-stamped `prft`, so two nodes write identical bytes.
 - Colour signalling read from the bitstream, never configured (section 5).
+- The SCTE-35 cues of a transport-stream input, stated in both manifests (section 5).
 - ABR ladders without transcoding, encoder restarts and format changes mid-stream, time-shift backed
   by a RAM ring and a disk spill tier.
 - Validation, live reload, editing over the API or the operator console, graceful drain, health and
@@ -44,7 +45,7 @@ mid-run, and the channel stays failed until the encoder is fixed and the channel
 
 **Not yet built:** AV1 slate (an AV1 channel goes `DEGRADED` with every video position gapped
 through an outage), AV1 and VP9 ingest, SMPTE 2022-1/-7 and hot/hot merging (ING-7), DRM, ad
-insertion, subtitles, low-latency modes, FAST channel assembly and its programme metadata (AD-9),
+insertion, segment boundaries at SCTE-35 splice points, subtitles, low-latency modes, FAST channel assembly and its programme metadata (AD-9),
 recordings (ARC-5), multi-node HA and MoQ.
 
 **Known rough edges:**
@@ -615,6 +616,31 @@ as a `programme.entry` row at its start; rows are never changed or retracted. `/
 channel page serve now and next as `programme`, with `observed_at` and `stale` (older than twice
 `refresh`). `open_origin_schedule_age_seconds` is the same age. The file is read only while the channel
 runs.
+
+### SCTE-35 cues: `EXT-X-DATERANGE` and `EventStream`
+
+An input whose PMT lists an SCTE-35 PID (stream type 0x86) has its cues stated in the manifests.
+There is nothing to configure, and no way to add a cue that is not in the input.
+
+| Cue | HLS, in every media and I-frame playlist | DASH, in both MPDs |
+|---|---|---|
+| a break starts | `EXT-X-DATERANGE` with `SCTE35-OUT` and, where the cue has a duration, `PLANNED-DURATION` | an `Event` with the planned `@duration`, or none |
+| the break ends | a second tag with the same `ID`, with `SCTE35-IN` and the actual `DURATION` | an `Event` with `@duration="0"` |
+| any other cue | `SCTE35-CMD` | an `Event` |
+| the cue is cancelled | the tag is removed | the same `Event`, `@status="update"`, with the cancellation |
+
+A break starts at a `splice_insert` out of the network, or at the start of a break, advertisement,
+placement opportunity or ad block in a `time_signal`. The whole section is in each: hexadecimal in
+HLS, base64 in the `<Signal><Binary>` of a `urn:scte:scte35:2014:xml+bin` `EventStream` in DASH.
+
+- The time is the splice time of the cue, on the same clock as `EXT-X-PROGRAM-DATE-TIME`. **A segment
+  boundary does not move for it.** Have the encoder place a keyframe on the segment grid at the splice
+  point if your ad inserter switches on segments.
+- A cue is stated from when it arrives. Send it at least two segment durations ahead, so that players
+  have reloaded the manifest before the splice point.
+- A repeated cue is stated once. The same event ID after its splice point is a new break.
+- A break with neither a duration nor an end is stated until the next break of its kind starts.
+- An encrypted cue is not read; the log says so once.
 
 ### Colour in the manifests, and what you cannot configure
 

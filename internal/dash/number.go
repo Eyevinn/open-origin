@@ -86,6 +86,7 @@ func renderNumber(in api.ManifestInput) ([]byte, string, error) {
 	if err := renderPeriods(document, in, spans, segmentTemplate, sheets); err != nil {
 		return nil, "", err
 	}
+	stateBreaks(document.Periods, in, spans)
 	if closed(in, spans, now) {
 		static(document, in, spans, now, false)
 	}
@@ -244,6 +245,14 @@ func updatePeriod(spans []periodSpan, now time.Time, segment time.Duration) time
 	return segment
 }
 
+// id is the span's Period@id.
+func (s periodSpan) id() string {
+	if s.interval != 0 {
+		return fmt.Sprintf("cfg-%d-i%d", s.ConfigID, s.interval)
+	}
+	return fmt.Sprintf("cfg-%d", s.ConfigID)
+}
+
 // renderPeriods renders one Period per Configuration, in the order their
 // numbering took over, and no Period@duration: the extent of a closed Period is
 // the start of the one after it, which is the DASH default and the only
@@ -261,10 +270,7 @@ func renderPeriods(
 ) error {
 	for _, span := range spans {
 		period := mpd.NewPeriod()
-		period.Id = fmt.Sprintf("cfg-%d", span.ConfigID)
-		if span.interval != 0 {
-			period.Id = fmt.Sprintf("cfg-%d-i%d", span.ConfigID, span.interval)
-		}
+		period.Id = span.id()
 		origin := span.Grid.AvailabilityStart
 		if !in.Window.To.IsZero() {
 			origin = availabilityStart(in, spans)

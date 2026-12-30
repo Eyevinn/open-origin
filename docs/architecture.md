@@ -535,12 +535,13 @@ flowchart TB
 | Build unit | Implements (business area) | Depends on (internal) | Path |
 |---|---|---|---|
 | `cmd/open-origin` | composition root: constructs the clock, stores, listeners, doors, hub; signal loop; the takeover's sequence on both ends and the hand-off socket it serves; `validate` | channel, config, hub, ingest, monitor, output, preview, schedule, store, timeline, timing, api; dash and hls by blank import | `cmd/open-origin/main.go`, `serve.go`, `takeover.go`, `firstread.go`, `validate.go`, `memory.go` |
-| `pkg/api` | the contract set: 53 frozen types, the only surface an external adapter compiles against | none | `pkg/api/doc.go`, `pkg/api/freeze_test.go` |
-| `internal/channel` | Generation | config, demux, hub, iframe, ingest, loss, monitor, output, packager, paramsets, preview, schedule, slate, timing, api | `internal/channel/` |
+| `pkg/api` | the contract set: 54 frozen types, the only surface an external adapter compiles against | none | `pkg/api/doc.go`, `pkg/api/freeze_test.go` |
+| `internal/channel` | Generation | ads, config, demux, hub, iframe, ingest, loss, monitor, output, packager, paramsets, preview, schedule, slate, timing, api | `internal/channel/` |
 | `internal/hub` | Supervision | config, ingest, timing, api | `internal/hub/` |
 | `internal/ingest` | Ingest — five pushed transports and the pulled one, the producer seam, the merge, redundancy, the door limiter, the origin-edge and arrival clocks, the takeover hand-off | demux, loss, paramsets, timing, api, and its own `handoff`, `inputclock`, `sockbuf` subpackages | `internal/ingest/udp.go`, `rtp.go`, `srt.go`, `ertmp.go`, `cmafingest.go`, `hlspull.go`, `cmafread.go`, `seam.go`, `composite.go`, `redundancy.go`, `address.go`, `credential.go`, `limits.go`, `refusals.go`, `registry.go`, `handoff/`, `inputclock/`, `sockbuf/` |
 | `internal/loss` | Loss verdict | api | `internal/loss/detector.go` |
 | `internal/demux` | Demux | paramsets, api, and its own `es`, `pes`, `psi` subpackages | `internal/demux/session.go`, `serviceinfo.go`, `es/`, `pes/`, `psi/` |
+| `internal/ads` | SCTE-35: what a section says, and the breaks a channel's cues make | api | `internal/ads/section.go`, `breaks.go` |
 | `internal/paramsets` | codec facts derived from parameter sets | api | `internal/paramsets/paramsets.go` |
 | `internal/held` | the one state machine a takeover's hold runs (off, held, dropped) and the items it keeps, shared by the store's and the timeline's holds | none | `internal/held/held.go` |
 | `internal/pathelem` | the one fold from a channel id or track name to a path element, asked by the store and by the loader's refusal of two ids that fold together | none | `internal/pathelem/pathelem.go` |
@@ -550,7 +551,7 @@ flowchart TB
 | `internal/store` | Archive (RAM ring, disk spill, partition janitor, reclaim, the filler refusal, the writer-term fence and the segdir lock, a takeover's hold) | held, pathelem, api | `internal/store/memory.go`, `spill.go`, `mfra.go`, `packread.go`, `partition.go`, `reclaim.go`, `filler.go`, `resumption.go`, `programmes.go`, `fence.go`, `takeover.go` |
 | `internal/timeline` | Timeline (in-process sink, backed by an SQLite file under `segdir`, a takeover's hold) | held, api | `internal/timeline/inproc.go`, `database.go`, `takeover.go` |
 | `internal/schedule` | a channel's planned schedule: XMLTV or the hourly default, now/next; the XMLTV poll loop and its follower | config, timing, api | `internal/schedule/schedule.go`, `xmltv.go` |
-| `internal/dash`, `internal/hls`, `internal/iframe` | Rendering | iframe, paramsets, preview (the tile and sheet size, `internal/dash/thumbnail.go`, `internal/hls/image.go`), timing, api | `internal/dash/`, `internal/hls/`, `internal/iframe/iframe.go` |
+| `internal/dash`, `internal/hls`, `internal/iframe` | Rendering | ads (`internal/dash`, `internal/hls`), iframe, paramsets, preview (the tile and sheet size, `internal/dash/thumbnail.go`, `internal/hls/image.go`), timing, api | `internal/dash/`, `internal/hls/`, `internal/iframe/iframe.go` |
 | `internal/output` | Delivery edge: the public and control pair, the contribution doors, TLS, drain, origin routes | config, iframe, monitor, packager, paramsets, store, timing, api | `internal/output/listeners.go`, `origin.go`, `programmes.go`, `channels.go`, `filler.go`, `acme.go`, `writer.go` |
 | `internal/monitor` | Node self-report and control surface | config, hub, iframe, ingest, packager, preview, schedule, timing, api, its own `ui` | `internal/monitor/handler.go`, `auth.go`, `transaction.go`, `streams.go`, `collectors.go`, `nodeclock.go`, `console.go`, `events.go`, `catchup.go`, `schedule.go`, `series.go`, `origin.go`, `restart.go`, `ui/app/` |
 | `internal/config` | Configuration plane (CUE schema, loader, document writer, secret resolution) | demux, iframe, ingest, pathelem, timing, api | `internal/config/schema/*.cue`, `load.go`, `document.go`, `secret.go` |
@@ -883,10 +884,11 @@ the nightly oracle and DASH-IF lanes need Docker (`.github/workflows/nightly.yml
   owed fix.
 - **Archive adapter absent.** `internal/store/doc.go` names a write-through archive adapter as the
   eventual third tier; only the RAM ring and the local disk spill exist.
-- **Low-latency and cue signalling are owed.** The renderers' and packager's charters say what
-  is not written: no LL-DASH signalling or LL-HLS parts, preload hints and blocking reload (PKG-9,
-  PKG-10), no EventStream, emsg, DATERANGE or interstitial cue carriage (AD-3, AD-4, AD-6, and
-  PKG-11 but for the `mfra` a spill pack ends in), no Alternative-MPD break (AD-5) and no per-chunk
+- **Low latency and guided ad insertion are owed.** An input's SCTE-35 cues are stated in both
+  manifests (AD-3, AD-4, `internal/ads`), and no segment boundary moves for one (AD-2). The
+  renderers' and packager's charters say what is not written: no LL-DASH signalling or LL-HLS parts,
+  preload hints and blocking reload (PKG-9, PKG-10), no `emsg` (AD-3, and PKG-11 but for the `mfra`
+  a spill pack ends in), no interstitial (AD-6) or Alternative-MPD break (AD-5) and no per-chunk
   prft (`internal/dash/doc.go`, `internal/hls/doc.go`, `internal/packager/doc.go`,
   `internal/store/mfra.go`). The chunked segments S1.7 streams are the low-latency half that is built.
 - **Anchor sources: three of six.** `arrival-time`, `cmaf-ingest-tfdt` and `hls-program-date-time`,
