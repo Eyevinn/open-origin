@@ -378,7 +378,7 @@ type srtReader struct {
 	// delivered packet, since the reader seeds next from that packet, while
 	// PktRecvLost counts it from the handshake's initial sequence number. The
 	// initial sequence number the handshake agreed would close it, and gosrt
-	// v0.15.0 still keeps it private: counting it is owed until a gosrt tag
+	// v0.17.0 still keeps it private: counting it is owed until a gosrt tag
 	// exposes it (dev-1359).
 	next circular.Number
 	seen bool
@@ -801,31 +801,14 @@ func describeRejection(code srt.RejectionReason) srtRejection {
 	return srtRejection{"an unnamed code", RejectedOther, "a code this build does not name"}
 }
 
-// srtRejectPrefix is how gosrt v0.15.0 renders a rejected dial: an unwrapped
-// fmt.Errorf of the handshake type, whose String() writes a reject code in base
-// 32 ("REJECT (vj)" is 1011). The library exposes no typed reason on Dial, so
-// the code is read back out of that text — and a gosrt that changed the text
-// would make every rejection an ordinary dial error again, which
-// TestACallersRejectedDialIsCountedUnderItsReadableReason pins against the
-// library itself.
-const srtRejectPrefix = "connection rejected: REJECT ("
-
 // dialRejection reports the reject code a failed dial carries, or false for a
 // dial that failed some other way.
 func dialRejection(err error) (srt.RejectionReason, bool) {
-	_, rest, found := strings.Cut(err.Error(), srtRejectPrefix)
-	if !found {
+	var rejection *srt.RejectionError
+	if !errors.As(err, &rejection) {
 		return 0, false
 	}
-	digits, _, closed := strings.Cut(rest, ")")
-	if !closed {
-		return 0, false
-	}
-	code, parseErr := strconv.ParseUint(digits, 32, 32)
-	if parseErr != nil {
-		return 0, false
-	}
-	return srt.RejectionReason(code), true
+	return rejection.Reason, true
 }
 
 // acceptSRTListener registers this input's route with the node's door and waits

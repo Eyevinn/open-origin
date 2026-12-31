@@ -112,7 +112,7 @@ supply chain than its code.
 
 **ING-4.** The row names Eyevinn/gosrt, with haivision/srtgo behind a build tag, and lists TSBPD,
 TLPKTDROP and the live-CC profile among what the ingest sets. The build uses `datarhei/gosrt`
-v0.15.0, the maintained upstream of that fork: the fork's own `go.mod` still declares the upstream's
+v0.17.0, the maintained upstream of that fork: the fork's own `go.mod` still declares the upstream's
 module path, so Go cannot import it as Eyevinn/gosrt. There is no srtgo path and no build tag.
 TSBPD, TLPKTDROP and live congestion control are not settings either: gosrt's `Config.Validate`
 forces them on every `Listen` and `Dial`, so `latency` is the only SRT timing number an operator
@@ -873,7 +873,7 @@ type Timeline interface {
 | stpp/wvtt CMAF subtitle carriage | **REUSE (template) — mp4ff + livesim2** | mp4ff has stpp/wvtt/vttc/vtte; livesim2 `timesubs*.go` is a working sparse-track generator. |
 | DVB-sub bitmap decode | **BUILD NEW (or ffmpeg bridge)** | No complete Go EN 300 743 decoder was found (stubs/constants only). |
 | OCR | **WRAP external (plugin, supervised)** | Tesseract/cloud behind `OCREngine` process boundary; gosseract path is cgo+Tesseract/Leptonica — keep behind a build tag, flag license/footprint (OPS-4). |
-| SRT ingest | **REUSE — Eyevinn/gosrt**, as its upstream `datarhei/gosrt` | Pure Go, MIT. The build imports `datarhei/gosrt` v0.15.0, because the Eyevinn fork stops at v0.4.1 and declares the upstream's module path (the ING-4 note). srtgo (cgo, links libsrt MPL-2.0) was to be optional behind a build tag and is not built. |
+| SRT ingest | **REUSE — Eyevinn/gosrt**, as its upstream `datarhei/gosrt` | Pure Go, MIT. The build imports `datarhei/gosrt` v0.17.0, because the Eyevinn fork stops at v0.4.1 and declares the upstream's module path (the ING-4 note). srtgo (cgo, links libsrt MPL-2.0) was to be optional behind a build tag and is not built. |
 | eRTMP ingest | **WRAP — bluenviron/gortmplib + mediacommon** | Purpose-built for E-RTMP v2 multitrack/HEVC/AV1/Opus, where legacy yutopp/go-rtmp has no eRTMP. The audio FourCC set it really demuxes bounds the codecs ING-5 may advertise (the ING-5 note). |
 | RTP framing | **BUILD NEW (in-house)** | RTP for MP2T is trivial — strip the 12-byte fixed header + track sequence numbers for loss/reorder (RFC 3551, PT=33). Not worth the pion/rtp dependency; build it in-house. |
 | Ingest architecture (fan-out, control API) | **STUDY — MediaMTX** | Blueprint for protocol-agnostic publisher/reader with bounded queues. **Caveat:** MediaMTX drops the slow *reader*, correct for a router but WRONG demux→packager — adopt its fan-out but apply per-edge loss policy (NFR-3). Import its libraries, not the server. |

@@ -377,7 +377,7 @@ inputs' 8 MiB and caps a third at `kern.ipc.maxsockbuf`.
 
 **SRT loss before the first packet.** On an SRT input `ingest-demux` counts the sequence numbers
 skipped between one delivered packet and the next. A hole ahead of a connection's first delivered
-packet, such as loss in a burst at connect, is not counted, because gosrt v0.15.0 keeps the
+packet, such as loss in a burst at connect, is not counted, because gosrt v0.17.0 keeps the
 connection's initial sequence number private. Until gosrt exposes it, the count starts at the first
 delivered packet and undercounts a bad start. gosrt's own count of the holes its receiver skipped,
 `PktRecvLost`, does include that hole: with a connection's first data packet withheld it read 1

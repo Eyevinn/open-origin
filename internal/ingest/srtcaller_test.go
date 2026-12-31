@@ -3,6 +3,7 @@ package ingest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strconv"
@@ -39,32 +40,32 @@ func TestEveryRejectCodeMapsToAReasonInAClosedSet(t *testing.T) {
 		}
 	}
 
-	// The two the issue was filed on, and the gosrt text they arrive in.
-	for text, want := range map[string]struct {
-		code   srt.RejectionReason
-		reason string
-	}{
-		"connection rejected: REJECT (vj)":   {srt.REJ_UNSECURE, RejectedEncryption},
-		"connection rejected: REJECT (vi)":   {srt.REJ_BADSECRET, RejectedPassphrase},
-		"connection rejected: REJECT (1bs)":  {srt.REJX_NOTFOUND, RejectedResource},
-		"connection rejected: REJECT (2000)": {2 * 32 * 32 * 32, RejectedOther},
+	// The two the issue was filed on, an access-control code and an unnamed one,
+	// in the error a dial returns and in one that wraps it.
+	for code, want := range map[srt.RejectionReason]string{
+		srt.REJ_UNSECURE:  RejectedEncryption,
+		srt.REJ_BADSECRET: RejectedPassphrase,
+		srt.REJX_NOTFOUND: RejectedResource,
+		65536:             RejectedOther,
 	} {
-		code, rejected := dialRejection(errors.New(text))
-		if !rejected || code != want.code {
-			t.Errorf("dialRejection(%q) = %d, %v, want %d", text, code, rejected, want.code)
-			continue
-		}
-		if got := describeRejection(code).reason; got != want.reason {
-			t.Errorf("%q reads as %q, want %q", text, got, want.reason)
+		dialled := &srt.RejectionError{Reason: code}
+		for _, err := range []error{dialled, fmt.Errorf("dialling: %w", dialled)} {
+			got, rejected := dialRejection(err)
+			if !rejected || got != code {
+				t.Errorf("dialRejection(%q) = %d, %v, want %d", err, got, rejected, code)
+				continue
+			}
+			if reason := describeRejection(got).reason; reason != want {
+				t.Errorf("%q reads as %q, want %q", err, reason, want)
+			}
 		}
 	}
 
-	// A dial that failed some other way is not a rejection.
+	// A dial that failed some other way is not a rejection, whatever its text.
 	for _, text := range []string{
 		"connection timeout. server didn't respond",
 		"unsupported handshake: INDUCTION",
-		"connection rejected: REJECT (",
-		"connection rejected: REJECT (!!)",
+		"connection rejected: REJECT (1011)",
 	} {
 		if _, rejected := dialRejection(errors.New(text)); rejected {
 			t.Errorf("dialRejection(%q) reads a rejection out of a dial that was not rejected", text)
@@ -73,8 +74,8 @@ func TestEveryRejectCodeMapsToAReasonInAClosedSet(t *testing.T) {
 }
 
 // rejectingPeer is an SRT listener that answers every connection with one code,
-// which is what a real peer's handshake does and what pins gosrt's rendering of
-// the rejection against the library itself.
+// which is what a real peer's handshake does and what pins the error gosrt
+// returns for it against the library itself.
 func rejectingPeer(t *testing.T, code srt.RejectionReason) int {
 	t.Helper()
 

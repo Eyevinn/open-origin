@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -40,9 +41,8 @@ import (
 // reach the port and knows a streamid, and says nothing about it.
 //
 // The refusal is read off the dial, in the one form a peer is ever told it:
-// SRT_REJ_UNSECURE, which gosrt spells as the reject code in base 32. The route
-// has to be registered first — before that the door refuses the peer as a
-// stopped channel, which is a different code and says nothing about keys — so the
+// SRT_REJ_UNSECURE. The route has to be registered first — before that the door
+// refuses the peer as a stopped channel, which is a different code and says nothing about keys — so the
 // dial is repeated until the answer is about encryption. Then the same route
 // admits the same peer once it presents the key, which is what makes the refusal
 // about the key rather than about the route.
@@ -108,7 +108,7 @@ func requireSRTKey(t *testing.T, door *ingest.SRTDoor, channel, key, why string)
 			_ = conn.Close()
 			t.Fatal("the door admitted an unencrypted connection " + why)
 		}
-		if strings.Contains(err.Error(), srtUnsecured) {
+		if rejectedWith(err, srt.REJ_UNSECURE) {
 			break
 		}
 		if !time.Now().Before(deadline) {
@@ -124,9 +124,11 @@ func requireSRTKey(t *testing.T, door *ingest.SRTDoor, channel, key, why string)
 	_ = keyed.Close()
 }
 
-// srtUnsecured is SRT_REJ_UNSECURE as a refused dial's error spells it: gosrt
-// writes the reject code in base 32.
-var srtUnsecured = "(" + strconv.FormatInt(int64(srt.REJ_UNSECURE), 32) + ")"
+// rejectedWith is whether a dial failed because the peer answered it with code.
+func rejectedWith(err error, code srt.RejectionReason) bool {
+	var rejection *srt.RejectionError
+	return errors.As(err, &rejection) && rejection.Reason == code
+}
 
 // startSRTBranch starts the branch internal/channel would build for channel's
 // SRT input "hi" at address, for the rest of the test. A listener input's first
@@ -300,7 +302,7 @@ func TestAnSRTInputRemovedByAGenerationKeepsItsKeyUntilItHasStopped(t *testing.T
 				_ = conn.Close()
 				t.Error("the door admitted an unencrypted connection to an input that declares passphraseRef " +
 					"while the generation removing it was stopping it: its key left the door before its route did")
-			case !strings.Contains(err.Error(), srtUnsecured):
+			case !rejectedWith(err, srt.REJ_UNSECURE):
 				t.Errorf("an unencrypted dial during the stop was refused as %v, want unsecured", err)
 			}
 			node.requireApplied(t, response)

@@ -241,16 +241,16 @@ func TestTheSRTDoorBindsItsOwnSocketAndNeitherOfTheNodesListeners(t *testing.T) 
 	// And the door really is an SRT listener on its own port: a peer that dials
 	// it is refused by the door's own admission decision rather than by the
 	// absence of a listener. The refusal is read off the dial, in the one form a
-	// peer is ever told it: a streamid the door cannot parse is SRT_REJ_ROGUE,
-	// which gosrt spells as the reject code in base 32. A timeout is what an
-	// unbound port answers, so it is a failure here and not a refusal.
+	// peer is ever told it: a streamid the door cannot parse is SRT_REJ_ROGUE. A
+	// timeout is what an unbound port answers, so it is a failure here and not a
+	// refusal.
 	conn, err := srt.Dial("srt", door.Addr(), srt.DefaultConfig())
 	if err == nil {
 		_ = conn.Close()
 		t.Fatal("the door admitted a connection with no streamid at all")
 	}
-	if rogue := "(" + strconv.FormatInt(int64(srt.REJ_ROGUE), 32) + ")"; !strings.Contains(err.Error(), rogue) {
-		t.Errorf("a dial with no streamid failed with %q, want the door's SRT_REJ_ROGUE %s", err, rogue)
+	if !rejectedWith(err, srt.REJ_ROGUE) {
+		t.Errorf("a dial with no streamid failed with %q, want the door's SRT_REJ_ROGUE (%d)", err, srt.REJ_ROGUE)
 	}
 }
 
