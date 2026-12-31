@@ -82,7 +82,8 @@ here has not been built.
    positions are ruled on its origin's live edge (`internal/timeline/doc.go`,
    `pkg/api/manifest.go`). Every
    delivery answer, a refusal included, carries `Access-Control-Allow-Origin: *`, so a player on
-   another page origin reads it (`internal/output/origin.go` `anyOrigin`).
+   another page origin reads it (`internal/output/origin.go` `anyOrigin`), and names the node's
+   build in `Open-Origin` (`namesBuild`).
 7. The player fetches init and media segments; a segment still being written streams as it grows
    (`internal/store/doc.go`, OUT-7).
 8. On a channel declaring `thumbnails: true`, a thumbnail stage takes a tile from the first IDR of

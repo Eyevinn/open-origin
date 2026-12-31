@@ -3,7 +3,7 @@
 
 The delivery listener serves media routes and no static files, so there is no page it
 could serve a player from. Since dev-2690 every answer it sends carries
-Access-Control-Allow-Origin: * and Access-Control-Expose-Headers: Date, so hls.js and
+Access-Control-Allow-Origin: * and lists Date in Access-Control-Expose-Headers, so hls.js and
 dash.js fetch it, and read the Date of a UTCTiming HEAD, from this page on another
 origin. This server therefore does nothing with a channel: it serves the page and
 /vendor/, and the page's origin= names the delivery listener it reads, straight.

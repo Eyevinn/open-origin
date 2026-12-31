@@ -10,7 +10,8 @@ import (
 // refusal, and reads Date off them. Without the two headers dash.js cannot read
 // the HEAD's Date and falls back to the instant written in the manifest, up to
 // 600 s stale (internal/dash/number.go). A 404 at the live edge is in the table
-// because a player that cannot read it sees a network error instead.
+// because a player that cannot read it sees a network error instead. The same
+// answers name the build that made them in Open-Origin, which the page reads too.
 func TestEveryDeliveryAnswerLetsAnyOriginReadDate(t *testing.T) {
 	origin, _ := fixture(t)
 	server := liveServer(t, origin)
@@ -42,7 +43,8 @@ func TestEveryDeliveryAnswerLetsAnyOriginReadDate(t *testing.T) {
 			}
 			for header, want := range map[string]string{
 				"Access-Control-Allow-Origin":   "*",
-				"Access-Control-Expose-Headers": "Date",
+				"Access-Control-Expose-Headers": "Date, Open-Origin",
+				"Open-Origin":                   fixtureVersion,
 			} {
 				if v := got.header.Get(header); v != want {
 					t.Errorf("%s %s answers %s %q, want %q", a.method, a.path, header, v, want)

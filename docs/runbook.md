@@ -1097,7 +1097,7 @@ near zero means the encoder's clock drifts: fix NTP at the encoder. If both are 
 first. A wrong or stepped node clock numbers segments for the wrong time, and shows as a jump in both
 series (TIME-10). DASH clients take their time from the node (`UTCTiming`: a HEAD of the manifest, else
 the instant written in it), so they follow its clock, a step at their next full sync (dash.js: every
-2 s to 600 s). The node sends `Access-Control-Expose-Headers: Date`, so a player on another origin
+2 s to 600 s). The node lists `Date` in `Access-Control-Expose-Headers`, so a player on another origin
 reads the HEAD's `Date`; a front that strips it sends that player to the instant in the manifest.
 
 | seconds gauge | What it is |

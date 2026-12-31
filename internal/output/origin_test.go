@@ -964,6 +964,9 @@ func fixture(t *testing.T) (*Origin, writtenChannel) {
 // defaultChunk is the schema's default chunkDuration (channel.cue).
 const defaultChunk = 500 * time.Millisecond
 
+// fixtureVersion is the build the fixture's origin names in Open-Origin.
+const fixtureVersion = "v0.0.0-test, date: 2026-08-14"
+
 // chunkedFixture is fixture with its run stating chunk as its cadence.
 func chunkedFixture(t *testing.T, chunk time.Duration) (*Origin, writtenChannel) {
 	t.Helper()
@@ -1034,6 +1037,7 @@ func chunkedFixture(t *testing.T, chunk time.Duration) (*Origin, writtenChannel)
 		Timeline: events,
 		Clock:    timing.NewScriptedClock(originEpoch),
 		Window:   func(api.ChannelID) time.Duration { return 60 * time.Second },
+		Version:  fixtureVersion,
 	})
 	if err != nil {
 		t.Fatalf("NewOrigin: %v", err)

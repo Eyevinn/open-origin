@@ -136,8 +136,10 @@ Watch each through the player page (section 4). The always-on cases are in secti
 ## 4. Watching it in a real browser
 
 The origin serves media and no HTML. Every answer carries `Access-Control-Allow-Origin: *` and
-`Access-Control-Expose-Headers: Date`, so a JS player on any page reads it and its `Date`. To get a
-page, the repo ships a small server for one; the page's `origin=` points its players at the origin:
+`Access-Control-Expose-Headers: Date, Open-Origin`, so a JS player on any page reads it and those two
+headers. `Open-Origin` names the build that made the answer, as `v0.3.0, date: 2027-01-01` with the
+date of its commit; a front that should not show it strips it. To get a page, the repo ships a small
+server for one; the page's `origin=` points its players at the origin:
 
 ```sh
 npm ci --prefix test/player                     # one-time: pins hls.js 1.5.20 + dash.js 5.2.1 locally

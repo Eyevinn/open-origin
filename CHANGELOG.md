@@ -26,7 +26,9 @@ Changes since the latest release are listed in [changelog.d](changelog.d/).
 - `GET /channels` on the public listener lists every channel's `id`, `state` and `programme` (now
   and next), with no credential
 - Every answer on the public listener carries `Access-Control-Allow-Origin: *` and
-  `Access-Control-Expose-Headers: Date`, so a player on any page can read it and its `Date`
+  `Access-Control-Expose-Headers: Date, Open-Origin`, so a player on any page can read them
+- Every answer on the public listener names the node's build in `Open-Origin`, as
+  `v0.3.0, date: 2027-01-01` with the date of its commit
 - `/api/streams` gives the serving process (`node.pid`, `node.started_at`), the last Restart's
   outcome (`node.restart`: `state`, `at`, `reason`) and each input's `carrying`
 - `open_origin_ingest_udp_receive_buffer_bytes{channel,input}`, with one WARN naming the sysctl when a
