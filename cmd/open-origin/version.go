@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"runtime/debug"
+	"time"
 )
 
 // runVersion reports the build identity (NFR-7).
@@ -22,6 +23,17 @@ func runVersion(stdout, stderr io.Writer, args []string) int {
 func writeVersion(w io.Writer) int {
 	_, _ = fmt.Fprintf(w, "open-origin %s\ncommit: %s\nbuilt:  %s\n", version, commit, date)
 	return exitOK
+}
+
+// deliveryVersion is the build as the Open-Origin header of every delivery
+// answer names it, in the form livesim2 uses: "v0.3.0, date: 2027-01-01". The
+// date is the commit's, in UTC, and is left out of a build that carries none.
+func deliveryVersion(version, date string) string {
+	at, err := time.Parse(time.RFC3339, date)
+	if err != nil {
+		return version
+	}
+	return version + ", date: " + at.UTC().Format(time.DateOnly)
 }
 
 // buildIdentity reads what the toolchain embedded: the module version and the

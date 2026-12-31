@@ -3322,6 +3322,7 @@ func newOrigin(segments api.SegmentStore, events output.ChannelTimeline, clock t
 		Channels:          channelList(configs, schedules, channels, health),
 		Slate:             channelSlate(configs, slates),
 		Metrics:           metrics,
+		Version:           deliveryVersion(version, date),
 		Logger:            logger,
 	})
 }

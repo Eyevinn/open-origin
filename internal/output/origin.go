@@ -228,6 +228,10 @@ type OriginOptions struct {
 	// metrics, which is what an httptest fixture wants.
 	Metrics *monitor.Metrics
 
+	// Version is the build every delivery answer names in its Open-Origin
+	// header. Empty sends no header.
+	Version string
+
 	// Logger is where a manifest the origin could not project is named. Nil
 	// discards. The origin otherwise logs nothing — a 404 is an answer and a
 	// player's business — but a 500 on a manifest is the one response that
@@ -318,6 +322,9 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 
 	router := chi.NewRouter()
 	router.Use(anyOrigin)
+	if o.Version != "" {
+		router.Use(namesBuild(o.Version))
+	}
 	routes := func(channel chi.Router) {
 		channel.Group(func(manifests chi.Router) {
 			if o.Metrics != nil {
@@ -429,9 +436,26 @@ func NewOrigin(o OriginOptions) (*Origin, error) {
 func anyOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Expose-Headers", "Date")
+		w.Header().Set("Access-Control-Expose-Headers", "Date, "+versionHeader)
 		next.ServeHTTP(w, r)
 	})
+}
+
+// versionHeader names the build that made a delivery answer. It is a header of
+// its own and not Server, which a CDN in front often replaces with its own name.
+const versionHeader = "Open-Origin"
+
+// namesBuild sets versionHeader on every delivery answer, refusals included. It
+// is on the origin's own router for anyOrigin's reason, so /origin/* on the
+// control port carries it too. An answer a cache kept names the build that made
+// it, not the one running now.
+func namesBuild(version string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(versionHeader, version)
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // ServeHTTP implements http.Handler.

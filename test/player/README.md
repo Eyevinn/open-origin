@@ -42,7 +42,8 @@ their own small dependencies.
 
 `internal/output/origin.go` serves media routes and no static files, so the page is served from
 somewhere else: `serve.py` serves it and `/vendor/`, and nothing of a channel. Every
-answer of the public listener carries `Access-Control-Allow-Origin: *` and `Access-Control-Expose-Headers: Date`, so
+answer of the public listener carries `Access-Control-Allow-Origin: *` and
+`Access-Control-Expose-Headers: Date, Open-Origin`, so
 hls.js and dash.js fetch the origin straight from a page on another origin, and read the `Date` of
 dash.js's UTCTiming HEAD. The page's `origin=` names the origin (the node's default public
 listener, `http://127.0.0.1:8081`, when absent); `drive.mjs --origin`, `drive-safari.py --origin`
