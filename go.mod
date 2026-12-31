@@ -45,7 +45,7 @@ require (
 	github.com/bluenviron/gortmplib v1.0.7
 	github.com/bluenviron/mediacommon/v2 v2.11.0
 	github.com/caddyserver/certmagic v0.25.6
-	github.com/datarhei/gosrt v0.15.0
+	github.com/datarhei/gosrt v0.17.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3

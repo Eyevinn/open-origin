@@ -87,7 +87,7 @@ Changes since the latest release are listed in [changelog.d](changelog.d/).
   segment of units (and its `window` with an `hls-pull` input) before it fails, not 4096 units
 - `/preview.jpg` and thumbnail tiles refuse an HEVC access unit of more than 699 NAL units, and
   walk an AVC one up to `preview.maxPixels`/256 + 291, where both stopped at 1024
-- SRT (gosrt v0.15.0): a caller-mode input asks for the same UDP receive buffer as the door, and a
+- SRT (gosrt v0.17.0): a caller-mode input asks for the same UDP receive buffer as the door, and a
   dial to a peer with no passphrase or another one fails, where it could connect
 - SRT: a connection holds at most 8192 packets between arrival and delivery (43 Mbit/s at a `latency`
   of 2 s), and a `latency` above 65.535 s is refused, where it wrapped
@@ -136,6 +136,8 @@ Changes since the latest release are listed in [changelog.d](changelog.d/).
   state, where a rejected or stopped record could sit beside its LIVE content
 - On `cmaf-ingest-tfdt`, a segment may hold several fragments or chunks. Every video fragment after
   its first was refused `off-grid`, while the channel said `LIVE`
+- SRT: an encrypted caller-mode input receives through a relay that forwards the sender's key, such as
+  SRT Splice, where the connection was closed (gosrt v0.17.0)
 
 ### Security
 
