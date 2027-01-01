@@ -19,19 +19,36 @@ import (
 // across a reopen, each stored version's fixture, a file set aside, and the
 // writer term.
 
-// writeV1Fixture and writeV2Fixture rewrite testdata/timeline-v<N>.db. They are
+// writeV1Fixture and its successors rewrite testdata/timeline-v<N>.db. They are
 // not -update: a fixture is the bytes a released version-N binary wrote, which a
 // later binary reads unchanged, so it is written once, on purpose, and never by
 // a golden run.
 var (
 	writeV1Fixture = flag.Bool("write-v1-fixture", false, "rewrite testdata/timeline-v1.db, then fail")
 	writeV2Fixture = flag.Bool("write-v2-fixture", false, "rewrite testdata/timeline-v2.db, then fail")
+	writeV3Fixture = flag.Bool("write-v3-fixture", false, "rewrite testdata/timeline-v3.db, then fail")
 )
 
 const (
 	fixtureV1 = "testdata/timeline-v1.db"
 	fixtureV2 = "testdata/timeline-v2.db"
+	fixtureV3 = "testdata/timeline-v3.db"
 )
+
+// fixtureRowsV3 is fixtureRowsV2 and the row version 3 added: an SCTE-35 cue on
+// channel A, a splice_null as TSDuck builds it.
+func fixtureRowsV3(t *testing.T, log *InProcess) {
+	t.Helper()
+
+	fixtureRowsV2(t, log)
+	appender := openAppender(t, log, 1)
+	mustAppend(t, appender, api.SpliceCue{
+		Splice: epoch.Add(5 * time.Minute), Announced: epoch.Add(5*time.Minute - 6*time.Second),
+		Section: []byte{0xFC, 0x30, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xF0, 0x00, 0x00, 0x00, 0x00,
+			0x7A, 0x4F, 0xBF, 0xFF},
+	})
+	_ = appender.Close()
+}
 
 // fixtureRowsV2 is fixtureRows and the row version 2 added: a same-map
 // release's drift on channel A's Interval.
@@ -188,8 +205,22 @@ func TestTheHeadReadsTheVersionOneFixtureUnchanged(t *testing.T) {
 // head projects them.
 func TestTheHeadReadsTheVersionTwoFixtureUnchanged(t *testing.T) {
 	readsFixture(t, fixtureV2, *writeV2Fixture, fixtureRowsV2)
+	assertNewestRow(t, fixtureV2, 2)
+}
 
-	db, err := sql.Open("sqlite", fixtureV2+"?mode=ro")
+// TestTheHeadReadsTheVersionThreeFixtureUnchanged is HA-10 for version 3, which
+// added api.SpliceCue.
+func TestTheHeadReadsTheVersionThreeFixtureUnchanged(t *testing.T) {
+	readsFixture(t, fixtureV3, *writeV3Fixture, fixtureRowsV3)
+	assertNewestRow(t, fixtureV3, 3)
+}
+
+// assertNewestRow fails unless the newest rows of the file at fixture are stamped
+// version.
+func assertNewestRow(t *testing.T, fixture string, version int) {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", fixture+"?mode=ro")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,8 +229,8 @@ func TestTheHeadReadsTheVersionTwoFixtureUnchanged(t *testing.T) {
 	if err := db.QueryRow(`SELECT MAX(schema_version) FROM timeline_event`).Scan(&newest); err != nil {
 		t.Fatal(err)
 	}
-	if newest != 2 {
-		t.Errorf("%s holds rows up to version %d, want 2", fixtureV2, newest)
+	if newest != version {
+		t.Errorf("%s holds rows up to version %d, want %d", fixture, newest, version)
 	}
 }
 

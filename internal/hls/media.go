@@ -275,6 +275,8 @@ func renderMedia(in api.ManifestInput) ([]byte, string, error) {
 		}
 	}
 
+	stateBreaks(playlist, in, runs)
+
 	if iframesOnly {
 		// EXT-X-I-FRAMES-ONLY: every segment this playlist lists holds one
 		// sample, and that sample is an IDR (PKG-6), so a client may fetch any

@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/Eyevinn/open-origin/internal/ads"
 	"github.com/Eyevinn/open-origin/internal/iframe"
 	"github.com/Eyevinn/open-origin/pkg/api"
 )
@@ -151,10 +152,37 @@ func describe(event api.TimelineEvent, join bool) string {
 			"follows it, with no re-anchor", e.Track, e.Step, e.Position)
 	case api.PDTMissing:
 		detail = fmt.Sprintf("track %s's playlist lists segments with no PDT, each refused pdt-missing", e.Track)
+	case api.SpliceCue:
+		detail = describeCue(e)
 	default:
 		detail = fmt.Sprintf("%s: this build has no description for this event type, which is a bug", event.Type())
 	}
 	return detail
+}
+
+// describeCue is an SCTE-35 cue's sentence: each event of its section, and where
+// it splices.
+func describeCue(e api.SpliceCue) string {
+	section, err := ads.Parse(e.Section)
+	if err != nil {
+		return fmt.Sprintf("an SCTE-35 cue this build cannot read: %v", err)
+	}
+	said := make([]string, len(section.Cues))
+	for i, cue := range section.Cues {
+		what := map[ads.Kind]string{ads.Out: "a break starts", ads.In: "a break ends", ads.Other: "a cue"}[cue.Kind]
+		if cue.Cancel {
+			what = "a cue is cancelled"
+		}
+		said[i] = fmt.Sprintf("%s (event %d", what, cue.EventID)
+		if !cue.Insert && !cue.Cancel {
+			said[i] += fmt.Sprintf(", segmentation type 0x%02X", cue.TypeID)
+		}
+		if cue.Duration > 0 {
+			said[i] += fmt.Sprintf(", %s planned", cue.Duration)
+		}
+		said[i] += ")"
+	}
+	return fmt.Sprintf("SCTE-35: %s at %s", strings.Join(said, " and "), e.Splice.UTC().Format(time.RFC3339Nano))
 }
 
 // describeUnkept is the one sentence for the spans a roll's tracks left that

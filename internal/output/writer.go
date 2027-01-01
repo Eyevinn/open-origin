@@ -876,6 +876,17 @@ func (w *Writer) RecordPDT(event api.TimelineEvent) error {
 	return w.record(event)
 }
 
+// RecordCue appends an SCTE-35 cue of the input, for RecordMissing's reason.
+func (w *Writer) RecordCue(event api.SpliceCue) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.closed {
+		return nil
+	}
+	return w.record(event)
+}
+
 // RecordDrift appends an open Interval's drift read again, an
 // api.IntervalDriftMeasured (dev-2260), for RecordMissing's reason.
 func (w *Writer) RecordDrift(event api.IntervalDriftMeasured) error {

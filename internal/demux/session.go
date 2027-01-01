@@ -216,6 +216,9 @@ type Session struct {
 
 	formatSeen map[api.TrackID]int
 
+	// cues are the splice_info_sections that wait for a unit to ride on (cue.go).
+	cues [][]byte
+
 	// pcr is the program clock reference last read off pcrPID, on the 27 MHz
 	// clock, and havePCR whether one has been read since the time base last
 	// broke. muxDelays is PTS − pcr at each video PES start since the caller
@@ -236,6 +239,10 @@ type stream struct {
 
 	assembler *pes.Assembler
 	parser    elementary
+
+	// cues reassembles the sections of an SCTE-35 PID, and is nil on every other
+	// (cue.go).
+	cues *psi.Accumulator
 
 	// arrived is when a packet last arrived on this PID: whether the stream a
 	// track is bound to is still being sent, which is what a PMT withdrawing it
@@ -502,6 +509,9 @@ func (s *Session) tear() {
 		}
 		s.resetStream(pid)
 	}
+	// A cue still waiting is timed on the clock before the silence, which the
+	// next unit need not share.
+	s.cues = nil
 }
 
 // reset drops whatever was being accumulated on one PID.
@@ -523,9 +533,16 @@ func (s *Session) reset(pid int) {
 // resetStream is reset's elementary arm, named because tear reaches it for every
 // PID at once and a second copy of it would be a second rule.
 func (s *Session) resetStream(pid int) {
-	if st, known := s.streams[pid]; known && st.assembler != nil {
+	st, known := s.streams[pid]
+	if !known {
+		return
+	}
+	if st.assembler != nil {
 		st.assembler.Reset()
 		s.pending[pid] = true
+	}
+	if st.cues != nil {
+		st.cues.Reset()
 	}
 }
 
@@ -785,6 +802,9 @@ func (s *Session) adopt(pmt psi.PMT) {
 			continue
 		}
 		next[announced.PID] = &stream{pid: announced.PID, what: what}
+		if announced.StreamType == typeSCTE35 {
+			next[announced.PID].cues = psi.NewAccumulator(s.limits.MaxCueSectionLen)
+		}
 	}
 	s.streams = next
 
@@ -931,12 +951,17 @@ func (s *Session) TearDrops() int { return s.tearDrops }
 
 // describe says once what the input carries that no track claimed.
 //
-// Once, and then never: an SCTE-35 PID or a spare audio language riding a feed is
+// Once, and then never: a teletext PID or a spare audio language riding a feed is
 // normal, and a log line per second about it is how the line that matters gets
 // missed.
 func (s *Session) describe(pmt psi.PMT) {
 	for _, pid := range sortedPIDs(pmt) {
 		st := s.streams[pid]
+		if st.cues != nil {
+			s.announceOnce(fmt.Sprintf("cues-%d", pid),
+				"this input carries SCTE-35 cues; the manifests state them", "pid", pid)
+			continue
+		}
 		if st.track != "" {
 			continue
 		}
@@ -953,6 +978,9 @@ func (s *Session) feedElementary(
 	st, announced := s.streams[pid]
 	if announced {
 		st.arrived = arrival
+		if st.cues != nil {
+			return s.feedCue(st, payload, start, discontinuity)
+		}
 	}
 	if !announced || st.parser == nil {
 		// Either the PMT has not arrived yet or nothing maps this PID. Both are
@@ -999,6 +1027,7 @@ func (s *Session) emit(st *stream, frame pes.Frame, arrival time.Time, out *[]ap
 
 	broken := s.pending[st.pid]
 	delete(s.pending, st.pid)
+	s.rideOn(st, (*out)[first:])
 	for i := first; i < len(*out); i++ {
 		(*out)[i].TrackID = st.track
 		(*out)[i].ArrivalTS = arrival

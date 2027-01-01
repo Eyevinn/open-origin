@@ -196,6 +196,7 @@ header .at { font-size: 12px; }
 .g.segmissing::before { width: 10px; height: 10px; background: linear-gradient(45deg, transparent 40%, var(--error) 40% 60%, transparent 60%), linear-gradient(-45deg, transparent 40%, var(--error) 40% 60%, transparent 60%); }
 .g.pdtstep::before { width: 7px; height: 7px; transform: rotate(45deg); border: 2px solid var(--degraded); }
 .g.pdtmissing::before { width: 8px; height: 8px; transform: rotate(45deg); background: var(--error); }
+.g.cue::before { width: 3px; height: 12px; background: var(--text); }
 .g.other::before { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
 .g.cluster { width: 18px; height: 14px; border-radius: 7px; background: var(--surface-2); border: 1px solid var(--muted); font-size: 10px; font-weight: 700; line-height: 1; color: var(--text); font-style: normal; }
 .tl .marks .g.cluster { top: 2px; margin-left: -9px; }

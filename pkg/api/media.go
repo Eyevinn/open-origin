@@ -203,4 +203,17 @@ type MediaUnit struct {
 	// ParamSets is non-nil exactly on the unit that opens a new parameter-set
 	// epoch, and nil on every other unit.
 	ParamSets *ParamSets
+
+	// Cues are the SCTE-35 splice_info_sections that reached the demuxer since
+	// this track's previous unit, each whole from its table_id through its
+	// CRC_32, in arrival order, and nil on almost every unit.
+	//
+	// They ride on a unit because a cue's splice time is a PTS on the unit's own
+	// 33-bit clock: whatever maps the unit's PTS onto the grid maps the cue's,
+	// so the two cannot be placed by different anchors. A track that shares no
+	// clock with its cues carries none.
+	//
+	// Designed against: DEMUX-7 (the raw section is delivered), AD-2 (the splice
+	// time is mapped relative to the running media clock).
+	Cues [][]byte
 }

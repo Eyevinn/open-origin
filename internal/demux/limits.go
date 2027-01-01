@@ -28,6 +28,10 @@ type Limits struct {
 	// legal section.
 	MaxEITSectionLen int
 
+	// MaxCueSectionLen bounds one reassembled SCTE-35 section, whose
+	// section_length may reach 4093.
+	MaxCueSectionLen int
+
 	// MaxPESFrame bounds one reassembled PES packet — an access unit for video,
 	// a run of audio frames for audio. A video PES packet routinely declares
 	// length 0 and is delimited by the next payload-unit start, so this is the
@@ -53,6 +57,7 @@ type Limits struct {
 const (
 	defaultMaxSectionLen     = 1021
 	defaultMaxEITSectionLen  = 4093
+	defaultMaxCueSectionLen  = 4093
 	defaultMaxPESFrame       = 8 << 20
 	defaultMaxNALU           = 8 << 20
 	defaultMaxPIDsPerProgram = 64
@@ -63,6 +68,7 @@ func DefaultLimits() Limits {
 	return Limits{
 		MaxSectionLen:     defaultMaxSectionLen,
 		MaxEITSectionLen:  defaultMaxEITSectionLen,
+		MaxCueSectionLen:  defaultMaxCueSectionLen,
 		MaxPESFrame:       defaultMaxPESFrame,
 		MaxNALU:           defaultMaxNALU,
 		MaxPIDsPerProgram: defaultMaxPIDsPerProgram,
@@ -78,6 +84,9 @@ func (l Limits) WithDefaults() Limits {
 	}
 	if l.MaxEITSectionLen <= 0 {
 		l.MaxEITSectionLen = defaults.MaxEITSectionLen
+	}
+	if l.MaxCueSectionLen <= 0 {
+		l.MaxCueSectionLen = defaults.MaxCueSectionLen
 	}
 	if l.MaxPESFrame <= 0 {
 		l.MaxPESFrame = defaults.MaxPESFrame

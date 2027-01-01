@@ -59,6 +59,7 @@ func renderTimeline(in api.ManifestInput) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	stateBreaks(document.Periods, in, spans)
 	if closed(in, spans, now) {
 		static(document, in, spans, now, true)
 	}

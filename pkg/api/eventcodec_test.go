@@ -113,6 +113,11 @@ var sampleEvents = map[string]TimelineEvent{
 		Track:    "v1",
 		Detected: codecEpoch.Add(60 * time.Second),
 	},
+	"SpliceCue": SpliceCue{
+		Splice:    codecEpoch.Add(70 * time.Second),
+		Section:   []byte{0xFC, 0x30, 0x11, 0x00},
+		Announced: codecEpoch.Add(65 * time.Second),
+	},
 }
 
 func TestEveryTimelineEventRoundTrips(t *testing.T) {

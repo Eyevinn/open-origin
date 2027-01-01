@@ -529,6 +529,25 @@ in `docs/user-guide.md` section 5, "Input requirements".
 | AD-11 | P1 | **Wall-clock periodic break scheduling** (`p60:20` style) so all sessions share the schedule. | livesim2 |
 | AD-12 | P1 | **Blackout / restriction enforcement & program boundaries**: act on SCTE-35 `delivery_not_restricted` / `web_delivery_allowed` / `no_regional_blackout_flag` / `archive_allowed` / `device_restrictions` (regional/content-replacement blackout), and handle Program Start/End (0x10/0x11) to bound DASH periods / HLS discontinuities **independently of ad breaks** (distinct from AD-1 ad signals; uses PKG-14 multi-period only for true boundaries). | scte35-go; dash-mpd/hls-m3u8 |
 
+#### Where the build departs from an AD row
+
+The same rule as the ING notes: a note says what the row says, what is built, and where that is
+decided, and the row is left as written.
+
+**AD-1 (SCTE-35 decode).** The row maps to Comcast/scte35-go. The build reads the section itself
+(`internal/ads/section.go`), because v1.8.0 of that library refuses a cancelled `splice_insert` as
+TSDuck builds it, reading fields a cancelled command does not have. It reads the command, the splice
+time and each segmentation descriptor's event, type, duration and cancellation. It does not read the
+UPID or the restriction flags. An encrypted section is not read.
+
+**AD-2 (cue-point snapping).** The splice time is mapped to the grid by the timing anchor of the
+picture the cue arrived with, so a cue naming a picture's PTS has that picture's instant. Neither the
+cue nor a segment boundary is moved to meet the other.
+
+**AD-3 and AD-4 (signalling).** DASH has the `EventStream` and not `emsg`; HLS has
+`EXT-X-DATERANGE` and none of the older tags. Cues come only from the input's own stream: there is no
+interface to add one.
+
 ### Encryption / DRM (DRM)
 
 | ID | Pri | Requirement | Maps to |
@@ -866,7 +885,7 @@ type Timeline interface {
 | Wall-clock timing, rational fps, A/V alignment, anchor | **BUILD NEW** | dash24_7 has an implementation that is exact for all standard rates, but it is not published, so the mechanism is specified numerically here instead: TIME-1's grid, TIME-2's timescales, TIME-3's exact rational fps and `tfdt`, TIME-4's first-frame-≥-boundary rule, and TIME-8's anchor and re-anchor. |
 | TS demux, codec detect, paramset SM, PCR/PTS, SCTE-35/SDT/EIT, audio framing, caption SEI | **REUSE (adapt) — Comcast/gots (primary)** | Prefer **Comcast/gots** over asticode/go-astits for finer control; adapt/fork the gots layer of mp2ts-tools. **Of the names cited here and in DEMUX-1/2/4/5, only `AvcPS`/`HevcPS` and `SignedPTSDiff` exist** — `ElStream`, `PESData`, `AudioFramer`, `PCRBitrate`, and `codec.go` are in no tagged release and not on `main` (checked 2026-08-14), so treat them as names for work to do, not code to lift. Add E-AC-3/AC-4 detect, CTA-608/708 SEI extract, discontinuity hooks; built on mp4ff. Note gots is **MIT** and imported as `github.com/Comcast/gots/v3` (NFR-9). |
 | SGAI (DASH alt-MPD + HLS interstitial), SCTE-35 emsg, session/beacon | **REUSE (copy) — livesim2** | Reference impl of Ed.6 Alternative-MPD, periodic break scheduling, pod steering, beacons, Prometheus middleware. |
-| SCTE-35 binary decode | **WRAP external — Comcast/scte35-go** | Apache-2.0, maintained; clean splice_insert/time_signal/segmentation API. Verify current revision (2023r1 taxonomy) at coding time. |
+| SCTE-35 binary decode | **BUILT — `internal/ads`** | Comcast/scte35-go v1.8.0 refuses a correct cancelled `splice_insert` (see the AD-1 note), and the fields this node reads are few. |
 | Slate/filler video | **REUSE — hi264 + hi265** (behind `SlateGenerator`); **hiav1 not published** | Pure-Go IDR+P_Skip matching live SPS/PPS. hi264 (pinned at v0.12.3) has `GenerateIDR`/`AppendPSkipFrames`/`OverlayText`, and `GeneratePicTimingSEI` (GEN-6). `Eyevinn/hi265` (MIT, pure Go, pinned at v0.6.2) has `encode.GenerateVPSSPSPPS`/`GenerateIDR`/`GeneratePSkip`/`AppendEmptyFrames`/`FillerNALU` plus `GenerateTimeCodeSEI`, codes a P-skip against a weighted-prediction PPS, and has a `pkg/decoder` intra decoder that also covers the HEVC half of ADR-0010. It has **no** exported text-overlay call, so GEN-5's text/clock is composed here from hi264's `pkg/yuv` glyphs. **`Eyevinn/hiav1` is not published**, so AV1 slate (GEN-9) waits on it. `Supports(cfg)` returning false was to route to the ffmpeg fallback (TRANS-2), which is not built: an AV1 channel that loses its input is `DEGRADED` and is not filled. What hiav1 *would* contribute for AV1 (ADR-0014): flat-colour intra key frames, SMPTE bars, text/clock, fastest of the three; but **generator-only (no decoder), no inter frames, 8-bit 4:2:0** — hence GEN-9 at P2 and the ffmpeg fallback for 10-bit HDR. |
 | AAC silence, seamless switchover, format versioning, preview, ring | **BUILD NEW** | dash24_7 has these mechanisms (a 48 kHz stereo AAC silence frame, a live ring, `/preview.jpg` intra-decode, `-adopt` versioning, config precedence), but it is not published, so they are specified by this document alone: GEN-3, GEN-4, TIME-6, MON-4, MON-7 and, for the ring, ARC-1's tier model. |
 | Teletext decode | **REUSE — go-astisub** | Complete EBU teletext decoder + WebVTT/TTML writers; adapt batch reader to live shared demux. |
@@ -953,8 +972,8 @@ added.
 
 <!-- BEGIN UNBUILT: checked by make conventions -->
 ```
-AD-2, AD-7, AD-8, AD-9, AD-11
-DEMUX-7, DEMUX-8, DEMUX-11, DEMUX-14
+AD-7, AD-8, AD-9, AD-11
+DEMUX-8, DEMUX-11, DEMUX-14
 DRM-1, DRM-4, DRM-5, DRM-7, DRM-9, DRM-10, DRM-11, DRM-12, DRM-14
 HA-5, HA-6, HA-7, HA-9
 ING-9, ING-10

@@ -41,6 +41,18 @@ type udpPTSTap struct {
 	// encoder behind it did.
 	armed    bool
 	returned time.Time
+
+	// edit, when set, is handed each datagram before it is forwarded and returns
+	// what the node gets instead. cues_live_test.go sets it; every other lane's
+	// tap forwards what it read.
+	edit func(datagram []byte) []byte
+}
+
+// rewrite sets the tap's edit.
+func (t *udpPTSTap) rewrite(edit func(datagram []byte) []byte) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.edit = edit
 }
 
 type mediaPESObservation struct {
@@ -81,6 +93,7 @@ func (t *udpPTSTap) run() {
 		if t.armed {
 			t.returned, t.armed = read, false
 		}
+		edit := t.edit
 		t.mu.Unlock()
 		body := buf[:n]
 		for at := 0; at+188 <= len(body); at += 188 {
@@ -89,6 +102,9 @@ func (t *udpPTSTap) run() {
 				t.media = append(t.media, observation)
 				t.mu.Unlock()
 			}
+		}
+		if edit != nil {
+			body = edit(body)
 		}
 		_, _ = t.conn.WriteToUDP(body, t.target)
 	}

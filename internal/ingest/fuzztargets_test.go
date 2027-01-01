@@ -43,9 +43,9 @@ import (
 // three law targets, which search a property over generated inputs rather than a parser
 // over bytes, and twenty-five since its fourth, law 1's, which landed with the fix it
 // exposed (dev-1239). Twenty-six since FuzzHLSPlaylist, over hls-pull's playlist parser
-// (dev-1248), and twenty-seven since FuzzHLSPullPlace, over hls-pull's PDT placement
-// (dev-1335).
-const fuzzTargetFloor = 27
+// (dev-1248), twenty-seven since FuzzHLSPullPlace, over hls-pull's PDT placement
+// (dev-1335), and twenty-eight since FuzzParse, over internal/ads's SCTE-35 sections.
+const fuzzTargetFloor = 28
 
 // ingestFuzzTargets is every fuzz target in this package, named.
 //
