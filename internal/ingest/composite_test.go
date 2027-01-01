@@ -898,12 +898,24 @@ func goroutineBaseline(t *testing.T) int {
 	return settledGoroutines(t)
 }
 
-// settledGoroutines is the count once it has stopped climbing. It is the same
-// reading whether it is taken before a source starts or while one is running, which
-// is what lets the budget test subtract one from the other.
+// settledGoroutines is the count once it has stopped climbing, so it can still
+// include a goroutine on its way out. That is enough for a leak check, which only
+// asks that the count does not grow.
 func settledGoroutines(t *testing.T) int {
 	t.Helper()
 	return testsupport.SettledGoroutineCount(t, goroutineOptions)
+}
+
+// restingGoroutines is the count once several readings in a row agree, the rule
+// internal/channel uses. It is the same reading whether it is taken before a source
+// starts or while one is running, which is what lets the budget test subtract one
+// from the other: a goroutine of an earlier test still leaving at the first reading
+// and gone at the second would make the source one cheaper than it is.
+func restingGoroutines(t *testing.T) int {
+	t.Helper()
+	options := goroutineOptions
+	options.PollInterval, options.StableSamples = 10*time.Millisecond, 3
+	return testsupport.SettledGoroutineCount(t, options)
 }
 
 func assertNoGoroutineGrowth(t *testing.T, baseline int) {
@@ -1049,7 +1061,7 @@ func TestTheGoroutineBudgetIsFourPerBranchPlusOne(t *testing.T) {
 		inputs[i].Address = Address{Transport: TransportUDP, Host: "127.0.0.1", Port: freePort(t)}
 	}
 
-	baseline := goroutineBaseline(t)
+	baseline := restingGoroutines(t)
 
 	source := Composite(CompositeOptions{
 		Channel: "ladder",
@@ -1080,7 +1092,7 @@ func TestTheGoroutineBudgetIsFourPerBranchPlusOne(t *testing.T) {
 
 	const perBranch, fixed = 4, 1
 	want := baseline + perBranch*len(inputs) + fixed
-	if got := settledGoroutines(t); got != want {
+	if got := restingGoroutines(t); got != want {
 		t.Errorf("three branches cost %d goroutines against a baseline of %d, want %d "+
 			"(%d per branch — producer loop, heartbeat, unit forwarder, event relay — plus %d: "+
 			"the merge, which also closes both of the source's channels)",
