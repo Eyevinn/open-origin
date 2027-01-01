@@ -179,6 +179,7 @@ func TestALeftoverEndingAfterItsReplacementStartedIsNotARelease(t *testing.T) {
 		t.Fatalf("the plan is %+v, want one unfinished restart of ch-a", plan)
 	}
 	startBesideTheLeftover(t, channels)
+	awaitWired(t, channels)
 	close(stall)
 	select {
 	case <-settled.seen:
@@ -306,6 +307,27 @@ func startBesideTheLeftover(t *testing.T, channels *Hub) {
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("ch-a's replacement did not start at the drain deadline's bound")
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// awaitWired returns once ch-a has left admitted, the state a started channel is
+// in until its stages are wired. Reconcile does not wait for that when a
+// replacement starts beside its leftover.
+func awaitWired(t *testing.T, channels *Hub) {
+	t.Helper()
+	deadline := time.Now().Add(testsupport.WaitCap(t))
+	for {
+		states := channels.Snapshot()
+		if len(states) != 1 {
+			t.Fatalf("the hub holds %+v, want ch-a alone", states)
+		}
+		if states[0].Lifecycle != LifecycleAdmitted {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("ch-a's replacement started and was never wired")
 		}
 		time.Sleep(time.Millisecond)
 	}

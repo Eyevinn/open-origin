@@ -107,14 +107,13 @@ func TestAnRTPAndAnSRTInputEachReportTheMuxDelayUnderItsName(t *testing.T) {
 			t.Fatalf("dialling the input: %v", err)
 		}
 		defer func() { _ = sender.Close() }()
-		go func() {
-			for i, datagram := range datagrams {
-				if _, err := sender.Write(rtpDatagram(uint16(i), datagram)); err != nil {
-					return
-				}
-			}
-		}()
-		assertTheMuxDelaysOfReported(ctx, t, b, open, recorder, datagrams)
+		// Sent one at a time, each just before it is read: the kernel drops what a
+		// burst puts past a small receive buffer, and RTP does not send it again.
+		send := func(i int) error {
+			_, err := sender.Write(rtpDatagram(uint16(i), datagrams[i]))
+			return err
+		}
+		assertTheMuxDelaysOfReported(ctx, t, b, open, recorder, datagrams, send)
 	})
 
 	t.Run("srt", func(t *testing.T) {
@@ -127,15 +126,17 @@ func TestAnRTPAndAnSRTInputEachReportTheMuxDelayUnderItsName(t *testing.T) {
 			t.Fatalf("dialling SRT: %v", err)
 		}
 		defer func() { _ = open.close() }()
-		assertTheMuxDelaysOfReported(ctx, t, b, open, recorder, datagrams)
+		sent := func(int) error { return nil } // sendingPeer sends them all
+		assertTheMuxDelaysOfReported(ctx, t, b, open, recorder, datagrams, sent)
 	})
 }
 
-// assertTheMuxDelaysOfReported runs open once per datagram sent, each run
-// reading one, then says whether b's input reported every mux delay a bare demux
-// session measures on datagrams, in order, under its name alone.
+// assertTheMuxDelaysOfReported calls send with each datagram's index and then runs
+// open once, which reads one, and says whether b's input reported every mux delay a
+// bare demux session measures on datagrams, in order, under its name alone.
 func assertTheMuxDelaysOfReported(
 	ctx context.Context, t *testing.T, b *branch, open session, recorder *recordingReporter, datagrams [][]byte,
+	send func(i int) error,
 ) {
 	t.Helper()
 	want := muxDelaysMeasuredOn(t, b.input, datagrams)
@@ -144,6 +145,9 @@ func assertTheMuxDelaysOfReported(
 	}
 	var units []api.MediaUnit
 	for read := range datagrams {
+		if err := send(read); err != nil {
+			t.Fatalf("sending datagram %d of %d: %v", read+1, len(datagrams), err)
+		}
 		units = units[:0]
 		if err := open.produce(ctx, &units); err != nil || ctx.Err() != nil {
 			t.Fatalf("after %d of the %d datagrams sent, the session stopped: %v", read, len(datagrams), err)
